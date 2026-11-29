@@ -31,7 +31,10 @@ import {
   syncCatalogFromFirestore,
   subscribeCatalogUpdated,
 } from './utils/firestoreCache';
-import { clearStudentFoldersMemoryCache } from './utils/studentFoldersStore';
+import {
+  clearStudentFoldersMemoryCache,
+  ensureStudentFoldersLoaded,
+} from './utils/studentFoldersStore';
 import { clearExamAttemptsMemoryCache } from './utils/examAttemptsCache';
 import {
   saveCachedTelegramUser,
@@ -41,13 +44,14 @@ import {
   removeCachedTelegramUser,
 } from './utils/telegramUserCache';
 import { trackLocalRead, trackLocalWrite } from './utils/localUsageTracker';
-import { doc, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { CoursesPortal } from './components/CoursesPortal';
 import { StudentHome } from './components/StudentHome';
 import { AdminPanel } from './components/AdminPanel';
 import { AdminPasswordModal } from './components/AdminPasswordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PlatformSplashScreen } from './components/PlatformSplashScreen';
 import { AlertTriangle, X } from 'lucide-react';
 
 const STUDENT_SESSION_KEY = 'raad_student_auth_session';
@@ -230,9 +234,188 @@ export default function App() {
   const [activeCourse, setActiveCourse] = useState<CourseItem | null>(null);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(false);
   const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
+  const [showSplashScreen, setShowSplashScreen] = useState<boolean>(true);
+  const [isSplashFading, setIsSplashFading] = useState<boolean>(false);
+  const [splashProgress, setSplashProgress] = useState<number>(15);
+  const splashTimersRef = useRef<number[]>([]);
+  const splashSequenceIdRef = useRef<number>(0);
   const pendingThemeRef = useRef<{ userId: string; color: CourseThemeColor } | null>(null);
   const isLoggingOutRef = useRef<boolean>(false);
   const authEpochRef = useRef<number>(0);
+
+  const preloadImageUrl = (url?: string, timeoutMs = 1400): Promise<void> => {
+    if (!url || typeof url !== 'string' || !url.trim()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const img = new Image();
+      img.onload = done;
+      img.onerror = done;
+      img.src = url;
+      window.setTimeout(done, timeoutMs);
+    });
+  };
+
+  const clearSplashTimers = () => {
+    splashTimersRef.current.forEach((id) => window.clearTimeout(id));
+    splashTimersRef.current = [];
+  };
+
+  const runEntryPreloadSequence = async (userId?: string | null) => {
+    const seqId = ++splashSequenceIdRef.current;
+    clearSplashTimers();
+    setShowSplashScreen(true);
+    setIsSplashFading(false);
+    setSplashProgress(18);
+
+    const startedAt = Date.now();
+    const MIN_SPLASH_MS = 1450;
+    const MAX_PRELOAD_WAIT_MS = 3800;
+
+    const preloadWork = async () => {
+      let resolvedLogo = systemSettings.logoUrl || '';
+
+      // If brand-new browser has no cached settings/logo yet, read system_settings/global once so uploaded logo renders immediately
+      if (!resolvedLogo) {
+        let hasCachedSettings = false;
+        try {
+          hasCachedSettings = Boolean(
+            localStorage.getItem(CACHED_SETTINGS_KEY) || localStorage.getItem('raad_platform_logo_url')
+          );
+        } catch {}
+
+        if (!hasCachedSettings) {
+          try {
+            const snap = await getDoc(doc(db, 'system_settings', 'global'));
+            if (!snap.metadata?.fromCache) {
+              trackLocalRead(1, 'تحميل شعار وإعدادات المنصة');
+            }
+            if (snap.exists() && seqId === splashSequenceIdRef.current) {
+              const fetched = snap.data() as Partial<SystemSettings>;
+              const updatedSettings: SystemSettings = {
+                ...DEFAULT_SETTINGS,
+                ...fetched,
+                features: {
+                  telegramMainGroupUrl:
+                    fetched.features?.telegramMainGroupUrl ||
+                    DEFAULT_SETTINGS.features?.telegramMainGroupUrl ||
+                    'https://t.me/raad_qiyas_main',
+                  telegramDiscussionGroupUrl:
+                    fetched.features?.telegramDiscussionGroupUrl ||
+                    DEFAULT_SETTINGS.features?.telegramDiscussionGroupUrl ||
+                    'https://t.me/raad_qiyas_discussion',
+                  isDiagnosticEnabled: fetched.features?.isDiagnosticEnabled ?? true,
+                  isFriendsChallengeEnabled: fetched.features?.isFriendsChallengeEnabled ?? true,
+                },
+                introLesson: {
+                  isActive: fetched.introLesson?.isActive ?? true,
+                  title:
+                    fetched.introLesson?.title ||
+                    DEFAULT_SETTINGS.introLesson?.title ||
+                    'الحصة التعريفية لشرح المنصة وطريقة الاستفادة منها',
+                  videoUrl: fetched.introLesson?.videoUrl || DEFAULT_SETTINGS.introLesson?.videoUrl || '',
+                  description: fetched.introLesson?.description || DEFAULT_SETTINGS.introLesson?.description,
+                },
+              };
+              resolvedLogo = updatedSettings.logoUrl || '';
+              setSystemSettings(updatedSettings);
+              try {
+                localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(updatedSettings));
+                if (resolvedLogo) {
+                  localStorage.setItem('raad_platform_logo_url', resolvedLogo);
+                }
+              } catch {}
+            }
+          } catch {}
+        }
+      }
+
+      if (seqId !== splashSequenceIdRef.current) return;
+      setSplashProgress(40);
+
+      if (resolvedLogo) {
+        await preloadImageUrl(resolvedLogo, 1200);
+      }
+
+      if (seqId !== splashSequenceIdRef.current) return;
+      setSplashProgress(60);
+
+      if (userId) {
+        try {
+          const [catalogSnap] = await Promise.all([
+            syncCatalogFromFirestore({
+              remoteVersion: systemSettings.catalogUpdatedAt,
+              includeContent: true,
+            }),
+            ensureStudentFoldersLoaded(userId),
+          ]);
+
+          if (seqId !== splashSequenceIdRef.current) return;
+          if (catalogSnap) {
+            setCourses(catalogSnap.courses);
+            setSections(catalogSnap.sections);
+            setResources(catalogSnap.resources);
+            setContentItems(catalogSnap.contentItems);
+            setSplashProgress(84);
+
+            await Promise.all(
+              catalogSnap.courses.slice(0, 8).map((c) => preloadImageUrl(c.imageUrl, 1000))
+            );
+          }
+        } catch {}
+      } else {
+        setSplashProgress(85);
+      }
+    };
+
+    await Promise.race([
+      preloadWork(),
+      new Promise<void>((resolve) => {
+        const capId = window.setTimeout(resolve, MAX_PRELOAD_WAIT_MS);
+        splashTimersRef.current.push(capId);
+      }),
+    ]);
+
+    if (seqId !== splashSequenceIdRef.current) return;
+
+    const elapsed = Date.now() - startedAt;
+    const remainingMin = Math.max(0, MIN_SPLASH_MS - elapsed);
+    if (remainingMin > 0) {
+      await new Promise<void>((resolve) => {
+        const minId = window.setTimeout(resolve, remainingMin);
+        splashTimersRef.current.push(minId);
+      });
+    }
+
+    if (seqId !== splashSequenceIdRef.current) return;
+    setSplashProgress(100);
+
+    const fadeTimer = window.setTimeout(() => {
+      if (seqId !== splashSequenceIdRef.current) return;
+      setIsSplashFading(true);
+      const hideTimer = window.setTimeout(() => {
+        if (seqId !== splashSequenceIdRef.current) return;
+        setShowSplashScreen(false);
+        setIsSplashFading(false);
+      }, 450);
+      splashTimersRef.current.push(hideTimer);
+    }, 180);
+    splashTimersRef.current.push(fadeTimer);
+  };
+
+  useEffect(() => {
+    void runEntryPreloadSequence(currentUser?.id);
+    return () => {
+      clearSplashTimers();
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeQuotaExceeded((exceeded) => {
@@ -452,6 +635,10 @@ export default function App() {
   };
 
   const handleAdminSuccess = () => {
+    splashSequenceIdRef.current += 1;
+    clearSplashTimers();
+    setShowSplashScreen(false);
+    setIsSplashFading(false);
     setIsAdminPasswordModalOpen(false);
     setIsAdminOpen(true);
   };
@@ -488,6 +675,10 @@ export default function App() {
     pendingThemeRef.current = null;
 
     // 1. Immediately transition React state back to Landing / Auth screen
+    splashSequenceIdRef.current += 1;
+    clearSplashTimers();
+    setShowSplashScreen(false);
+    setIsSplashFading(false);
     setCourseThemeColor('default');
     setActiveCourse(null);
     setIsAdminOpen(false);
@@ -590,6 +781,7 @@ export default function App() {
     setCurrentUser(syncedUser);
     setActiveCourse(null);
     setCourseThemeColor(resolvedColor);
+    void runEntryPreloadSequence(syncedUser.id);
 
     if (savedLocal && remoteColor !== savedLocal) {
       setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true })
@@ -815,6 +1007,17 @@ export default function App() {
         onClose={() => setIsAdminPasswordModalOpen(false)}
         onSuccess={handleAdminSuccess}
       />
+
+      {/* Platform Startup & Preload Splash Screen */}
+      {showSplashScreen && !isAdminOpen && (
+        <PlatformSplashScreen
+          logoUrl={systemSettings.logoUrl}
+          primaryColor={systemSettings.activeTheme?.primary || '#059669'}
+          isDarkMode={isDarkMode}
+          isFadingOut={isSplashFading}
+          progress={splashProgress}
+        />
+      )}
     </div>
   );
 }
