@@ -31,8 +31,12 @@ import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
-import { getEnterPlatformButtonClass } from '../utils/courseThemes';
-import { BorderRadiusStyle } from '../utils/borderRadiusTheme';
+import { COURSE_COLOR_OPTIONS, getEnterPlatformButtonClass } from '../utils/courseThemes';
+import {
+  BorderRadiusStyle,
+  loadSavedBorderRadiusStyle,
+  saveAndApplyBorderRadiusStyle,
+} from '../utils/borderRadiusTheme';
 
 interface CoursesPortalProps {
   currentUser: StudentUser;
@@ -96,6 +100,18 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   const [isActivating, setIsActivating] = useState(false);
   const [copiedAccount, setCopiedAccount] = useState(false);
   const [showCertificateModal, setShowCertificateModal] = useState(false);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
+  const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
+    loadSavedBorderRadiusStyle()
+  );
+
+  const activeRadiusStyle: BorderRadiusStyle = borderRadiusStyle ?? localRadiusStyle;
+
+  const handleRadiusSelect = (style: BorderRadiusStyle) => {
+    const applied = saveAndApplyBorderRadiusStyle(style);
+    setLocalRadiusStyle(applied);
+    onSelectBorderRadiusStyle?.(applied);
+  };
 
   // Secret Admin 20-clicks trigger strictly on the word "محفوظة" in the footer
   const [secretClicks, setSecretClicks] = useState(0);
@@ -398,13 +414,12 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           </div>
         )}
 
-        {/* WhatsApp & Telegram buttons on the left only ("شيل جملة الاستفسارات والمساعدة السريعة خلي المستطيلين الواتس والتليجرام بس عاليسار") */}
         <div className="flex items-center justify-end gap-2.5 sm:gap-3 w-full -mb-1">
           <a
             href={whatsappInquiryUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95"
+            className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95 whitespace-nowrap"
           >
             <MessageCircle className="w-4 h-4" />
             <span>الاستفسارات عبر الواتس 📱</span>
@@ -413,12 +428,196 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             href={telegramInquiryUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95"
+            className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95 whitespace-nowrap"
           >
             <Send className="w-4 h-4" />
             <span>الاستفسارات عبر التليجرام ✈️</span>
           </a>
         </div>
+
+        {/* ================= مستطيل الطالب الطويل بالعرض: الصورة + مرحباً واسم الطالب + الألوان المتاحة + شكل الحواف ================= */}
+        <section
+          aria-label="ترحيب الطالب وتخصيص مظهر المنصة"
+          className={`w-full rounded-2xl border px-4 py-3 sm:px-5 sm:py-3.5 shadow-md transition-colors flex flex-col gap-2.5 ${
+            currentThemeColor === 'black'
+              ? 'bg-[#232730] border-white/15 text-slate-100'
+              : isDarkMode
+              ? 'bg-slate-900/95 border-slate-800 text-white'
+              : 'bg-white border-slate-200 text-slate-900'
+          }`}
+        >
+          {/* 1. صورة الطالب + مرحباً واسم الطالب */}
+          <div className="flex items-center gap-3">
+            {currentUser?.photoUrl && !avatarLoadFailed ? (
+              <img
+                src={currentUser.photoUrl}
+                alt={currentUser?.name || 'صورة الطالب'}
+                referrerPolicy="no-referrer"
+                onError={() => setAvatarLoadFailed(true)}
+                data-keep-circle="true"
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-full object-cover ring-2 ring-sky-500/50 shadow-sm shrink-0"
+              />
+            ) : (
+              <div
+                data-keep-circle="true"
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black text-base sm:text-lg flex items-center justify-center ring-2 ring-sky-400/50 shadow-sm shrink-0"
+              >
+                {currentUser?.name ? currentUser.name.trim().charAt(0) : 'ط'}
+              </div>
+            )}
+
+            <div className="min-w-0 flex-1 text-right flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+              <h2
+                className={`text-sm sm:text-base font-black tracking-tight leading-snug truncate ${
+                  isDarkMode || currentThemeColor === 'black' ? 'text-white' : 'text-slate-950'
+                }`}
+              >
+                مرحباً {currentUser?.name || 'طالب رعد'}
+              </h2>
+              {currentUser?.telegramUsername && (
+                <span className="text-xs font-bold text-sky-500 truncate" dir="ltr">
+                  @{currentUser.telegramUsername}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* فاصل */}
+          <div
+            className={`border-t ${
+              currentThemeColor === 'black'
+                ? 'border-white/15'
+                : isDarkMode
+                ? 'border-slate-800'
+                : 'border-slate-200'
+            }`}
+          />
+
+          {/* 2. الألوان المتاحة مرصوصة جنب بعض */}
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-right">
+            <span
+              className={`text-xs font-black shrink-0 ${
+                isDarkMode || currentThemeColor === 'black' ? 'text-slate-200' : 'text-slate-800'
+              }`}
+            >
+              الألوان المتاحة:
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {COURSE_COLOR_OPTIONS.map((option) => {
+                const isSelected = currentThemeColor === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => onSelectThemeColor?.(option.id)}
+                    aria-pressed={isSelected}
+                    aria-label={option.label}
+                    title={option.label}
+                    data-theme-swatch="true"
+                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center transition-transform cursor-pointer shrink-0 ${
+                      option.circleClass
+                    } ${
+                      isSelected
+                        ? isDarkMode || currentThemeColor === 'black'
+                          ? 'ring-2 ring-offset-2 ring-offset-slate-900 ring-white scale-110 shadow-md'
+                          : 'ring-2 ring-offset-2 ring-offset-white ring-slate-900 scale-110 shadow-md'
+                        : 'opacity-85 hover:opacity-100 hover:scale-105'
+                    }`}
+                  >
+                    {isSelected && (
+                      <Check className="w-3.5 h-3.5 text-white stroke-[3] drop-shadow-sm" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <span className="text-[11px] font-bold text-sky-500">
+              ({COURSE_COLOR_OPTIONS.find((c) => c.id === currentThemeColor)?.label || 'الافتراضي'})
+            </span>
+          </div>
+
+          {/* فاصل */}
+          <div
+            className={`border-t ${
+              currentThemeColor === 'black'
+                ? 'border-white/15'
+                : isDarkMode
+                ? 'border-slate-800'
+                : 'border-slate-200'
+            }`}
+          />
+
+          {/* 3. شكل الحواف (حواف منحنية / حواف عادية حادة) - حفظ محلي بدون فايربيس */}
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-right">
+            <span
+              className={`text-xs font-black shrink-0 ${
+                isDarkMode || currentThemeColor === 'black' ? 'text-slate-200' : 'text-slate-800'
+              }`}
+            >
+              شكل الحواف:
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleRadiusSelect('rounded')}
+                aria-pressed={activeRadiusStyle === 'rounded'}
+                className={`px-3 py-1.5 rounded-lg border flex items-center justify-center gap-1.5 text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeRadiusStyle === 'rounded'
+                    ? isDarkMode || currentThemeColor === 'black'
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/40 shadow-sm'
+                      : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/30 shadow-xs'
+                    : isDarkMode || currentThemeColor === 'black'
+                    ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
+                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                }`}
+              >
+                <span
+                  data-radius-preview="rounded"
+                  className={`w-3.5 h-3.5 border-2 shrink-0 ${
+                    activeRadiusStyle === 'rounded'
+                      ? 'border-sky-400 bg-sky-500/25'
+                      : 'border-slate-400 dark:border-slate-500'
+                  }`}
+                />
+                <span>حواف منحنية</span>
+                {activeRadiusStyle === 'rounded' && (
+                  <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 stroke-[3]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleRadiusSelect('sharp')}
+                aria-pressed={activeRadiusStyle === 'sharp'}
+                className={`px-3 py-1.5 rounded-lg border flex items-center justify-center gap-1.5 text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeRadiusStyle === 'sharp'
+                    ? isDarkMode || currentThemeColor === 'black'
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/40 shadow-sm'
+                      : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/30 shadow-xs'
+                    : isDarkMode || currentThemeColor === 'black'
+                    ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
+                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                }`}
+              >
+                <span
+                  data-radius-preview="sharp"
+                  className={`w-3.5 h-3.5 border-2 shrink-0 ${
+                    activeRadiusStyle === 'sharp'
+                      ? 'border-sky-400 bg-sky-500/25'
+                      : 'border-slate-400 dark:border-slate-500'
+                  }`}
+                />
+                <span>حواف عادية (حادة)</span>
+                {activeRadiusStyle === 'sharp' && (
+                  <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 stroke-[3]" />
+                )}
+              </button>
+            </div>
+          </div>
+        </section>
 
         {/* ================= 2-COLUMN PORTAL LAYOUT =================
             - On the Right (in RTL): Menu buttons strictly stacked vertically inside a full-height black box.
