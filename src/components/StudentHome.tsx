@@ -108,6 +108,8 @@ interface StudentHomeProps {
   onBackToCourses?: () => void;
   currentThemeColor?: CourseThemeColor;
   onSelectThemeColor?: (color: CourseThemeColor) => void;
+  borderRadiusStyle?: 'rounded' | 'sharp';
+  onSelectBorderRadiusStyle?: (style: 'rounded' | 'sharp') => void;
   preloadedSections?: SectionItem[];
   preloadedResources?: ResourceItem[];
   preloadedContentItems?: ContentItem[];
@@ -171,6 +173,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   onBackToCourses,
   currentThemeColor = 'default',
   onSelectThemeColor,
+  borderRadiusStyle,
+  onSelectBorderRadiusStyle,
   preloadedSections,
   preloadedResources,
   preloadedContentItems,
@@ -1424,6 +1428,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             onNavigateToCourses={onBackToCourses}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
+            borderRadiusStyle={borderRadiusStyle}
+            onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
             isDarkMode={isDarkMode}
           />
         </div>

@@ -52,6 +52,13 @@ import { AdminPanel } from './components/AdminPanel';
 import { AdminPasswordModal } from './components/AdminPasswordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
+import {
+  BorderRadiusStyle,
+  BORDER_RADIUS_STORAGE_KEY,
+  applyBorderRadiusStyleToDocument,
+  loadSavedBorderRadiusStyle,
+  saveAndApplyBorderRadiusStyle,
+} from './utils/borderRadiusTheme';
 import { AlertTriangle, X } from 'lucide-react';
 
 const STUDENT_SESSION_KEY = 'raad_student_auth_session';
@@ -611,6 +618,22 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
+  // Border Radius Preference (100% localStorage + CSS classes, 0 Firestore reads/writes)
+  const [borderRadiusStyle, setBorderRadiusStyle] = useState<BorderRadiusStyle>(() => {
+    const initial = loadSavedBorderRadiusStyle();
+    applyBorderRadiusStyleToDocument(initial);
+    return initial;
+  });
+
+  useEffect(() => {
+    applyBorderRadiusStyleToDocument(borderRadiusStyle);
+  }, [borderRadiusStyle]);
+
+  const handleSelectBorderRadiusStyle = (style: BorderRadiusStyle) => {
+    const applied = saveAndApplyBorderRadiusStyle(style);
+    setBorderRadiusStyle(applied);
+  };
+
   // Sync dark / light theme to document HTML element & localStorage
   useEffect(() => {
     try {
@@ -684,11 +707,13 @@ export default function App() {
     setIsAdminOpen(false);
     setCurrentUser(null);
 
-    // 2. Preserve ONLY public UI display preferences (dark mode + brand logo URL) — ZERO user/session/auth data
+    // 2. Preserve ONLY public UI display preferences (dark mode + border radius style + brand logo URL) — ZERO user/session/auth data
     let preservedDarkTheme: string | null = null;
+    let preservedBorderRadius: string | null = null;
     let preservedLogoUrl: string | null = null;
     try {
       preservedDarkTheme = localStorage.getItem(THEME_STORAGE_KEY);
+      preservedBorderRadius = localStorage.getItem(BORDER_RADIUS_STORAGE_KEY);
       preservedLogoUrl = localStorage.getItem('raad_platform_logo_url');
     } catch {}
 
@@ -698,6 +723,9 @@ export default function App() {
       sessionStorage.clear();
       if (preservedDarkTheme !== null) {
         localStorage.setItem(THEME_STORAGE_KEY, preservedDarkTheme);
+      }
+      if (preservedBorderRadius !== null) {
+        localStorage.setItem(BORDER_RADIUS_STORAGE_KEY, preservedBorderRadius);
       }
       if (preservedLogoUrl) {
         localStorage.setItem('raad_platform_logo_url', preservedLogoUrl);
@@ -968,6 +996,8 @@ export default function App() {
               onSelectCourse={handleSelectCourse}
               currentThemeColor={courseThemeColor}
               onSelectThemeColor={handleSelectCourseThemeColor}
+              borderRadiusStyle={borderRadiusStyle}
+              onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
             />
           </ErrorBoundary>
         ) : (
@@ -984,6 +1014,8 @@ export default function App() {
               onBackToCourses={() => setActiveCourse(null)}
               currentThemeColor={courseThemeColor}
               onSelectThemeColor={handleSelectCourseThemeColor}
+              borderRadiusStyle={borderRadiusStyle}
+              onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
               preloadedSections={sections}
               preloadedResources={resources}
               preloadedContentItems={contentItems}

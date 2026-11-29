@@ -32,6 +32,7 @@ import { CertificateModal } from './CertificateModal';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
 import { getEnterPlatformButtonClass } from '../utils/courseThemes';
+import { BorderRadiusStyle } from '../utils/borderRadiusTheme';
 
 interface CoursesPortalProps {
   currentUser: StudentUser;
@@ -45,6 +46,8 @@ interface CoursesPortalProps {
   onActivateCourse: (courseId: string) => Promise<void>;
   currentThemeColor?: CourseThemeColor;
   onSelectThemeColor?: (color: CourseThemeColor) => void;
+  borderRadiusStyle?: BorderRadiusStyle;
+  onSelectBorderRadiusStyle?: (style: BorderRadiusStyle) => void;
 }
 
 export const CoursesPortal: React.FC<CoursesPortalProps> = ({
@@ -59,6 +62,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   onActivateCourse,
   currentThemeColor = 'default',
   onSelectThemeColor,
+  borderRadiusStyle,
+  onSelectBorderRadiusStyle,
 }) => {
   // Sort courses by order
   const sortedCourses = useMemo(() => {
@@ -279,6 +284,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             }}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
+            borderRadiusStyle={borderRadiusStyle}
+            onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
             isDarkMode={isDarkMode}
           />
         </div>

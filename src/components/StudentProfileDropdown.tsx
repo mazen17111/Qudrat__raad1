@@ -2,6 +2,11 @@ import React, { useState, useRef, useEffect } from 'react';
 import { LogOut, Check, ChevronDown, Sparkles, BookOpen } from 'lucide-react';
 import { StudentUser, CourseThemeColor } from '../types';
 import { COURSE_COLOR_OPTIONS } from '../utils/courseThemes';
+import {
+  BorderRadiusStyle,
+  loadSavedBorderRadiusStyle,
+  saveAndApplyBorderRadiusStyle,
+} from '../utils/borderRadiusTheme';
 
 interface StudentProfileDropdownProps {
   currentUser: StudentUser;
@@ -9,6 +14,8 @@ interface StudentProfileDropdownProps {
   onNavigateToCourses?: () => void;
   currentThemeColor: CourseThemeColor;
   onSelectThemeColor: (color: CourseThemeColor) => void;
+  borderRadiusStyle?: BorderRadiusStyle;
+  onSelectBorderRadiusStyle?: (style: BorderRadiusStyle) => void;
   isDarkMode: boolean;
 }
 
@@ -18,10 +25,22 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   onNavigateToCourses,
   currentThemeColor,
   onSelectThemeColor,
+  borderRadiusStyle,
+  onSelectBorderRadiusStyle,
   isDarkMode,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
+    loadSavedBorderRadiusStyle()
+  );
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const activeRadiusStyle: BorderRadiusStyle = borderRadiusStyle ?? localRadiusStyle;
+
+  const handleRadiusSelect = (style: BorderRadiusStyle) => {
+    setLocalRadiusStyle(style);
+    saveAndApplyBorderRadiusStyle(style);
+    onSelectBorderRadiusStyle?.(style);
+  };
 
   // Close on outside click or escape key
   useEffect(() => {
@@ -238,6 +257,83 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
             <p className="text-[10px] text-slate-400 dark:text-slate-500 text-center mt-2 font-medium">
               يتحول شكل الكورس من الداخل فوراً للون المختار
             </p>
+          </div>
+
+          {/* فاصل */}
+          <div className="my-2.5 border-t border-slate-200 dark:border-slate-800" />
+
+          {/* 4. شكل الحواف (حواف منحنية / حواف عادية حادة) - حفظ محلي 100% بدون فايربيس */}
+          <div className="p-1 text-right">
+            <div className="flex items-center justify-between gap-1 mb-2">
+              <span className="text-[11px] font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <span
+                  data-radius-preview={activeRadiusStyle}
+                  className="inline-block w-3.5 h-3.5 border-2 border-sky-500 bg-sky-500/20"
+                />
+                <span>شكل الحواف:</span>
+              </span>
+              <span className="text-[10px] font-bold text-sky-500">
+                {activeRadiusStyle === 'rounded' ? 'حواف منحنية' : 'حواف عادية'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleRadiusSelect('rounded')}
+                aria-pressed={activeRadiusStyle === 'rounded'}
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-[11px] font-black transition cursor-pointer ${
+                  activeRadiusStyle === 'rounded'
+                    ? isDarkMode
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/50 shadow-md'
+                      : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/35 shadow-sm'
+                    : isDarkMode
+                    ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
+                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                }`}
+              >
+                <span
+                  data-radius-preview="rounded"
+                  className={`w-4 h-4 border-2 shrink-0 flex items-center justify-center ${
+                    activeRadiusStyle === 'rounded'
+                      ? 'border-sky-400 bg-sky-500/25'
+                      : 'border-slate-400 dark:border-slate-500'
+                  }`}
+                />
+                <span>حواف منحنية</span>
+                {activeRadiusStyle === 'rounded' && (
+                  <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 stroke-[3]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleRadiusSelect('sharp')}
+                aria-pressed={activeRadiusStyle === 'sharp'}
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-[11px] font-black transition cursor-pointer ${
+                  activeRadiusStyle === 'sharp'
+                    ? isDarkMode
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/50 shadow-md'
+                      : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/35 shadow-sm'
+                    : isDarkMode
+                    ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
+                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                }`}
+              >
+                <span
+                  data-radius-preview="sharp"
+                  className={`w-4 h-4 border-2 shrink-0 flex items-center justify-center ${
+                    activeRadiusStyle === 'sharp'
+                      ? 'border-sky-400 bg-sky-500/25'
+                      : 'border-slate-400 dark:border-slate-500'
+                  }`}
+                />
+                <span>حواف عادية (حادة)</span>
+                {activeRadiusStyle === 'sharp' && (
+                  <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 stroke-[3]" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}
