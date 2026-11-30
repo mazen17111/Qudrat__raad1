@@ -26,6 +26,7 @@ import {
   ClipboardCheck
 } from 'lucide-react';
 import { MyResultsQiyasModal } from './MyResultsQiyasModal';
+import { useDialect } from '../utils/dialect';
 import { ExamQuestionImage } from '../utils/examImagePack';
 import {
   StudentUser,
@@ -99,6 +100,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   onSelectExam,
   initialView = 'main',
 }) => {
+  const { t } = useDialect();
   // Navigation inside the features modal
   const [activeView, setActiveView] = useState<'main' | 'diagnostic' | 'challenge' | 'results'>(initialView);
 
@@ -604,7 +606,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     }
 
     // Calculate updated participant state
-    const currentParticipant = activeChallengeRoom.participants[currentUser.id] || {
+    const currentParticipant = (activeChallengeRoom.participants || {})[currentUser.id] || {
       userId: currentUser.id,
       name: currentUser.name,
       score: 0,
@@ -747,7 +749,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/90 animate-in fade-in duration-200">
       <div
         className={`relative w-full max-w-4xl rounded-3xl border shadow-2xl overflow-hidden flex flex-col max-h-[92vh] ${
           isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
@@ -825,7 +827,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* المستطيل 1: جروب أقسام رعد الأساسي */}
               <div
-                className={`p-5 rounded-3xl border-2 transition-all duration-200 flex flex-col justify-between space-y-4 group hover:shadow-xl hover:-translate-y-0.5 ${
+                className={`raad-card-interactive p-5 rounded-3xl border-2 flex flex-col justify-between space-y-4 group ${
                   isDarkMode
                     ? 'bg-gradient-to-br from-slate-900 via-slate-900/90 to-sky-950/40 border-sky-500/30 hover:border-sky-400'
                     : 'bg-gradient-to-br from-sky-50/70 via-white to-sky-100/40 border-sky-200 hover:border-sky-400 shadow-sm'
@@ -867,7 +869,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
               {/* المستطيل 2: جروب أقسام رعد المناقشة */}
               <div
-                className={`p-5 rounded-3xl border-2 transition-all duration-200 flex flex-col justify-between space-y-4 group hover:shadow-xl hover:-translate-y-0.5 ${
+                className={`raad-card-interactive p-5 rounded-3xl border-2 flex flex-col justify-between space-y-4 group ${
                   isDarkMode
                     ? 'bg-gradient-to-br from-slate-900 via-slate-900/90 to-indigo-950/40 border-indigo-500/30 hover:border-indigo-400'
                     : 'bg-gradient-to-br from-indigo-50/70 via-white to-indigo-100/40 border-indigo-200 hover:border-indigo-400 shadow-sm'
@@ -910,7 +912,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               {/* المستطيل 3: اختبار تحديد مستوى الطالب */}
               <div
                 onClick={() => setActiveView('diagnostic')}
-                className={`p-5 rounded-3xl border-2 transition-all duration-200 flex flex-col justify-between space-y-4 group hover:shadow-xl hover:-translate-y-0.5 cursor-pointer ${
+                className={`raad-card-interactive p-5 rounded-3xl border-2 flex flex-col justify-between space-y-4 group cursor-pointer ${
                   isDarkMode
                     ? 'bg-gradient-to-br from-slate-900 via-slate-900/90 to-emerald-950/40 border-emerald-500/30 hover:border-emerald-400'
                     : 'bg-gradient-to-br from-emerald-50/70 via-white to-emerald-100/40 border-emerald-200 hover:border-emerald-400 shadow-sm'
@@ -941,14 +943,14 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                   className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs md:text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 transition cursor-pointer"
                 >
                   <Target className="w-4 h-4" />
-                  <span>بدء تحديد المستوى الآن 🎯</span>
+                  <span>{t.startDiagnosticBtn}</span>
                 </button>
               </div>
 
               {/* المستطيل 4: تحدي الأصدقاء */}
               <div
                 onClick={() => setActiveView('challenge')}
-                className={`p-5 rounded-3xl border-2 transition-all duration-200 flex flex-col justify-between space-y-4 group hover:shadow-xl hover:-translate-y-0.5 cursor-pointer ${
+                className={`raad-card-interactive p-5 rounded-3xl border-2 flex flex-col justify-between space-y-4 group cursor-pointer ${
                   isDarkMode
                     ? 'bg-gradient-to-br from-slate-900 via-slate-900/90 to-amber-950/40 border-amber-500/30 hover:border-amber-400'
                     : 'bg-gradient-to-br from-amber-50/70 via-white to-amber-100/40 border-amber-200 hover:border-amber-400 shadow-sm'
@@ -979,14 +981,14 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                   className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs md:text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 transition cursor-pointer"
                 >
                   <Users className="w-4 h-4" />
-                  <span>دخول تحدي الأصدقاء ⚔️</span>
+                  <span>{t.enterChallengeBtn}</span>
                 </button>
               </div>
 
               {/* المستطيل 5: نتائجي (استعلام نتائج الاختبارات بتصميم قياس) */}
               <div
                 onClick={() => setActiveView('results')}
-                className={`md:col-span-2 p-5 rounded-3xl border-2 transition-all duration-200 flex flex-col justify-between space-y-4 group hover:shadow-xl hover:-translate-y-0.5 cursor-pointer ${
+                className={`raad-card-interactive md:col-span-2 p-5 rounded-3xl border-2 flex flex-col justify-between space-y-4 group cursor-pointer ${
                   isDarkMode
                     ? 'bg-gradient-to-br from-slate-900 via-slate-900/90 to-green-950/40 border-green-500/35 hover:border-green-400'
                     : 'bg-gradient-to-br from-green-50/80 via-white to-emerald-50/60 border-green-200 hover:border-green-400 shadow-sm'

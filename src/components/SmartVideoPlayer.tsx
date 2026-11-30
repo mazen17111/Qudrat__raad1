@@ -1061,7 +1061,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                   ? { left: `${pipBtnPos.left}px`, top: `${pipBtnPos.top}px`, right: 'auto' }
                   : undefined
               }
-              className={`absolute ${pipBtnPos ? '' : 'top-3 right-3'} z-30 flex items-center gap-1 p-1 rounded-2xl bg-black/75 backdrop-blur-md border border-white/20 shadow-xl cursor-grab active:cursor-grabbing touch-none select-none`}
+              className={`absolute ${pipBtnPos ? '' : 'top-3 right-3'} z-30 flex items-center gap-1 p-1 rounded-2xl bg-slate-950/90 border border-white/20 shadow-xl cursor-grab active:cursor-grabbing touch-none select-none`}
               title="اسحب لتحريك زر PiP في أي مكان على الشاشة"
             >
               <span className="px-1 text-slate-400" aria-hidden="true">
@@ -1108,7 +1108,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           {(!isPlaying || isEnded) && !hasError && (
             <div
               onClick={togglePlay}
-              className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center cursor-pointer bg-gradient-to-br from-slate-950/92 via-slate-900/88 to-blue-950/92 backdrop-blur-[3px] transition-opacity duration-200"
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center cursor-pointer bg-gradient-to-br from-slate-950/95 via-slate-900/92 to-blue-950/95 transition-opacity duration-200"
             >
               <button
                 type="button"

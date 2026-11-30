@@ -577,7 +577,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
         {(!isPlaying || isEnded) && !hasError && (
           <div
             onClick={togglePlay}
-            className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center cursor-pointer bg-gradient-to-br from-slate-950/92 via-slate-900/88 to-blue-950/92 backdrop-blur-[3px] transition-opacity duration-200"
+            className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center cursor-pointer bg-gradient-to-br from-slate-950/95 via-slate-900/92 to-blue-950/95 transition-opacity duration-200"
           >
             <button
               type="button"

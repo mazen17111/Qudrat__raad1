@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Clock,
   Zap,
@@ -19,6 +19,49 @@ import {
 import { DefaultExamSystemProps } from './examSystemTypes';
 import { Whiteboard } from '../Whiteboard';
 import { ExamQuestionImage } from '../../utils/examImagePack';
+import { ExamPenMenuButton, ExamPenOverlay, ExamPenMode } from '../ExamPenOverlay';
+
+const DefaultQuestionStepper = React.memo<{
+  totalQuestions: number;
+  currentIdx: number;
+  selectedAnswers: Record<number, number>;
+  markedForReview: Record<number, boolean>;
+  isDarkMode: boolean;
+  onSelectIndex: (idx: number) => void;
+}>(({ totalQuestions, currentIdx, selectedAnswers, markedForReview, isDarkMode, onSelectIndex }) => (
+  <div className="flex-1 overflow-x-auto py-1 scrollbar-none flex items-center gap-1.5">
+    {Array.from({ length: totalQuestions }, (_, i) => {
+      const isCurrent = i === currentIdx;
+      const isAnswered = selectedAnswers[i] !== undefined;
+      const isMarked = !!markedForReview[i];
+
+      return (
+        <button
+          key={i}
+          type="button"
+          onClick={() => onSelectIndex(i)}
+          className={`min-w-[32px] sm:min-w-[36px] h-8 sm:h-9 rounded-xl font-black text-xs transition-all shrink-0 flex items-center justify-center relative cursor-pointer ${
+            isCurrent
+              ? 'bg-blue-600 text-white ring-2 ring-blue-400 shadow-md scale-105'
+              : isAnswered
+              ? 'bg-emerald-600/20 text-emerald-600 border border-emerald-500/40'
+              : isDarkMode
+              ? 'bg-slate-800 text-slate-400 hover:text-white border border-slate-700/60'
+              : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200'
+          }`}
+        >
+          <span>{i + 1}</span>
+          {isMarked && (
+            <span
+              className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 ring-1 ring-slate-900"
+              title="مميز للمراجعة"
+            />
+          )}
+        </button>
+      );
+    })}
+  </div>
+));
 
 export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
   safeQuestions,
@@ -53,15 +96,16 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
     ? currentQ.options
     : ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'];
 
-  const answeredCount = Object.keys(selectedAnswers).length;
+  const answeredCount = useMemo(() => Object.keys(selectedAnswers).length, [selectedAnswers]);
   const remainingCount = Math.max(0, safeQuestions.length - answeredCount);
-  const markedCount = Object.values(markedForReview).filter(Boolean).length;
+  const markedCount = useMemo(() => Object.values(markedForReview).filter(Boolean).length, [markedForReview]);
 
   const [showFinalReview, setShowFinalReview] = useState(false);
   const [showConfirmFinishModal, setShowConfirmFinishModal] = useState(false);
   const [isInstructionsOpen, setIsInstructionsOpen] = useState(true);
   const [isSectionOpen, setIsSectionOpen] = useState(true);
   const [reviewToast, setReviewToast] = useState<string | null>(null);
+  const [penMode, setPenMode] = useState<ExamPenMode>(null);
 
   const handleReviewIncomplete = () => {
     const firstUnanswered = safeQuestions.findIndex((_, idx) => selectedAnswers[idx] === undefined);
@@ -312,7 +356,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                       setCurrentIdx(idx);
                       setShowFinalReview(false);
                     }}
-                    className={`p-3.5 rounded-2xl border flex items-center justify-between transition cursor-pointer text-right group ${
+                    className={`raad-card-interactive p-3.5 rounded-2xl border flex items-center justify-between cursor-pointer text-right group ${
                       isAnswered
                         ? isDarkMode
                           ? 'bg-emerald-950/20 border-emerald-500/30 hover:border-emerald-400'
@@ -431,7 +475,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
 
         {/* Confirmation Modal */}
         {showConfirmFinishModal && (
-          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4">
             <div
               className={`rounded-3xl shadow-2xl border max-w-md w-full overflow-hidden text-right ${
                 isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-slate-900'
@@ -728,49 +772,27 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           />
         </button>
 
-        <div className="flex-1 overflow-x-auto py-1 scrollbar-none flex items-center gap-1.5">
-          {safeQuestions.map((_, i) => {
-            const isCurrent = i === currentIdx;
-            const isAnswered = selectedAnswers[i] !== undefined;
-            const isMarked = !!markedForReview[i];
-
-            return (
-              <button
-                key={i}
-                type="button"
-                onClick={() => setCurrentIdx(i)}
-                className={`min-w-[32px] sm:min-w-[36px] h-8 sm:h-9 rounded-xl font-black text-xs transition-all shrink-0 flex items-center justify-center relative cursor-pointer ${
-                  isCurrent
-                    ? 'bg-blue-600 text-white ring-2 ring-blue-400 shadow-md scale-105'
-                    : isAnswered
-                    ? 'bg-emerald-600/20 text-emerald-600 border border-emerald-500/40'
-                    : isDarkMode
-                    ? 'bg-slate-800 text-slate-400 hover:text-white border border-slate-700/60'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
-              >
-                <span>{i + 1}</span>
-                {isMarked && (
-                  <span
-                    className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 ring-1 ring-slate-900"
-                    title="مميز للمراجعة"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
+        <DefaultQuestionStepper
+          totalQuestions={safeQuestions.length}
+          currentIdx={currentIdx}
+          selectedAnswers={selectedAnswers}
+          markedForReview={markedForReview}
+          isDarkMode={isDarkMode}
+          onSelectIndex={setCurrentIdx}
+        />
       </div>
 
       {/* Main Content Area: Question + Whiteboard */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3">
         {/* Question Panel */}
         <div
+          data-exam-root="true"
+          data-exam-dark={isDarkMode ? 'true' : 'false'}
           className={`flex-1 border rounded-3xl p-4 sm:p-6 shadow-xl flex flex-col justify-between overflow-y-auto ${
             mobileViewMode === 'whiteboard' && isWhiteboardOpen ? 'hidden lg:flex' : 'flex'
           } ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}
         >
-          <div className="space-y-4">
+          <div className="space-y-4 relative flex-1 flex flex-col">
             {/* Top metadata of current question */}
             <div className="flex items-center justify-between gap-2 border-b pb-3 border-slate-800/40 flex-wrap">
               <div className="flex items-center gap-2">
@@ -788,7 +810,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setShowFolderModalForQ(currentQ)}
@@ -797,6 +819,13 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                   <FolderPlus className="w-3.5 h-3.5 text-amber-500" />
                   <span>إدارة المجلدات</span>
                 </button>
+
+                <ExamPenMenuButton
+                  activeMode={penMode}
+                  onSelectMode={setPenMode}
+                  variant="default"
+                  isDarkMode={isDarkMode}
+                />
 
                 <button
                   type="button"
@@ -817,6 +846,14 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 </button>
               </div>
             </div>
+
+            <div className="relative flex-1 flex flex-col justify-between">
+              <ExamPenOverlay
+                mode={penMode}
+                questionKey={currentQ?.id || currentIdx}
+                isDarkMode={isDarkMode}
+                onClose={() => setPenMode(null)}
+              />
 
             {/* Question Text */}
             {currentQ.questionText && (
@@ -896,6 +933,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                   </button>
                 );
               })}
+            </div>
             </div>
           </div>
 

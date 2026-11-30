@@ -276,7 +276,7 @@ export const CertificateModal: React.FC<CertificateModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[9999999] flex items-center justify-center p-3 sm:p-5 bg-black/90 backdrop-blur-xl overflow-y-auto animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-[9999999] flex items-center justify-center p-3 sm:p-5 bg-slate-950/95 overflow-y-auto animate-in fade-in duration-200">
       {/* Print-specific style rules */}
       <style>{`
         @media print {

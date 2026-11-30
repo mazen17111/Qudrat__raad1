@@ -201,8 +201,11 @@ interface ExamQuestionImageProps extends React.ImgHTMLAttributes<HTMLImageElemen
   src?: string;
 }
 
-export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = ({ src, alt = '', ...rest }) => {
-  const resolvedSrc = useResolvedExamImageUrl(src);
-  if (!resolvedSrc) return null;
-  return React.createElement('img', { src: resolvedSrc, alt, ...rest });
-};
+export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
+  ({ src, alt = '', loading = 'lazy', decoding = 'async', ...rest }) => {
+    const resolvedSrc = useResolvedExamImageUrl(src);
+    if (!resolvedSrc) return null;
+    return React.createElement('img', { src: resolvedSrc, alt, loading, decoding, ...rest });
+  }
+);
+

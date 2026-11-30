@@ -29,6 +29,7 @@ import {
   loadCachedResources,
   loadCachedSections,
 } from '../utils/firestoreCache';
+import { useDialect } from '../utils/dialect';
 
 interface MyResultsQiyasModalProps {
   isOpen: boolean;
@@ -123,6 +124,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
   contentItems: propsContentItems = [],
   onSelectExam,
 }) => {
+  const { t } = useDialect();
   const [attempts, setAttempts] = useState<ExamAttempt[]>(() =>
     getCachedExamAttempts(currentUser?.id)
   );
@@ -1056,7 +1058,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
                         data-preserve-colors="true"
                       >
                         <Play className="w-4 h-4 shrink-0" />
-                        <span>{examStats ? 'إعادة الاختبار' : 'ابدأ الاختبار'}</span>
+                        <span>{examStats ? t.retakeExamBtn : t.startExamBtn}</span>
                       </button>
                     </div>
                   );

@@ -400,6 +400,8 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   subscriptionMessage: 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.',
   whatsappNumber: '966500000000',
   telegramUsername: '@raad_aksam',
+  followUsUrl: '',
+  topAchieversUrl: '',
   announcement: {
     isActive: true,
     title: 'أهلاً بكم في منصة أقسام رعد ⚡',

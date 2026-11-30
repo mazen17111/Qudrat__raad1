@@ -35,8 +35,8 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
       {/* Subtle Ambient Background Glow */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute w-72 h-72 sm:w-96 sm:h-96 rounded-full blur-3xl opacity-20 animate-pulse"
-        style={{ backgroundColor: primaryColor }}
+        className="pointer-events-none absolute w-80 h-80 sm:w-[440px] sm:h-[440px] rounded-full opacity-25 animate-pulse"
+        style={{ background: `radial-gradient(circle, ${primaryColor} 0%, transparent 70%)` }}
       />
 
       <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full space-y-7">
@@ -44,8 +44,8 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
         <div className="relative flex items-center justify-center">
           <div
             aria-hidden="true"
-            className="absolute -inset-4 rounded-3xl opacity-25 blur-xl animate-pulse"
-            style={{ backgroundColor: primaryColor }}
+            className="absolute -inset-6 rounded-3xl opacity-30 animate-pulse"
+            style={{ background: `radial-gradient(circle, ${primaryColor} 0%, transparent 72%)` }}
           />
           <div
             className={`relative p-4 sm:p-5 rounded-3xl border shadow-2xl transition-transform duration-700 ${

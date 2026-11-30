@@ -11,6 +11,7 @@ import {
 import { SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
+import { useDialect } from '../utils/dialect';
 
 interface LandingPageProps {
   systemSettings: SystemSettings;
@@ -284,6 +285,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onGoToLogin,
   onSecretTriggerAdmin,
 }) => {
+  const { t } = useDialect();
   const activeTheme = systemSettings.activeTheme;
 
   // Clean WhatsApp & Telegram contact links from cached/default settings (0 Firestore reads)
@@ -364,10 +366,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     >
       {/* ================= TOP NAVIGATION BAR (Clean 3-Zone Contract) ================= */}
       <header
-        className={`border-b backdrop-blur-md sticky top-0 z-40 ${
+        className={`border-b sticky top-0 z-40 ${
           isDarkMode
-            ? 'bg-slate-950/90 border-slate-800/80 text-white'
-            : 'bg-white/95 border-slate-200 text-slate-900'
+            ? 'bg-slate-950 border-slate-800/80 text-white'
+            : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
@@ -396,25 +398,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               href="#hero"
               className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
             >
-              الرئيسية
+              {t.landingNavHome}
             </a>
             <a
               href="#excellence-100"
               className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
             >
-              محور الـ 100%
+              {t.landingNavExcellence}
             </a>
             <a
               href="#platform-tech"
               className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
             >
-              تقنيات المنصة
+              {t.landingNavTech}
             </a>
             <a
               href="#contact-us"
               className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
             >
-              تواصل معنا
+              {t.landingNavContact}
             </a>
           </nav>
 
@@ -477,7 +479,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 isDarkMode ? 'text-slate-300' : 'text-slate-700'
               }`}
             >
-              منظومة تعليمية وتدريبية متكاملة تجمع بين الشروحات الواضحة، الاختبارات المحاكية لأنظمة قياس، ومتابعة الأخطاء حتى الوصول إلى الدرجة الكاملة.
+              {t.landingHeroSubtitle}
             </p>
 
             {/* Single Prominent Primary CTA Button */}
@@ -488,7 +490,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 onClick={onGoToLogin}
                 className="inline-flex items-center justify-center gap-3 px-8 sm:px-10 py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-black text-base sm:text-lg shadow-xl shadow-emerald-600/25 transition cursor-pointer whitespace-nowrap"
               >
-                <span>سجل دخولك للمنصة الآن</span>
+                <span>{t.landingLoginCta}</span>
                 <ArrowLeft className="w-5 h-5 shrink-0" />
               </button>
             </div>
@@ -513,7 +515,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 isDarkMode ? 'text-slate-400' : 'text-slate-600'
               }`}
             >
-              أربعة أركان مترابطة صُممت بعناية لتقودك بثبات نحو التقفيل التام
+              {t.landingExcellenceSubtitle}
             </p>
           </div>
 
@@ -526,9 +528,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 return (
                   <div
                     key={box.num}
-                    className={`p-5 sm:p-6 rounded-2xl border transition ${
+                    className={`raad-card-interactive p-5 sm:p-6 rounded-2xl border ${
                       isDarkMode
-                        ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                        ? 'bg-slate-900/95 border-slate-800 hover:border-slate-700'
                         : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
                     }`}
                   >
@@ -597,9 +599,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 return (
                   <div
                     key={box.num}
-                    className={`p-5 sm:p-6 rounded-2xl border transition ${
+                    className={`raad-card-interactive p-5 sm:p-6 rounded-2xl border ${
                       isDarkMode
-                        ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                        ? 'bg-slate-900/95 border-slate-800 hover:border-slate-700'
                         : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
                     }`}
                   >
@@ -657,7 +659,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   isDarkMode ? 'text-slate-400' : 'text-slate-600'
                 }`}
               >
-                أدوات متطورة تمنحك تجربة تدريب ومراجعة احترافية داخل المنصة
+                {t.landingTechSubtitle}
               </p>
             </div>
 
@@ -665,10 +667,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {techCards.map((card) => (
                 <article
                   key={card.num}
-                  className={`rounded-2xl border p-5 sm:p-6 flex flex-col gap-4 transition ${
+                  className={`raad-card-interactive rounded-2xl border p-5 sm:p-6 flex flex-col gap-4 ${
                     isDarkMode
                       ? 'bg-slate-900 border-slate-800 hover:border-slate-700'
-                      : 'bg-slate-50/70 border-slate-200 hover:border-slate-300 shadow-xs'
+                      : 'bg-slate-50/90 border-slate-200 hover:border-slate-300 shadow-xs'
                   }`}
                 >
                   <div className="overflow-hidden rounded-xl">
@@ -716,7 +718,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   isDarkMode ? 'text-white' : 'text-slate-950'
                 }`}
               >
-                ودي لسة البداية.. المنصة فيها تقنيات أكثر وأكثر
+                {t.landingTechCallout}
               </p>
               <button
                 type="button"
@@ -724,7 +726,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 onClick={onGoToLogin}
                 className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 via-blue-600 to-sky-600 hover:from-blue-500 hover:to-sky-500 text-white font-black text-sm sm:text-base shadow-lg shadow-blue-600/25 transition transform hover:-translate-y-0.5 active:scale-95 cursor-pointer"
               >
-                <span>اكتشف بنفسك</span>
+                <span>{t.landingDiscoverCta}</span>
                 <ArrowLeft className="w-4 h-4 shrink-0" />
               </button>
             </div>
@@ -749,7 +751,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 isDarkMode ? 'text-slate-400' : 'text-slate-600'
               }`}
             >
-              تواصل مباشرة مع فريق منصة أقسام رعد لأي استفسار أو دعم فني
+              {t.landingContactSubtitle}
             </p>
           </div>
 
@@ -760,7 +762,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="group rounded-2xl p-6 sm:p-7 bg-[#128C7E] hover:bg-[#0F766E] text-white shadow-xl shadow-emerald-900/20 transition flex items-center justify-between gap-4"
+              className="raad-card-interactive group rounded-2xl p-6 sm:p-7 bg-[#128C7E] hover:bg-[#0F766E] text-white shadow-xl shadow-emerald-900/20 flex items-center justify-between gap-4"
             >
               <div className="flex items-center gap-4 min-w-0">
                 <div className="w-14 h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
@@ -787,7 +789,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="group rounded-2xl p-6 sm:p-7 bg-[#0088CC] hover:bg-[#0073AD] text-white shadow-xl shadow-sky-900/20 transition flex items-center justify-between gap-4"
+              className="raad-card-interactive group rounded-2xl p-6 sm:p-7 bg-[#0088CC] hover:bg-[#0073AD] text-white shadow-xl shadow-sky-900/20 flex items-center justify-between gap-4"
             >
               <div className="flex items-center gap-4 min-w-0">
                 <div className="w-14 h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
@@ -811,10 +813,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
       </main>
 
-      {/* Existing Platform Footer (Preserves 20-Click Admin Trigger) */}
+      {/* Redesigned 3-Column Platform Footer (Preserves 20-Click Admin Trigger + Dialect Switcher) */}
       <PlatformFooter
         isDarkMode={isDarkMode}
+        systemSettings={systemSettings}
         onSecretTriggerAdmin={onSecretTriggerAdmin}
+        onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+        onNavigateCourses={onGoToLogin}
+        onNavigateSupport={() => {
+          const el = document.getElementById('contact-us');
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
       />
     </div>
   );

@@ -90,6 +90,7 @@ export interface ExamQuestion {
   options: string[];
   correctOptionIndex: number;
   explanation?: string;
+  difficulty?: string;
 }
 
 export interface SectionItem {
@@ -222,6 +223,7 @@ export interface FeaturesConfig {
   telegramDiscussionGroupUrl: string;
   telegramMainGroupTitle?: string;
   telegramDiscussionGroupTitle?: string;
+  topAchieversUrl?: string;
   isDiagnosticEnabled?: boolean;
   isFriendsChallengeEnabled?: boolean;
   updatedAt?: string;
@@ -273,6 +275,8 @@ export interface SystemSettings {
   subscriptionMessage?: string;
   whatsappNumber?: string;
   telegramUsername?: string;
+  followUsUrl?: string;
+  topAchieversUrl?: string;
   announcement: SystemAnnouncement;
   liveStream: SystemLiveStream;
   activeTheme: ThemeConfig;

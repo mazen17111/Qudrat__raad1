@@ -7,6 +7,7 @@ import {
   loadSavedBorderRadiusStyle,
   saveAndApplyBorderRadiusStyle,
 } from '../utils/borderRadiusTheme';
+import { useDialect } from '../utils/dialect';
 
 interface StudentProfileDropdownProps {
   currentUser: StudentUser;
@@ -30,6 +31,7 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   isDarkMode,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const { t } = useDialect();
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
     loadSavedBorderRadiusStyle()
   );
@@ -106,6 +108,8 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
           <img
             src={currentUser.photoUrl}
             alt={currentUser?.name || 'طالب'}
+            loading="lazy"
+            decoding="async"
             className="w-8 h-8 rounded-full object-cover ring-2 ring-emerald-500/70 shadow-sm shrink-0"
           />
         ) : (
@@ -139,10 +143,10 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
       {/* ================= القائمة المنسدلة (Dropdown Menu) ================= */}
       {isOpen && (
         <div
-          className={`absolute left-0 sm:right-auto sm:left-0 mt-2 w-72 rounded-lg border shadow-2xl p-3 z-50 animate-in fade-in zoom-in-95 duration-150 backdrop-blur-xl ${
+          className={`absolute left-0 sm:right-auto sm:left-0 mt-2 w-72 rounded-lg border shadow-2xl p-3 z-50 animate-in fade-in zoom-in-95 duration-150 ${
             isDarkMode
-              ? 'bg-slate-900/95 border-slate-700/90 text-white shadow-slate-950/80'
-              : 'bg-white/95 border-slate-200 text-slate-900 shadow-slate-300/60'
+              ? 'bg-slate-900 border-slate-700/90 text-white shadow-slate-950/80'
+              : 'bg-white border-slate-200 text-slate-900 shadow-slate-300/60'
           }`}
         >
           {/* 1. ترويسة بيانات الطالب */}
@@ -151,6 +155,8 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
               <img
                 src={currentUser.photoUrl}
                 alt={currentUser?.name || 'طالب'}
+                loading="lazy"
+                decoding="async"
                 className="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-500/70 shrink-0"
               />
             ) : (
@@ -185,7 +191,7 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
               </div>
               <div className="text-right flex-1">
                 <div className="font-black text-xs">حسابي</div>
-                <div className="text-[10px] text-slate-400 font-normal">الانتقال لواجهة الكورسات</div>
+                <div className="text-[10px] text-slate-400 font-normal">{t.goToCoursesSub}</div>
               </div>
             </button>
 

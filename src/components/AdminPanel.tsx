@@ -128,13 +128,30 @@ interface ServerFirebaseUsage {
   source: 'cloud_monitoring' | 'platform_ledger';
   monitoringConnected: boolean;
   monitoringReason?: string;
+  monitoringError?: string;
   date: string;
   projectId: string;
   databaseId: string;
+  quotaWindowStartIso?: string;
   reads: number;
   writes: number;
   deletes: number;
   totalOps: number;
+  limits?: {
+    reads: number;
+    writes: number;
+    deletes: number;
+  };
+  percentages?: {
+    reads: number;
+    writes: number;
+    deletes: number;
+  };
+  metricsUsed?: {
+    reads: string;
+    writes: string;
+    deletes: string;
+  };
   cacheHits: number;
   lastOperationLabel?: string;
   updatedAt: number;
@@ -152,17 +169,18 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }) => {
-  const [activeTab, setActiveTab] = useState<'courses' | 'students' | 'platform_lock' | 'announcement' | 'live_stream' | 'content' | 'designs' | 'intro_lesson' | 'features'>('courses');
+  const [activeTab, setActiveTab] = useState<'courses' | 'students' | 'platform_lock' | 'announcement' | 'live_stream' | 'content' | 'designs' | 'intro_lesson' | 'features' | 'footer'>('courses');
 
-  // Unified real daily Firestore usage tracker (server ledger / Cloud Monitoring + browser SDK, 0 extra Firestore reads)
+  // Unified real daily Firestore usage tracker (Google Cloud Monitoring API + platform ledger, 0 extra Firestore reads)
   const [localUsage, setLocalUsage] = useState<LocalUsageStats>(() => getLocalUsageStats());
   const [serverUsage, setServerUsage] = useState<ServerFirebaseUsage | null>(null);
   const [isRefreshingUsage, setIsRefreshingUsage] = useState(false);
 
-  const fetchServerFirebaseUsage = async () => {
+  const fetchServerFirebaseUsage = async (forceRefresh = false) => {
     try {
       flushUsageReportsNow();
-      const resp = await fetch('/api/firebase-usage', { cache: 'no-store' });
+      const endpoint = forceRefresh ? '/api/firebase-usage?refresh=1' : '/api/firebase-usage';
+      const resp = await fetch(endpoint, { cache: 'no-store' });
       if (resp.ok) {
         const data = (await resp.json()) as ServerFirebaseUsage;
         if (data?.ok) {
@@ -175,9 +193,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   useEffect(() => {
     setLocalUsage(getLocalUsageStats());
     const unsub = subscribeLocalUsageStats((stats) => setLocalUsage(stats));
-    void fetchServerFirebaseUsage();
+    void fetchServerFirebaseUsage(false);
     const timer = window.setInterval(() => {
-      void fetchServerFirebaseUsage();
+      void fetchServerFirebaseUsage(false);
     }, 30000);
     return () => {
       unsub();
@@ -285,7 +303,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     subscriptionMessage: systemSettings.subscriptionMessage || 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.',
     whatsappNumber: systemSettings.whatsappNumber || '966500000000',
     telegramUsername: systemSettings.telegramUsername || '@raad_aksam',
+    topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
   });
+
+  // Footer Links State (تابعنا + تجارب المتفوقين)
+  const [footerSettings, setFooterSettings] = useState({
+    followUsUrl: systemSettings.followUsUrl || '',
+    topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
+  });
+  const [isSavingFooter, setIsSavingFooter] = useState(false);
 
   // Announcement State
   const [announcementState, setAnnouncementState] = useState(systemSettings.announcement);
@@ -680,6 +706,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       subscriptionMessage: systemSettings.subscriptionMessage || 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.',
       whatsappNumber: systemSettings.whatsappNumber || '966500000000',
       telegramUsername: systemSettings.telegramUsername || '@raad_aksam',
+      topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
+    });
+    setFooterSettings({
+      followUsUrl: systemSettings.followUsUrl || '',
+      topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
     });
     setAnnouncementState(systemSettings.announcement);
     setLiveStreamState(systemSettings.liveStream);
@@ -1190,6 +1221,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         subscriptionMessage: lockSettings.subscriptionMessage,
         whatsappNumber: lockSettings.whatsappNumber,
         telegramUsername: lockSettings.telegramUsername,
+        topAchieversUrl: (lockSettings.topAchieversUrl || '').trim(),
         updatedAt: new Date().toISOString(),
       }, { merge: true });
       trackLocalWrite(1, 'حفظ إعدادات القفل');
@@ -1197,6 +1229,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     } catch (err) {
       console.error(err);
       notifySave('حدث خطأ أثناء حفظ القفل');
+    }
+  };
+
+  // 5b. Save Footer Links (تابعنا + تجارب المتفوقين)
+  const handleSaveFooter = async () => {
+    setIsSavingFooter(true);
+    try {
+      const cleanFollowUs = (footerSettings.followUsUrl || '').trim();
+      const cleanTopAchievers = (footerSettings.topAchieversUrl || '').trim();
+      await setDoc(doc(db, 'system_settings', 'global'), {
+        followUsUrl: cleanFollowUs,
+        topAchieversUrl: cleanTopAchievers,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
+      trackLocalWrite(1, 'حفظ روابط الفوتر');
+      setLockSettings((prev) => ({ ...prev, topAchieversUrl: cleanTopAchievers }));
+      setFeaturesState((prev) => ({ ...prev, topAchieversUrl: cleanTopAchievers }));
+      notifySave('تم حفظ روابط الفوتر (تابعنا وتجارب المتفوقين) بنجاح!');
+    } catch (err) {
+      console.error('Error saving footer links:', err);
+      notifySave('حدث خطأ أثناء حفظ روابط الفوتر', { variant: 'error' });
+    } finally {
+      setIsSavingFooter(false);
     }
   };
 
@@ -2820,11 +2875,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
     setIsSavingFeatures(true);
     try {
+      const resolvedTopAchieversUrl =
+        (featuresState.topAchieversUrl ?? lockSettings.topAchieversUrl ?? '').trim();
       const cleanFeatures: FeaturesConfig = {
         telegramMainGroupUrl: featuresState.telegramMainGroupUrl?.trim() || '',
         telegramDiscussionGroupUrl: featuresState.telegramDiscussionGroupUrl?.trim() || '',
         telegramMainGroupTitle: featuresState.telegramMainGroupTitle?.trim() || 'جروب أقسام رعد الأساسي',
         telegramDiscussionGroupTitle: featuresState.telegramDiscussionGroupTitle?.trim() || 'جروب أقسام رعد المناقشة',
+        topAchieversUrl: resolvedTopAchieversUrl,
         isDiagnosticEnabled: featuresState.isDiagnosticEnabled !== false,
         isFriendsChallengeEnabled: featuresState.isFriendsChallengeEnabled !== false,
         updatedAt: new Date().toISOString(),
@@ -2847,16 +2905,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       );
       setCourses(updatedCoursesForFeatures);
 
-      // 3. Keep global fallback updated for primary course
+      // 3. Keep global fallback + footer Top Achievers URL synced on system_settings/global
       if (targetCourse.id === 'course_default_1') {
         await setDoc(
           doc(db, 'system_settings', 'global'),
           {
             features: cleanFeatures,
+            topAchieversUrl: resolvedTopAchieversUrl,
             updatedAt: new Date().toISOString(),
           },
           { merge: true }
         ).then(() => trackLocalWrite(1, 'مزامنة مميزات المنصة')).catch(() => {});
+      } else if (featuresState.topAchieversUrl !== undefined) {
+        await setDoc(
+          doc(db, 'system_settings', 'global'),
+          {
+            topAchieversUrl: resolvedTopAchieversUrl,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        ).then(() => trackLocalWrite(1, 'حفظ رابط تجارب المتفوقين')).catch(() => {});
       }
 
       void bumpCatalogVersion({ courses: updatedCoursesForFeatures });
@@ -3125,6 +3193,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             <Sparkles className="w-4 h-4 text-amber-400" />
             <span>المميزات ⭐</span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('footer')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition ${
+              activeTab === 'footer'
+                ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/25'
+                : 'text-sky-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <LinkIcon className="w-4 h-4" />
+            <span>الفوتر 🔗</span>
+          </button>
         </div>
       </div>
 
@@ -3133,7 +3213,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         <div className="max-w-7xl mx-auto">
           {(() => {
             const sameQuotaDate = serverUsage?.date === localUsage.date;
-            const isCloudMonitoring = serverUsage?.source === 'cloud_monitoring' && serverUsage.monitoringConnected;
+            const isCloudMonitoring =
+              serverUsage?.source === 'cloud_monitoring' && serverUsage.monitoringConnected;
+            const readsLimit = serverUsage?.limits?.reads ?? FREE_DAILY_READS_LIMIT;
+            const writesLimit = serverUsage?.limits?.writes ?? FREE_DAILY_WRITES_LIMIT;
+            const deletesLimit = serverUsage?.limits?.deletes ?? FREE_DAILY_DELETES_LIMIT;
+
             const readsCount = isCloudMonitoring
               ? serverUsage.reads
               : Math.max(serverUsage && sameQuotaDate ? serverUsage.reads : 0, localUsage.reads);
@@ -3151,19 +3236,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             const displayDate = serverUsage?.date || localUsage.date;
             const lastOpLabel = serverUsage?.lastOperationLabel || localUsage.lastOperationLabel;
 
-            const readPercent = Math.min(100, Math.round((readsCount / FREE_DAILY_READS_LIMIT) * 1000) / 10);
-            const writePercent = Math.min(100, Math.round((writesCount / FREE_DAILY_WRITES_LIMIT) * 1000) / 10);
-            const deletePercent = Math.min(100, Math.round((deletesCount / FREE_DAILY_DELETES_LIMIT) * 1000) / 10);
+            const readPercent = isCloudMonitoring && serverUsage?.percentages
+              ? serverUsage.percentages.reads
+              : Math.min(100, Math.round((readsCount / readsLimit) * 1000) / 10);
+            const writePercent = isCloudMonitoring && serverUsage?.percentages
+              ? serverUsage.percentages.writes
+              : Math.min(100, Math.round((writesCount / writesLimit) * 1000) / 10);
+            const deletePercent = isCloudMonitoring && serverUsage?.percentages
+              ? serverUsage.percentages.deletes
+              : Math.min(100, Math.round((deletesCount / deletesLimit) * 1000) / 10);
+
             const totalAttempted = readsCount + cacheHitsCount;
             const cacheSavingsPct = totalAttempted > 0 ? Math.round((cacheHitsCount / totalAttempted) * 100) : 100;
             const statusColor =
               readPercent >= 85 ? 'text-rose-400' : readPercent >= 60 ? 'text-amber-400' : 'text-emerald-400';
             const barColor =
               readPercent >= 85 ? 'bg-rose-500' : readPercent >= 60 ? 'bg-amber-500' : 'bg-emerald-500';
+            const lastUpdatedText = serverUsage?.updatedAt
+              ? new Date(serverUsage.updatedAt).toLocaleTimeString('en-US', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })
+              : '';
+
             return (
               <div className="rounded-2xl bg-slate-950/70 border border-slate-800 px-4 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                  <div
+                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                      isCloudMonitoring
+                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                        : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                    }`}
+                  >
                     <Database className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
@@ -3173,48 +3279,54 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                       </h3>
                       {isCloudMonitoring ? (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
-                          متصل مباشرةً بسيرفر Google Cloud Monitoring (رسمي 100%)
+                          متصل مباشرةً بـ Google Cloud Monitoring API (رسمي 100%)
                         </span>
                       ) : (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/25">
-                          سجل المنصة الفعلي الموحد (سيرفر + متصفحات) • يتصفّر تلقائياً 00:00 PT
+                          وضع الاحتياط المحلي • يتصفّر 00:00 PT
                         </span>
                       )}
                       <span className="text-[10px] text-slate-400 font-semibold tabular-nums">
-                        ({displayDate})
+                        ({displayDate}{lastUpdatedText ? ` · ${lastUpdatedText}` : ''})
                       </span>
                       <button
                         type="button"
                         onClick={async () => {
                           setIsRefreshingUsage(true);
-                          await fetchServerFirebaseUsage();
+                          await fetchServerFirebaseUsage(true);
                           setIsRefreshingUsage(false);
                         }}
                         disabled={isRefreshingUsage}
-                        className="p-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-50"
-                        title="تحديث أرقام السيرفر الآن (0 قراءات فايرستور)"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 hover:text-white transition cursor-pointer disabled:opacity-50"
+                        title="جلب أحدث رقم فعلي من السيرفر فوراً بدون أي قراءة من فايرستور"
                       >
                         <RefreshCw className={`w-3 h-3 ${isRefreshingUsage ? 'animate-spin' : ''}`} />
+                        <span>{isRefreshingUsage ? 'جاري التحديث...' : 'تحديث الآن'}</span>
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                       {isCloudMonitoring
-                        ? `الإجمالي المسجل رسمياً على مشروع (${serverUsage?.projectId}) هو ${totalOps.toLocaleString('en-US')} عملية حقيقية حتى الآن.`
-                        : `يتتبع كل عمليات القراءة والكتابة والحذف الفعلية على الخادم والمتصفح (0 قراءات إضافية، ويتصفّر تلقائياً عند منتصف ليل فايربيس). للمطابقة المباشرة مع أرقام Google Cloud Console أضف FIREBASE_SERVICE_ACCOUNT_JSON في متغيرات البيئة.`}
-                      {lastOpLabel ? ` — آخر عملية: ${lastOpLabel}` : ''}
+                        ? `الأرقام متطابقة مع Firebase Console لمشروع (${serverUsage?.projectId}) بداية من 00:00 بتوقيت PT — الإجمالي اليوم ${totalOps.toLocaleString('en-US')} عملية بدون أي استهلاك لفايرستور عند الفحص.`
+                        : serverUsage?.monitoringError
+                        ? `${serverUsage.monitoringError} (لا يزال الفحص بدون أي قراءات فايرستور).`
+                        : `يتتبع العمليات الفعلية للمنصة (0 قراءات فايرستور عند الفحص). للربط المباشر 100% بأرقام Firebase Console أضف FIREBASE_SERVICE_ACCOUNT_JSON في Secrets.`}
+                      {lastOpLabel && !isCloudMonitoring ? ` — آخر عملية: ${lastOpLabel}` : ''}
                     </p>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 shrink-0">
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[115px]">
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[125px]">
                     <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 font-bold">
                       <span>القراءات اليوم</span>
-                      <span className={statusColor}>{readPercent}%</span>
+                      <span className={`${statusColor} tabular-nums`}>{readPercent}%</span>
                     </div>
                     <div className="text-sm font-black text-white mt-0.5 tabular-nums">
                       {readsCount.toLocaleString('en-US')}
-                      <span className="text-[10px] text-slate-500 font-semibold"> / 50k</span>
+                      <span className="text-[10px] text-slate-500 font-semibold">
+                        {' '}
+                        / {readsLimit.toLocaleString('en-US')}
+                      </span>
                     </div>
                     <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
                       <div
@@ -3224,31 +3336,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                     </div>
                   </div>
 
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[100px]">
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[115px]">
                     <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-bold">
                       <span>الكتابات</span>
-                      <span className="text-sky-400">{writePercent}%</span>
+                      <span className="text-sky-400 tabular-nums">{writePercent}%</span>
                     </div>
                     <div className="text-sm font-black text-sky-300 mt-0.5 tabular-nums">
                       {writesCount.toLocaleString('en-US')}
-                      <span className="text-[10px] text-slate-500 font-semibold"> / {(FREE_DAILY_WRITES_LIMIT / 1000).toFixed(0)}k</span>
+                      <span className="text-[10px] text-slate-500 font-semibold">
+                        {' '}
+                        / {writesLimit.toLocaleString('en-US')}
+                      </span>
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5 flex items-center gap-1">
-                      <Activity className="w-3 h-3 text-sky-400" />
-                      <span>حفظ وتعديل</span>
+                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
+                      <div
+                        className="h-full bg-sky-500 rounded-full transition-all duration-300"
+                        style={{ width: `${Math.max(writesCount > 0 ? 3 : 0, Math.min(100, writePercent))}%` }}
+                      />
                     </div>
                   </div>
 
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[95px]">
+                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[115px]">
                     <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-bold">
                       <span>الحذف</span>
-                      <span className="text-rose-400">{deletePercent}%</span>
+                      <span className="text-rose-400 tabular-nums">{deletePercent}%</span>
                     </div>
                     <div className="text-sm font-black text-rose-300 mt-0.5 tabular-nums">
                       {deletesCount.toLocaleString('en-US')}
-                      <span className="text-[10px] text-slate-500 font-semibold"> / {(FREE_DAILY_DELETES_LIMIT / 1000).toFixed(0)}k</span>
+                      <span className="text-[10px] text-slate-500 font-semibold">
+                        {' '}
+                        / {deletesLimit.toLocaleString('en-US')}
+                      </span>
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">حذف مستندات</div>
+                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
+                      <div
+                        className="h-full bg-rose-500 rounded-full transition-all duration-300"
+                        style={{ width: `${Math.max(deletesCount > 0 ? 3 : 0, Math.min(100, deletePercent))}%` }}
+                      />
+                    </div>
                   </div>
 
                   <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[95px]">
@@ -3262,7 +3387,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                   <div className="col-span-2 sm:col-span-1 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[105px]">
                     <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-bold">
                       <span>وفّرها الكاش</span>
-                      <span className="text-emerald-400">{cacheSavingsPct}%</span>
+                      <span className="text-emerald-400 tabular-nums">{cacheSavingsPct}%</span>
                     </div>
                     <div className="text-sm font-black text-emerald-400 mt-0.5 tabular-nums">
                       {cacheHitsCount.toLocaleString('en-US')}
@@ -4518,6 +4643,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                       سيتم إنشاء رابط تليجرام مباشر t.me يتيح للطالب فتح محادثة المشرف مباشرة
                     </span>
                   </div>
+                </div>
+
+                {/* رابط جروب أو بوت تجارب المتفوقين (يظهر في الفوتر) */}
+                <div className="pt-3 border-t border-slate-700/70 space-y-1.5">
+                  <label className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                    <Trophy className="w-3.5 h-3.5" />
+                    <span>رابط جروب أو بوت «تجارب المتفوقين» (يفتح من الفوتر مباشرة):</span>
+                  </label>
+                  <div className="flex flex-col sm:flex-row items-center gap-2">
+                    <input
+                      type="url"
+                      value={lockSettings.topAchieversUrl || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setLockSettings({ ...lockSettings, topAchieversUrl: val });
+                        setFeaturesState((prev) => ({ ...prev, topAchieversUrl: val }));
+                      }}
+                      placeholder="https://t.me/raad_top_achievers"
+                      className="flex-1 w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-amber-500"
+                    />
+                    {lockSettings.topAchieversUrl && (
+                      <a
+                        href={lockSettings.topAchieversUrl.startsWith('http') ? lockSettings.topAchieversUrl : `https://t.me/${lockSettings.topAchieversUrl.replace(/^@/, '')}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>تجربة الرابط</span>
+                      </a>
+                    )}
+                  </div>
+                  <span className="text-[10px] text-slate-400 block">
+                    عند ضغط الطالب على «تجارب المتفوقين» في الفوتر سيفتح هذا الرابط مباشرة.
+                  </span>
                 </div>
               </div>
 
@@ -6486,6 +6646,54 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 </div>
               </div>
 
+              {/* رابط جروب أو بوت تجارب المتفوقين (في الفوتر) */}
+              <div className="p-5 rounded-2xl bg-slate-800/60 border border-amber-500/35 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center">
+                      <Trophy className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-black text-white">رابط جروب أو بوت «تجارب المتفوقين» (الفوتر)</h4>
+                      <p className="text-[11px] text-slate-400">
+                        يفتح للطالب مباشرة عند الضغط على «تجارب المتفوقين» في الروابط السريعة بالفوتر
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold">
+                    رابط الفوتر
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center gap-2">
+                  <input
+                    type="url"
+                    value={featuresState.topAchieversUrl ?? lockSettings.topAchieversUrl ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFeaturesState({ ...featuresState, topAchieversUrl: val });
+                      setLockSettings((prev) => ({ ...prev, topAchieversUrl: val }));
+                    }}
+                    placeholder="https://t.me/raad_top_achievers"
+                    className="flex-1 w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-amber-500"
+                  />
+                  {(featuresState.topAchieversUrl || lockSettings.topAchieversUrl) && (
+                    <a
+                      href={(() => {
+                        const raw = (featuresState.topAchieversUrl || lockSettings.topAchieversUrl || '').trim();
+                        return raw.startsWith('http') ? raw : `https://t.me/${raw.replace(/^@/, '')}`;
+                      })()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>تجربة الرابط</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
               {/* المستطيل 3: اختبار تحديد مستوى الطالب */}
               <div className="p-5 rounded-2xl bg-slate-800/60 border border-emerald-500/30 space-y-3">
                 <div className="flex items-center justify-between">
@@ -6569,6 +6777,139 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                       ? 'جاري الحفظ...'
                       : `حفظ روابط التليجرام والمميزات لكورس (${courses.find((c) => c.id === selectedFeaturesCourseId)?.title || 'الكورس المحدد'}) ⚡`}
                   </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= TAB: الفوتر (روابط تابعنا وتجارب المتفوقين) ================= */}
+        {activeTab === 'footer' && (
+          <div className="max-w-4xl mx-auto space-y-6 animate-in fade-in duration-200">
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xl">
+              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-800">
+                <div className="flex items-center gap-3">
+                  <div className="p-3 rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400">
+                    <LinkIcon className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h2 className="text-lg md:text-xl font-black text-white">
+                      إعدادات روابط الفوتر (تابعنا وتجارب المتفوقين)
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      تحكم مباشر في روابط الجروبات والقنوات الظاهرة للطلاب في فوتر المنصة بالكامل
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* 1. رابط جروب أو قناة «تابعنا» */}
+              <div className="p-5 rounded-2xl bg-slate-800/60 border border-sky-500/35 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center">
+                      <Send className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-white">رابط «تابعنا» (أيقونة التليجرام)</h3>
+                      <p className="text-[11px] text-slate-400">
+                        يفتح للطالب مباشرة عند الضغط على أيقونة التليجرام الدائرية أسفل قسم «تابعنا» في الفوتر
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold">
+                    تابعنا
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center gap-2">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={footerSettings.followUsUrl}
+                    onChange={(e) =>
+                      setFooterSettings((prev) => ({ ...prev, followUsUrl: e.target.value }))
+                    }
+                    placeholder="https://t.me/raad_aksam"
+                    className="flex-1 w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-sky-500 text-left"
+                  />
+                  {footerSettings.followUsUrl.trim() && (
+                    <a
+                      href={(() => {
+                        const raw = footerSettings.followUsUrl.trim();
+                        return raw.startsWith('http') ? raw : `https://t.me/${raw.replace(/^@/, '')}`;
+                      })()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>تجربة الرابط</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {/* 2. رابط جروب أو بوت «تجارب المتفوقين» */}
+              <div className="p-5 rounded-2xl bg-slate-800/60 border border-amber-500/35 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center">
+                      <Trophy className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-white">رابط «تجارب المتفوقين»</h3>
+                      <p className="text-[11px] text-slate-400">
+                        يفتح للطالب مباشرة عند الضغط على رابط «تجارب المتفوقين» في عمود الروابط السريعة بالفوتر
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold">
+                    تجارب المتفوقين
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center gap-2">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={footerSettings.topAchieversUrl}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFooterSettings((prev) => ({ ...prev, topAchieversUrl: val }));
+                      setLockSettings((prev) => ({ ...prev, topAchieversUrl: val }));
+                      setFeaturesState((prev) => ({ ...prev, topAchieversUrl: val }));
+                    }}
+                    placeholder="https://t.me/raad_top_achievers"
+                    className="flex-1 w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-amber-500 text-left"
+                  />
+                  {footerSettings.topAchieversUrl.trim() && (
+                    <a
+                      href={(() => {
+                        const raw = footerSettings.topAchieversUrl.trim();
+                        return raw.startsWith('http') ? raw : `https://t.me/${raw.replace(/^@/, '')}`;
+                      })()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>تجربة الرابط</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {/* Save Footer Button */}
+              <div className="pt-4 border-t border-slate-800 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={handleSaveFooter}
+                  disabled={isSavingFooter}
+                  className="flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-black text-xs md:text-sm shadow-xl shadow-sky-600/25 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSavingFooter ? 'جاري الحفظ...' : 'حفظ روابط الفوتر ⚡'}</span>
                 </button>
               </div>
             </div>
@@ -9033,6 +9374,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                         <img
                           src={crs.imageUrl}
                           alt={crs.title}
+                          loading="lazy"
+                          decoding="async"
                           className="w-10 h-10 rounded-xl object-cover border border-slate-700 shrink-0"
                         />
                       )}
@@ -9081,7 +9424,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: ISSUE OFFICIAL CERTIFICATE ================= */}
       {issuingCertStudent && (
-        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-950/90 animate-in fade-in duration-200">
           <div className="bg-slate-900 border border-amber-500/40 rounded-3xl p-6 md:p-8 max-w-xl w-full shadow-2xl text-right space-y-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800">
               <div className="flex items-center gap-3">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Clock,
   CheckCircle2,
@@ -57,32 +57,27 @@ import {
 } from '../firebase';
 import { saveLocalExamAttempt } from '../utils/examAttemptsCache';
 import {
-  addLocalFolder,
   addLocalFolderQuestion,
+  createLocalFolder,
   ensureStudentFoldersLoaded,
+  generateLocalFolderId,
   getStudentFoldersSnapshot,
+  isDefaultMistakesFolderItem,
   removeLocalFolderQuestions,
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
 import {
   prepareCumulativeMistakesWrite,
   applyLocalCumulativeMistakes,
-  getOrCreateMistakesFolderId,
   markQuestionAsPermanentlyDeleted,
   deleteCorrectQuestionsFromFolderPermanently,
 } from '../mistakesService';
 import {
   collection,
-  addDoc,
-  arrayUnion,
-  deleteDoc,
   doc,
-  getDocs,
-  query,
-  where,
   writeBatch,
 } from 'firebase/firestore';
-import { trackLocalRead, trackLocalWrite, trackLocalDelete } from '../utils/localUsageTracker';
+import { trackLocalWrite } from '../utils/localUsageTracker';
 
 interface FolderQuestionDoc {
   id: string; // Document ID in folder_questions collection
@@ -127,6 +122,159 @@ export interface StudentLevelData {
   glowColor: string;
   quote: string;
 }
+
+const MemoReviewQuestionCard = React.memo<{
+  q: ExamQuestion;
+  idx: number;
+  userAns: number | undefined;
+  customFolders: FolderItem[];
+  isDarkMode: boolean;
+  onZoomImage: (url: string) => void;
+  onOpenFolderModal: (q: ExamQuestion) => void;
+}>(({ q, idx, userAns, customFolders, isDarkMode, onZoomImage, onOpenFolderModal }) => {
+  const isCorrect = userAns === q.correctOptionIndex;
+  const isUnanswered = userAns === undefined;
+
+  return (
+    <div
+      className={`raad-card-interactive raad-question-row p-5 rounded-2xl border ${
+        isCorrect
+          ? isDarkMode
+            ? 'bg-emerald-950/15 border-emerald-500/30'
+            : 'bg-emerald-50/50 border-emerald-200'
+          : isDarkMode
+          ? 'bg-rose-950/15 border-rose-500/30'
+          : 'bg-rose-50/50 border-rose-200'
+      }`}
+    >
+      <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+        <div className="space-y-3 flex-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-blue-500/20 text-blue-600 border border-blue-500/30">
+              سؤال {idx + 1}
+            </span>
+
+            {isCorrect ? (
+              <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-600 border border-emerald-500/30 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>إجابة صحيحة ✓</span>
+              </span>
+            ) : (
+              <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-rose-500/20 text-rose-600 border border-rose-500/30 flex items-center gap-1">
+                <XCircle className="w-3.5 h-3.5" />
+                <span>{isUnanswered ? 'لم يتم الحل' : 'إجابة خاطئة'}</span>
+              </span>
+            )}
+
+            {!isCorrect && (
+              <span className="text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                <span>تم الحفظ في مجلد الأخطاء تلقائياً 📌</span>
+              </span>
+            )}
+
+            {customFolders.map((f) => (
+              <span
+                key={f.id}
+                className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 flex items-center gap-1"
+              >
+                📁 {f.title}
+              </span>
+            ))}
+          </div>
+
+          <h4 className={`text-sm md:text-base font-black leading-relaxed ${isDarkMode ? 'text-white' : 'text-black'}`}>
+            {q.questionText}
+          </h4>
+
+          {q.imageUrl && (
+            <div className="relative group max-w-md">
+              <div
+                onClick={() => onZoomImage(q.imageUrl || '')}
+                className="rounded-xl overflow-hidden border border-slate-700 p-1 bg-black/40 cursor-pointer hover:border-amber-400 transition"
+                title="انقر لتكبير صورة السؤال"
+              >
+                <ExamQuestionImage
+                  src={q.imageUrl}
+                  alt="صورة السؤال"
+                  className="max-h-48 object-contain rounded-lg mx-auto"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => onZoomImage(q.imageUrl || '')}
+                className="absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-black/85 hover:bg-black text-amber-300 text-[11px] font-bold border border-amber-500/40 flex items-center gap-1 shadow transition cursor-pointer"
+              >
+                <ZoomIn className="w-3 h-3 text-amber-400" />
+                <span>تكبير الصورة 🔍</span>
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+            {(Array.isArray(q.options) ? q.options : []).map((opt, optIdx) => {
+              const isCorrectChoice = optIdx === q.correctOptionIndex;
+              const isUserChoice = optIdx === userAns;
+
+              let optStyle = isDarkMode
+                ? 'bg-slate-800/40 border-slate-700/60 text-slate-300'
+                : 'bg-white border-slate-200 text-black font-medium';
+
+              if (isCorrectChoice) {
+                optStyle = isDarkMode
+                  ? 'bg-emerald-600/25 border-emerald-500/80 text-emerald-200 font-black'
+                  : 'bg-emerald-100 border-emerald-500 text-emerald-950 font-black';
+              } else if (isUserChoice && !isCorrectChoice) {
+                optStyle = isDarkMode
+                  ? 'bg-rose-600/20 border-rose-500/60 text-rose-300 font-bold line-through'
+                  : 'bg-rose-100 border-rose-500 text-rose-950 font-bold line-through';
+              }
+
+              return (
+                <div
+                  key={optIdx}
+                  className={`p-3 rounded-xl border text-xs md:text-sm flex items-center justify-between ${optStyle}`}
+                >
+                  <span>{typeof opt === 'string' ? opt : String(opt ?? '')}</span>
+                  {isCorrectChoice && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
+                  {isUserChoice && !isCorrectChoice && <XCircle className="w-4 h-4 text-rose-500" />}
+                </div>
+              );
+            })}
+          </div>
+
+          {q.explanation && (
+            <div
+              className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                isDarkMode
+                  ? 'bg-slate-800/60 border-slate-700/80 text-slate-300'
+                  : 'bg-slate-50 border-slate-300 text-black font-semibold'
+              }`}
+            >
+              <span className="font-black text-amber-600 block mb-1">💡 التوضيح وطريقة الحل:</span>
+              {q.explanation}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col items-end gap-2 shrink-0">
+          <button
+            onClick={() => onOpenFolderModal(q)}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black transition whitespace-nowrap shadow-sm border ${
+              isDarkMode
+                ? 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/40 hover:border-amber-400'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-400 font-black'
+            }`}
+            title="إضافة أو حذف السؤال من مجلداتك"
+          >
+            <FolderPlus className="w-4 h-4 text-amber-500" />
+            <span>إدارة مجلدات السؤال</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
 
 export const getStudentLevelData = (percentage: number): StudentLevelData => {
   if (percentage >= 90) {
@@ -674,7 +822,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const [timeLeft, setTimeLeft] = useState(totalSeconds);
 
-  // Sync folders & folder_questions from unified studentFoldersStore (zero duplicate onSnapshot reads!)
+  // Sync folders & folder_questions from permanent local studentFoldersStore (zero Firestore reads!)
   useEffect(() => {
     if (!currentUser?.id) return;
 
@@ -682,12 +830,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       const snap = getStudentFoldersSnapshot(currentUser.id);
       const list: FolderItem[] = [];
       snap.folders.forEach((orig) => {
+        if (!orig) return;
         const item = { ...orig };
         const matchesCourse = item.courseId
           ? item.courseId === currentCourseId
           : currentCourseId === 'course_default_1';
         if (!matchesCourse) return;
-        if (item.isDefaultMistakesFolder || item.title === 'مجلد الاخطاء' || item.title === 'مجلد الأخطاء') {
+        if (isDefaultMistakesFolderItem(item)) {
           item.isDefaultMistakesFolder = true;
         }
         list.push(item);
@@ -696,7 +845,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       list.sort((a, b) => {
         if (a.isDefaultMistakesFolder) return -1;
         if (b.isDefaultMistakesFolder) return 1;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        const bMs = b.createdAt ? Date.parse(b.createdAt) || 0 : 0;
+        const aMs = a.createdAt ? Date.parse(a.createdAt) || 0 : 0;
+        return bMs - aMs;
       });
 
       const records: FolderQuestionDoc[] = snap.folderQuestions.map((fq) => ({
@@ -712,7 +863,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
     applyStoreSnapshot();
     const unsub = subscribeStudentFolders(currentUser.id, applyStoreSnapshot);
-    ensureStudentFoldersLoaded(currentUser.id);
+    ensureStudentFoldersLoaded(currentUser.id).catch(() => {});
 
     return () => unsub();
   }, [currentUser?.id, currentCourseId]);
@@ -734,12 +885,6 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     return () => clearInterval(timer);
   }, [isTimed, isFinished, safeQuestions.length]);
 
-  // Ensure default Mistakes Folder exists for this student in the current course
-  const ensureMistakesFolderExists = async (): Promise<string | null> => {
-    if (!currentUser?.id) return null;
-    return getOrCreateMistakesFolderId(currentUser.id, currentCourseId);
-  };
-
   // Option select handler: purely records the student's selected answer during test
   const handleSelectOption = (qIdx: number, optionIdx: number) => {
     if (isFinished) return;
@@ -749,52 +894,34 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }));
   };
 
-  // Student manually ADDS question to a specific folder:
+  // Student manually ADDS question to a specific folder (100% permanent local storage, 0 Firestore writes):
   // Shows checkmark and toast: "تم اضافة السؤال الى هذا المجلد"
   const handleAddQuestionToFolder = async (question: ExamQuestion, folder: FolderItem) => {
     if (!currentUser?.id || !folder?.id) return;
     setProcessingFolderIds((prev) => ({ ...prev, [folder.id]: true }));
 
-    // Optimistic UI addition so the checkmark appears immediately
-    const optimisticId = `temp_${Date.now()}`;
-    setUserFolderQuestions((prev) => [
-      ...prev,
-      {
-        id: optimisticId,
-        folderId: folder.id,
-        originalQuestionId: question.id,
-        questionText: question.questionText,
-      },
-    ]);
-
     try {
+      const localId = generateLocalFolderId('local_fq');
       const createdAt = new Date().toISOString();
-      const payload = {
+      addLocalFolderQuestion(currentUser.id, {
+        id: localId,
         folderId: folder.id,
         courseId: currentCourseId,
         userId: currentUser.id,
-        originalQuestionId: question.id,
-        questionText: question.questionText,
-        imageUrl: question.imageUrl || '',
-        options: question.options,
-        correctOptionIndex: question.correctOptionIndex,
-        explanation: question.explanation || '',
+        originalQuestionId: question.id || '',
+        questionText: typeof question.questionText === 'string' ? question.questionText : String(question.questionText ?? ''),
+        imageUrl: typeof question.imageUrl === 'string' ? question.imageUrl : '',
+        options: Array.isArray(question.options) ? question.options.map((o) => String(o ?? '')) : [],
+        correctOptionIndex: typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,
+        explanation: typeof question.explanation === 'string' ? question.explanation : '',
         sourceExamTitle: examTitle,
         createdAt,
-      };
-      const addedDocRef = await addDoc(collection(db, 'folder_questions'), payload);
-      trackLocalWrite(1, 'حفظ سؤال في مجلد');
-
-      addLocalFolderQuestion(currentUser.id, { id: addedDocRef.id, ...payload });
-      setUserFolderQuestions((prev) =>
-        prev.map((rec) => (rec.id === optimisticId ? { ...rec, id: addedDocRef.id } : rec))
-      );
+      });
 
       setFolderActionToast({ message: 'تم اضافة السؤال الى هذا المجلد' });
       setTimeout(() => setFolderActionToast(null), 2500);
     } catch (err) {
-      console.error('Error adding question to folder:', err);
-      setUserFolderQuestions((prev) => prev.filter((rec) => rec.id !== optimisticId));
+      console.error('Error adding question to local folder:', err);
       setFolderActionToast({ message: 'حدث خطأ أثناء حفظ السؤال في المجلد', isError: true });
       setTimeout(() => setFolderActionToast(null), 3000);
     } finally {
@@ -802,60 +929,38 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   };
 
-  // Student clicks again to DELETE / REMOVE question from a folder:
-  // Hides checkmark, deletes doc from Firestore, and shows toast: "تم حذف السؤال من هذا المجلد"
+  // Student clicks again to DELETE / REMOVE question from a folder (100% permanent local storage, 0 Firestore deletes):
+  // Hides checkmark, removes from permanent local store, and shows toast: "تم حذف السؤال من هذا المجلد"
   const handleDeleteQuestionFromFolder = async (folderQuestionDocId: string, _folderTitle: string, folderId: string) => {
-    if (!folderId) return;
+    if (!folderId || !currentUser?.id) return;
     setProcessingFolderIds((prev) => ({ ...prev, [folderId]: true }));
 
-    const prevFolderQuestions = [...userFolderQuestions];
-
-    setUserFolderQuestions((prev) =>
-      prev.filter((fq) => fq.id !== folderQuestionDocId)
-    );
-
     try {
-      if (folderQuestionDocId && !folderQuestionDocId.startsWith('temp_')) {
-        await deleteDoc(doc(db, 'folder_questions', folderQuestionDocId));
-        trackLocalDelete(1, 'حذف سؤال من مجلد');
-        removeLocalFolderQuestions(currentUser.id, [folderQuestionDocId]);
-      } else {
-        const cachedMatches = getStudentFoldersSnapshot(currentUser.id).folderQuestions.filter(
-          (fq) =>
-            fq.folderId === folderId &&
-            fq.questionText === (showFolderModalForQ?.questionText || '') &&
-            fq.id &&
-            !fq.id.startsWith('temp_')
-        );
-        if (cachedMatches.length > 0) {
-          const deletedIds: string[] = [];
-          for (const item of cachedMatches) {
-            await deleteDoc(doc(db, 'folder_questions', item.id)).catch(() => {});
-            deletedIds.push(item.id);
-          }
-          if (deletedIds.length > 0) trackLocalDelete(deletedIds.length, 'حذف سؤال من مجلد');
-          removeLocalFolderQuestions(currentUser.id, deletedIds);
-        } else if (!getStudentFoldersSnapshot(currentUser.id).hasLoadedOnce) {
-          const qSnap = await getDocs(
-            query(
-              collection(db, 'folder_questions'),
-              where('userId', '==', currentUser.id),
-              where('folderId', '==', folderId),
-              where('questionText', '==', showFolderModalForQ?.questionText || '')
-            )
-          );
-          trackLocalRead(Math.max(1, qSnap.size), 'البحث عن سؤال للحذف');
-          const deletedIds: string[] = [];
-          for (const docD of qSnap.docs) {
-            await deleteDoc(docD.ref);
-            deletedIds.push(docD.id);
-          }
-          if (deletedIds.length > 0) trackLocalDelete(deletedIds.length, 'حذف سؤال من مجلد');
-          removeLocalFolderQuestions(currentUser.id, deletedIds);
-        }
+      const deletedIds = new Set<string>();
+      if (folderQuestionDocId) {
+        deletedIds.add(folderQuestionDocId);
       }
 
-      if (showFolderModalForQ && currentUser?.id) {
+      const targetText = (showFolderModalForQ?.questionText || '').trim();
+      const targetOrigId = (showFolderModalForQ?.id || '').trim();
+      getStudentFoldersSnapshot(currentUser.id).folderQuestions.forEach((fq) => {
+        if (fq.folderId !== folderId) return;
+        const fqText = (fq.questionText || '').trim();
+        if (
+          fq.id === folderQuestionDocId ||
+          (targetText && fqText === targetText) ||
+          (targetOrigId && fq.originalQuestionId === targetOrigId)
+        ) {
+          deletedIds.add(fq.id);
+        }
+      });
+
+      const idList = Array.from(deletedIds);
+      if (idList.length > 0) {
+        removeLocalFolderQuestions(currentUser.id, idList);
+      }
+
+      if (showFolderModalForQ) {
         await markQuestionAsPermanentlyDeleted({
           userId: currentUser.id,
           courseId: currentCourseId,
@@ -873,8 +978,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       setFolderActionToast({ message: 'تم حذف السؤال من هذا المجلد' });
       setTimeout(() => setFolderActionToast(null), 2500);
     } catch (err) {
-      console.error('Error removing question from folder:', err);
-      setUserFolderQuestions(prevFolderQuestions);
+      console.error('Error removing question from local folder:', err);
       setFolderActionToast({ message: 'حدث خطأ أثناء حذف السؤال من المجلد', isError: true });
       setTimeout(() => setFolderActionToast(null), 3000);
     } finally {
@@ -882,34 +986,23 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   };
 
-  // Create new folder directly from inside exam and save question into it
+  // Create new folder directly from inside exam and save question into it (0 Firestore writes)
   const handleCreateNewFolderAndAdd = async (question: ExamQuestion) => {
     const trimmed = newFolderNameInput.trim();
     if (!trimmed || !currentUser?.id) return;
     setIsCreatingFolder(true);
 
     try {
-      const createdAt = new Date().toISOString();
-      const folderPayload = {
-        userId: currentUser.id,
+      const newFolderItem = createLocalFolder(currentUser.id, {
         courseId: currentCourseId,
         title: trimmed,
         isDefaultMistakesFolder: false,
-        createdAt,
-      };
-      const newRef = await addDoc(collection(db, 'folders'), folderPayload);
-      trackLocalWrite(1, 'إنشاء مجلد أسئلة جديد');
+      });
 
-      const newFolderItem: FolderItem = {
-        id: newRef.id,
-        ...folderPayload,
-      };
-
-      addLocalFolder(currentUser.id, newFolderItem);
       setNewFolderNameInput('');
       await handleAddQuestionToFolder(question, newFolderItem);
     } catch (err) {
-      console.error('Error creating folder in exam:', err);
+      console.error('Error creating local folder in exam:', err);
       setFolderActionToast({ message: 'حدث خطأ أثناء إنشاء المجلد', isError: true });
       setTimeout(() => setFolderActionToast(null), 3000);
     } finally {
@@ -1002,11 +1095,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         updatedAvg = Math.round(((prevAvg * prevCount) + percentage) / updatedCount);
       }
 
-      // 2. Prepare cumulative mistakes (preserving all previous errors, zero duplicates)
-      let preparedMistakes: Awaited<ReturnType<typeof prepareCumulativeMistakesWrite>> = {
-        folderToCreate: null,
-        newQuestions: [],
-      };
+      // 2. Save cumulative mistakes 100% locally (0 Firestore reads/writes for folders/folder_questions)
       if (!isFolderExam) {
         const wrongItems: { question: ExamQuestion; studentAnswerIndex: number }[] = [];
         safeQuestions.forEach((q, idx) => {
@@ -1020,7 +1109,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         });
 
         if (wrongItems.length > 0) {
-          preparedMistakes = await prepareCumulativeMistakesWrite({
+          const preparedMistakes = await prepareCumulativeMistakesWrite({
             userId: currentUser.id,
             courseId: currentCourseId,
             examTitle,
@@ -1030,7 +1119,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         }
       }
 
-      // 3. Commit exam result + student stats + new cumulative mistakes + (optional 100% unlock) in ONE single Firestore batch
+      // 3. Commit exam result + student stats in ONE Firestore batch (folders stay local-only)
       if (!isQuotaExceededActive()) {
         const userUpdatePayload: Record<string, unknown> = {
           totalExamsTaken: updatedCount,
@@ -1050,19 +1139,6 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           },
         ];
 
-        if (preparedMistakes.folderToCreate) {
-          const { id: _id, ...folderPayload } = preparedMistakes.folderToCreate.folder;
-          batchOps.push({
-            ref: preparedMistakes.folderToCreate.ref,
-            data: folderPayload,
-          });
-        }
-
-        preparedMistakes.newQuestions.forEach(({ ref, record }) => {
-          const { id: _id, ...fqPayload } = record;
-          batchOps.push({ ref, data: fqPayload });
-        });
-
         for (let i = 0; i < batchOps.length; i += 450) {
           const chunk = batchOps.slice(i, i + 450);
           const batch = writeBatch(db);
@@ -1075,7 +1151,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           });
           await batch.commit();
         }
-        trackLocalWrite(batchOps.length, 'حفظ نتيجة الاختبار وتجميع الأخطاء');
+        trackLocalWrite(batchOps.length, 'حفظ نتيجة الاختبار');
       }
 
       onFinishExam({ percentage, examId, isFolderExam });
@@ -1189,26 +1265,61 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   };
 
-  // Helper to get all non-mistakes folders that currently contain this question
-  const getCustomFoldersForQuestion = (question?: ExamQuestion | null) => {
-    if (!question || !Array.isArray(userFolders) || !Array.isArray(userFolderQuestions)) return [];
-    try {
-      const qText = (question.questionText || '').trim();
-      const mistakeFolder = userFolders.find(
-        (f) => f && (f.isDefaultMistakesFolder || f.title === 'مجلد الاخطاء' || f.title === 'مجلد الأخطاء')
-      );
-      return userFolders.filter((f) => {
-        if (!f || f.id === mistakeFolder?.id) return false;
-        return userFolderQuestions.some((fq) => {
-          if (!fq || fq.folderId !== f.id) return false;
-          if (qText) return (fq.questionText || '').trim() === qText;
-          return Boolean(question.id && fq.originalQuestionId === question.id);
-        });
-      });
-    } catch (e) {
-      return [];
+  // Pre-indexed folder lookup maps so checking custom folders per question is O(1)
+  const customFoldersLookup = useMemo(() => {
+    const byText = new Map<string, FolderItem[]>();
+    const byId = new Map<string, FolderItem[]>();
+    if (!Array.isArray(userFolders) || !Array.isArray(userFolderQuestions)) {
+      return { byText, byId };
     }
-  };
+    const mistakeFolder = userFolders.find(
+      (f) => f && (f.isDefaultMistakesFolder || f.title === 'مجلد الاخطاء' || f.title === 'مجلد الأخطاء')
+    );
+    const folderMap = new Map<string, FolderItem>();
+    for (const f of userFolders) {
+      if (f && f.id !== mistakeFolder?.id) {
+        folderMap.set(f.id, f);
+      }
+    }
+    for (const fq of userFolderQuestions) {
+      if (!fq) continue;
+      const folder = folderMap.get(fq.folderId);
+      if (!folder) continue;
+      const qText = (fq.questionText || '').trim();
+      if (qText) {
+        const list = byText.get(qText) || [];
+        if (!list.some((item) => item.id === folder.id)) {
+          list.push(folder);
+          byText.set(qText, list);
+        }
+      }
+      if (fq.originalQuestionId) {
+        const list = byId.get(fq.originalQuestionId) || [];
+        if (!list.some((item) => item.id === folder.id)) {
+          list.push(folder);
+          byId.set(fq.originalQuestionId, list);
+        }
+      }
+    }
+    return { byText, byId };
+  }, [userFolders, userFolderQuestions]);
+
+  // Helper to get all non-mistakes folders that currently contain this question
+  const getCustomFoldersForQuestion = useCallback(
+    (question?: ExamQuestion | null): FolderItem[] => {
+      if (!question) return [];
+      const qText = (question.questionText || '').trim();
+      if (qText) return customFoldersLookup.byText.get(qText) || [];
+      if (question.id) return customFoldersLookup.byId.get(question.id) || [];
+      return [];
+    },
+    [customFoldersLookup]
+  );
+
+  const handleOpenZoomedImage = useCallback((url: string) => {
+    setZoomedImageUrl(url || null);
+    setImageZoomScale(1);
+  }, []);
 
   // If exam has no questions at all
   if (safeQuestions.length === 0) {
@@ -1241,6 +1352,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       return (
         <div
           dir="rtl"
+          data-exam-root="true"
+          data-exam-dark={isDarkMode ? 'true' : 'false'}
           className={`min-h-[75vh] flex items-center justify-center p-4 md:p-8 ${
             isDarkMode ? 'text-white' : 'text-slate-900'
           }`}
@@ -1349,6 +1462,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     return (
       <div
         dir="rtl"
+        data-exam-root="true"
+        data-exam-dark={isDarkMode ? 'true' : 'false'}
         className={`p-4 md:p-8 max-w-6xl mx-auto space-y-6 ${
           isDarkMode ? 'text-white' : 'text-slate-900'
         }`}
@@ -1435,13 +1550,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               data-preserve-colors="true"
               className="flex-1 flex flex-col items-center sm:items-start text-center sm:text-right space-y-3.5 min-w-0"
             >
-              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/15 border border-white/20 backdrop-blur-sm text-xs font-bold text-white whitespace-nowrap">
+              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/15 border border-white/20 text-xs font-bold text-white whitespace-nowrap">
                 <Trophy className="w-3.5 h-3.5 shrink-0" />
                 <span>نتيجتك في هذه المحاولة</span>
               </span>
 
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 w-full">
-                <div className="px-4 py-2 rounded-xl bg-white/15 border border-white/25 backdrop-blur-sm flex items-baseline gap-2">
+                <div className="px-4 py-2 rounded-xl bg-white/15 border border-white/25 flex items-baseline gap-2">
                   <span className="text-xs sm:text-sm font-bold text-white/90">الدرجة:</span>
                   <span className="text-2xl sm:text-3xl font-black text-white tabular-nums leading-none">
                     {score}
@@ -1451,7 +1566,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   </span>
                 </div>
 
-                <div className="px-4 py-2 rounded-xl bg-white/15 border border-white/25 backdrop-blur-sm flex items-baseline gap-2">
+                <div className="px-4 py-2 rounded-xl bg-white/15 border border-white/25 flex items-baseline gap-2">
                   <span className="text-xs sm:text-sm font-bold text-white/90">النسبة:</span>
                   <span className="text-2xl sm:text-3xl font-black text-white tabular-nums leading-none" dir="ltr">
                     {percentage}%
@@ -1699,162 +1814,18 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           </div>
 
           <div className="space-y-4">
-            {safeQuestions.map((q, idx) => {
-              const userAns = selectedAnswers[idx];
-              const isCorrect = userAns === q.correctOptionIndex;
-              const isUnanswered = userAns === undefined;
-              const customFolders = getCustomFoldersForQuestion(q);
-
-              return (
-                <div
-                  key={q.id || idx}
-                  className={`p-5 rounded-2xl border transition-all ${
-                    isCorrect
-                      ? isDarkMode ? 'bg-emerald-950/15 border-emerald-500/30' : 'bg-emerald-50/50 border-emerald-200'
-                      : isDarkMode ? 'bg-rose-950/15 border-rose-500/30' : 'bg-rose-50/50 border-rose-200'
-                  }`}
-                >
-                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                    <div className="space-y-3 flex-1">
-                      {/* Status Badges */}
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-blue-500/20 text-blue-600 border border-blue-500/30">
-                          سؤال {idx + 1}
-                        </span>
-
-                        {isCorrect ? (
-                          <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-600 border border-emerald-500/30 flex items-center gap-1">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>إجابة صحيحة ✓</span>
-                          </span>
-                        ) : (
-                          <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-rose-500/20 text-rose-600 border border-rose-500/30 flex items-center gap-1">
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>{isUnanswered ? 'لم يتم الحل' : 'إجابة خاطئة'}</span>
-                          </span>
-                        )}
-
-                        {/* Automatic Mistakes folder badge on wrong questions */}
-                        {!isCorrect && (
-                          <span className="text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1">
-                            <BookmarkPlus className="w-3.5 h-3.5" />
-                            <span>تم الحفظ في مجلد الأخطاء تلقائياً 📌</span>
-                          </span>
-                        )}
-
-                        {/* Custom user folders badges */}
-                        {customFolders.map((f) => (
-                          <span
-                            key={f.id}
-                            className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 flex items-center gap-1"
-                          >
-                            📁 {f.title}
-                          </span>
-                        ))}
-                      </div>
-
-                      {/* Question Text */}
-                      <h4 className={`text-sm md:text-base font-black leading-relaxed ${
-                        isDarkMode ? 'text-white' : 'text-black'
-                      }`}>
-                        {q.questionText}
-                      </h4>
-
-                      {/* Optional Image */}
-                      {q.imageUrl && (
-                        <div className="relative group max-w-md">
-                          <div
-                            onClick={() => {
-                              setZoomedImageUrl(q.imageUrl || null);
-                              setImageZoomScale(1);
-                            }}
-                            className="rounded-xl overflow-hidden border border-slate-700 p-1 bg-black/40 cursor-pointer hover:border-amber-400 transition"
-                            title="انقر لتكبير صورة السؤال"
-                          >
-                            <ExamQuestionImage
-                              src={q.imageUrl}
-                              alt="صورة السؤال"
-                              className="max-h-48 object-contain rounded-lg mx-auto"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setZoomedImageUrl(q.imageUrl || null);
-                              setImageZoomScale(1);
-                            }}
-                            className="absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-black/80 hover:bg-black text-amber-300 text-[11px] font-bold border border-amber-500/40 flex items-center gap-1 shadow backdrop-blur-md transition cursor-pointer"
-                          >
-                            <ZoomIn className="w-3 h-3 text-amber-400" />
-                            <span>تكبير الصورة 🔍</span>
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Options Review */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        {q.options.map((opt, optIdx) => {
-                          const isCorrectChoice = optIdx === q.correctOptionIndex;
-                          const isUserChoice = optIdx === userAns;
-
-                          let optStyle = isDarkMode
-                            ? 'bg-slate-800/40 border-slate-700/60 text-slate-300'
-                            : 'bg-white border-slate-200 text-black font-medium';
-
-                          if (isCorrectChoice) {
-                            optStyle = isDarkMode
-                              ? 'bg-emerald-600/25 border-emerald-500/80 text-emerald-200 font-black'
-                              : 'bg-emerald-100 border-emerald-500 text-emerald-950 font-black';
-                          } else if (isUserChoice && !isCorrectChoice) {
-                            optStyle = isDarkMode
-                              ? 'bg-rose-600/20 border-rose-500/60 text-rose-300 font-bold line-through'
-                              : 'bg-rose-100 border-rose-500 text-rose-950 font-bold line-through';
-                          }
-
-                          return (
-                            <div
-                              key={optIdx}
-                              className={`p-3 rounded-xl border text-xs md:text-sm flex items-center justify-between ${optStyle}`}
-                            >
-                              <span>{opt}</span>
-                              {isCorrectChoice && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
-                              {isUserChoice && !isCorrectChoice && <XCircle className="w-4 h-4 text-rose-500" />}
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {q.explanation && (
-                        <div className={`p-3 rounded-xl border text-xs leading-relaxed ${
-                          isDarkMode
-                            ? 'bg-slate-800/60 border-slate-700/80 text-slate-300'
-                            : 'bg-slate-50 border-slate-300 text-black font-semibold'
-                        }`}>
-                          <span className="font-black text-amber-600 block mb-1">💡 التوضيح وطريقة الحل:</span>
-                          {q.explanation}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Manage Folders Button */}
-                    <div className="flex flex-col items-end gap-2 shrink-0">
-                      <button
-                        onClick={() => setShowFolderModalForQ(q)}
-                        className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black transition whitespace-nowrap shadow-sm border ${
-                          isDarkMode
-                            ? 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/40 hover:border-amber-400'
-                            : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-400 font-black'
-                        }`}
-                        title="إضافة أو حذف السؤال من مجلداتك"
-                      >
-                        <FolderPlus className="w-4 h-4 text-amber-500" />
-                        <span>إدارة مجلدات السؤال</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {safeQuestions.map((q, idx) => (
+              <MemoReviewQuestionCard
+                key={q.id || idx}
+                q={q}
+                idx={idx}
+                userAns={selectedAnswers[idx]}
+                customFolders={getCustomFoldersForQuestion(q)}
+                isDarkMode={isDarkMode}
+                onZoomImage={handleOpenZoomedImage}
+                onOpenFolderModal={setShowFolderModalForQ}
+              />
+            ))}
           </div>
         </div>
         )}
@@ -1891,7 +1862,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     if (!showFolderModalForQ) return null;
 
     return (
-      <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
+      <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4 animate-in fade-in">
         <div className={`border rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl relative ${
           isDarkMode ? 'bg-slate-900 border-slate-800 text-white' : 'bg-white border-slate-200 text-black'
         }`}>
@@ -2095,7 +2066,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     return (
       <div
         dir="rtl"
-        className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+        className="fixed inset-0 z-[99999] bg-slate-950/90 flex items-center justify-center p-4 animate-in fade-in duration-200"
       >
         <div
           onClick={(e) => e.stopPropagation()}
@@ -2212,11 +2183,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     return (
       <div
         onClick={() => setZoomedImageUrl(null)}
-        className="fixed inset-0 z-[99999] flex flex-col items-center justify-center p-3 sm:p-6 bg-black/95 backdrop-blur-md animate-in fade-in duration-200"
+        className="fixed inset-0 z-[99999] flex flex-col items-center justify-center p-3 sm:p-6 bg-black/95 animate-in fade-in duration-200"
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          className="flex items-center justify-between gap-3 w-full max-w-3xl mb-3 px-4 py-2.5 rounded-2xl bg-slate-900/90 border border-slate-800 backdrop-blur-md text-white shadow-xl"
+          className="flex items-center justify-between gap-3 w-full max-w-3xl mb-3 px-4 py-2.5 rounded-2xl bg-slate-900 border border-slate-800 text-white shadow-xl"
         >
           <div className="flex items-center gap-2">
             <ZoomIn className="w-4 h-4 text-amber-400" />
@@ -2283,7 +2254,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const progressPercent = Math.round(((currentIdx + 1) / safeQuestions.length) * 100);
 
   return (
-    <div className="min-h-screen w-full flex flex-col" dir="rtl">
+    <div
+      className="min-h-screen w-full flex flex-col"
+      dir="rtl"
+      data-exam-root="true"
+      data-exam-dark={isDarkMode ? 'true' : 'false'}
+    >
       {systemMode === 'nimr' && (
         <NimrExamSystem
           safeQuestions={safeQuestions}
@@ -2393,7 +2369,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       {showSectionModal && (
         <div
           onClick={() => setShowSectionModal(false)}
-          className="fixed inset-0 z-[99999] flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+          className="fixed inset-0 z-[99999] flex items-center justify-center p-3 sm:p-6 bg-slate-950/90 animate-in fade-in duration-200"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2462,7 +2438,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       {showExamInstructionsModal && (
         <div
           onClick={() => setShowExamInstructionsModal(false)}
-          className="fixed inset-0 z-[99999] flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+          className="fixed inset-0 z-[99999] flex items-center justify-center p-3 sm:p-6 bg-slate-950/90 animate-in fade-in duration-200"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2480,7 +2456,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     تعليمات وضوابط الاختبار المحوسب
                   </h3>
                   <span className="text-xs text-slate-400">
-                    نظام نمر (محاكي قياس الفعلي)
+                    نظام نمر (منصة رعد للقدرات)
                   </span>
                 </div>
               </div>
@@ -2500,7 +2476,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   <span>الضوابط العامة للاختبار:</span>
                 </h4>
                 <ul className="list-disc list-inside space-y-1.5 text-slate-300 text-xs sm:text-sm">
-                  <li>صمم هذا المحاكي لمحاكاة شاشات ونظام قياس المحوسب بدقة تامة.</li>
+                  <li>صمم هذا المحاكي لمحاكاة الاختبارات المحوسبة بدقة ووضوح تام.</li>
                   <li>تتضمن الشاشة صورة وبيانات الطالب ورقم الهوية والرقم المرجعي للجلسة.</li>
                   <li>الخيارات الأربعة (أ، ب، ج، د) تختار بنقرة واحدة وتُحفظ تلقائياً دون تأخير.</li>
                   <li>زر "تكبير الصورة 🔍" يتيح لك فحص الرسوم البيانية والأشكال الهندسية بوضوح كامل.</li>
@@ -2528,7 +2504,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       {showEquationsModal && (
         <div
           onClick={() => setShowEquationsModal(false)}
-          className="fixed inset-0 z-[99999] flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
+          className="fixed inset-0 z-[99999] flex items-center justify-center p-3 sm:p-6 bg-slate-950/90 animate-in fade-in duration-200"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2543,7 +2519,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base sm:text-lg font-black text-amber-400">
-                    ورقة القوانين والمعادلات الرياضية (قياس)
+                    ورقة القوانين والمعادلات الرياضية
                   </h3>
                   <span className="text-xs text-slate-400">
                     القوانين المعتمدة للاختبارات الكمية للقدرات

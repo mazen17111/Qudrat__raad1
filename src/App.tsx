@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   StudentUser,
   SystemSettings,
@@ -38,8 +38,6 @@ import {
 import { clearExamAttemptsMemoryCache } from './utils/examAttemptsCache';
 import {
   saveCachedTelegramUser,
-  getCachedTelegramUser,
-  buildFallbackTelegramUser,
   clearTelegramUserPendingSync,
   removeCachedTelegramUser,
 } from './utils/telegramUserCache';
@@ -59,6 +57,8 @@ import {
   loadSavedBorderRadiusStyle,
   saveAndApplyBorderRadiusStyle,
 } from './utils/borderRadiusTheme';
+import { DialectProvider } from './utils/dialect';
+import { getEffectiveCourseTheme } from './utils/courseThemes';
 import { AlertTriangle, X } from 'lucide-react';
 
 const STUDENT_SESSION_KEY = 'raad_student_auth_session';
@@ -97,54 +97,37 @@ function saveThemeForUser(userId: string | null | undefined, color: CourseThemeC
   } catch (e) {}
 }
 
-// Parse Telegram callback parameters from current URL (e.g. /?id=... or /telegram/callback?id=...)
-function parseTelegramAuthFromUrl(): StudentUser | null {
+interface TelegramRedirectPayload {
+  id: string;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  photo_url?: string;
+  auth_date: string;
+  hash: string;
+}
+
+// Extract Telegram Login Widget redirect callback params (must be verified server-side via /api/telegram/verify-widget)
+function extractPendingTelegramRedirectPayload(): TelegramRedirectPayload | null {
   if (typeof window === 'undefined') return null;
   try {
     const params = new URLSearchParams(window.location.search);
     const id = params.get('id');
-    if (id) {
-      const firstName = params.get('first_name') || '';
-      const lastName = params.get('last_name') || '';
-      const username = params.get('username') || '';
-      const photoUrl = params.get('photo_url') || '';
-      const fullName = [firstName, lastName].filter(Boolean).join(' ') || username || `طالب_${id}`;
-      const telegramIdStr = String(id);
-
-      const student: StudentUser = {
-        id: `tg_${telegramIdStr}`,
-        name: fullName,
-        email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${telegramIdStr}@raad.platform`,
-        password: `auto_tg_${telegramIdStr}`,
-        telegramId: telegramIdStr,
-        telegramUsername: username,
-        photoUrl: photoUrl,
-        daysAllowed: 365,
-        isUnlimited: true,
-        subscriptionStartDate: new Date().toISOString(),
-        subscriptionEndDate: '',
-        isIndividuallyBlocked: false,
-        isIndividuallyWhitelisted: true,
-        watchedVideoIds: [],
-        totalExamsTaken: 0,
-        averageScore: 0,
-        enrolledCourseIds: ['course_default_1'],
-        preferredThemeColor: 'default',
-        createdAt: new Date().toISOString(),
-        lastLoginAt: new Date().toISOString(),
+    const authDate = params.get('auth_date');
+    const hash = params.get('hash');
+    if (id && authDate && hash) {
+      const payload: TelegramRedirectPayload = {
+        id,
+        first_name: params.get('first_name') || undefined,
+        last_name: params.get('last_name') || undefined,
+        username: params.get('username') || undefined,
+        photo_url: params.get('photo_url') || undefined,
+        auth_date: authDate,
+        hash,
       };
-
-      // Clean query params from URL address bar without reloading
       const cleanPath = window.location.pathname.replace(/\/callback|\/telegram\/callback/, '') || '/';
       window.history.replaceState({}, document.title, cleanPath);
-
-      // Persist in localStorage
-      try {
-        localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(student));
-        localStorage.setItem('raad_student_session', JSON.stringify(student));
-      } catch (e) {}
-
-      return student;
+      return payload;
     }
   } catch (err) {
     console.warn('Error parsing telegram params from URL:', err);
@@ -165,12 +148,10 @@ function hasValidStoredStudentSession(): boolean {
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<StudentUser | null>(() => {
-    // 1. Direct Telegram Login URL Callback check
-    const fromUrl = parseTelegramAuthFromUrl();
-    if (fromUrl) return fromUrl;
+  const pendingTelegramRedirectRef = useRef<TelegramRedirectPayload | null>(extractPendingTelegramRedirectPayload());
 
-    // 2. Saved session in localStorage (only when a valid non-empty user ID exists)
+  const [currentUser, setCurrentUser] = useState<StudentUser | null>(() => {
+    // Saved session in localStorage (0 Firestore reads on page reload)
     try {
       const saved = localStorage.getItem(STUDENT_SESSION_KEY) || localStorage.getItem('raad_student_session');
       if (saved) {
@@ -221,17 +202,8 @@ export default function App() {
     return DEFAULT_SETTINGS;
   });
 
-  // Initialize courses from cached localStorage immediately so updated courses & covers show in 0ms with no stale flash
-  const [courses, setCourses] = useState<CourseItem[]>(() => {
-    const cached = loadCachedCourses();
-    cached.forEach((c: CourseItem) => {
-      if (c.imageUrl) {
-        const img = new Image();
-        img.src = c.imageUrl;
-      }
-    });
-    return cached;
-  });
+  // Initialize courses from cached localStorage immediately (cover images load lazily on demand)
+  const [courses, setCourses] = useState<CourseItem[]>(() => loadCachedCourses());
 
   // Preloaded sections, resources & content items so entering any course is instantaneous (0ms)
   const [sections, setSections] = useState<SectionItem[]>(() => loadCachedSections());
@@ -318,9 +290,23 @@ export default function App() {
                     fetched.features?.telegramDiscussionGroupUrl ||
                     DEFAULT_SETTINGS.features?.telegramDiscussionGroupUrl ||
                     'https://t.me/raad_qiyas_discussion',
+                  topAchieversUrl:
+                    fetched.features?.topAchieversUrl ||
+                    fetched.topAchieversUrl ||
+                    DEFAULT_SETTINGS.topAchieversUrl ||
+                    '',
                   isDiagnosticEnabled: fetched.features?.isDiagnosticEnabled ?? true,
                   isFriendsChallengeEnabled: fetched.features?.isFriendsChallengeEnabled ?? true,
                 },
+                followUsUrl:
+                  fetched.followUsUrl ||
+                  DEFAULT_SETTINGS.followUsUrl ||
+                  '',
+                topAchieversUrl:
+                  fetched.topAchieversUrl ||
+                  fetched.features?.topAchieversUrl ||
+                  DEFAULT_SETTINGS.topAchieversUrl ||
+                  '',
                 introLesson: {
                   isActive: fetched.introLesson?.isActive ?? true,
                   title:
@@ -361,7 +347,7 @@ export default function App() {
               remoteVersion: systemSettings.catalogUpdatedAt,
               includeContent: true,
             }),
-            ensureStudentFoldersLoaded(userId),
+            ensureStudentFoldersLoaded(userId).catch(() => {}),
           ]);
 
           if (seqId !== splashSequenceIdRef.current) return;
@@ -453,6 +439,7 @@ export default function App() {
           const mergedFeatures: FeaturesConfig = {
             telegramMainGroupUrl: fetched.features?.telegramMainGroupUrl || DEFAULT_SETTINGS.features?.telegramMainGroupUrl || 'https://t.me/raad_qiyas_main',
             telegramDiscussionGroupUrl: fetched.features?.telegramDiscussionGroupUrl || DEFAULT_SETTINGS.features?.telegramDiscussionGroupUrl || 'https://t.me/raad_qiyas_discussion',
+            topAchieversUrl: fetched.features?.topAchieversUrl || fetched.topAchieversUrl || DEFAULT_SETTINGS.topAchieversUrl || '',
             isDiagnosticEnabled: fetched.features?.isDiagnosticEnabled ?? true,
             isFriendsChallengeEnabled: fetched.features?.isFriendsChallengeEnabled ?? true,
           };
@@ -465,6 +452,8 @@ export default function App() {
           const updated = {
             ...DEFAULT_SETTINGS,
             ...fetched,
+            followUsUrl: fetched.followUsUrl || DEFAULT_SETTINGS.followUsUrl || '',
+            topAchieversUrl: fetched.topAchieversUrl || fetched.features?.topAchieversUrl || DEFAULT_SETTINGS.topAchieversUrl || '',
             features: mergedFeatures,
             introLesson: mergedIntroLesson,
           };
@@ -552,7 +541,7 @@ export default function App() {
 
   // Sync current user document & preload course contents in real-time when logged in
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || currentUser.id.startsWith('tg_')) return;
     const uid = currentUser.id;
     const activeEpoch = authEpochRef.current;
 
@@ -707,17 +696,36 @@ export default function App() {
     setIsAdminOpen(false);
     setCurrentUser(null);
 
-    // 2. Preserve ONLY public UI display preferences (dark mode + border radius style + brand logo URL) — ZERO user/session/auth data
+    // 2. Preserve public UI display preferences + permanent student folders/exam-date local storage (never wiped on logout)
     let preservedDarkTheme: string | null = null;
     let preservedBorderRadius: string | null = null;
     let preservedLogoUrl: string | null = null;
+    const preservedPersistentEntries: Array<[string, string]> = [];
+    const PERSISTENT_PREFIXES = [
+      'raad_cached_folders_',
+      'raad_cached_folder_questions_',
+      'raad_deleted_folder_questions_',
+      'raad_deleted_folder_ids_',
+      'raad_folders_meta_',
+      'raad_mistakes_folder_map_',
+      'raad_exam_date_',
+    ];
     try {
       preservedDarkTheme = localStorage.getItem(THEME_STORAGE_KEY);
       preservedBorderRadius = localStorage.getItem(BORDER_RADIUS_STORAGE_KEY);
       preservedLogoUrl = localStorage.getItem('raad_platform_logo_url');
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && PERSISTENT_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+          const val = localStorage.getItem(key);
+          if (val !== null) {
+            preservedPersistentEntries.push([key, val]);
+          }
+        }
+      }
     } catch {}
 
-    // 3. Wipe all localStorage, sessionStorage, URL auth params, and in-memory user caches
+    // 3. Wipe auth/session localStorage, sessionStorage, URL auth params, and in-memory caches while keeping permanent student folders
     try {
       localStorage.clear();
       sessionStorage.clear();
@@ -730,6 +738,11 @@ export default function App() {
       if (preservedLogoUrl) {
         localStorage.setItem('raad_platform_logo_url', preservedLogoUrl);
       }
+      preservedPersistentEntries.forEach(([key, val]) => {
+        try {
+          localStorage.setItem(key, val);
+        } catch {}
+      });
     } catch {}
 
     clearStudentFoldersMemoryCache();
@@ -918,34 +931,66 @@ export default function App() {
     setActiveCourse(course);
   };
 
-  // Set up global Telegram widget handlers so Telegram login works anywhere instantly
+  // Verify Telegram Login Widget redirect callback or global callback securely on the backend
   useEffect(() => {
-    (window as any).onTelegramAuth = (tgUser: any) => {
-      if (!tgUser || !tgUser.id) return;
-      const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || `طالب_${tgUser.id}`;
-      const telegramIdStr = String(tgUser.id);
-      const cached = getCachedTelegramUser(telegramIdStr);
-      const studentUser = buildFallbackTelegramUser({
-        telegramId: telegramIdStr,
-        name: fullName,
-        username: tgUser.username || '',
-        photoUrl: tgUser.photo_url || '',
-        existing: cached,
-      });
-      handleStudentLoginSuccess(studentUser);
+    const verifyAndLogin = async (tgPayload: any) => {
+      if (!tgPayload?.id || !tgPayload?.hash || !tgPayload?.auth_date) return;
+      try {
+        const resp = await fetch('/api/telegram/verify-widget', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(tgPayload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data?.ok && data?.verified && data?.user) {
+          handleStudentLoginSuccess(data.user as StudentUser);
+        }
+      } catch {}
     };
 
-    const handleMessage = (event: MessageEvent) => {
-      if (event.data?.type === 'TELEGRAM_AUTH_SUCCESS' && event.data.user) {
-        handleStudentLoginSuccess(event.data.user);
-      }
+    if (pendingTelegramRedirectRef.current) {
+      const payload = pendingTelegramRedirectRef.current;
+      pendingTelegramRedirectRef.current = null;
+      void verifyAndLogin(payload);
+    }
+
+    (window as any).onTelegramAuth = (tgUser: any) => {
+      void verifyAndLogin(tgUser);
     };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
   }, []);
 
+  const themeCssVars = useMemo(() => {
+    const effective = getEffectiveCourseTheme(courseThemeColor, systemSettings.activeTheme);
+    const hex = courseThemeColor === 'black' ? '#cbd5e1' : effective.primary || '#2563eb';
+    const clean = hex.replace('#', '');
+    let r = 37;
+    let g = 99;
+    let b = 235;
+    if (clean.length === 6) {
+      const parsedR = parseInt(clean.slice(0, 2), 16);
+      const parsedG = parseInt(clean.slice(2, 4), 16);
+      const parsedB = parseInt(clean.slice(4, 6), 16);
+      if (!Number.isNaN(parsedR) && !Number.isNaN(parsedG) && !Number.isNaN(parsedB)) {
+        r = parsedR;
+        g = parsedG;
+        b = parsedB;
+      }
+    }
+    return {
+      '--raad-theme-primary': hex,
+      '--raad-theme-border-hover': `rgba(${r}, ${g}, ${b}, 0.65)`,
+      '--raad-theme-glow': `rgba(${r}, ${g}, ${b}, 0.28)`,
+      '--raad-theme-glow-soft': `rgba(${r}, ${g}, ${b}, 0.16)`,
+    } as React.CSSProperties;
+  }, [courseThemeColor, systemSettings.activeTheme]);
+
   return (
-    <div className={isDarkMode ? 'dark min-h-screen bg-slate-950 text-white w-full max-w-full overflow-x-hidden' : 'light min-h-screen bg-white text-slate-900 w-full max-w-full overflow-x-hidden'} dir="rtl">
+    <DialectProvider>
+      <div
+        style={themeCssVars}
+        className={isDarkMode ? 'dark min-h-screen bg-slate-950 text-white w-full max-w-full overflow-x-hidden' : 'light min-h-screen bg-white text-slate-900 w-full max-w-full overflow-x-hidden'}
+        dir="rtl"
+      >
       {isAdminOpen && isQuotaExceeded && !isQuotaBannerDismissed && (
         <div className="sticky top-0 z-[9999] bg-amber-500/95 text-slate-950 px-4 py-2.5 shadow-lg border-b border-amber-600">
           <div className="max-w-6xl mx-auto flex items-start sm:items-center justify-between gap-3 text-xs sm:text-sm font-bold">
@@ -1050,6 +1095,7 @@ export default function App() {
           progress={splashProgress}
         />
       )}
-    </div>
+      </div>
+    </DialectProvider>
   );
 }

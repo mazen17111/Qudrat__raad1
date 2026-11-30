@@ -215,8 +215,8 @@ export const StatsModal: React.FC<StatsModalProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 backdrop-blur-md animate-in fade-in duration-200 ${
-        isDarkMode ? 'bg-black/80' : 'bg-black/60'
+      className={`fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200 ${
+        isDarkMode ? 'bg-slate-950/90' : 'bg-slate-950/75'
       }`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();

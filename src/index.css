@@ -22,6 +22,15 @@
     touch-action: manipulation;
     font-family: 'Cairo', 'Tajawal', system-ui, sans-serif;
   }
+
+  /* Lightweight GPU-composited button tap/click micro-interaction (transform/scale + opacity only) */
+  button:not(:disabled):not([data-no-press="true"]) {
+    transition: transform 0.2s ease, scale 0.2s ease, opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  button:not(:disabled):not([data-no-press="true"]):active {
+    scale: 0.95;
+    opacity: 0.92;
+  }
 }
 
 /* Snappy internal speed and responsive movement */
@@ -30,8 +39,45 @@
 }
 
 .transition-all, .transition {
-  transition-duration: 150ms !important;
-  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1) !important;
+  transition-duration: 200ms !important;
+  transition-timing-function: ease !important;
+}
+
+/* Card hover micro-interaction: subtle -3px lift + theme-colored border glow */
+.raad-card-interactive {
+  transition: transform 0.2s ease, opacity 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  will-change: transform;
+}
+
+@media (hover: hover) {
+  .raad-card-interactive:hover {
+    transform: translateY(-3px);
+    border-color: var(--raad-theme-border-hover, rgba(59, 130, 246, 0.6)) !important;
+    box-shadow: 0 10px 24px -6px var(--raad-theme-glow, rgba(59, 130, 246, 0.25)),
+                0 0 0 1px var(--raad-theme-glow-soft, rgba(59, 130, 246, 0.16)) !important;
+  }
+}
+
+.raad-card-interactive:active {
+  transform: scale(0.99);
+}
+
+/* Fast off-screen skipping for long lists & question banks on weak devices */
+.raad-list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 74px;
+}
+
+.raad-question-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .raad-card-interactive,
+  button:not(:disabled) {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Custom subtle scrollbar */
@@ -64,7 +110,7 @@ body:not(.dark) {
   color: #000000 !important;
 }
 
-/* In daytime mode, force all typography to rich, deep black */
+/* In daytime mode, force all typography to rich, deep black (excluding exam dark mode & preserve-colors elements) */
 html.light h1,
 html.light h2,
 html.light h3,
@@ -97,6 +143,61 @@ html.light div:not([class*="bg-blue-600"]):not([class*="bg-emerald-600"]):not([c
 html.light button:not([class*="bg-blue"]):not([class*="bg-emerald"]):not([class*="bg-rose"]):not([class*="bg-amber"]):not([class*="bg-red"]):not([class*="bg-gradient"]) .text-white,
 html.light .light-text-black {
   color: #000000 !important;
+}
+
+/* Protect Exam Selector & Inside-Exam Dark Mode from outer html.light black-text rules */
+html.light [data-exam-dark="true"] .text-white,
+html.light [data-exam-dark="true"] h1,
+html.light [data-exam-dark="true"] h2,
+html.light [data-exam-dark="true"] h3,
+html.light [data-exam-dark="true"] h4,
+html.light [data-exam-dark="true"] h5,
+html.light [data-exam-dark="true"] p,
+html.light [data-exam-dark="true"] label,
+html.light [data-exam-dark="true"] span:not([class*="text-"]):not([class*="bg-"]) {
+  color: #f1f5f9 !important;
+}
+html.light [data-exam-dark="true"] .text-slate-100 { color: #f1f5f9 !important; }
+html.light [data-exam-dark="true"] .text-slate-200 { color: #e2e8f0 !important; }
+html.light [data-exam-dark="true"] .text-slate-300 { color: #cbd5e1 !important; }
+html.light [data-exam-dark="true"] .text-slate-400 { color: #94a3b8 !important; }
+html.light [data-exam-dark="true"] .text-teal-200\/90,
+html.light [data-exam-dark="true"] .text-teal-200 { color: #99f6e4 !important; }
+html.light [data-exam-dark="true"] .text-teal-300 { color: #5eead4 !important; }
+html.light [data-exam-dark="true"] .text-teal-400 { color: #2dd4bf !important; }
+html.light [data-exam-dark="true"] .text-sky-200\/90,
+html.light [data-exam-dark="true"] .text-sky-200 { color: #bae6fd !important; }
+html.light [data-exam-dark="true"] .text-sky-300 { color: #7dd3fc !important; }
+html.light [data-exam-dark="true"] .text-sky-400 { color: #38bdf8 !important; }
+html.light [data-exam-dark="true"] .text-blue-200\/90,
+html.light [data-exam-dark="true"] .text-blue-300 { color: #93c5fd !important; }
+html.light [data-exam-dark="true"] .text-blue-400 { color: #60a5fa !important; }
+html.light [data-exam-dark="true"] .text-emerald-300 { color: #6ee7b7 !important; }
+html.light [data-exam-dark="true"] .text-emerald-400 { color: #34d399 !important; }
+html.light [data-exam-dark="true"] .text-amber-300 { color: #fcd34d !important; }
+html.light [data-exam-dark="true"] .text-rose-300 { color: #fda4af !important; }
+html.light [data-exam-dark="true"] .text-rose-400 { color: #fb7185 !important; }
+html.light [data-exam-dark="true"] .text-indigo-200,
+html.light [data-exam-dark="true"] .text-indigo-300 { color: #a5b4fc !important; }
+
+/* Keep authentic Qiyas colors inside Exam Light Mode even under html.light */
+html.light [data-exam-root="true"][data-exam-dark="false"] .text-\[\#4a148c\] {
+  color: #4a148c !important;
+}
+html.light [data-exam-root="true"][data-exam-dark="false"] .text-\[\#00796b\] {
+  color: #00796b !important;
+}
+html.light [data-exam-root="true"][data-exam-dark="false"] .text-\[\#005A8C\] {
+  color: #005A8C !important;
+}
+html.light [data-exam-root="true"][data-exam-dark="false"] .text-\[\#2b73b6\] {
+  color: #2b73b6 !important;
+}
+html.light [data-exam-root="true"][data-exam-dark="false"] .text-\[\#2e7d32\] {
+  color: #2e7d32 !important;
+}
+html.light [data-exam-root="true"][data-exam-dark="false"] .text-\[\#ff5722\] {
+  color: #ff5722 !important;
 }
 
 /* Preserve crisp white typography inside solid-colored result cards and badges in light mode */
