@@ -19,6 +19,11 @@ import { useDialect } from '../../utils/dialect';
 
 const SIDEBAR_SIDE_STORAGE_KEY = 'nimer_sidebar_side';
 const FONT_SIZE_STORAGE_KEY = 'nimer_font_size';
+const OPTIONS_FONT_SIZE_STORAGE_KEY = 'nimer_options_font_size_v1';
+const MIN_NIMR_FONT_SIZE = 12;
+const MAX_NIMR_FONT_SIZE = 22;
+const DEFAULT_QUESTION_FONT_SIZE = 15;
+const DEFAULT_OPTIONS_FONT_SIZE = MAX_NIMR_FONT_SIZE;
 
 function loadInitialSidebarSide(): 'left' | 'right' {
   if (typeof window === 'undefined') return 'left';
@@ -30,14 +35,25 @@ function loadInitialSidebarSide(): 'left' | 'right' {
 }
 
 function loadInitialFontSize(): number {
-  if (typeof window === 'undefined') return 15;
+  if (typeof window === 'undefined') return DEFAULT_QUESTION_FONT_SIZE;
   try {
     const raw = Number(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY));
-    if (Number.isFinite(raw) && raw >= 12 && raw <= 22) {
+    if (Number.isFinite(raw) && raw >= MIN_NIMR_FONT_SIZE && raw <= MAX_NIMR_FONT_SIZE) {
       return raw;
     }
   } catch {}
-  return 15;
+  return DEFAULT_QUESTION_FONT_SIZE;
+}
+
+function loadInitialOptionsFontSize(): number {
+  if (typeof window === 'undefined') return DEFAULT_OPTIONS_FONT_SIZE;
+  try {
+    const raw = Number(window.localStorage.getItem(OPTIONS_FONT_SIZE_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_NIMR_FONT_SIZE && raw <= MAX_NIMR_FONT_SIZE) {
+      return raw;
+    }
+  } catch {}
+  return DEFAULT_OPTIONS_FONT_SIZE;
 }
 
 const NimrQuestionNumberGrid = React.memo<{
@@ -121,6 +137,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
   setZoomedImageUrl,
   setImageZoomScale,
   setShowExamInstructionsModal,
+  setShowSectionModal,
   setShowEquationsModal,
   isDarkMode = false,
 }) => {
@@ -132,6 +149,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
 
   const [sidebarSide, setSidebarSide] = useState<'left' | 'right'>(loadInitialSidebarSide);
   const [questionFontSize, setQuestionFontSize] = useState<number>(loadInitialFontSize);
+  const [optionsFontSize, setOptionsFontSize] = useState<number>(loadInitialOptionsFontSize);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
   const [showFinalReview, setShowFinalReview] = useState(false);
@@ -173,11 +191,29 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
     });
   }, []);
 
-  const updateFontSize = useCallback((nextSize: number) => {
-    const clamped = Math.max(12, Math.min(22, nextSize));
-    setQuestionFontSize(clamped);
+  const stepFontSizes = useCallback((delta: number) => {
+    setQuestionFontSize((prev) => {
+      const clamped = Math.max(MIN_NIMR_FONT_SIZE, Math.min(MAX_NIMR_FONT_SIZE, prev + delta));
+      try {
+        window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(clamped));
+      } catch {}
+      return clamped;
+    });
+    setOptionsFontSize((prev) => {
+      const clamped = Math.max(MIN_NIMR_FONT_SIZE, Math.min(MAX_NIMR_FONT_SIZE, prev + delta));
+      try {
+        window.localStorage.setItem(OPTIONS_FONT_SIZE_STORAGE_KEY, String(clamped));
+      } catch {}
+      return clamped;
+    });
+  }, []);
+
+  const resetDefaultFontSizes = useCallback(() => {
+    setQuestionFontSize(DEFAULT_QUESTION_FONT_SIZE);
+    setOptionsFontSize(DEFAULT_OPTIONS_FONT_SIZE);
     try {
-      window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(clamped));
+      window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(DEFAULT_QUESTION_FONT_SIZE));
+      window.localStorage.setItem(OPTIONS_FONT_SIZE_STORAGE_KEY, String(DEFAULT_OPTIONS_FONT_SIZE));
     } catch {}
   }, []);
 
@@ -742,18 +778,18 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
         <button
           type="button"
           data-preserve-colors="true"
-          onClick={() => setShowDeferredModal(true)}
+          onClick={() => setShowExamInstructionsModal(true)}
           className="bg-[#2B6CB0] hover:bg-[#235891] text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap"
         >
-          الأسئلة المؤجلة
+          تعليمات الاختبار
         </button>
         <button
           type="button"
           data-preserve-colors="true"
-          onClick={() => setShowExamInstructionsModal(true)}
+          onClick={() => setShowSectionModal(true)}
           className="bg-[#2B6CB0] hover:bg-[#235891] text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap"
         >
-          شرح الاختبار
+          تعليمات القسم
         </button>
         <button
           type="button"
@@ -761,7 +797,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
           onClick={() => setShowEquationsModal(true)}
           className="bg-[#2B6CB0] hover:bg-[#235891] text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap"
         >
-          المعادلات
+          القوانين
         </button>
         <button
           type="button"
@@ -821,12 +857,22 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
 
         {/* أقصى اليسار */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <span className="hidden sm:inline tabular-nums">
+          <button
+            type="button"
+            onClick={() => setShowDeferredModal(true)}
+            title="عرض الأسئلة المرحلة / المؤجلة للمراجعة"
+            className="hidden sm:inline tabular-nums hover:underline cursor-pointer"
+          >
             الأسئلة المرحلة : {markedCount}
-          </span>
-          <span className="sm:hidden tabular-nums text-[11px]">
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowDeferredModal(true)}
+            title="عرض الأسئلة المرحلة / المؤجلة للمراجعة"
+            className="sm:hidden tabular-nums text-[11px] hover:underline cursor-pointer"
+          >
             المرحلة : {markedCount}
-          </span>
+          </button>
 
           {/* زر فتح القائمة على الجوال */}
           <button
@@ -910,8 +956,8 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                 <button
                   type="button"
                   data-preserve-colors="true"
-                  onClick={() => updateFontSize(questionFontSize - 1)}
-                  disabled={questionFontSize <= 12}
+                  onClick={() => stepFontSizes(-1)}
+                  disabled={questionFontSize <= MIN_NIMR_FONT_SIZE && optionsFontSize <= MIN_NIMR_FONT_SIZE}
                   title="تصغير الخط"
                   className="h-7 min-w-[30px] px-2 rounded bg-[#2A8C82] hover:bg-[#217068] disabled:opacity-45 text-white text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
                 >
@@ -920,7 +966,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                 <button
                   type="button"
                   data-preserve-colors="true"
-                  onClick={() => updateFontSize(15)}
+                  onClick={resetDefaultFontSizes}
                   title="الحجم الافتراضي للخط"
                   className="h-7 min-w-[30px] px-2 rounded bg-[#2A8C82] hover:bg-[#217068] text-white text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
                 >
@@ -929,8 +975,8 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                 <button
                   type="button"
                   data-preserve-colors="true"
-                  onClick={() => updateFontSize(questionFontSize + 1)}
-                  disabled={questionFontSize >= 22}
+                  onClick={() => stepFontSizes(1)}
+                  disabled={questionFontSize >= MAX_NIMR_FONT_SIZE && optionsFontSize >= MAX_NIMR_FONT_SIZE}
                   title="تكبير الخط"
                   className="h-7 min-w-[30px] px-2 rounded bg-[#2A8C82] hover:bg-[#217068] disabled:opacity-45 text-white text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
                 >
@@ -1025,7 +1071,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                       key={optIdx}
                       type="button"
                       onClick={() => handleSelectOption(currentIdx, optIdx)}
-                      className={`w-full rounded-lg border min-h-[40px] px-3.5 py-2 text-right transition-all duration-150 flex items-center gap-2.5 cursor-pointer ${
+                      className={`w-full rounded-lg border min-h-[46px] px-4 py-2.5 text-right transition-all duration-150 flex items-center gap-2.5 cursor-pointer ${
                         isSelected
                           ? isDarkMode
                             ? 'bg-teal-950/45 border-[#00A59A] ring-1 ring-[#00A59A] text-teal-100'
@@ -1034,7 +1080,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                           ? 'bg-slate-900 border-slate-700 hover:border-teal-400/60 hover:bg-slate-800/80 text-slate-100'
                           : 'bg-white border-[#CBD5E1] hover:border-[#00796B]/60 hover:bg-[#F8FAFC] text-slate-800'
                       }`}
-                      style={{ fontSize: `${Math.max(12, questionFontSize - 1)}px` }}
+                      style={{ fontSize: `${optionsFontSize}px` }}
                     >
                       {/* دائرة الاختيار (Radio Circle) على أقصى اليمين */}
                       <span
