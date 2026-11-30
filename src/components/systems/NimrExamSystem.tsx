@@ -805,8 +805,8 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
           onClick={handleFinishButtonClick}
           className={`text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap ${
             isFinishConfirmArmed
-              ? 'bg-[#DC2626] hover:bg-[#B91C1C] ring-2 ring-red-300/60'
-              : 'bg-[#718096] hover:bg-[#5A677A]'
+              ? 'bg-[#B91C1C] hover:bg-[#991B1B] ring-2 ring-red-300/70'
+              : 'bg-[#DC2626] hover:bg-[#B91C1C]'
           }`}
           title={
             isFinishConfirmArmed
