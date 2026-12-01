@@ -57,32 +57,27 @@ import {
 } from '../firebase';
 import { saveLocalExamAttempt } from '../utils/examAttemptsCache';
 import {
-  addLocalFolder,
   addLocalFolderQuestion,
+  createLocalFolder,
   ensureStudentFoldersLoaded,
+  generateLocalFolderId,
   getStudentFoldersSnapshot,
+  isDefaultMistakesFolderItem,
   removeLocalFolderQuestions,
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
 import {
   prepareCumulativeMistakesWrite,
   applyLocalCumulativeMistakes,
-  getOrCreateMistakesFolderId,
   markQuestionAsPermanentlyDeleted,
   deleteCorrectQuestionsFromFolderPermanently,
 } from '../mistakesService';
 import {
   collection,
-  addDoc,
-  arrayUnion,
-  deleteDoc,
   doc,
-  getDocs,
-  query,
-  where,
   writeBatch,
 } from 'firebase/firestore';
-import { trackLocalRead, trackLocalWrite, trackLocalDelete } from '../utils/localUsageTracker';
+import { trackLocalWrite } from '../utils/localUsageTracker';
 
 interface FolderQuestionDoc {
   id: string; // Document ID in folder_questions collection
@@ -217,7 +212,7 @@ const MemoReviewQuestionCard = React.memo<{
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-            {q.options.map((opt, optIdx) => {
+            {(Array.isArray(q.options) ? q.options : []).map((opt, optIdx) => {
               const isCorrectChoice = optIdx === q.correctOptionIndex;
               const isUserChoice = optIdx === userAns;
 
@@ -240,7 +235,7 @@ const MemoReviewQuestionCard = React.memo<{
                   key={optIdx}
                   className={`p-3 rounded-xl border text-xs md:text-sm flex items-center justify-between ${optStyle}`}
                 >
-                  <span>{opt}</span>
+                  <span>{typeof opt === 'string' ? opt : String(opt ?? '')}</span>
                   {isCorrectChoice && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
                   {isUserChoice && !isCorrectChoice && <XCircle className="w-4 h-4 text-rose-500" />}
                 </div>
@@ -827,7 +822,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const [timeLeft, setTimeLeft] = useState(totalSeconds);
 
-  // Sync folders & folder_questions from unified studentFoldersStore (zero duplicate onSnapshot reads!)
+  // Sync folders & folder_questions from permanent local studentFoldersStore (zero Firestore reads!)
   useEffect(() => {
     if (!currentUser?.id) return;
 
@@ -835,12 +830,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       const snap = getStudentFoldersSnapshot(currentUser.id);
       const list: FolderItem[] = [];
       snap.folders.forEach((orig) => {
+        if (!orig) return;
         const item = { ...orig };
         const matchesCourse = item.courseId
           ? item.courseId === currentCourseId
           : currentCourseId === 'course_default_1';
         if (!matchesCourse) return;
-        if (item.isDefaultMistakesFolder || item.title === 'مجلد الاخطاء' || item.title === 'مجلد الأخطاء') {
+        if (isDefaultMistakesFolderItem(item)) {
           item.isDefaultMistakesFolder = true;
         }
         list.push(item);
@@ -849,7 +845,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       list.sort((a, b) => {
         if (a.isDefaultMistakesFolder) return -1;
         if (b.isDefaultMistakesFolder) return 1;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        const bMs = b.createdAt ? Date.parse(b.createdAt) || 0 : 0;
+        const aMs = a.createdAt ? Date.parse(a.createdAt) || 0 : 0;
+        return bMs - aMs;
       });
 
       const records: FolderQuestionDoc[] = snap.folderQuestions.map((fq) => ({
@@ -865,7 +863,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
     applyStoreSnapshot();
     const unsub = subscribeStudentFolders(currentUser.id, applyStoreSnapshot);
-    ensureStudentFoldersLoaded(currentUser.id);
+    ensureStudentFoldersLoaded(currentUser.id).catch(() => {});
 
     return () => unsub();
   }, [currentUser?.id, currentCourseId]);
@@ -887,12 +885,6 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     return () => clearInterval(timer);
   }, [isTimed, isFinished, safeQuestions.length]);
 
-  // Ensure default Mistakes Folder exists for this student in the current course
-  const ensureMistakesFolderExists = async (): Promise<string | null> => {
-    if (!currentUser?.id) return null;
-    return getOrCreateMistakesFolderId(currentUser.id, currentCourseId);
-  };
-
   // Option select handler: purely records the student's selected answer during test
   const handleSelectOption = (qIdx: number, optionIdx: number) => {
     if (isFinished) return;
@@ -902,52 +894,34 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }));
   };
 
-  // Student manually ADDS question to a specific folder:
+  // Student manually ADDS question to a specific folder (100% permanent local storage, 0 Firestore writes):
   // Shows checkmark and toast: "تم اضافة السؤال الى هذا المجلد"
   const handleAddQuestionToFolder = async (question: ExamQuestion, folder: FolderItem) => {
     if (!currentUser?.id || !folder?.id) return;
     setProcessingFolderIds((prev) => ({ ...prev, [folder.id]: true }));
 
-    // Optimistic UI addition so the checkmark appears immediately
-    const optimisticId = `temp_${Date.now()}`;
-    setUserFolderQuestions((prev) => [
-      ...prev,
-      {
-        id: optimisticId,
-        folderId: folder.id,
-        originalQuestionId: question.id,
-        questionText: question.questionText,
-      },
-    ]);
-
     try {
+      const localId = generateLocalFolderId('local_fq');
       const createdAt = new Date().toISOString();
-      const payload = {
+      addLocalFolderQuestion(currentUser.id, {
+        id: localId,
         folderId: folder.id,
         courseId: currentCourseId,
         userId: currentUser.id,
-        originalQuestionId: question.id,
-        questionText: question.questionText,
-        imageUrl: question.imageUrl || '',
-        options: question.options,
-        correctOptionIndex: question.correctOptionIndex,
-        explanation: question.explanation || '',
+        originalQuestionId: question.id || '',
+        questionText: typeof question.questionText === 'string' ? question.questionText : String(question.questionText ?? ''),
+        imageUrl: typeof question.imageUrl === 'string' ? question.imageUrl : '',
+        options: Array.isArray(question.options) ? question.options.map((o) => String(o ?? '')) : [],
+        correctOptionIndex: typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,
+        explanation: typeof question.explanation === 'string' ? question.explanation : '',
         sourceExamTitle: examTitle,
         createdAt,
-      };
-      const addedDocRef = await addDoc(collection(db, 'folder_questions'), payload);
-      trackLocalWrite(1, 'حفظ سؤال في مجلد');
-
-      addLocalFolderQuestion(currentUser.id, { id: addedDocRef.id, ...payload });
-      setUserFolderQuestions((prev) =>
-        prev.map((rec) => (rec.id === optimisticId ? { ...rec, id: addedDocRef.id } : rec))
-      );
+      });
 
       setFolderActionToast({ message: 'تم اضافة السؤال الى هذا المجلد' });
       setTimeout(() => setFolderActionToast(null), 2500);
     } catch (err) {
-      console.error('Error adding question to folder:', err);
-      setUserFolderQuestions((prev) => prev.filter((rec) => rec.id !== optimisticId));
+      console.error('Error adding question to local folder:', err);
       setFolderActionToast({ message: 'حدث خطأ أثناء حفظ السؤال في المجلد', isError: true });
       setTimeout(() => setFolderActionToast(null), 3000);
     } finally {
@@ -955,60 +929,38 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   };
 
-  // Student clicks again to DELETE / REMOVE question from a folder:
-  // Hides checkmark, deletes doc from Firestore, and shows toast: "تم حذف السؤال من هذا المجلد"
+  // Student clicks again to DELETE / REMOVE question from a folder (100% permanent local storage, 0 Firestore deletes):
+  // Hides checkmark, removes from permanent local store, and shows toast: "تم حذف السؤال من هذا المجلد"
   const handleDeleteQuestionFromFolder = async (folderQuestionDocId: string, _folderTitle: string, folderId: string) => {
-    if (!folderId) return;
+    if (!folderId || !currentUser?.id) return;
     setProcessingFolderIds((prev) => ({ ...prev, [folderId]: true }));
 
-    const prevFolderQuestions = [...userFolderQuestions];
-
-    setUserFolderQuestions((prev) =>
-      prev.filter((fq) => fq.id !== folderQuestionDocId)
-    );
-
     try {
-      if (folderQuestionDocId && !folderQuestionDocId.startsWith('temp_')) {
-        await deleteDoc(doc(db, 'folder_questions', folderQuestionDocId));
-        trackLocalDelete(1, 'حذف سؤال من مجلد');
-        removeLocalFolderQuestions(currentUser.id, [folderQuestionDocId]);
-      } else {
-        const cachedMatches = getStudentFoldersSnapshot(currentUser.id).folderQuestions.filter(
-          (fq) =>
-            fq.folderId === folderId &&
-            fq.questionText === (showFolderModalForQ?.questionText || '') &&
-            fq.id &&
-            !fq.id.startsWith('temp_')
-        );
-        if (cachedMatches.length > 0) {
-          const deletedIds: string[] = [];
-          for (const item of cachedMatches) {
-            await deleteDoc(doc(db, 'folder_questions', item.id)).catch(() => {});
-            deletedIds.push(item.id);
-          }
-          if (deletedIds.length > 0) trackLocalDelete(deletedIds.length, 'حذف سؤال من مجلد');
-          removeLocalFolderQuestions(currentUser.id, deletedIds);
-        } else if (!getStudentFoldersSnapshot(currentUser.id).hasLoadedOnce) {
-          const qSnap = await getDocs(
-            query(
-              collection(db, 'folder_questions'),
-              where('userId', '==', currentUser.id),
-              where('folderId', '==', folderId),
-              where('questionText', '==', showFolderModalForQ?.questionText || '')
-            )
-          );
-          trackLocalRead(Math.max(1, qSnap.size), 'البحث عن سؤال للحذف');
-          const deletedIds: string[] = [];
-          for (const docD of qSnap.docs) {
-            await deleteDoc(docD.ref);
-            deletedIds.push(docD.id);
-          }
-          if (deletedIds.length > 0) trackLocalDelete(deletedIds.length, 'حذف سؤال من مجلد');
-          removeLocalFolderQuestions(currentUser.id, deletedIds);
-        }
+      const deletedIds = new Set<string>();
+      if (folderQuestionDocId) {
+        deletedIds.add(folderQuestionDocId);
       }
 
-      if (showFolderModalForQ && currentUser?.id) {
+      const targetText = (showFolderModalForQ?.questionText || '').trim();
+      const targetOrigId = (showFolderModalForQ?.id || '').trim();
+      getStudentFoldersSnapshot(currentUser.id).folderQuestions.forEach((fq) => {
+        if (fq.folderId !== folderId) return;
+        const fqText = (fq.questionText || '').trim();
+        if (
+          fq.id === folderQuestionDocId ||
+          (targetText && fqText === targetText) ||
+          (targetOrigId && fq.originalQuestionId === targetOrigId)
+        ) {
+          deletedIds.add(fq.id);
+        }
+      });
+
+      const idList = Array.from(deletedIds);
+      if (idList.length > 0) {
+        removeLocalFolderQuestions(currentUser.id, idList);
+      }
+
+      if (showFolderModalForQ) {
         await markQuestionAsPermanentlyDeleted({
           userId: currentUser.id,
           courseId: currentCourseId,
@@ -1026,8 +978,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       setFolderActionToast({ message: 'تم حذف السؤال من هذا المجلد' });
       setTimeout(() => setFolderActionToast(null), 2500);
     } catch (err) {
-      console.error('Error removing question from folder:', err);
-      setUserFolderQuestions(prevFolderQuestions);
+      console.error('Error removing question from local folder:', err);
       setFolderActionToast({ message: 'حدث خطأ أثناء حذف السؤال من المجلد', isError: true });
       setTimeout(() => setFolderActionToast(null), 3000);
     } finally {
@@ -1035,34 +986,23 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   };
 
-  // Create new folder directly from inside exam and save question into it
+  // Create new folder directly from inside exam and save question into it (0 Firestore writes)
   const handleCreateNewFolderAndAdd = async (question: ExamQuestion) => {
     const trimmed = newFolderNameInput.trim();
     if (!trimmed || !currentUser?.id) return;
     setIsCreatingFolder(true);
 
     try {
-      const createdAt = new Date().toISOString();
-      const folderPayload = {
-        userId: currentUser.id,
+      const newFolderItem = createLocalFolder(currentUser.id, {
         courseId: currentCourseId,
         title: trimmed,
         isDefaultMistakesFolder: false,
-        createdAt,
-      };
-      const newRef = await addDoc(collection(db, 'folders'), folderPayload);
-      trackLocalWrite(1, 'إنشاء مجلد أسئلة جديد');
+      });
 
-      const newFolderItem: FolderItem = {
-        id: newRef.id,
-        ...folderPayload,
-      };
-
-      addLocalFolder(currentUser.id, newFolderItem);
       setNewFolderNameInput('');
       await handleAddQuestionToFolder(question, newFolderItem);
     } catch (err) {
-      console.error('Error creating folder in exam:', err);
+      console.error('Error creating local folder in exam:', err);
       setFolderActionToast({ message: 'حدث خطأ أثناء إنشاء المجلد', isError: true });
       setTimeout(() => setFolderActionToast(null), 3000);
     } finally {
@@ -1155,11 +1095,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         updatedAvg = Math.round(((prevAvg * prevCount) + percentage) / updatedCount);
       }
 
-      // 2. Prepare cumulative mistakes (preserving all previous errors, zero duplicates)
-      let preparedMistakes: Awaited<ReturnType<typeof prepareCumulativeMistakesWrite>> = {
-        folderToCreate: null,
-        newQuestions: [],
-      };
+      // 2. Save cumulative mistakes 100% locally (0 Firestore reads/writes for folders/folder_questions)
       if (!isFolderExam) {
         const wrongItems: { question: ExamQuestion; studentAnswerIndex: number }[] = [];
         safeQuestions.forEach((q, idx) => {
@@ -1173,7 +1109,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         });
 
         if (wrongItems.length > 0) {
-          preparedMistakes = await prepareCumulativeMistakesWrite({
+          const preparedMistakes = await prepareCumulativeMistakesWrite({
             userId: currentUser.id,
             courseId: currentCourseId,
             examTitle,
@@ -1183,7 +1119,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         }
       }
 
-      // 3. Commit exam result + student stats + new cumulative mistakes + (optional 100% unlock) in ONE single Firestore batch
+      // 3. Commit exam result + student stats in ONE Firestore batch (folders stay local-only)
       if (!isQuotaExceededActive()) {
         const userUpdatePayload: Record<string, unknown> = {
           totalExamsTaken: updatedCount,
@@ -1203,19 +1139,6 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           },
         ];
 
-        if (preparedMistakes.folderToCreate) {
-          const { id: _id, ...folderPayload } = preparedMistakes.folderToCreate.folder;
-          batchOps.push({
-            ref: preparedMistakes.folderToCreate.ref,
-            data: folderPayload,
-          });
-        }
-
-        preparedMistakes.newQuestions.forEach(({ ref, record }) => {
-          const { id: _id, ...fqPayload } = record;
-          batchOps.push({ ref, data: fqPayload });
-        });
-
         for (let i = 0; i < batchOps.length; i += 450) {
           const chunk = batchOps.slice(i, i + 450);
           const batch = writeBatch(db);
@@ -1228,7 +1151,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           });
           await batch.commit();
         }
-        trackLocalWrite(batchOps.length, 'حفظ نتيجة الاختبار وتجميع الأخطاء');
+        trackLocalWrite(batchOps.length, 'حفظ نتيجة الاختبار');
       }
 
       onFinishExam({ percentage, examId, isFolderExam });
@@ -2533,7 +2456,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     تعليمات وضوابط الاختبار المحوسب
                   </h3>
                   <span className="text-xs text-slate-400">
-                    نظام نمر (محاكي قياس الفعلي)
+                    نظام نمر (منصة رعد للقدرات)
                   </span>
                 </div>
               </div>
@@ -2553,7 +2476,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   <span>الضوابط العامة للاختبار:</span>
                 </h4>
                 <ul className="list-disc list-inside space-y-1.5 text-slate-300 text-xs sm:text-sm">
-                  <li>صمم هذا المحاكي لمحاكاة شاشات ونظام قياس المحوسب بدقة تامة.</li>
+                  <li>صمم هذا المحاكي لمحاكاة الاختبارات المحوسبة بدقة ووضوح تام.</li>
                   <li>تتضمن الشاشة صورة وبيانات الطالب ورقم الهوية والرقم المرجعي للجلسة.</li>
                   <li>الخيارات الأربعة (أ، ب، ج، د) تختار بنقرة واحدة وتُحفظ تلقائياً دون تأخير.</li>
                   <li>زر "تكبير الصورة 🔍" يتيح لك فحص الرسوم البيانية والأشكال الهندسية بوضوح كامل.</li>
@@ -2596,7 +2519,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base sm:text-lg font-black text-amber-400">
-                    ورقة القوانين والمعادلات الرياضية (قياس)
+                    ورقة القوانين والمعادلات الرياضية
                   </h3>
                   <span className="text-xs text-slate-400">
                     القوانين المعتمدة للاختبارات الكمية للقدرات

@@ -25,9 +25,7 @@ import { LandingPage } from './LandingPage';
 import {
   db,
   OperationType,
-  reportFirestoreListenerError,
   isQuotaExceededError,
-  isQuotaExceededActive,
   isTransientFirestoreError,
   handleFirestoreError,
 } from '../firebase';
@@ -35,15 +33,10 @@ import {
   collection,
   query,
   where,
-  getDoc,
-  getDocFromCache,
   getDocs,
   getDocsFromCache,
   doc,
   setDoc,
-  addDoc,
-  updateDoc,
-  onSnapshot
 } from 'firebase/firestore';
 import {
   getCachedTelegramUser,
@@ -54,7 +47,7 @@ import {
   buildFallbackTelegramUser,
 } from '../utils/telegramUserCache';
 import { trackLocalRead, trackLocalWrite, trackLocalCacheHit } from '../utils/localUsageTracker';
-import { addLocalFolder } from '../utils/studentFoldersStore';
+import { createLocalFolder } from '../utils/studentFoldersStore';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
 
@@ -108,8 +101,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [telegramLoading, setTelegramLoading] = useState(false);
   const [error, setError] = useState('');
-  const [isWaitingForBotAuth, setIsWaitingForBotAuth] = useState(false);
-  const [activeBotSessionId, setActiveBotSessionId] = useState<string>('');
   const [showUnderDevModal, setShowUnderDevModal] = useState(false);
   const telegramContainerRef = useRef<HTMLDivElement>(null);
 
@@ -212,245 +203,47 @@ export const AuthView: React.FC<AuthViewProps> = ({
     onSuccessAuth(authenticatedUser);
   };
 
-  // Handle Telegram Authentication Callback from Widget
+  // Handle Telegram Authentication Callback from Widget (verifies HMAC hash on server, zero repeated Firestore reads)
   const handleTelegramAuthSuccess = async (tgUser: any) => {
     if (!tgUser || !tgUser.id) return;
     setTelegramLoading(true);
     setError('');
 
-    const telegramIdStr = String(tgUser.id);
-    const fullName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || tgUser.username || `طالب_${tgUser.id}`;
-    const localCached = getCachedTelegramUser(telegramIdStr);
-
     try {
-      // Fast fallback if Firestore quota is already known to be exceeded
-      if (isQuotaExceededActive()) {
-        if (localCached) {
-          trackLocalCacheHit(1, 'دخول تيليجرام من الكاش المحلي');
-          if (localCached.isDeleted) {
-            setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
-            return;
-          }
-          finalizeTelegramLogin(
-            buildFallbackTelegramUser({
-              telegramId: telegramIdStr,
-              name: fullName,
-              username: tgUser.username || '',
-              photoUrl: tgUser.photo_url || '',
-              existing: localCached,
-            })
-          );
-          return;
-        }
-        setError('');
-        setShowUnderDevModal(true);
-        return;
-      }
+      const resp = await fetch('/api/telegram/verify-widget', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: tgUser.id,
+          first_name: tgUser.first_name,
+          last_name: tgUser.last_name,
+          username: tgUser.username,
+          photo_url: tgUser.photo_url,
+          auth_date: tgUser.auth_date,
+          hash: tgUser.hash,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
 
-      let existingDocId: string | null = null;
-      let existingData: StudentUser | null = null;
-
-      // 1. If we already know the student's real Firestore doc ID from local cache, read 1 doc directly
-      if (localCached?.id && !localCached.id.startsWith('tg_')) {
-        try {
-          const singleSnap = await getDoc(doc(db, 'users', localCached.id));
-          trackLocalRead(1, 'فحص حساب تيليجرام');
-          if (singleSnap.exists()) {
-            existingDocId = singleSnap.id;
-            existingData = { id: singleSnap.id, ...singleSnap.data() } as StudentUser;
-          }
-        } catch (singleErr) {
-          if (isQuotaExceededError(singleErr) || isTransientFirestoreError(singleErr)) {
-            try {
-              const cachedDoc = await getDocFromCache(doc(db, 'users', localCached.id));
-              if (cachedDoc.exists()) {
-                existingDocId = cachedDoc.id;
-                existingData = { id: cachedDoc.id, ...cachedDoc.data() } as StudentUser;
-              }
-            } catch {}
-            if (!existingData) throw singleErr;
-          }
-        }
-      }
-
-      // 2. Otherwise query by telegramId (string, then numeric fallback if needed)
-      if (!existingData) {
-        const usersRef = collection(db, 'users');
-        let snap = await getDocs(query(usersRef, where('telegramId', '==', telegramIdStr)));
-        trackLocalRead(Math.max(1, snap.size), 'البحث عن حساب تيليجرام');
-        if (snap.empty && /^\d+$/.test(telegramIdStr)) {
-          snap = await getDocs(query(usersRef, where('telegramId', '==', Number(telegramIdStr))));
-          trackLocalRead(Math.max(1, snap.size), 'البحث عن حساب تيليجرام');
-        }
-        if (!snap.empty) {
-          existingDocId = snap.docs[0].id;
-          existingData = { id: snap.docs[0].id, ...snap.docs[0].data() } as StudentUser;
-        }
-      }
-
-      let authenticatedUser: StudentUser;
-
-      if (existingData && existingDocId) {
-        if (existingData.isDeleted) {
-          setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
-          setTelegramLoading(false);
-          return;
-        }
-
-        // Auto-update Telegram profile (name, photo, username) strictly ONCE on login when changed
-        const sessionSyncKey = `raad_tg_profile_synced_${existingDocId}`;
-        let alreadySyncedThisLogin = false;
-        try {
-          alreadySyncedThisLogin = sessionStorage.getItem(sessionSyncKey) === '1';
-        } catch {}
-
-        const updates: Partial<StudentUser> = {};
-        const hasTelegramDisplayName = Boolean(tgUser.first_name || tgUser.last_name);
-        if (hasTelegramDisplayName && fullName && fullName !== existingData.name) {
-          updates.name = fullName;
-        }
-        if (tgUser.photo_url && tgUser.photo_url !== (existingData.photoUrl || '')) {
-          updates.photoUrl = tgUser.photo_url;
-        }
-        if (tgUser.username && tgUser.username !== (existingData.telegramUsername || '')) {
-          updates.telegramUsername = tgUser.username;
-        }
-        if (!alreadySyncedThisLogin) {
-          updates.lastLoginAt = new Date().toISOString();
-        }
-
-        if (Object.keys(updates).length > 0) {
-          try {
-            await updateDoc(doc(db, 'users', existingDocId), updates as any);
-            trackLocalWrite(1, 'تحديث بيانات تيليجرام عند الدخول');
-          } catch (e) {
-            console.warn('Update user last login note:', e);
-          }
-        }
-        try {
-          sessionStorage.setItem(sessionSyncKey, '1');
-        } catch {}
-
-        authenticatedUser = {
-          ...existingData,
-          ...updates,
-          id: existingDocId,
-        };
-        clearTelegramUserPendingSync(telegramIdStr);
-      } else {
-        // User does not exist in Firestore (new visitor or deleted account) -> purge any stale local cache & create fresh account
-        if (localCached) {
-          const remaining = removeCachedTelegramUser(telegramIdStr, localCached.id);
-          setSavedTelegramAccounts(remaining);
-        }
-        const newUserRef = doc(collection(db, 'users'));
-        const newStudent: StudentUser = {
-          id: newUserRef.id,
-          name: fullName,
-          email: tgUser.username ? `${tgUser.username.toLowerCase()}@telegram.raad` : `tg_${tgUser.id}@telegram.raad`,
-          password: `tg_${tgUser.id}_pass`,
-          telegramId: telegramIdStr,
-          telegramUsername: tgUser.username || '',
-          photoUrl: tgUser.photo_url || '',
-          daysAllowed: 0,
-          isUnlimited: false,
-          isVip: false,
-          subscriptionStatus: 'unspecified',
-          subscriptionStartDate: '',
-          subscriptionEndDate: '',
-          isCounterPaused: false,
-          pausedRemainingDays: 0,
-          isIndividuallyBlocked: false,
-          isIndividuallyWhitelisted: false,
-          watchedVideoIds: [],
-          totalExamsTaken: 0,
-          averageScore: 0,
-          enrolledCourseIds: [],
-          preferredThemeColor: 'default',
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
-        };
-
-        try {
-          await setDoc(newUserRef, newStudent);
-          trackLocalWrite(1, 'إنشاء حساب تيليجرام جديد');
-          // Provision default mistakes folder for this student
-          await addDoc(collection(db, 'folders'), {
-            userId: newStudent.id,
-            courseId: 'course_default_1',
-            title: 'مجلد الاخطاء',
-            isDefaultMistakesFolder: true,
-            createdAt: new Date().toISOString(),
-          }).then(() => trackLocalWrite(1, 'إنشاء مجلد الأخطاء')).catch(() => {});
-          clearTelegramUserPendingSync(telegramIdStr);
-          authenticatedUser = newStudent;
-        } catch (writeErr) {
-          if (isQuotaExceededError(writeErr) || isTransientFirestoreError(writeErr)) {
-            if (isQuotaExceededError(writeErr)) {
-              handleFirestoreError(writeErr, OperationType.WRITE, `users/${newUserRef.id}`);
-            }
-            if (localCached) {
-              finalizeTelegramLogin(localCached);
-              return;
-            }
-            setError('');
-            setShowUnderDevModal(true);
-            return;
-          }
-          throw writeErr;
-        }
-      }
-
-      finalizeTelegramLogin(authenticatedUser);
-    } catch (err: any) {
-      if (isQuotaExceededError(err)) {
-        handleFirestoreError(err, OperationType.GET, 'users');
-      } else {
-        console.warn('Telegram Auth fallback activated:', err);
-      }
-
-      // If returning student exists in local/IndexedDB cache, let them in smoothly; otherwise show sleek Under Development modal
-      if (localCached) {
-        trackLocalCacheHit(1, 'دخول تيليجرام من الكاش المحلي');
-        if (localCached.isDeleted) {
-          setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
-          return;
-        }
-        finalizeTelegramLogin(
-          buildFallbackTelegramUser({
-            telegramId: telegramIdStr,
-            name: fullName,
-            username: tgUser.username || '',
-            photoUrl: tgUser.photo_url || '',
-            existing: localCached,
-          })
+      if (!resp.ok || !data?.ok || !data?.verified || !data?.user) {
+        setError(
+          data?.error ||
+            'تعذر التحقق من تسجيل الدخول عبر تليجرام، يرجى المحاولة مرة أخرى أو استخدام البريد الإلكتروني.'
         );
         return;
       }
 
-      const cachedOrServerUser = await resolveTelegramFallbackUser({
-        telegramIdStr,
-        name: fullName,
-        username: tgUser.username || '',
-        photoUrl: tgUser.photo_url || '',
-      });
-      if (cachedOrServerUser && !cachedOrServerUser.id.startsWith('tg_')) {
-        if (cachedOrServerUser.isDeleted) {
-          setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
-          return;
-        }
-        finalizeTelegramLogin(cachedOrServerUser);
-        return;
-      }
-
-      setError('');
-      setShowUnderDevModal(true);
+      clearTelegramUserPendingSync(String(tgUser.id));
+      finalizeTelegramLogin(data.user as StudentUser);
+    } catch (err: any) {
+      console.warn('Telegram widget verify error:', err);
+      setError('تعذر الاتصال بالخادم للتحقق من تليجرام، يرجى المحاولة مرة أخرى أو الدخول بالبريد الإلكتروني.');
     } finally {
       setTelegramLoading(false);
     }
   };
 
-  // Direct login with one of the saved Telegram accounts
+  // Direct login with one of the saved Telegram accounts from localStorage (0 repeated Firestore reads)
   const handleSavedTelegramLogin = async (account: TelegramAccount) => {
     setTelegramLoading(true);
     setError('');
@@ -458,260 +251,46 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const localCached = getCachedTelegramUser(telegramIdStr);
 
     try {
-      if (isQuotaExceededActive()) {
-        const fallbackUser = await resolveTelegramFallbackUser({
-          telegramIdStr,
-          name: account.name,
-          username: account.username || '',
-          photoUrl: account.photoUrl || '',
-        });
-        if (fallbackUser.isDeleted) {
-          setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
-          return;
-        }
-        finalizeTelegramLogin(fallbackUser);
-        return;
-      }
-
-      let existingDocId: string | null = null;
-      let existingData: StudentUser | null = null;
-
-      if (localCached?.id && !localCached.id.startsWith('tg_')) {
-        try {
-          const singleSnap = await getDoc(doc(db, 'users', localCached.id));
-          trackLocalRead(1, 'فحص حساب تيليجرام محفوظ');
-          if (singleSnap.exists()) {
-            existingDocId = singleSnap.id;
-            existingData = { id: singleSnap.id, ...singleSnap.data() } as StudentUser;
-          }
-        } catch (singleErr) {
-          if (isQuotaExceededError(singleErr) || isTransientFirestoreError(singleErr)) {
-            try {
-              const cachedDoc = await getDocFromCache(doc(db, 'users', localCached.id));
-              if (cachedDoc.exists()) {
-                trackLocalCacheHit(1, 'قراءة حساب تيليجرام من الكاش');
-                existingDocId = cachedDoc.id;
-                existingData = { id: cachedDoc.id, ...cachedDoc.data() } as StudentUser;
-              }
-            } catch {}
-            if (!existingData) throw singleErr;
-          }
-        }
-      }
-
-      if (!existingData) {
-        const usersRef = collection(db, 'users');
-        let snap = await getDocs(query(usersRef, where('telegramId', '==', telegramIdStr)));
-        trackLocalRead(Math.max(1, snap.size), 'البحث عن حساب تيليجرام محفوظ');
-        if (snap.empty && /^\d+$/.test(telegramIdStr)) {
-          snap = await getDocs(query(usersRef, where('telegramId', '==', Number(telegramIdStr))));
-          trackLocalRead(Math.max(1, snap.size), 'البحث عن حساب تيليجرام محفوظ');
-        }
-        if (!snap.empty) {
-          existingDocId = snap.docs[0].id;
-          existingData = { id: snap.docs[0].id, ...snap.docs[0].data() } as StudentUser;
-        }
-      }
-
-      if (existingData && existingDocId) {
-        if (existingData.isDeleted) {
-          setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
-          setTelegramLoading(false);
-          return;
-        }
-
-        const nowIso = new Date().toISOString();
-        const sessionSyncKey = `raad_tg_profile_synced_${existingDocId}`;
-        let alreadySyncedRecently = false;
-        try {
-          alreadySyncedRecently = sessionStorage.getItem(sessionSyncKey) === '1';
-        } catch {}
-        if (!alreadySyncedRecently && existingData.lastLoginAt) {
-          const lastMs = new Date(existingData.lastLoginAt).getTime();
-          if (lastMs && Date.now() - lastMs < 12 * 60 * 60 * 1000) {
-            alreadySyncedRecently = true;
-          }
-        }
-
-        if (!alreadySyncedRecently) {
-          try {
-            await updateDoc(doc(db, 'users', existingDocId), {
-              lastLoginAt: nowIso,
-            });
-            trackLocalWrite(1, 'تحديث آخر دخول تيليجرام');
-          } catch (e) {}
-          try {
-            sessionStorage.setItem(sessionSyncKey, '1');
-          } catch {}
-        }
-
-        const authenticatedUser: StudentUser = {
-          ...existingData,
-          lastLoginAt: alreadySyncedRecently ? existingData.lastLoginAt || nowIso : nowIso,
-          id: existingDocId,
-        };
-        finalizeTelegramLogin(authenticatedUser);
-      } else {
-        // Firestore responded and confirmed the account does NOT exist (deleted by admin) -> purge stale saved card & require fresh sign-in
-        const remaining = removeCachedTelegramUser(telegramIdStr, localCached?.id || null);
-        setSavedTelegramAccounts(remaining);
-        fetch('/api/telegram/purge-cached-user', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            userId: localCached?.id || '',
-            telegramId: telegramIdStr,
-          }),
-        }).catch(() => {});
-        setIsAddingNewTelegram(true);
-        setError('تم إعادة تعيين الحساب؛ يرجى تسجيل الدخول بتليجرام مجدداً لبدء حساب جديد.');
-      }
-    } catch (err) {
-      if (isQuotaExceededError(err)) {
-        handleFirestoreError(err, OperationType.GET, 'users');
-      } else {
-        console.warn('Saved Telegram login fallback activated:', err);
-      }
-
       if (localCached) {
-        trackLocalCacheHit(1, 'دخول تيليجرام من الكاش المحلي');
         if (localCached.isDeleted) {
           setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
           return;
         }
-        finalizeTelegramLogin({
-          ...localCached,
-          lastLoginAt: new Date().toISOString(),
-        });
+        trackLocalCacheHit(1, 'دخول تيليجرام من الكاش المحلي');
+        finalizeTelegramLogin(
+          buildFallbackTelegramUser({
+            telegramId: telegramIdStr,
+            name: account.name,
+            username: account.username || '',
+            photoUrl: account.photoUrl || '',
+            existing: localCached,
+          })
+        );
         return;
       }
 
-      setError('');
-      setShowUnderDevModal(true);
+      const resolved = await resolveTelegramFallbackUser({
+        telegramIdStr,
+        name: account.name,
+        username: account.username || '',
+        photoUrl: account.photoUrl || '',
+      });
+      if (resolved.isDeleted) {
+        setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+        return;
+      }
+      finalizeTelegramLogin(resolved);
+    } catch {
+      setIsAddingNewTelegram(true);
+      setError('تعذر استرجاع الجلسة المحفوظة، يرجى تسجيل الدخول عبر تليجرام.');
     } finally {
       setTelegramLoading(false);
     }
   };
 
-  // Handle Telegram login authentication via Bot
-  const handleBotLoginClick = () => {
-    setError('');
-    if (isQuotaExceededActive()) {
-      setShowUnderDevModal(true);
-      return;
-    }
-
-    const sessionId = 'tg_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
-    setActiveBotSessionId(sessionId);
-    setIsWaitingForBotAuth(true);
-
-    // 1. Notify server of pending session
-    fetch('/api/telegram/register-pending-session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId }),
-    }).catch(() => {});
-
-    // 2. Set pending doc in Firestore
-    try {
-      setDoc(doc(db, 'telegram_login_sessions', sessionId), {
-        sessionId,
-        status: 'pending',
-        createdAt: new Date().toISOString(),
-      })
-        .then(() => trackLocalWrite(1, 'بدء جلسة دخول تيليجرام'))
-        .catch((err) => {
-          if (isQuotaExceededError(err) || isTransientFirestoreError(err)) {
-            if (isQuotaExceededError(err)) {
-              handleFirestoreError(err, OperationType.WRITE, `telegram_login_sessions/${sessionId}`);
-            }
-            setIsWaitingForBotAuth(false);
-            setShowUnderDevModal(true);
-          }
-        });
-    } catch (e) {}
-  };
-
-  // Listen and Poll for Telegram Bot Authentication confirmation
-  useEffect(() => {
-    if (!isWaitingForBotAuth || !activeBotSessionId) return;
-
-    let isDone = false;
-
-    const handleLoginComplete = (authenticatedUser: any) => {
-      if (isDone) return;
-      isDone = true;
-      setIsWaitingForBotAuth(false);
-
-      try {
-        localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
-        localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
-      } catch (e) {}
-      if (authenticatedUser?.telegramId) {
-        const updatedAccs = saveCachedTelegramUser(authenticatedUser);
-        if (updatedAccs.length > 0) {
-          setSavedTelegramAccounts(updatedAccs);
-        }
-      }
-
-      onSuccessAuth(authenticatedUser);
-    };
-
-    // 1. Real-time Firestore snapshot listener on the session document
-    const unsubSession = onSnapshot(
-      doc(db, 'telegram_login_sessions', activeBotSessionId),
-      (snap) => {
-        if (isDone) return;
-        if (!snap.metadata?.fromCache && snap.exists()) {
-          trackLocalRead(1, 'تأكيد جلسة تيليجرام');
-        }
-        if (snap.exists()) {
-          const data = snap.data();
-          if (data.status === 'authenticated' && data.user) {
-            handleLoginComplete(data.user);
-          }
-        }
-      },
-      (err) => {
-        reportFirestoreListenerError(err, OperationType.GET, `telegram_login_sessions/${activeBotSessionId}`);
-        if (isQuotaExceededError(err) || isTransientFirestoreError(err)) {
-          isDone = true;
-          setIsWaitingForBotAuth(false);
-          setError('');
-          setShowUnderDevModal(true);
-        }
-      }
-    );
-
-    // 2. Secondary HTTP polling fallback every 4000ms (server checks memory first, then throttled Firestore)
-    const interval = setInterval(async () => {
-      if (isDone) return;
-      try {
-        const resp = await fetch(`/api/telegram/check-session?sessionId=${encodeURIComponent(activeBotSessionId)}`);
-        if (resp.ok) {
-          const result = await resp.json();
-          if (result.authenticated && result.user) {
-            handleLoginComplete(result.user);
-          } else if (result.quotaExceeded) {
-            isDone = true;
-            setIsWaitingForBotAuth(false);
-            setError('');
-            setShowUnderDevModal(true);
-          }
-        }
-      } catch (e) {}
-    }, 4000);
-
-    return () => {
-      isDone = true;
-      clearInterval(interval);
-      unsubSession();
-    };
-  }, [isWaitingForBotAuth, activeBotSessionId, onSuccessAuth]);
-
   // Mount Telegram Login Widget ONLY when student opens the dedicated login screen
   useEffect(() => {
-    if (viewMode !== 'login' || authMode !== 'telegram') return;
+    if (viewMode !== 'login' || authMode !== 'telegram' || telegramLoading) return;
 
     // Global callback for Telegram Login Widget
     (window as any).onTelegramAuth = (user: any) => {
@@ -731,7 +310,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       script.async = true;
       telegramContainerRef.current.appendChild(script);
     }
-  }, [viewMode, isSignUp, authMode, isAddingNewTelegram]);
+  }, [viewMode, isSignUp, authMode, isAddingNewTelegram, telegramLoading]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -812,17 +391,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
         await setDoc(newUserRef, newUser);
         trackLocalWrite(1, 'إنشاء حساب بريد جديد');
 
-        // Provision default immutable "مجلد الاخطاء" for the student & sync local folder store immediately
-        const defaultFolderPayload = {
-          userId: newUser.id,
+        // Provision default immutable "مجلد الأخطاء" permanently in local storage (0 Firestore writes)
+        createLocalFolder(newUser.id, {
           courseId: 'course_default_1',
-          title: 'مجلد الاخطاء',
+          title: 'مجلد الأخطاء',
           isDefaultMistakesFolder: true,
-          createdAt: new Date().toISOString(),
-        };
-        const folderRef = await addDoc(collection(db, 'folders'), defaultFolderPayload);
-        trackLocalWrite(1, 'إنشاء مجلد الأخطاء');
-        addLocalFolder(newUser.id, { id: folderRef.id, ...defaultFolderPayload });
+        });
 
         onSuccessAuth(newUser);
       } else {
@@ -1043,14 +617,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   isAddingNew={isAddingNewTelegram}
                   isLoading={telegramLoading}
                   errorMessage={error}
-                  onBotLoginClick={handleBotLoginClick}
-                  isWaitingForBotAuth={isWaitingForBotAuth}
-                  onCancelWaitingBotAuth={() => setIsWaitingForBotAuth(false)}
+                  isDarkMode={isDarkMode}
                   widgetNode={
                     telegramLoading ? (
                       <div className="flex items-center gap-2 py-2 px-4 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-black animate-pulse">
                         <Sparkles className="w-4 h-4 animate-spin text-sky-400" />
-                        <span>جاري ربط حساب تليجرام...</span>
+                        <span>جاري التحقق من حساب تليجرام...</span>
                       </div>
                     ) : (
                       <div

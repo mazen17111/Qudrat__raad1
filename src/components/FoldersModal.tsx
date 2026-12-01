@@ -20,27 +20,23 @@ import {
 import { StudentUser, FolderItem, FolderQuestionItem, ExamQuestion } from '../types';
 import { exportFolderQuestionsToPdf } from '../utils/folderPdfExport';
 import { ExamQuestionImage } from '../utils/examImagePack';
-import { db } from '../firebase';
 import { markQuestionAsPermanentlyDeleted } from '../mistakesService';
 import {
-  addLocalFolder,
+  createLocalFolder,
   ensureStudentFoldersLoaded,
   getStudentFoldersSnapshot,
+  isDefaultMistakesFolderItem,
   removeLocalFolder,
   removeLocalFolderQuestions,
   removeLocalFolderQuestionsByFolder,
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
-import {
-  collection,
-  query,
-  where,
-  getDocs,
-  addDoc,
-  deleteDoc,
-  doc
-} from 'firebase/firestore';
-import { trackLocalRead, trackLocalWrite, trackLocalDelete } from '../utils/localUsageTracker';
+
+const parseSafeTimeMs = (iso?: string): number => {
+  if (!iso || typeof iso !== 'string') return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+};
 
 interface FoldersModalProps {
   isOpen: boolean;
@@ -59,7 +55,7 @@ const MemoFolderSidebarItem = React.memo<{
   onSelect: (folder: FolderItem) => void;
   onDelete: (folder: FolderItem) => void;
 }>(({ folder, isSelected, count, onSelect, onDelete }) => {
-  const isMistakes = Boolean(folder.isDefaultMistakesFolder || folder.title === 'مجلد الاخطاء');
+  const isMistakes = isDefaultMistakesFolderItem(folder);
 
   return (
     <div
@@ -130,77 +126,85 @@ const MemoFolderQuestionCard = React.memo<{
   isDarkMode: boolean;
   onZoomImage: (url: string) => void;
   onDeleteQuestion: (q: FolderQuestionItem) => void;
-}>(({ q, idx, isDarkMode, onZoomImage, onDeleteQuestion }) => (
-  <div
-    className={`raad-card-interactive raad-question-row p-4 rounded-2xl border space-y-3 ${
-      isDarkMode ? 'bg-slate-800/50 border-slate-700/60' : 'bg-slate-50 border-slate-200 text-black'
-    }`}
-  >
-    <div className="flex items-start justify-between gap-3">
-      <div className="flex-1">
-        <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-          <span className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-600 flex items-center justify-center text-xs font-black shrink-0">
-            {idx + 1}
-          </span>
-          <span className={`text-sm md:text-base font-black ${isDarkMode ? 'text-white' : 'text-black'}`}>
-            {q.questionText}
-          </span>
-          {q.sourceExamTitle && (
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-              من: {q.sourceExamTitle}
+}>(({ q, idx, isDarkMode, onZoomImage, onDeleteQuestion }) => {
+  const safeOptions = Array.isArray(q.options) ? q.options : [];
+  const safeQuestionText = typeof q.questionText === 'string' ? q.questionText : String(q.questionText ?? '');
+  const safeExplanation = typeof q.explanation === 'string' ? q.explanation : '';
+  const safeSourceExamTitle = typeof q.sourceExamTitle === 'string' ? q.sourceExamTitle : '';
+  const safeImageUrl = typeof q.imageUrl === 'string' ? q.imageUrl : '';
+
+  return (
+    <div
+      className={`raad-card-interactive raad-question-row p-4 rounded-2xl border space-y-3 ${
+        isDarkMode ? 'bg-slate-800/50 border-slate-700/60' : 'bg-slate-50 border-slate-200 text-black'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex-1">
+          <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+            <span className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-600 flex items-center justify-center text-xs font-black shrink-0">
+              {idx + 1}
             </span>
+            <span className={`text-sm md:text-base font-black ${isDarkMode ? 'text-white' : 'text-black'}`}>
+              {safeQuestionText}
+            </span>
+            {safeSourceExamTitle && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                من: {safeSourceExamTitle}
+              </span>
+            )}
+          </div>
+
+          {safeImageUrl && (
+            <div
+              onClick={() => onZoomImage(safeImageUrl)}
+              className="my-2.5 max-w-xl rounded-xl overflow-hidden border border-emerald-500/30 bg-white dark:bg-slate-950/60 p-2 shadow-sm cursor-pointer hover:border-emerald-400 transition"
+              title="انقر لتكبير صورة السؤال"
+            >
+              <ExamQuestionImage
+                src={safeImageUrl}
+                alt="صورة السؤال"
+                loading="lazy"
+                decoding="async"
+                className="max-h-64 sm:max-h-72 w-auto max-w-full object-contain mx-auto"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-1.5 mt-2">
+            {safeOptions.map((opt, oIdx) => (
+              <div
+                key={oIdx}
+                className={`p-2 rounded-lg text-xs border ${
+                  oIdx === q.correctOptionIndex
+                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-bold'
+                    : 'bg-slate-900/40 border-slate-700/50 text-slate-400'
+                }`}
+              >
+                {typeof opt === 'string' ? opt : String(opt ?? '')}
+              </div>
+            ))}
+          </div>
+
+          {safeExplanation && (
+            <div className="text-[11px] text-blue-300 bg-blue-950/30 p-2 rounded-lg mt-2 border border-blue-500/20">
+              <strong>توضيح الحل: </strong>
+              {safeExplanation}
+            </div>
           )}
         </div>
 
-        {q.imageUrl && (
-          <div
-            onClick={() => onZoomImage(q.imageUrl || '')}
-            className="my-2.5 max-w-xl rounded-xl overflow-hidden border border-emerald-500/30 bg-white dark:bg-slate-950/60 p-2 shadow-sm cursor-pointer hover:border-emerald-400 transition"
-            title="انقر لتكبير صورة السؤال"
-          >
-            <ExamQuestionImage
-              src={q.imageUrl}
-              alt="صورة السؤال"
-              loading="lazy"
-              decoding="async"
-              className="max-h-64 sm:max-h-72 w-auto max-w-full object-contain mx-auto"
-            />
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 gap-1.5 mt-2">
-          {q.options.map((opt, oIdx) => (
-            <div
-              key={oIdx}
-              className={`p-2 rounded-lg text-xs border ${
-                oIdx === q.correctOptionIndex
-                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-bold'
-                  : 'bg-slate-900/40 border-slate-700/50 text-slate-400'
-              }`}
-            >
-              {opt}
-            </div>
-          ))}
-        </div>
-
-        {q.explanation && (
-          <div className="text-[11px] text-blue-300 bg-blue-950/30 p-2 rounded-lg mt-2 border border-blue-500/20">
-            <strong>توضيح الحل: </strong>
-            {q.explanation}
-          </div>
-        )}
+        <button
+          onClick={() => onDeleteQuestion(q)}
+          className="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
+          title="حذف السؤال من هذا المجلد (لن يعود طالما لم تخطئ فيه مجدداً)"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
       </div>
-
-      <button
-        onClick={() => onDeleteQuestion(q)}
-        className="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-        title="حذف السؤال من هذا المجلد (لن يعود طالما لم تخطئ فيه مجدداً)"
-      >
-        <Trash2 className="w-4 h-4" />
-      </button>
     </div>
-  </div>
-));
+  );
+});
 
 export const FoldersModal: React.FC<FoldersModalProps> = ({
   isOpen,
@@ -229,26 +233,22 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showPdfModePrompt, setShowPdfModePrompt] = useState(false);
 
-  // Sync folders, per-folder counts, and selected folder questions from unified studentFoldersStore (zero duplicate listeners!)
+  // Sync folders, per-folder counts, and selected folder questions from permanent local studentFoldersStore (zero Firestore writes!)
   useEffect(() => {
     if (!isOpen || !currentUser?.id) return;
+    let cancelled = false;
     let isCreatingDefault = false;
 
     const applyStoreSnapshot = () => {
+      if (cancelled) return;
       const snap = getStudentFoldersSnapshot(currentUser.id);
       const list: FolderItem[] = [];
       let hasMistakes = false;
 
       snap.folders.forEach((orig) => {
+        if (!orig) return;
         const item = { ...orig };
-        const isMistakes = Boolean(
-          item.isDefaultMistakesFolder ||
-            item.title === 'مجلد الاخطاء' ||
-            item.title === 'مجلد الأخطاء' ||
-            item.title === 'مجلد كل الأخطاء' ||
-            item.title === 'دفتر الاخطاء' ||
-            item.title === 'دفتر الأخطاء'
-        );
+        const isMistakes = isDefaultMistakesFolderItem(item);
         const folderCourse = item.courseId || 'course_default_1';
         if (folderCourse === currentCourseId) {
           if (isMistakes) {
@@ -260,36 +260,33 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
         }
       });
 
-      // Only provision default mistakes folder once store has finished initial load
+      // Provision default mistakes folder permanently in local storage once initial hydration completes (0 Firestore writes)
       if (snap.hasLoadedOnce && !hasMistakes && !isCreatingDefault) {
         isCreatingDefault = true;
-        const createdAt = new Date().toISOString();
-        const payload = {
-          userId: currentUser.id,
-          courseId: currentCourseId,
-          title: 'مجلد الأخطاء',
-          isDefaultMistakesFolder: true,
-          createdAt,
-        };
-        addDoc(collection(db, 'folders'), payload)
-          .then((ref) => {
-            trackLocalWrite(1, 'إنشاء مجلد الأخطاء الافتراضي');
-            addLocalFolder(currentUser.id, { id: ref.id, ...payload });
-          })
-          .catch(() => {
-            isCreatingDefault = false;
+        try {
+          const created = createLocalFolder(currentUser.id, {
+            courseId: currentCourseId,
+            title: 'مجلد الأخطاء',
+            isDefaultMistakesFolder: true,
           });
+          if (!list.some((f) => f.id === created.id)) {
+            list.push(created);
+          }
+        } catch (err) {
+          console.warn('Error creating local default mistakes folder:', err);
+          isCreatingDefault = false;
+        }
       }
 
       list.sort((a, b) => {
         if (a.isDefaultMistakesFolder) return -1;
         if (b.isDefaultMistakesFolder) return 1;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        return parseSafeTimeMs(b.createdAt) - parseSafeTimeMs(a.createdAt);
       });
 
       const counts: Record<string, number> = {};
       snap.folderQuestions.forEach((qItem) => {
-        if (qItem.folderId) {
+        if (qItem?.folderId) {
           counts[qItem.folderId] = (counts[qItem.folderId] || 0) + 1;
         }
       });
@@ -310,14 +307,22 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
     if (!getStudentFoldersSnapshot(currentUser.id).hasLoadedOnce) {
       setLoadingQuestions(true);
     }
-    ensureStudentFoldersLoaded(currentUser.id).finally(() => {
-      setLoadingQuestions(false);
-    });
+    ensureStudentFoldersLoaded(currentUser.id)
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingQuestions(false);
+          applyStoreSnapshot();
+        }
+      });
 
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [isOpen, currentUser?.id, currentCourseId]);
 
-  // Derive selected folder's questions directly from unified store (0 extra Firestore queries!)
+  // Derive selected folder's questions directly from unified local store
   useEffect(() => {
     if (!isOpen || !currentUser?.id || !selectedFolder?.id) {
       setFolderQuestions([]);
@@ -327,8 +332,8 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
     const syncSelectedQuestions = () => {
       const { folderQuestions: allQ } = getStudentFoldersSnapshot(currentUser.id);
       const list = allQ
-        .filter((qItem) => qItem.folderId === selectedFolder.id)
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        .filter((qItem) => qItem && qItem.folderId === selectedFolder.id)
+        .sort((a, b) => parseSafeTimeMs(b.createdAt) - parseSafeTimeMs(a.createdAt));
       setFolderQuestions(list);
       setLoadingQuestions(false);
     };
@@ -340,29 +345,28 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleCreateFolder = async (e: React.FormEvent) => {
+  const handleCreateFolder = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFolderTitle.trim()) return;
+    const trimmed = newFolderTitle.trim();
+    if (!trimmed || !currentUser?.id) return;
     try {
-      const payload = {
-        userId: currentUser.id,
+      const created = createLocalFolder(currentUser.id, {
         courseId: currentCourseId,
-        title: newFolderTitle.trim(),
+        title: trimmed,
         isDefaultMistakesFolder: false,
-        createdAt: new Date().toISOString(),
-      };
-      const newRef = await addDoc(collection(db, 'folders'), payload);
-      trackLocalWrite(1, 'إنشاء مجلد خاص');
-      addLocalFolder(currentUser.id, { id: newRef.id, ...payload });
+      });
+      setSelectedFolder(created);
       setNewFolderTitle('');
       setIsCreating(false);
     } catch (err) {
-      console.error('Error creating folder:', err);
+      console.error('Error creating local folder:', err);
+      setFolderNotice('حدث خطأ أثناء إنشاء المجلد محلياً، يرجى المحاولة ثانية.');
+      setTimeout(() => setFolderNotice(null), 4000);
     }
   };
 
   const handleDeleteFolder = (folder: FolderItem) => {
-    if (folder.isDefaultMistakesFolder || folder.title === 'مجلد الاخطاء') {
+    if (isDefaultMistakesFolderItem(folder)) {
       setFolderNotice('يمنع حذف مجلد الاخطاء، فهو مخصص لتوثيق نقاط الضعف والمراجعة دائماً.');
       setTimeout(() => setFolderNotice(null), 4000);
       return;
@@ -371,120 +375,79 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
   };
 
   const confirmDeleteFolder = async () => {
-    if (!folderToDelete) return;
+    if (!folderToDelete || !currentUser?.id) return;
     setIsDeletingFolder(true);
     try {
-      // 1. Delete all questions inside this folder (using cached questions list first to avoid unnecessary query)
-      try {
-        const storeSnap = getStudentFoldersSnapshot(currentUser.id);
-        const cachedInFolder = storeSnap.folderQuestions.filter(
-          (fq) => fq.folderId === folderToDelete.id
-        );
-        if (cachedInFolder.length > 0) {
-          await Promise.all(cachedInFolder.map((fq) => deleteDoc(doc(db, 'folder_questions', fq.id)).catch(() => {})));
-          trackLocalDelete(cachedInFolder.length, 'حذف أسئلة مجلد');
-        } else if (!storeSnap.hasLoadedOnce) {
-          const qRef = query(collection(db, 'folder_questions'), where('folderId', '==', folderToDelete.id));
-          const qSnap = await getDocs(qRef);
-          trackLocalRead(Math.max(1, qSnap.size), 'قراءة أسئلة مجلد للحذف');
-          await Promise.all(qSnap.docs.map((d) => deleteDoc(doc(db, 'folder_questions', d.id))));
-          if (qSnap.size > 0) trackLocalDelete(qSnap.size, 'حذف أسئلة مجلد');
-        }
-      } catch (qErr) {
-        console.warn('Error clearing folder questions:', qErr);
-      }
-
-      // 2. Delete the folder document itself & update unified store
-      await deleteDoc(doc(db, 'folders', folderToDelete.id));
-      trackLocalDelete(1, 'حذف مجلد');
-      removeLocalFolder(currentUser.id, folderToDelete.id);
-      if (selectedFolder?.id === folderToDelete.id) {
-        const remaining = folders.filter((f) => f.id !== folderToDelete.id);
+      const targetId = folderToDelete.id;
+      removeLocalFolder(currentUser.id, targetId);
+      if (selectedFolder?.id === targetId) {
+        const remaining = folders.filter((f) => f.id !== targetId);
         setSelectedFolder(remaining[0] || null);
       }
       setFolderToDelete(null);
     } catch (err) {
-      console.error('Error deleting folder:', err);
+      console.error('Error deleting local folder:', err);
     } finally {
       setIsDeletingFolder(false);
     }
   };
 
   const handleDeleteQuestion = async (qItem: FolderQuestionItem) => {
+    if (!currentUser?.id || !qItem?.id) return;
     try {
-      // 1. Delete by direct document ID
-      await deleteDoc(doc(db, 'folder_questions', qItem.id));
       const removedIds = [qItem.id];
 
-      // 2. Clear any lingering duplicates in this folder using cached list (0 extra reads!)
+      // Clear any duplicates with the same text inside the selected folder
       if (selectedFolder?.id && qItem.questionText) {
         const duplicates = getStudentFoldersSnapshot(currentUser.id).folderQuestions.filter(
           (fq) => fq.folderId === selectedFolder.id && fq.questionText === qItem.questionText && fq.id !== qItem.id
         );
-        await Promise.all(
-          duplicates.map(async (dup) => {
-            removedIds.push(dup.id);
-            await deleteDoc(doc(db, 'folder_questions', dup.id)).catch(() => {});
-          })
-        );
-      }
-      trackLocalDelete(removedIds.length, 'حذف سؤال من المجلد');
-
-      removeLocalFolderQuestions(currentUser.id, removedIds);
-
-      // 3. Mark permanently deleted so it NEVER returns to this course!
-      if (currentUser?.id) {
-        await markQuestionAsPermanentlyDeleted({
-          userId: currentUser.id,
-          courseId: currentCourseId,
-          folderId: selectedFolder?.id,
-          originalQuestionId: qItem.originalQuestionId,
-          alternateOriginalQuestionId: qItem.originalQuestionId !== qItem.id ? qItem.id : undefined,
-          questionText: qItem.questionText,
+        duplicates.forEach((dup) => {
+          removedIds.push(dup.id);
         });
       }
 
+      removeLocalFolderQuestions(currentUser.id, removedIds);
+
+      await markQuestionAsPermanentlyDeleted({
+        userId: currentUser.id,
+        courseId: currentCourseId,
+        folderId: selectedFolder?.id,
+        originalQuestionId: qItem.originalQuestionId,
+        alternateOriginalQuestionId: qItem.originalQuestionId !== qItem.id ? qItem.id : undefined,
+        questionText: qItem.questionText,
+        imageUrl: qItem.imageUrl,
+      });
+
       setFolderQuestions((prev) => prev.filter((item) => !removedIds.includes(item.id)));
     } catch (err) {
-      console.error('Error deleting question:', err);
+      console.error('Error deleting question locally:', err);
     }
   };
 
   const confirmDeleteAllQuestionsInFolder = async () => {
-    if (!selectedFolder) return;
+    if (!selectedFolder || !currentUser?.id) return;
     setIsClearingQuestions(true);
     try {
       const storeSnap = getStudentFoldersSnapshot(currentUser.id);
       const cachedForFolder = storeSnap.folderQuestions.filter((fq) => fq.folderId === selectedFolder.id);
-      let targetQuestions: FolderQuestionItem[];
-      if (folderQuestions.length > 0) {
-        targetQuestions = folderQuestions;
-      } else if (cachedForFolder.length > 0 || storeSnap.hasLoadedOnce) {
-        targetQuestions = cachedForFolder;
-      } else {
-        const snap = await getDocs(query(collection(db, 'folder_questions'), where('folderId', '==', selectedFolder.id)));
-        trackLocalRead(Math.max(1, snap.size), 'قراءة أسئلة مجلد لمسحها');
-        targetQuestions = snap.docs.map((d) => ({ id: d.id, ...d.data() } as FolderQuestionItem));
-      }
+      const targetQuestions: FolderQuestionItem[] =
+        folderQuestions.length > 0 ? folderQuestions : cachedForFolder;
 
       await Promise.all(
-        targetQuestions.map(async (data) => {
-          if (currentUser?.id) {
-            await markQuestionAsPermanentlyDeleted({
-              userId: currentUser.id,
-              courseId: currentCourseId,
-              folderId: selectedFolder.id,
-              originalQuestionId: data.originalQuestionId,
-              alternateOriginalQuestionId: data.originalQuestionId !== data.id ? data.id : undefined,
-              questionText: data.questionText,
-            });
-          }
-          await deleteDoc(doc(db, 'folder_questions', data.id));
-        })
+        targetQuestions.map((data) =>
+          markQuestionAsPermanentlyDeleted({
+            userId: currentUser.id,
+            courseId: currentCourseId,
+            folderId: selectedFolder.id,
+            originalQuestionId: data.originalQuestionId,
+            alternateOriginalQuestionId: data.originalQuestionId !== data.id ? data.id : undefined,
+            questionText: data.questionText,
+            imageUrl: data.imageUrl,
+          })
+        )
       );
-      if (targetQuestions.length > 0) {
-        trackLocalDelete(targetQuestions.length, 'مسح أسئلة المجلد بالكامل');
-      }
+
       removeLocalFolderQuestionsByFolder(currentUser.id, selectedFolder.id);
       setFolderQuestions([]);
       setShowDeleteAllQuestionsModal(false);
@@ -503,11 +466,11 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
     if (!selectedFolder || folderQuestions.length === 0) return;
     const examQuestions: ExamQuestion[] = folderQuestions.map((fq, idx) => ({
       id: fq.id || `fq_${idx}`,
-      questionText: fq.questionText,
-      imageUrl: fq.imageUrl,
-      options: fq.options,
-      correctOptionIndex: fq.correctOptionIndex,
-      explanation: fq.explanation,
+      questionText: typeof fq.questionText === 'string' ? fq.questionText : String(fq.questionText ?? ''),
+      imageUrl: typeof fq.imageUrl === 'string' ? fq.imageUrl : '',
+      options: Array.isArray(fq.options) ? fq.options : [],
+      correctOptionIndex: typeof fq.correctOptionIndex === 'number' ? fq.correctOptionIndex : 0,
+      explanation: typeof fq.explanation === 'string' ? fq.explanation : '',
     }));
     setShowTimedPrompt(false);
     onClose();
@@ -523,7 +486,7 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
     const storeSnap = getStudentFoldersSnapshot(currentUser.id);
     const liveQuestions = storeSnap.folderQuestions
       .filter((qItem) => qItem.folderId === selectedFolder.id)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      .sort((a, b) => parseSafeTimeMs(b.createdAt) - parseSafeTimeMs(a.createdAt));
 
     const questionsToExport =
       liveQuestions.length > 0 || storeSnap.hasLoadedOnce ? liveQuestions : folderQuestions;
@@ -706,7 +669,7 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
                     </button>
 
                     {/* Delete folder button if user created it */}
-                    {!selectedFolder.isDefaultMistakesFolder && selectedFolder.title !== 'مجلد الاخطاء' && (
+                    {!isDefaultMistakesFolderItem(selectedFolder) && (
                       <button
                         type="button"
                         onClick={() => handleDeleteFolder(selectedFolder)}

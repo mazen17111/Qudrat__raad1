@@ -1,21 +1,14 @@
-import { collection, query, where, getDocs, addDoc, deleteDoc, doc, writeBatch } from 'firebase/firestore';
-import {
-  db,
-  handleFirestoreError,
-  isQuotaExceededActive,
-  isQuotaExceededError,
-  isTransientFirestoreError,
-  OperationType,
-} from './firebase';
 import { ExamQuestion, FolderItem, FolderQuestionItem } from './types';
 import {
+  addLocalDeletedSignature,
   addLocalFolder,
   addLocalFolderQuestion,
+  createLocalFolder,
   ensureStudentFoldersLoaded,
-  getStudentFoldersSnapshot,
+  generateLocalFolderId,
+  isDefaultMistakesFolderItem,
   removeLocalFolderQuestions,
 } from './utils/studentFoldersStore';
-import { trackLocalRead, trackLocalWrite, trackLocalDelete } from './utils/localUsageTracker';
 
 // In-memory + localStorage cache for course-specific mistakes folder IDs
 const cachedCourseMistakesFolderId: Record<string, string> = {};
@@ -55,30 +48,21 @@ function persistMistakesFolderId(userId: string, courseId: string, folderId: str
 }
 
 function isMistakesFolderDoc(d: { isDefaultMistakesFolder?: boolean; title?: string }): boolean {
-  return Boolean(
-    d.isDefaultMistakesFolder ||
-      d.title === 'مجلد الاخطاء' ||
-      d.title === 'مجلد الأخطاء' ||
-      d.title === 'دفتر الاخطاء' ||
-      d.title === 'دفتر الأخطاء'
-  );
+  return isDefaultMistakesFolderItem(d);
 }
 
 /**
- * Ensures that EACH COURSE has its OWN completely separate "مجلد الأخطاء".
- * Uses shared studentFoldersStore + localStorage cache so repeated calls cost 0 extra Firestore reads.
+ * Ensures that EACH COURSE has its OWN completely separate "مجلد الأخطاء"
+ * stored permanently in browser-local IndexedDB + localStorage (0 Firestore writes!).
  */
-export async function getOrCreateMistakesFolderId(userId: string, courseId?: string): Promise<string | null> {
+export async function getOrCreateMistakesFolderId(
+  userId: string,
+  courseId?: string
+): Promise<string | null> {
   if (!userId) return null;
   const effectiveCourseId = courseId || 'course_default_1';
 
-  const cachedId = getPersistedMistakesFolderId(userId, effectiveCourseId);
-  if (cachedId) {
-    return cachedId;
-  }
-
   try {
-    // Use unified cached store (loads from Firestore at most once per session/TTL)
     const { folders } = await ensureStudentFoldersLoaded(userId);
 
     const existingMatch = folders.find((f) => {
@@ -91,33 +75,40 @@ export async function getOrCreateMistakesFolderId(userId: string, courseId?: str
       return existingMatch.id;
     }
 
-    // Create a brand new dedicated Mistakes Folder specifically for THIS course
-    const createdAt = new Date().toISOString();
-    const newFolderPayload = {
-      userId,
+    const cachedId = getPersistedMistakesFolderId(userId, effectiveCourseId);
+    if (cachedId && folders.some((f) => f.id === cachedId)) {
+      return cachedId;
+    }
+
+    const createdFolder = createLocalFolder(userId, {
       courseId: effectiveCourseId,
       title: 'مجلد الأخطاء',
       isDefaultMistakesFolder: true,
-      createdAt,
-    };
-    const newDoc = await addDoc(collection(db, 'folders'), newFolderPayload);
-    trackLocalWrite(1, 'إنشاء مجلد الأخطاء للكورس');
-    const createdFolder: FolderItem = { id: newDoc.id, ...newFolderPayload };
-    addLocalFolder(userId, createdFolder);
+    });
 
-    persistMistakesFolderId(userId, effectiveCourseId, newDoc.id);
-    return newDoc.id;
+    persistMistakesFolderId(userId, effectiveCourseId, createdFolder.id);
+    return createdFolder.id;
   } catch (err) {
-    console.error('Error in getOrCreateMistakesFolderId for course:', effectiveCourseId, err);
-    return null;
+    console.warn('Error in local getOrCreateMistakesFolderId for course:', effectiveCourseId, err);
+    try {
+      const fallbackFolder = createLocalFolder(userId, {
+        courseId: effectiveCourseId,
+        title: 'مجلد الأخطاء',
+        isDefaultMistakesFolder: true,
+      });
+      persistMistakesFolderId(userId, effectiveCourseId, fallbackFolder.id);
+      return fallbackFolder.id;
+    } catch {
+      return null;
+    }
   }
 }
 
 /**
- * Legacy helper retained for API compatibility: deleted questions stay removed
- * from the folder and are NOT restored unless the student makes a new mistake on them.
+ * Records a deleted folder-question signature locally so legacy remote sync never restores it.
+ * Performs ZERO Firestore writes.
  */
-export async function markQuestionAsPermanentlyDeleted(_params: {
+export async function markQuestionAsPermanentlyDeleted(params: {
   userId: string;
   courseId?: string;
   folderId?: string;
@@ -126,13 +117,27 @@ export async function markQuestionAsPermanentlyDeleted(_params: {
   questionText?: string;
   imageUrl?: string;
 }): Promise<void> {
-  // No blocklist write needed: questions stay deleted from `folder_questions`
-  // until/unless the student answers them incorrectly again in a future attempt.
+  try {
+    if (!params?.userId) return;
+    addLocalDeletedSignature(params.userId, {
+      courseId: params.courseId || 'course_default_1',
+      folderId: params.folderId || '',
+      originalQuestionId: String(params.originalQuestionId || '').trim(),
+      alternateOriginalQuestionId: params.alternateOriginalQuestionId
+        ? String(params.alternateOriginalQuestionId).trim()
+        : undefined,
+      questionText: String(params.questionText || '').trim(),
+      imageUrl: String(params.imageUrl || '').trim(),
+    });
+  } catch (err) {
+    console.warn('Note recording deleted question signature locally:', err);
+  }
 }
 
 /**
- * Deletes ONLY the correctly answered questions from a specific folder so they stay removed
- * unless the student later answers them incorrectly again.
+ * Deletes ONLY the correctly answered questions from a specific folder locally & permanently
+ * so they stay removed unless the student later answers them incorrectly again.
+ * Performs ZERO Firestore reads or deletes.
  */
 export async function deleteCorrectQuestionsFromFolderPermanently({
   userId,
@@ -153,44 +158,24 @@ export async function deleteCorrectQuestionsFromFolderPermanently({
   const excludedIdSet = new Set(excludeIds.map((id) => (id || '').trim()).filter(Boolean));
 
   try {
-    // Load from cached store (hits Firestore only if not loaded yet this session)
     const { folderQuestions } = await ensureStudentFoldersLoaded(userId);
-    let candidateDocs = folderQuestions.filter((fq) =>
+    const candidateDocs = folderQuestions.filter((fq) =>
       folderId ? fq.folderId === folderId : true
     );
 
-    // Fallback query only if store has never synced yet
-    if (candidateDocs.length === 0 && !getStudentFoldersSnapshot(userId).hasLoadedOnce) {
-      const folderQuery = folderId
-        ? query(
-            collection(db, 'folder_questions'),
-            where('userId', '==', userId),
-            where('folderId', '==', folderId)
-          )
-        : query(collection(db, 'folder_questions'), where('userId', '==', userId));
-      const snap = await getDocs(folderQuery);
-      trackLocalRead(Math.max(1, snap.size), 'قراءة أسئلة مجلد للحذف');
-      candidateDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() } as FolderQuestionItem));
-    }
+    const isSyntheticId = (id: string) =>
+      !id ||
+      id.startsWith('fq_') ||
+      id.startsWith('q_default_') ||
+      id.startsWith('temp_');
 
     const realTargetIds = new Set(
       questions
         .map((q) => (q.id || '').trim())
-        .filter(
-          (id) =>
-            id &&
-            !id.startsWith('fq_') &&
-            !id.startsWith('q_default_') &&
-            !id.startsWith('temp_') &&
-            !excludedIdSet.has(id)
-        )
+        .filter((id) => !isSyntheticId(id) && !excludedIdSet.has(id))
     );
 
-    const syntheticQuestions = questions.filter((q) => {
-      const id = (q.id || '').trim();
-      return !id || id.startsWith('fq_') || id.startsWith('q_default_') || id.startsWith('temp_');
-    });
-
+    const syntheticQuestions = questions.filter((q) => isSyntheticId((q.id || '').trim()));
     const syntheticSignatures = syntheticQuestions.map((q) => ({
       text: (q.questionText || '').trim(),
       imageUrl: (q.imageUrl || '').trim(),
@@ -236,56 +221,36 @@ export async function deleteCorrectQuestionsFromFolderPermanently({
       }
     });
 
-    const deleteTasks: Array<Promise<void>> = [];
-
     for (const item of matchedDocsToDelete) {
       deletedDocIds.push(item.docId);
-      deleteTasks.push(
-        (async () => {
-          await deleteDoc(doc(db, 'folder_questions', item.docId));
-          trackLocalDelete(1, 'حذف سؤال متقن من المجلد');
-          await markQuestionAsPermanentlyDeleted({
-            userId,
-            courseId: effectiveCourseId,
-            folderId: item.folderId,
-            originalQuestionId: item.originalQuestionId,
-            alternateOriginalQuestionId:
-              item.originalQuestionId !== item.docId ? item.docId : undefined,
-            questionText: item.questionText,
-            imageUrl: item.imageUrl,
-          });
-        })()
-      );
+      await markQuestionAsPermanentlyDeleted({
+        userId,
+        courseId: effectiveCourseId,
+        folderId: item.folderId,
+        originalQuestionId: item.originalQuestionId,
+        alternateOriginalQuestionId:
+          item.originalQuestionId !== item.docId ? item.docId : undefined,
+        questionText: item.questionText,
+        imageUrl: item.imageUrl,
+      });
     }
 
-    // Fallback for any target question with a real doc ID not yet matched
     for (const q of questions) {
       const qId = (q.id || '').trim();
-      if (!qId || excludedIdSet.has(qId) || matchedDocIdSet.has(qId)) continue;
-      if (qId.startsWith('fq_') || qId.startsWith('q_default_') || qId.startsWith('temp_')) continue;
+      if (!qId || excludedIdSet.has(qId) || matchedDocIdSet.has(qId) || isSyntheticId(qId)) {
+        continue;
+      }
 
       deletedDocIds.push(qId);
-      deleteTasks.push(
-        (async () => {
-          try {
-            await deleteDoc(doc(db, 'folder_questions', qId));
-            trackLocalDelete(1, 'حذف سؤال متقن من المجلد');
-          } catch (delErr) {
-            handleFirestoreError(delErr, OperationType.DELETE, `folder_questions/${qId}`);
-          }
-          await markQuestionAsPermanentlyDeleted({
-            userId,
-            courseId: effectiveCourseId,
-            folderId: folderId || '',
-            originalQuestionId: qId,
-            questionText: (q.questionText || '').trim(),
-            imageUrl: (q.imageUrl || '').trim(),
-          });
-        })()
-      );
+      await markQuestionAsPermanentlyDeleted({
+        userId,
+        courseId: effectiveCourseId,
+        folderId: folderId || '',
+        originalQuestionId: qId,
+        questionText: (q.questionText || '').trim(),
+        imageUrl: (q.imageUrl || '').trim(),
+      });
     }
-
-    await Promise.all(deleteTasks);
 
     if (deletedDocIds.length > 0) {
       removeLocalFolderQuestions(userId, deletedDocIds);
@@ -293,8 +258,8 @@ export async function deleteCorrectQuestionsFromFolderPermanently({
 
     return deletedDocIds;
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, 'folder_questions');
-    throw err;
+    console.warn('Note deleting correct questions from local folder:', err);
+    return deletedDocIds;
   }
 }
 
@@ -370,20 +335,18 @@ export type MistakeFolderQuestionPayload = FolderQuestionItem & {
 
 export interface PreparedCumulativeMistakesResult {
   folderToCreate: {
-    ref: ReturnType<typeof doc>;
     folder: FolderItem;
   } | null;
   newQuestions: Array<{
-    ref: ReturnType<typeof doc>;
     record: MistakeFolderQuestionPayload;
   }>;
 }
 
 /**
- * Prepares cumulative mistakes for a single atomic write at exam completion:
- * - Preserves all existing mistakes in the student's course mistakes folder (never overwrites/clears them).
- * - Deduplicates against existing folder questions by actual question content (preventing cross-exam ID collisions).
- * - Performs ZERO Firestore writes itself so the caller can commit everything in ONE batch.
+ * Prepares cumulative mistakes locally without touching Firestore:
+ * - Preserves all existing mistakes in the student's permanent local course mistakes folder.
+ * - Deduplicates against existing folder questions by actual question content.
+ * - Performs ZERO Firestore writes.
  */
 export async function prepareCumulativeMistakesWrite({
   userId,
@@ -415,10 +378,8 @@ export async function prepareCumulativeMistakesWrite({
     folderId = existingFolder.id;
     persistMistakesFolderId(userId, effectiveCourseId, folderId);
   } else {
-    const folderRef = doc(collection(db, 'folders'));
-    folderId = folderRef.id;
+    folderId = generateLocalFolderId('local_mistakes');
     folderToCreate = {
-      ref: folderRef,
       folder: {
         id: folderId,
         userId,
@@ -444,33 +405,32 @@ export async function prepareCumulativeMistakesWrite({
       return;
     }
 
-    const ref = doc(collection(db, 'folder_questions'));
     const record: MistakeFolderQuestionPayload = {
-      id: ref.id,
+      id: `${generateLocalFolderId('local_fq')}_${idx}`,
       folderId,
       courseId: effectiveCourseId,
       userId,
       originalQuestionId: question.id || '',
-      questionText: question.questionText || '',
-      imageUrl: question.imageUrl || '',
-      options: Array.isArray(question.options) ? question.options : [],
+      questionText: typeof question.questionText === 'string' ? question.questionText : String(question.questionText ?? ''),
+      imageUrl: typeof question.imageUrl === 'string' ? question.imageUrl : '',
+      options: Array.isArray(question.options) ? question.options.map((o) => String(o ?? '')) : [],
       correctOptionIndex:
         typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,
-      explanation: question.explanation || '',
+      explanation: typeof question.explanation === 'string' ? question.explanation : '',
       sourceExamTitle: examTitle || 'اختبار في المنصة',
       studentChoiceIndex: typeof studentAnswerIndex === 'number' ? studentAnswerIndex : null,
       isAutoTransferredMistake: true,
       createdAt: new Date(baseTime + idx).toISOString(),
     };
 
-    newQuestions.push({ ref, record });
+    newQuestions.push({ record });
   });
 
   return { folderToCreate, newQuestions };
 }
 
 /**
- * Applies prepared cumulative mistakes to the local cache store immediately.
+ * Applies prepared cumulative mistakes to the permanent local IndexedDB + localStorage store immediately.
  */
 export function applyLocalCumulativeMistakes(
   userId: string,
@@ -487,8 +447,8 @@ export function applyLocalCumulativeMistakes(
 }
 
 /**
- * Transfers multiple mistaken questions from an exam in a SINGLE atomic writeBatch,
- * preserving all previous mistakes cumulatively and deduplicating strictly.
+ * Transfers multiple mistaken questions from an exam directly to permanent local storage
+ * (ZERO Firestore reads or writes).
  */
 export async function transferMistakesBatch({
   userId,
@@ -516,52 +476,17 @@ export async function transferMistakesBatch({
       return 0;
     }
 
-    // Update local cache immediately so cumulative mistakes are always visible offline/quota-limited too
-    if (prepared.folderToCreate) {
-      addLocalFolder(userId, prepared.folderToCreate.folder);
-      persistMistakesFolderId(userId, effectiveCourseId, prepared.folderToCreate.folder.id);
-    }
-    prepared.newQuestions.forEach(({ record }) => addLocalFolderQuestion(userId, record));
-
-    if (isQuotaExceededActive()) {
-      return prepared.newQuestions.length;
-    }
-
-    const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
-    if (prepared.folderToCreate) {
-      const { id: _id, ...folderPayload } = prepared.folderToCreate.folder;
-      ops.push({ ref: prepared.folderToCreate.ref, data: folderPayload });
-    }
-    prepared.newQuestions.forEach(({ ref, record }) => {
-      const { id: _id, ...fqPayload } = record;
-      ops.push({ ref, data: fqPayload });
-    });
-
-    for (let i = 0; i < ops.length; i += 450) {
-      const chunk = ops.slice(i, i + 450);
-      const batch = writeBatch(db);
-      chunk.forEach(({ ref, data }) => batch.set(ref, data));
-      await batch.commit();
-    }
-
-    if (ops.length > 0) {
-      trackLocalWrite(ops.length, 'نقل الأخطاء تلقائياً لمجلد الأخطاء');
-    }
-
+    applyLocalCumulativeMistakes(userId, effectiveCourseId, prepared);
     return prepared.newQuestions.length;
   } catch (err) {
-    if (isQuotaExceededError(err)) {
-      handleFirestoreError(err, OperationType.WRITE, 'folder_questions');
-    } else if (!isTransientFirestoreError(err)) {
-      console.warn('Note saving batch mistakes to folder_questions:', err);
-    }
+    console.warn('Note saving batch mistakes locally:', err);
     return 0;
   }
 }
 
 /**
- * Transfers a single mistaken question cumulatively into the student's course mistakes folder.
- * Uses cached folder_questions so repeated calls trigger ZERO repeated Firestore read queries or duplicate writes!
+ * Transfers a single mistaken question cumulatively into the student's permanent local course mistakes folder
+ * (ZERO Firestore reads or writes).
  */
 export async function transferMistakeImmediately({
   userId,
@@ -576,7 +501,7 @@ export async function transferMistakeImmediately({
   question: ExamQuestion;
   studentAnswerIndex?: number;
 }): Promise<boolean> {
-  if (!userId || !question || isQuotaExceededActive()) return false;
+  if (!userId || !question) return false;
   const effectiveCourseId = courseId || 'course_default_1';
 
   try {
@@ -585,43 +510,33 @@ export async function transferMistakeImmediately({
       return false;
     }
 
-    // Guard against duplicates currently inside the folder using cached folderQuestions
     const { folderQuestions } = await ensureStudentFoldersLoaded(userId);
     if (isQuestionAlreadyInFolder(folderQuestions, folderId, question)) {
       return false;
     }
 
-    const createdAt = new Date().toISOString();
-    const payload = {
+    const record: MistakeFolderQuestionPayload = {
+      id: generateLocalFolderId('local_fq'),
       folderId,
       courseId: effectiveCourseId,
       userId,
       originalQuestionId: question.id || '',
-      questionText: question.questionText || '',
-      imageUrl: question.imageUrl || '',
-      options: Array.isArray(question.options) ? question.options : [],
-      correctOptionIndex: typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,
-      explanation: question.explanation || '',
+      questionText: typeof question.questionText === 'string' ? question.questionText : String(question.questionText ?? ''),
+      imageUrl: typeof question.imageUrl === 'string' ? question.imageUrl : '',
+      options: Array.isArray(question.options) ? question.options.map((o) => String(o ?? '')) : [],
+      correctOptionIndex:
+        typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,
+      explanation: typeof question.explanation === 'string' ? question.explanation : '',
       sourceExamTitle: examTitle || 'اختبار في المنصة',
       studentChoiceIndex: typeof studentAnswerIndex === 'number' ? studentAnswerIndex : null,
       isAutoTransferredMistake: true,
-      createdAt,
+      createdAt: new Date().toISOString(),
     };
 
-    const addedRef = await addDoc(collection(db, 'folder_questions'), payload);
-    trackLocalWrite(1, 'نقل خطأ تلقائياً لمجلد الأخطاء');
-    addLocalFolderQuestion(userId, {
-      id: addedRef.id,
-      ...(payload as Omit<FolderQuestionItem, 'id'>),
-    });
-
+    addLocalFolderQuestion(userId, record);
     return true;
   } catch (err) {
-    if (isQuotaExceededError(err)) {
-      handleFirestoreError(err, OperationType.WRITE, 'folder_questions');
-    } else if (!isTransientFirestoreError(err)) {
-      console.warn('Error transferring mistake immediately to folder_questions:', err);
-    }
+    console.warn('Note transferring mistake locally:', err);
     return false;
   }
 }

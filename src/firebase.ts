@@ -39,7 +39,10 @@ if (isBrowserEnv) {
         if (
           joined.includes('@firebase/firestore') &&
           (joined.includes('Could not reach Cloud Firestore backend') ||
-            joined.includes('will operate in offline mode until it is able to successfully connect'))
+            joined.includes('will operate in offline mode until it is able to successfully connect') ||
+            joined.includes('Disconnecting idle stream') ||
+            joined.includes('Timed out waiting for new targets') ||
+            (joined.includes("GrpcConnection RPC 'Listen' stream") && joined.includes('CANCELLED')))
         ) {
           console.warn(...args);
           return;

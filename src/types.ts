@@ -90,6 +90,7 @@ export interface ExamQuestion {
   options: string[];
   correctOptionIndex: number;
   explanation?: string;
+  difficulty?: string;
 }
 
 export interface SectionItem {

@@ -34,6 +34,7 @@ interface ExamPenMenuButtonProps {
   onSelectMode: (mode: ExamPenMode) => void;
   variant: 'nimr' | 'blue' | 'default';
   isDarkMode?: boolean;
+  compact?: boolean;
 }
 
 /**
@@ -45,6 +46,7 @@ export const ExamPenMenuButton: React.FC<ExamPenMenuButtonProps> = ({
   onSelectMode,
   variant,
   isDarkMode = false,
+  compact = false,
 }) => {
   const { t } = useDialect();
   const [isOpen, setIsOpen] = useState(false);
@@ -111,6 +113,13 @@ export const ExamPenMenuButton: React.FC<ExamPenMenuButtonProps> = ({
       }`;
     }
     if (variant === 'nimr') {
+      if (compact) {
+        return `h-7 px-2 rounded text-white text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+          activeMode
+            ? 'bg-[#005B4F] ring-2 ring-amber-300/80'
+            : 'bg-[#2A8C82] hover:bg-[#217068]'
+        }`;
+      }
       return `flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
         activeMode
           ? isDarkMode
@@ -128,7 +137,7 @@ export const ExamPenMenuButton: React.FC<ExamPenMenuButtonProps> = ({
         ? 'border-indigo-500/30 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300'
         : 'border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800'
     }`;
-  }, [variant, activeMode, isDarkMode]);
+  }, [variant, activeMode, isDarkMode, compact]);
 
   return (
     <>
@@ -136,13 +145,16 @@ export const ExamPenMenuButton: React.FC<ExamPenMenuButtonProps> = ({
         ref={btnRef}
         type="button"
         onClick={handleToggleOpen}
-        data-preserve-colors={variant === 'blue' || (variant === 'nimr' && !!activeMode) ? 'true' : undefined}
+        data-preserve-colors={variant === 'blue' || variant === 'nimr' ? 'true' : undefined}
         className={buttonClassName}
         title={t.penToolBtn}
+        aria-label={t.penToolBtn}
       >
         <PenTool className="w-3.5 h-3.5 shrink-0" />
-        <span>{t.penToolBtn}</span>
-        <ChevronDown className={`w-3 h-3 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+        {!compact && <span>{t.penToolBtn}</span>}
+        {!compact && (
+          <ChevronDown className={`w-3 h-3 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+        )}
       </button>
 
       {isOpen && menuPos && (

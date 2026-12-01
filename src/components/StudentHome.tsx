@@ -865,7 +865,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     };
     syncFoldersFromStore();
     unsubs.push(subscribeStudentFolders(currentUser.id, syncFoldersFromStore));
-    ensureStudentFoldersLoaded(currentUser.id);
+    void ensureStudentFoldersLoaded(currentUser.id).catch(() => {});
 
     return () => {
       unsubs.forEach((fn) => fn());
@@ -2802,15 +2802,22 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       />
 
       {/* مجلداتي Modal */}
-      <FoldersModal
-        isOpen={showFoldersModal}
-        onClose={() => setShowFoldersModal(false)}
-        currentUser={currentUser}
-        onStartFolderExam={handleStartFolderExam}
-        isDarkMode={isDarkMode}
-        courseId={activeCourse?.id || 'course_default_1'}
-        courseTitle={activeCourse?.title}
-      />
+      {showFoldersModal && (
+        <ErrorBoundary
+          fallbackTitle="تعذر عرض نافذة المجلدات"
+          onReset={() => setShowFoldersModal(false)}
+        >
+          <FoldersModal
+            isOpen={showFoldersModal}
+            onClose={() => setShowFoldersModal(false)}
+            currentUser={currentUser}
+            onStartFolderExam={handleStartFolderExam}
+            isDarkMode={isDarkMode}
+            courseId={activeCourse?.id || 'course_default_1'}
+            courseTitle={activeCourse?.title}
+          />
+        </ErrorBoundary>
+      )}
 
       {/* المميزات Modal */}
       <FeaturesModal
