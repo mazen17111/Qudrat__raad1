@@ -37,9 +37,12 @@ import {
 } from './utils/studentFoldersStore';
 import { clearExamAttemptsMemoryCache } from './utils/examAttemptsCache';
 import {
+  getCachedTelegramUser,
   saveCachedTelegramUser,
+  markTelegramUserPendingSync,
   clearTelegramUserPendingSync,
   removeCachedTelegramUser,
+  buildFallbackTelegramUser,
 } from './utils/telegramUserCache';
 import { trackLocalRead, trackLocalWrite } from './utils/localUsageTracker';
 import { doc, getDoc, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
@@ -931,21 +934,54 @@ export default function App() {
     setActiveCourse(course);
   };
 
-  // Verify Telegram Login Widget redirect callback or global callback securely on the backend
+  // Verify Telegram Login Widget redirect callback or global callback, falling back to localStorage if Firestore fails
   useEffect(() => {
     const verifyAndLogin = async (tgPayload: any) => {
-      if (!tgPayload?.id || !tgPayload?.hash || !tgPayload?.auth_date) return;
+      if (!tgPayload?.id) return;
+      const tgIdStr = String(tgPayload.id).trim();
+      const fullName =
+        [tgPayload.first_name, tgPayload.last_name].filter(Boolean).join(' ').trim() ||
+        (tgPayload.username ? String(tgPayload.username).trim() : '') ||
+        `طالب_${tgIdStr}`;
+      const username = tgPayload.username ? String(tgPayload.username).trim() : '';
+      const photoUrl = tgPayload.photo_url ? String(tgPayload.photo_url).trim() : '';
+
+      if (tgPayload.hash && tgPayload.auth_date) {
+        try {
+          const resp = await fetch('/api/telegram/verify-widget', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(tgPayload),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.ok && data?.ok && data?.verified && data?.user) {
+            clearTelegramUserPendingSync(tgIdStr);
+            handleStudentLoginSuccess(data.user as StudentUser);
+            return;
+          }
+          if (resp.status === 403 || (resp.status === 401 && data?.reason === 'signature_mismatch')) {
+            return;
+          }
+        } catch {}
+      }
+
+      // Fallback immediately with received Telegram fields + localStorage session
+      const existingCached = getCachedTelegramUser(tgIdStr);
+      if (existingCached?.isDeleted) return;
+      const fallbackUser = buildFallbackTelegramUser({
+        telegramId: tgIdStr,
+        name: fullName,
+        username,
+        photoUrl,
+        existing: existingCached,
+      });
       try {
-        const resp = await fetch('/api/telegram/verify-widget', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(tgPayload),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (resp.ok && data?.ok && data?.verified && data?.user) {
-          handleStudentLoginSuccess(data.user as StudentUser);
-        }
+        localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(fallbackUser));
+        localStorage.setItem('raad_student_session', JSON.stringify(fallbackUser));
       } catch {}
+      saveCachedTelegramUser(fallbackUser);
+      markTelegramUserPendingSync(fallbackUser);
+      handleStudentLoginSuccess(fallbackUser);
     };
 
     if (pendingTelegramRedirectRef.current) {

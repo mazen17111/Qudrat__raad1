@@ -26,6 +26,7 @@ import {
   db,
   OperationType,
   isQuotaExceededError,
+  isQuotaExceededActive,
   isTransientFirestoreError,
   handleFirestoreError,
 } from '../firebase';
@@ -203,41 +204,165 @@ export const AuthView: React.FC<AuthViewProps> = ({
     onSuccessAuth(authenticatedUser);
   };
 
-  // Handle Telegram Authentication Callback from Widget (verifies HMAC hash on server, zero repeated Firestore reads)
+  // Handle Telegram Authentication Callback from Widget (onTelegramAuth)
   const handleTelegramAuthSuccess = async (tgUser: any) => {
     if (!tgUser || !tgUser.id) return;
     setTelegramLoading(true);
     setError('');
 
-    try {
-      const resp = await fetch('/api/telegram/verify-widget', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: tgUser.id,
-          first_name: tgUser.first_name,
-          last_name: tgUser.last_name,
-          username: tgUser.username,
-          photo_url: tgUser.photo_url,
-          auth_date: tgUser.auth_date,
-          hash: tgUser.hash,
-        }),
-      });
-      const data = await resp.json().catch(() => ({}));
+    const tgIdStr = String(tgUser.id).trim();
+    const firstName = tgUser.first_name ? String(tgUser.first_name).trim() : '';
+    const lastName = tgUser.last_name ? String(tgUser.last_name).trim() : '';
+    const fullName =
+      [firstName, lastName].filter(Boolean).join(' ') ||
+      (tgUser.username ? String(tgUser.username).trim() : '') ||
+      `طالب_${tgIdStr}`;
+    const username = tgUser.username ? String(tgUser.username).trim() : '';
+    const photoUrl = tgUser.photo_url ? String(tgUser.photo_url).trim() : '';
 
-      if (!resp.ok || !data?.ok || !data?.verified || !data?.user) {
-        setError(
-          data?.error ||
-            'تعذر التحقق من تسجيل الدخول عبر تليجرام، يرجى المحاولة مرة أخرى أو استخدام البريد الإلكتروني.'
-        );
+    try {
+      // 1. Try server verification when backend endpoint & token are available
+      if (tgUser.hash && tgUser.auth_date) {
+        try {
+          const resp = await fetch('/api/telegram/verify-widget', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: tgUser.id,
+              first_name: tgUser.first_name,
+              last_name: tgUser.last_name,
+              username: tgUser.username,
+              photo_url: tgUser.photo_url,
+              auth_date: tgUser.auth_date,
+              hash: tgUser.hash,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+
+          if (resp.ok && data?.ok && data?.verified && data?.user) {
+            clearTelegramUserPendingSync(tgIdStr);
+            finalizeTelegramLogin(data.user as StudentUser);
+            return;
+          }
+
+          if (resp.status === 403) {
+            setError(data?.error || 'هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+            return;
+          }
+
+          if (resp.status === 401 && data?.reason === 'signature_mismatch') {
+            setError(data?.error || 'تعذر التحقق من توقيع تليجرام، يرجى المحاولة مرة أخرى.');
+            return;
+          }
+        } catch (verifyErr) {
+          console.warn('Telegram widget server verify skipped, continuing with Firestore/local fallback:', verifyErr);
+        }
+      }
+
+      // 2. Separate try / catch for reading/saving student data in Firestore
+      let firestoreResolvedUser: StudentUser | null = null;
+      let isAccountBlocked = false;
+      try {
+        if (!isQuotaExceededActive()) {
+          const qStr = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
+          const userSnap = await getDocs(qStr);
+          trackLocalRead(Math.max(1, userSnap.size), 'التحقق من حساب تيليجرام');
+          const nowIso = new Date().toISOString();
+
+          if (!userSnap.empty) {
+            const userDoc = userSnap.docs[0];
+            const existingData = userDoc.data() as Partial<StudentUser>;
+            if (existingData.isDeleted) {
+              isAccountBlocked = true;
+            } else {
+              const mergedUser: StudentUser = {
+                ...(existingData as StudentUser),
+                id: userDoc.id,
+                name: (firstName || lastName) ? fullName : (existingData.name || fullName),
+                telegramId: tgIdStr,
+                telegramUsername: username || existingData.telegramUsername || '',
+                photoUrl: photoUrl || existingData.photoUrl || '',
+                lastLoginAt: nowIso,
+              };
+              await setDoc(
+                doc(db, 'users', userDoc.id),
+                {
+                  name: mergedUser.name,
+                  telegramUsername: mergedUser.telegramUsername,
+                  photoUrl: mergedUser.photoUrl,
+                  lastLoginAt: nowIso,
+                },
+                { merge: true }
+              );
+              trackLocalWrite(1, 'تحديث بيانات تيليجرام عند الدخول');
+              firestoreResolvedUser = mergedUser;
+            }
+          } else {
+            const newDocRef = doc(collection(db, 'users'));
+            const newUser: StudentUser = {
+              id: newDocRef.id,
+              name: fullName,
+              email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${tgIdStr}@raad.platform`,
+              password: `auto_tg_${tgIdStr}`,
+              daysAllowed: 0,
+              isUnlimited: false,
+              isVip: false,
+              subscriptionStatus: 'unspecified',
+              subscriptionStartDate: '',
+              subscriptionEndDate: '',
+              isCounterPaused: false,
+              pausedRemainingDays: 0,
+              isIndividuallyBlocked: false,
+              isIndividuallyWhitelisted: false,
+              watchedVideoIds: [],
+              totalExamsTaken: 0,
+              averageScore: 0,
+              enrolledCourseIds: [],
+              preferredThemeColor: 'default',
+              telegramId: tgIdStr,
+              telegramUsername: username,
+              photoUrl,
+              createdAt: nowIso,
+              lastLoginAt: nowIso,
+            };
+            await setDoc(newDocRef, newUser);
+            trackLocalWrite(1, 'إنشاء طالب تيليجرام جديد');
+            createLocalFolder(newDocRef.id, {
+              courseId: 'course_default_1',
+              title: 'مجلد الأخطاء',
+              isDefaultMistakesFolder: true,
+            });
+            firestoreResolvedUser = newUser;
+          }
+        }
+      } catch (firestoreErr) {
+        console.warn('Firestore Telegram read/save failed or quota exceeded; logging in via local Telegram data:', firestoreErr);
+      }
+
+      if (isAccountBlocked) {
+        setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
         return;
       }
 
-      clearTelegramUserPendingSync(String(tgUser.id));
-      finalizeTelegramLogin(data.user as StudentUser);
-    } catch (err: any) {
-      console.warn('Telegram widget verify error:', err);
-      setError('تعذر الاتصال بالخادم للتحقق من تليجرام، يرجى المحاولة مرة أخرى أو الدخول بالبريد الإلكتروني.');
+      if (firestoreResolvedUser) {
+        clearTelegramUserPendingSync(tgIdStr);
+        finalizeTelegramLogin(firestoreResolvedUser);
+        return;
+      }
+
+      // 3. Fallback: rely on received Telegram data (id, first_name, username, photo_url), persist to localStorage, enter immediately
+      const fallbackUser = await resolveTelegramFallbackUser({
+        telegramIdStr: tgIdStr,
+        name: fullName,
+        username,
+        photoUrl,
+      });
+      if (fallbackUser.isDeleted) {
+        setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+        return;
+      }
+      markTelegramUserPendingSync(fallbackUser);
+      finalizeTelegramLogin(fallbackUser);
     } finally {
       setTelegramLoading(false);
     }

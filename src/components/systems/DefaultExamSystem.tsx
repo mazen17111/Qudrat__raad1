@@ -899,11 +899,11 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
 
                 return (
-                  <button
-                    key={optIdx}
-                    type="button"
-                    onClick={() => handleSelectOption(currentIdx, optIdx)}
-                    className={`w-full text-right p-3.5 sm:p-4 rounded-2xl border-2 transition-all flex items-center justify-between text-sm sm:text-base font-bold cursor-pointer ${
+                    <button
+                      key={optIdx}
+                      type="button"
+                      onClick={() => handleSelectOption(currentIdx, optIdx)}
+                      className={`raad-option-interactive w-full text-right p-3.5 sm:p-4 rounded-2xl border-2 flex items-center justify-between text-sm sm:text-base font-bold cursor-pointer ${
                       isSelected
                         ? 'border-blue-500 bg-blue-500/15 text-blue-500 ring-2 ring-blue-500/30'
                         : isDarkMode

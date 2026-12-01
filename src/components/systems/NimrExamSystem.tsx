@@ -71,7 +71,7 @@ const NimrQuestionNumberGrid = React.memo<{
   isDarkMode,
   onSelectIndex,
 }) => (
-  <div className="grid grid-cols-6 gap-1.5 max-h-[240px] overflow-y-auto p-0.5 justify-items-center">
+  <div className="grid grid-cols-6 gap-1.5 max-h-[240px] overflow-y-auto p-1.5 justify-items-center">
     {Array.from({ length: totalQuestions }, (_, i) => {
       const isCurrent = i === currentIdx;
       const isAnswered = selectedAnswers[i] !== undefined;
@@ -1104,7 +1104,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                       key={optIdx}
                       type="button"
                       onClick={() => handleSelectOption(currentIdx, optIdx)}
-                      className={`w-full rounded-lg border min-h-[52px] px-4 py-3 text-right transition-all duration-150 flex items-center gap-3 cursor-pointer ${
+                      className={`raad-option-interactive w-full rounded-lg border min-h-[52px] px-4 py-3 text-right flex items-center gap-3 cursor-pointer ${
                         isSelected
                           ? isDarkMode
                             ? 'bg-teal-950/45 border-[#00A59A] ring-1 ring-[#00A59A] text-teal-100'

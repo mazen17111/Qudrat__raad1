@@ -360,7 +360,7 @@ const MemoExamRow = React.memo<{
   onStart: (exam: ContentItem) => void;
 }>(({ exam, idx, isDarkMode, readyBadgeText, startBtnText, onStart }) => (
   <div
-    className={`raad-card-interactive raad-list-row p-3.5 rounded-2xl border space-y-2.5 ${
+    className={`raad-card-interactive raad-attachment-card raad-list-row p-3.5 rounded-2xl border space-y-2.5 ${
       isDarkMode ? 'bg-slate-800/50 border-slate-700/60' : 'bg-white border-slate-200 shadow-sm'
     }`}
   >
@@ -412,7 +412,7 @@ const MemoFileRow = React.memo<{
   const fileLink = file.url || file.fileData;
   return (
     <div
-      className={`raad-card-interactive raad-list-row p-3 rounded-2xl border flex items-center justify-between text-xs ${
+      className={`raad-card-interactive raad-attachment-card raad-list-row p-3 rounded-2xl border flex items-center justify-between text-xs ${
         isDarkMode ? 'bg-slate-800/40 border-slate-700/60' : 'bg-white border-slate-200 shadow-sm'
       }`}
     >
@@ -424,7 +424,7 @@ const MemoFileRow = React.memo<{
         >
           {idx + 1}
         </span>
-        <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-500">
+        <div className="raad-attachment-icon p-2 rounded-xl bg-emerald-500/20 text-emerald-500">
           <FileText className="w-4 h-4" />
         </div>
         <div>
@@ -2592,10 +2592,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         {linkedExams.map((linkedEx) => (
                           <div
                             key={linkedEx.id}
-                            className={`raad-card-interactive rounded-3xl p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-4 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
+                            className={`raad-card-interactive raad-attachment-card rounded-3xl p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-4 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className={`px-3 py-1 rounded-full text-xs font-black ${linkedExamTheme.badgeBg} ${linkedExamTheme.badgeText} border ${linkedExamTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
+                              <span className={`raad-attachment-icon px-3 py-1 rounded-full text-xs font-black ${linkedExamTheme.badgeBg} ${linkedExamTheme.badgeText} border ${linkedExamTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
                                 <Award className={`w-3.5 h-3.5 ${linkedExamTheme.iconColor}`} />
                                 <span>اختبار تفاعلي مربوط 📝</span>
                               </span>
@@ -2634,7 +2634,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             <button
                               type="button"
                               onClick={() => handleOpenExamPrompt(linkedEx)}
-                              className={`w-full py-3.5 px-4 rounded-2xl ${linkedExamTheme.button} font-black text-xs md:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-95`}
+                              className={`w-full py-3.5 px-4 rounded-2xl ${linkedExamTheme.button} font-black text-xs md:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer`}
                             >
                               <Zap className="w-4 h-4" />
                               <span>{t.startExamBtn}</span>
@@ -2648,10 +2648,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           return (
                             <div
                               key={linkedFl.id}
-                              className={`raad-card-interactive rounded-3xl p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-4 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
+                              className={`raad-card-interactive raad-attachment-card rounded-3xl p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-4 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <span className={`px-3 py-1 rounded-full text-xs font-black ${linkedFileTheme.badgeBg} ${linkedFileTheme.badgeText} border ${linkedFileTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
+                                <span className={`raad-attachment-icon px-3 py-1 rounded-full text-xs font-black ${linkedFileTheme.badgeBg} ${linkedFileTheme.badgeText} border ${linkedFileTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
                                   <FileText className={`w-3.5 h-3.5 ${linkedFileTheme.iconColor}`} />
                                   <span>ملف ملخص مربوط 📁</span>
                                 </span>
@@ -2692,7 +2692,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                     href={fileLink}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className={`flex-1 py-3.5 px-4 rounded-2xl ${linkedFileTheme.button} font-black text-xs md:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer hover:scale-[1.01] active:scale-[0.99]`}
+                                    className={`flex-1 py-3.5 px-4 rounded-2xl ${linkedFileTheme.button} font-black text-xs md:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer`}
                                   >
                                     <FileText className="w-4 h-4" />
                                     <span>الانتقال للملف وفتحه 📁</span>

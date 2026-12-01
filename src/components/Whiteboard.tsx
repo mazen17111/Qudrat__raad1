@@ -168,7 +168,10 @@ export const Whiteboard: React.FC<WhiteboardProps> = ({ isDark = true }) => {
   return (
     <div className="flex flex-col h-full bg-slate-900/90 rounded-2xl border border-slate-700/60 overflow-hidden shadow-2xl">
       {/* Whiteboard Toolbar */}
-      <div className="p-2.5 bg-slate-800/90 border-b border-slate-700/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div
+        data-no-hover-scale="true"
+        className="p-2.5 bg-slate-800/90 border-b border-slate-700/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+      >
         <div className="flex items-center gap-1.5 font-bold text-slate-200">
           <Palette className="w-4 h-4 text-amber-400" />
           <span>سبورة الحل والمسودات الذكية</span>

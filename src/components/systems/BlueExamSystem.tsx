@@ -286,6 +286,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         {/* الشريط السفلي (أزرار المراجعة والإنهاء) */}
         <footer
           data-preserve-colors="true"
+          data-no-hover-scale="true"
           className={`text-white flex justify-end items-center p-0 h-[55px] shrink-0 overflow-x-auto shadow-inner ${
             isDarkMode ? 'bg-[#0f354f] border-t border-sky-500/30' : 'bg-[#1b4f72]'
           }`}
@@ -469,6 +470,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         {/* ================= 2. شريط الخيارات والأدوات الفرعي (Action Control Bar) ================= */}
         <div
           data-preserve-colors="true"
+          data-no-hover-scale="true"
           className={`border-t border-white/20 flex items-center h-[38px] px-2 shrink-0 select-none overflow-x-auto text-sm ${
             isDarkMode ? 'bg-[#0c2d44]' : 'bg-[#005A8C]'
           }`}
@@ -621,7 +623,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
             )}
 
             {/* قائمة الخيارات (Options List) */}
-            <div className="flex flex-col gap-5 sm:gap-[22px]">
+            <div className="flex flex-col gap-3.5 sm:gap-4">
               {safeOptions.map((option, optIdx) => {
                 const isSelected = selectedAnswers[currentIdx] === optIdx;
 
@@ -629,8 +631,14 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
                   <label
                     key={optIdx}
                     onClick={() => handleSelectOption(currentIdx, optIdx)}
-                    className={`flex items-center justify-between cursor-pointer transition select-none ${
-                      isDarkMode ? 'text-slate-100' : 'text-[#2c2c2c]'
+                    className={`raad-option-interactive rounded-xl px-4 py-3 border flex items-center justify-between cursor-pointer select-none ${
+                      isSelected
+                        ? isDarkMode
+                          ? 'bg-sky-950/40 border-sky-400 text-slate-100'
+                          : 'bg-[#f0f8ff] border-[#005A8C] text-[#2c2c2c]'
+                        : isDarkMode
+                        ? 'bg-slate-900/60 border-slate-800 text-slate-100'
+                        : 'bg-white border-slate-200 text-[#2c2c2c]'
                     } ${
                       fontSizeMode === 'large' ? 'text-xl sm:text-2xl' : 'text-lg sm:text-[20px]'
                     }`}
@@ -670,6 +678,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         {/* ================= 4. الشريط السفلي للتنقل (Bottom Control Bar) ================= */}
         <footer
           data-preserve-colors="true"
+          data-no-hover-scale="true"
           className={`h-[42px] flex justify-between items-center shrink-0 select-none px-0 ${
             isDarkMode ? 'bg-[#0f354f] border-t border-sky-500/25' : 'bg-[#005A8C]'
           }`}

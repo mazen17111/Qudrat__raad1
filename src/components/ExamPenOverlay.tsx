@@ -161,6 +161,7 @@ export const ExamPenMenuButton: React.FC<ExamPenMenuButtonProps> = ({
         <div
           ref={menuRef}
           dir="rtl"
+          data-no-hover-scale="true"
           data-exam-dark={isDarkMode ? 'true' : 'false'}
           style={{ top: menuPos.top, left: menuPos.left }}
           className={`fixed z-[99990] w-64 rounded-2xl border shadow-2xl p-1.5 space-y-1 animate-in fade-in duration-150 ${
@@ -503,6 +504,7 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
     return (
       <div
         dir="rtl"
+        data-no-hover-scale="true"
         data-exam-dark={isDarkMode ? 'true' : 'false'}
         className="absolute top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1.5 rounded-2xl shadow-2xl border animate-in fade-in duration-150"
         style={{
@@ -538,6 +540,7 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
     <div
       ref={containerRef}
       dir="rtl"
+      data-no-hover-scale="true"
       data-exam-dark={isDarkMode ? 'true' : 'false'}
       className={`absolute inset-0 z-30 flex flex-col overflow-hidden ${
         mode === 'overlay' && isPassthrough ? 'pointer-events-none' : 'pointer-events-auto'

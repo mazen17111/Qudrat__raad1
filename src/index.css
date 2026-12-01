@@ -23,11 +23,19 @@
     font-family: 'Cairo', 'Tajawal', system-ui, sans-serif;
   }
 
-  /* Lightweight GPU-composited button tap/click micro-interaction (transform/scale + opacity only) */
-  button:not(:disabled):not([data-no-press="true"]) {
-    transition: transform 0.2s ease, scale 0.2s ease, opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  /* Lightweight GPU-composited button hover + tap/click micro-interaction (transform/scale + opacity only) */
+  button:not(:disabled):not([data-no-press="true"]),
+  a[class*="px-"][class*="rounded"]:not([data-no-press="true"]) {
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), scale 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.22s ease;
   }
-  button:not(:disabled):not([data-no-press="true"]):active {
+  @media (hover: hover) {
+    button:not(:disabled):not([data-no-press="true"]):not(.raad-card-interactive):hover,
+    a[class*="px-"][class*="rounded"]:not([data-no-press="true"]):not(.raad-card-interactive):hover {
+      scale: 1.035;
+    }
+  }
+  button:not(:disabled):not([data-no-press="true"]):active,
+  a[class*="px-"][class*="rounded"]:not([data-no-press="true"]):active {
     scale: 0.95;
     opacity: 0.92;
   }
@@ -40,26 +48,46 @@
 
 .transition-all, .transition {
   transition-duration: 200ms !important;
-  transition-timing-function: ease !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
-/* Card hover micro-interaction: subtle -3px lift + theme-colored border glow */
+/* Card hover micro-interaction: subtle lift + gentle scale + theme-colored border glow */
 .raad-card-interactive {
-  transition: transform 0.2s ease, opacity 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
-  will-change: transform;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), scale 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, border-color 0.2s ease, box-shadow 0.22s ease;
+  will-change: transform, scale;
 }
 
 @media (hover: hover) {
   .raad-card-interactive:hover {
-    transform: translateY(-3px);
+    transform: translateY(-4px);
+    scale: 1.015;
     border-color: var(--raad-theme-border-hover, rgba(59, 130, 246, 0.6)) !important;
-    box-shadow: 0 10px 24px -6px var(--raad-theme-glow, rgba(59, 130, 246, 0.25)),
-                0 0 0 1px var(--raad-theme-glow-soft, rgba(59, 130, 246, 0.16)) !important;
+    box-shadow: 0 12px 26px -6px var(--raad-theme-glow, rgba(59, 130, 246, 0.28)),
+                0 0 0 1px var(--raad-theme-glow-soft, rgba(59, 130, 246, 0.18)) !important;
+  }
+
+  /* Video-linked attachments (exams & files) smooth scale pop */
+  .raad-attachment-card:hover {
+    transform: translateY(-5px);
+    scale: 1.028;
   }
 }
 
 .raad-card-interactive:active {
-  transform: scale(0.99);
+  transform: translateY(-1px);
+  scale: 0.985;
+  opacity: 0.96;
+}
+
+.raad-attachment-icon {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), scale 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .raad-attachment-card:hover .raad-attachment-icon {
+    transform: rotate(-3deg);
+    scale: 1.08;
+  }
 }
 
 /* Fast off-screen skipping for long lists & question banks on weak devices */
@@ -75,7 +103,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .raad-card-interactive,
-  button:not(:disabled) {
+  .raad-attachment-card,
+  .raad-attachment-icon,
+  button:not(:disabled),
+  a[class*="px-"][class*="rounded"] {
     transition-duration: 0.01ms !important;
   }
 }
