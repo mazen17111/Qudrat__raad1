@@ -1,12 +1,5 @@
 import React from 'react';
-import {
-  Send,
-  AlertCircle,
-  Mail,
-  UserCheck,
-  PlusCircle,
-  ArrowRight,
-} from 'lucide-react';
+import { Send, AlertCircle, Mail } from 'lucide-react';
 
 export interface TelegramAccount {
   id: string | number;
@@ -25,48 +18,35 @@ interface TelegramLoginCardProps {
   isLoading?: boolean;
   errorMessage?: string;
   onSwitchToEmail?: () => void;
-  isDarkMode?: boolean;
+  onBotLoginClick?: () => void;
+  isWaitingForBotAuth?: boolean;
+  onCancelWaitingBotAuth?: () => void;
 }
 
 export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
-  accounts = [],
-  onLogin,
-  onUseAnotherAccount,
   widgetNode,
-  isAddingNew = false,
-  isLoading = false,
   errorMessage,
   onSwitchToEmail,
-  isDarkMode = true,
 }) => {
-  const showSavedAccounts = accounts.length > 0 && !isAddingNew;
-
   return (
     <div
       dir="rtl"
       data-preserve-colors="true"
-      className={`w-full max-w-lg mx-auto rounded-3xl border shadow-2xl p-5 sm:p-7 text-right transition-colors duration-200 font-sans ${
-        isDarkMode
-          ? 'bg-[#1E293B] border-slate-700/80 text-slate-100 shadow-slate-950/70'
-          : 'bg-white border-slate-200 text-slate-900 shadow-slate-200/70'
-      }`}
+      className="w-full max-w-md mx-auto rounded-3xl bg-[#1E293B] border border-slate-700/80 shadow-2xl p-6 sm:p-7 text-right transition-all duration-300 select-none text-slate-100 font-sans"
     >
       {/* ================= 1. رأس الكارت ================= */}
-      <div
-        className={`flex flex-col items-center text-center space-y-3 pb-5 border-b ${
-          isDarkMode ? 'border-slate-700/60' : 'border-slate-200'
-        }`}
-      >
+      <div className="flex flex-col items-center text-center space-y-3 pb-5 border-b border-slate-700/60">
+        {/* أيقونة تليجرام الدائرية الزرقاء */}
         <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-sky-500 to-blue-600 flex items-center justify-center shadow-lg shadow-sky-500/25 ring-4 ring-sky-500/20">
           <Send className="w-7 h-7 text-white fill-current -translate-x-0.5 translate-y-0.5" />
         </div>
 
         <div className="space-y-1">
-          <h2 className={`text-xl sm:text-2xl font-black tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+          <h2 className="text-xl sm:text-2xl font-black text-white tracking-wide">
             تسجيل الدخول بتليجرام
           </h2>
-          <p className={`text-xs sm:text-sm font-medium leading-relaxed max-w-sm mx-auto ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-            اضغط على زر تليجرام بالأسفل لتسجيل الدخول السريع والآمن بحسابك.
+          <p className="text-xs sm:text-sm text-slate-400 font-medium leading-relaxed max-w-xs mx-auto">
+            اضغط على زر تليجرام أدناه للمتابعة وتسجيل الدخول الفوري.
           </p>
         </div>
       </div>
@@ -79,110 +59,21 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
         </div>
       )}
 
-      {/* ================= 2. الحسابات المحفوظة أو ويدجت تليجرام الرسمي ================= */}
-      {showSavedAccounts ? (
-        <div className="my-5 space-y-3">
-          <p className={`text-xs font-bold ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-            حسابات تليجرام المحفوظة على هذا الجهاز:
-          </p>
+      {/* ================= 2. زر تسجيل الدخول بتليجرام فقط ================= */}
+      <div className="my-5 p-5 rounded-2xl bg-slate-800/70 border border-slate-700 text-center space-y-3">
+        <p className="text-xs text-slate-300 font-medium leading-relaxed">
+          تسجيل الدخول عبر تليجرام:
+        </p>
 
-          <div className="space-y-2.5">
-            {accounts.map((acc) => (
-              <button
-                key={String(acc.id)}
-                type="button"
-                disabled={isLoading}
-                onClick={() => onLogin?.(acc)}
-                className={`raad-card-interactive w-full p-3.5 rounded-2xl border flex items-center justify-between gap-3 transition cursor-pointer disabled:opacity-60 ${
-                  isDarkMode
-                    ? 'bg-slate-800/80 border-slate-700 hover:border-sky-500/70'
-                    : 'bg-slate-50 border-slate-200 hover:border-sky-500/70'
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  {acc.photoUrl ? (
-                    <img
-                      src={acc.photoUrl}
-                      alt={acc.name}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-10 h-10 rounded-full object-cover border border-sky-500/40 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black flex items-center justify-center shrink-0">
-                      {(acc.name || 'ط').charAt(0)}
-                    </div>
-                  )}
-                  <div className="text-right min-w-0">
-                    <div className={`text-sm font-black truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                      {acc.name}
-                    </div>
-                    {acc.username && (
-                      <div className="text-[11px] text-sky-400 font-bold truncate" dir="ltr">
-                        @{acc.username}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <span className="px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 text-xs font-black flex items-center gap-1 shrink-0">
-                  <UserCheck className="w-3.5 h-3.5" />
-                  <span>{isLoading ? 'جاري الدخول...' : 'دخول سريع'}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-
-          {onUseAnotherAccount && (
-            <button
-              type="button"
-              onClick={onUseAnotherAccount}
-              className={`w-full py-2.5 px-4 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition cursor-pointer ${
-                isDarkMode
-                  ? 'bg-slate-800/50 border-slate-700 text-sky-400 hover:bg-slate-800'
-                  : 'bg-slate-50 border-slate-200 text-sky-700 hover:bg-slate-100'
-              }`}
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>تسجيل الدخول بحساب تليجرام آخر</span>
-            </button>
-          )}
+        {/* زر ويدجت تليجرام الرسمي */}
+        <div className="flex justify-center items-center min-h-[46px] w-full pt-1">
+          {widgetNode}
         </div>
-      ) : (
-        <div className="my-5 space-y-4">
-          {accounts.length > 0 && isAddingNew && onUseAnotherAccount && (
-            <button
-              type="button"
-              onClick={onUseAnotherAccount}
-              className={`text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                isDarkMode ? 'text-sky-400 hover:text-sky-300' : 'text-sky-700 hover:text-sky-900'
-              }`}
-            >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span>العودة للحسابات المحفوظة</span>
-            </button>
-          )}
-
-          {/* زر ويدجت تليجرام الرسمي */}
-          <div
-            className={`p-5 rounded-2xl border flex justify-center items-center min-h-[76px] w-full ${
-              isDarkMode
-                ? 'bg-slate-800/70 border-slate-700'
-                : 'bg-slate-50 border-slate-200'
-            }`}
-          >
-            {widgetNode}
-          </div>
-        </div>
-      )}
+      </div>
 
       {/* التبديل للدخول بالبريد الإلكتروني */}
       {onSwitchToEmail && (
-        <div
-          className={`pt-3.5 border-t text-center ${
-            isDarkMode ? 'border-slate-700/60' : 'border-slate-200'
-          }`}
-        >
+        <div className="pt-3 border-t border-slate-700/60 text-center">
           <button
             type="button"
             onClick={onSwitchToEmail}

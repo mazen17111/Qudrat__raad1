@@ -606,7 +606,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     }
 
     // Calculate updated participant state
-    const currentParticipant = (activeChallengeRoom.participants || {})[currentUser.id] || {
+    const currentParticipant = activeChallengeRoom.participants[currentUser.id] || {
       userId: currentUser.id,
       name: currentUser.name,
       score: 0,

@@ -1943,15 +1943,29 @@ app.get('/api/stream', async (req: Request, res: Response) => {
   streamExternalUrl(normalizedUrl, req, res);
 });
 
-// ================= TELEGRAM WIDGET & LOCAL USER CACHE =================
+// ================= TELEGRAM BOT & WEBHOOK INTEGRATION (@Ra3d6_bot) =================
 
+interface TelegramSessionData {
+  sessionId: string;
+  status: 'pending' | 'authenticated';
+  user?: any;
+  telegramId?: number | string;
+  telegramChatId?: number | string;
+  authenticatedAt?: string;
+  createdAt: string;
+}
+
+const activeTelegramSessions = new Map<string, TelegramSessionData>();
 const missingMediaCache = new Map<string, number>();
 const MISSING_MEDIA_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const sessionFirestoreCheckAt = new Map<string, number>();
+const SESSION_FIRESTORE_THROTTLE_MS = 10 * 1000; // Check Firestore at most every 10s per pending session
+let latestPendingSessionId: string | null = null;
 let cachedBotToken: string | null = process.env.TELEGRAM_BOT_TOKEN || null;
 let lastBotTokenLookupAt = 0;
 const BOT_TOKEN_NEGATIVE_TTL_MS = 5 * 60 * 1000;
 
-// Persistent Local Telegram User Cache (keeps Telegram login seamless without repeated Firestore reads)
+// Persistent Local Telegram User Cache (keeps Telegram login seamless even during Firestore quota limits)
 const telegramUsersCachePath = path.join(uploadBaseDir, '.telegram-users-cache.json');
 const telegramUsersCache = new Map<string, any>();
 let firestoreQuotaBackoffUntil = 0;
@@ -2019,10 +2033,6 @@ loadLocalTelegramUsersCache();
 
 // Helper to resolve bot token from env or Firestore
 async function getTelegramBotToken(): Promise<string | null> {
-  if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_BOT_TOKEN.trim()) {
-    cachedBotToken = process.env.TELEGRAM_BOT_TOKEN.trim();
-    return cachedBotToken;
-  }
   if (cachedBotToken) return cachedBotToken;
   if (isServerFirestoreQuotaBackedOff()) return null;
   if (Date.now() - lastBotTokenLookupAt < BOT_TOKEN_NEGATIVE_TTL_MS) {
@@ -2050,319 +2060,120 @@ async function getTelegramBotToken(): Promise<string | null> {
   return null;
 }
 
-// Verify official Telegram Login Widget HMAC-SHA256 signature using Bot Token
-function verifyTelegramWidgetHash(
-  payload: Record<string, any>,
-  botToken: string
-): { valid: boolean; reason?: string } {
-  const providedHash = typeof payload?.hash === 'string' ? payload.hash.trim().toLowerCase() : '';
-  if (!/^[a-f0-9]{64}$/.test(providedHash)) {
-    return { valid: false, reason: 'invalid_hash_format' };
-  }
-
-  const authDateNum = Number(payload?.auth_date);
-  if (!Number.isFinite(authDateNum) || authDateNum <= 0) {
-    return { valid: false, reason: 'invalid_auth_date' };
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (nowSec - authDateNum > 86400 || authDateNum - nowSec > 300) {
-    return { valid: false, reason: 'expired_auth_date' };
-  }
-
-  const allowedKeys = ['auth_date', 'first_name', 'id', 'last_name', 'photo_url', 'username'];
-  const checkLines = allowedKeys
-    .filter((k) => payload[k] !== undefined && payload[k] !== null && String(payload[k]) !== '')
-    .sort()
-    .map((k) => `${k}=${String(payload[k])}`);
-
-  if (checkLines.length === 0) {
-    return { valid: false, reason: 'empty_payload' };
-  }
-
-  const dataCheckString = checkLines.join('\n');
-  const secretKey = crypto.createHash('sha256').update(botToken).digest();
-  const computedHex = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
-
-  const a = Buffer.from(computedHex, 'hex');
-  const b = Buffer.from(providedHash, 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return { valid: false, reason: 'signature_mismatch' };
-  }
-
-  return { valid: true };
-}
-
-// Resolve or provision a Telegram student (Cache-first: 0 repeated Firestore reads for known users)
-async function resolveOrCreateTelegramStudent(params: {
-  telegramId: string | number;
-  firstName?: string;
-  lastName?: string;
-  username?: string;
-  photoUrl?: string;
-  chatId?: string | number;
-}): Promise<{ user: any; blocked?: boolean }> {
-  const telegramIdStr = String(params.telegramId).trim();
-  const firstName = (params.firstName || '').trim();
-  const lastName = (params.lastName || '').trim();
-  const username = (params.username || '').trim();
-  const photoUrl = (params.photoUrl || '').trim();
-  const resolvedChatId = params.chatId ? String(params.chatId).trim() : '';
-  const fullName = [firstName, lastName].filter(Boolean).join(' ') || username || `طالب_${telegramIdStr}`;
-  const nowIso = new Date().toISOString();
-
-  // 1. Check persistent server cache FIRST (0 Firestore reads!)
-  const cached = telegramUsersCache.get(telegramIdStr);
-  if (cached) {
-    if (cached.isDeleted) {
-      return { user: cached, blocked: true };
-    }
-
-    const updatedCached = {
-      ...cached,
-      name: (firstName || lastName) ? fullName : (cached.name || fullName),
-      telegramId: telegramIdStr,
-      telegramUsername: username || cached.telegramUsername || '',
-      photoUrl: photoUrl || cached.photoUrl || '',
-      telegramChatId: resolvedChatId || cached.telegramChatId || '',
-      lastLoginAt: nowIso,
-    };
-
-    // Only write changed profile fields to Firestore if backed by a real doc ID & changed
-    if (
-      telegramDb &&
-      !isServerFirestoreQuotaBackedOff() &&
-      cached.id &&
-      !String(cached.id).startsWith('tg_')
-    ) {
-      const diffPayload: Record<string, any> = {};
-      if (updatedCached.name !== (cached.name || '')) diffPayload.name = updatedCached.name;
-      if (updatedCached.telegramUsername !== (cached.telegramUsername || '')) {
-        diffPayload.telegramUsername = updatedCached.telegramUsername;
-      }
-      if (updatedCached.photoUrl !== (cached.photoUrl || '')) diffPayload.photoUrl = updatedCached.photoUrl;
-      if (resolvedChatId && resolvedChatId !== String(cached.telegramChatId || '')) {
-        diffPayload.telegramChatId = resolvedChatId;
-      }
-      if (Object.keys(diffPayload).length > 0) {
-        diffPayload.lastLoginAt = nowIso;
-        updateDoc(doc(telegramDb, 'users', String(cached.id)), diffPayload)
-          .then(() => recordServerFirestoreOp('write', 1, 'تحديث بيانات تيليجرام المتغيرة'))
-          .catch((e) => noteServerFirestoreError(e));
-      }
-    }
-
-    persistTelegramUserEntry(updatedCached);
-    return { user: updatedCached };
-  }
-
-  // 2. Cache miss -> single Firestore lookup (if available and not quota-backed off)
-  if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
+// Helper to save bot token to Firestore
+async function saveTelegramBotToken(token: string): Promise<void> {
+  cachedBotToken = token;
+  if (telegramDb) {
     try {
-      let userDoc: any = null;
-      const qStr = query(collection(telegramDb, 'users'), where('telegramId', '==', telegramIdStr));
-      let userSnap = await getDocs(qStr);
-      recordServerFirestoreOp('read', Math.max(1, userSnap.size), 'بحث طالب تيليجرام');
-      if (userSnap.empty && /^\d+$/.test(telegramIdStr)) {
-        const qNum = query(collection(telegramDb, 'users'), where('telegramId', '==', Number(telegramIdStr)));
-        userSnap = await getDocs(qNum);
-        recordServerFirestoreOp('read', Math.max(1, userSnap.size), 'بحث طالب تيليجرام');
-      }
-      if (!userSnap.empty) {
-        userDoc = userSnap.docs[0];
-      }
-
-      if (userDoc) {
-        const existingData = userDoc.data();
-        if (existingData.isDeleted) {
-          const deletedUser = { ...existingData, id: userDoc.id };
-          persistTelegramUserEntry(deletedUser);
-          return { user: deletedUser, blocked: true };
-        }
-
-        const resolvedUser = {
-          ...existingData,
-          id: userDoc.id,
-          name: (firstName || lastName) ? fullName : (existingData.name || fullName),
-          telegramId: telegramIdStr,
-          telegramUsername: username || existingData.telegramUsername || '',
-          photoUrl: photoUrl || existingData.photoUrl || '',
-          telegramChatId: resolvedChatId || existingData.telegramChatId || '',
-          lastLoginAt: nowIso,
-        };
-
-        const updatePayload: Record<string, any> = {};
-        if (resolvedUser.name && resolvedUser.name !== (existingData.name || '')) {
-          updatePayload.name = resolvedUser.name;
-        }
-        if (resolvedUser.telegramUsername && resolvedUser.telegramUsername !== (existingData.telegramUsername || '')) {
-          updatePayload.telegramUsername = resolvedUser.telegramUsername;
-        }
-        if (resolvedUser.photoUrl && resolvedUser.photoUrl !== (existingData.photoUrl || '')) {
-          updatePayload.photoUrl = resolvedUser.photoUrl;
-        }
-        if (resolvedChatId && resolvedChatId !== String(existingData.telegramChatId || '')) {
-          updatePayload.telegramChatId = resolvedChatId;
-        }
-
-        if (Object.keys(updatePayload).length > 0) {
-          updatePayload.lastLoginAt = nowIso;
-          await updateDoc(doc(telegramDb, 'users', userDoc.id), updatePayload);
-          recordServerFirestoreOp('write', 1, 'تحديث بيانات تيليجرام عند الدخول');
-        }
-
-        persistTelegramUserEntry(resolvedUser);
-        return { user: resolvedUser };
-      }
-
-      // Create new student in Firestore once
-      const newUserData = {
-        name: fullName,
-        email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${telegramIdStr}@raad.platform`,
-        password: `auto_tg_${telegramIdStr}`,
-        daysAllowed: 0,
-        isUnlimited: false,
-        isVip: false,
-        subscriptionStatus: 'unspecified',
-        subscriptionStartDate: '',
-        subscriptionEndDate: '',
-        isCounterPaused: false,
-        pausedRemainingDays: 0,
-        isIndividuallyBlocked: false,
-        isIndividuallyWhitelisted: false,
-        watchedVideoIds: [],
-        totalExamsTaken: 0,
-        averageScore: 0,
-        enrolledCourseIds: [],
-        preferredThemeColor: 'default',
-        telegramId: telegramIdStr,
-        telegramChatId: resolvedChatId,
-        telegramUsername: username,
-        photoUrl,
-        createdAt: nowIso,
-        lastLoginAt: nowIso,
-      };
-      const newDocRef = doc(collection(telegramDb, 'users'));
-      await setDoc(newDocRef, newUserData);
-      recordServerFirestoreOp('write', 1, 'إنشاء طالب تيليجرام جديد');
-
-      try {
-        await addDoc(collection(telegramDb, 'folders'), {
-          userId: newDocRef.id,
-          courseId: 'course_default_1',
-          title: 'مجلد الاخطاء',
-          isDefaultMistakesFolder: true,
-          createdAt: nowIso,
-        });
-        recordServerFirestoreOp('write', 1, 'إنشاء مجلد الأخطاء');
-      } catch {}
-
-      const createdUser = { ...newUserData, id: newDocRef.id };
-      persistTelegramUserEntry(createdUser);
-      return { user: createdUser };
-    } catch (dbErr) {
-      noteServerFirestoreError(dbErr);
-      console.warn('[Telegram Resolve] Firestore fallback notice:', (dbErr as any)?.message || dbErr);
+      await setDoc(doc(telegramDb, 'system_settings', 'telegram_bot'), {
+        token,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
+      await setDoc(doc(telegramDb, 'system_settings', 'global'), {
+        telegramBotToken: token,
+      }, { merge: true });
+      recordServerFirestoreOp('write', 2, 'حفظ توكن البوت');
+      console.log('[Telegram Server] Saved bot token to Firestore system_settings');
+    } catch (e: any) {
+      console.warn('[Telegram Server] Could not save token to Firestore:', e.message);
     }
   }
-
-  // 3. Zero-Firestore deterministic local profile fallback
-  const fallbackUser = {
-    id: `tg_${telegramIdStr}`,
-    name: fullName,
-    email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${telegramIdStr}@raad.platform`,
-    password: `auto_tg_${telegramIdStr}`,
-    daysAllowed: 0,
-    isUnlimited: false,
-    isVip: false,
-    subscriptionStatus: 'unspecified',
-    subscriptionStartDate: '',
-    subscriptionEndDate: '',
-    isCounterPaused: false,
-    pausedRemainingDays: 0,
-    isIndividuallyBlocked: false,
-    isIndividuallyWhitelisted: false,
-    watchedVideoIds: [],
-    totalExamsTaken: 0,
-    averageScore: 0,
-    enrolledCourseIds: [],
-    preferredThemeColor: 'default',
-    telegramId: telegramIdStr,
-    telegramChatId: resolvedChatId,
-    telegramUsername: username,
-    photoUrl,
-    createdAt: nowIso,
-    lastLoginAt: nowIso,
-  };
-  persistTelegramUserEntry(fallbackUser);
-  return { user: fallbackUser };
 }
 
-// Verify official Telegram Login Widget payload (HMAC-SHA256 hash) & return authenticated StudentUser
-app.post('/api/telegram/verify-widget', async (req: Request, res: Response) => {
-  try {
-    const payload = req.body || {};
-    if (!payload || !payload.id || !payload.hash || !payload.auth_date) {
-      res.status(400).json({
-        ok: false,
-        verified: false,
-        error: 'بيانات التحقق من تليجرام غير مكتملة.',
-      });
-      return;
-    }
-
-    const botToken = await getTelegramBotToken();
-    if (!botToken) {
-      res.status(503).json({
-        ok: false,
-        verified: false,
-        missingToken: true,
-        error: 'توكن البوت (TELEGRAM_BOT_TOKEN) غير مهيأ على الخادم للتحقق من توقيع تليجرام.',
-      });
-      return;
-    }
-
-    const check = verifyTelegramWidgetHash(payload, botToken);
-    if (!check.valid) {
-      res.status(401).json({
-        ok: false,
-        verified: false,
-        reason: check.reason,
-        error: 'تعذر التحقق من توقيع تليجرام، يرجى المحاولة مرة أخرى.',
-      });
-      return;
-    }
-
-    const resolved = await resolveOrCreateTelegramStudent({
-      telegramId: payload.id,
-      firstName: payload.first_name,
-      lastName: payload.last_name,
-      username: payload.username,
-      photoUrl: payload.photo_url,
-    });
-
-    if (resolved.blocked) {
-      res.status(403).json({
-        ok: false,
-        verified: true,
-        error: 'هذا الحساب تم حظره أو حذفه من قبل الإدارة.',
-      });
-      return;
-    }
-
-    res.json({
-      ok: true,
-      verified: true,
-      user: resolved.user,
-    });
-  } catch (err: any) {
-    console.error('[Telegram Verify Widget] Error:', err?.message || err);
-    res.status(500).json({
-      ok: false,
-      verified: false,
-      error: 'حدث خطأ أثناء التحقق من حساب تليجرام.',
-    });
+// Register pending session when student clicks "تسجيل الدخول عبر التليجرام (عبر البوت)"
+app.post('/api/telegram/register-pending-session', (req: Request, res: Response) => {
+  const { sessionId } = req.body;
+  if (!sessionId) {
+    res.status(400).json({ success: false, error: 'Missing sessionId' });
+    return;
   }
+  latestPendingSessionId = sessionId;
+  activeTelegramSessions.set(sessionId, {
+    sessionId,
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+  });
+  console.log(`[Telegram Server] Registered pending session: ${sessionId}`);
+  res.json({ success: true, sessionId });
+});
+
+// Check session status (polled by student browser while waiting for bot start)
+app.get('/api/telegram/check-session', async (req: Request, res: Response) => {
+  const sessionId = req.query.sessionId as string;
+  if (!sessionId) {
+    res.status(400).json({ error: 'Missing sessionId' });
+    return;
+  }
+
+  // 1. In-memory check (instant, 0 Firestore reads)
+  const memSession = activeTelegramSessions.get(sessionId) || activeTelegramSessions.get('global_latest') || activeTelegramSessions.get('default');
+  if (memSession && memSession.status === 'authenticated' && memSession.user) {
+    res.json({ authenticated: true, user: memSession.user });
+    return;
+  }
+
+  if (isServerFirestoreQuotaBackedOff()) {
+    res.json({ authenticated: false, quotaExceeded: true });
+    return;
+  }
+
+  // 2. Throttled Firestore fallback check (max once every 10s per sessionId, skipped if quota backed off)
+  const now = Date.now();
+  const lastCheck = sessionFirestoreCheckAt.get(sessionId) || 0;
+  if (telegramDb && now - lastCheck >= SESSION_FIRESTORE_THROTTLE_MS) {
+    sessionFirestoreCheckAt.set(sessionId, now);
+    try {
+      // Check requested sessionId
+      const snap = await getDoc(doc(telegramDb, 'telegram_login_sessions', sessionId));
+      recordServerFirestoreOp('read', 1, 'فحص جلسة دخول تيليجرام');
+      if (snap.exists()) {
+        const data = snap.data();
+        if (data.status === 'authenticated' && data.user) {
+          persistTelegramUserEntry(data.user);
+          activeTelegramSessions.set(sessionId, {
+            sessionId,
+            status: 'authenticated',
+            user: data.user,
+            telegramId: data.telegramId,
+            telegramChatId: data.telegramChatId,
+            createdAt: data.createdAt,
+            authenticatedAt: data.authenticatedAt,
+          });
+          res.json({ authenticated: true, user: data.user });
+          return;
+        }
+      }
+
+      // Fallback check global_latest
+      const globalSnap = await getDoc(doc(telegramDb, 'telegram_login_sessions', 'global_latest'));
+      recordServerFirestoreOp('read', 1, 'فحص آخر جلسة تيليجرام');
+      if (globalSnap.exists()) {
+        const data = globalSnap.data();
+        if (data.status === 'authenticated' && data.user) {
+          // If authenticated within the last 2 minutes and not purged after authentication
+          const authTime = data.authenticatedAt ? new Date(data.authenticatedAt).getTime() : 0;
+          const purgedTs =
+            Math.max(
+              data.user?.id ? purgedUserTimestamps.get(String(data.user.id)) || 0 : 0,
+              data.telegramId ? purgedUserTimestamps.get(`tg:${String(data.telegramId)}`) || 0 : 0
+            );
+          if (Date.now() - authTime < 120000 && authTime > purgedTs) {
+            persistTelegramUserEntry(data.user);
+            res.json({ authenticated: true, user: data.user });
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      noteServerFirestoreError(e);
+      if (isServerQuotaError(e)) {
+        res.json({ authenticated: false, quotaExceeded: true });
+        return;
+      }
+    }
+  }
+
+  res.json({ authenticated: false });
 });
 
 // Resolve or cache Telegram student profile smoothly even when Firestore quota is temporarily reached
@@ -2488,7 +2299,419 @@ app.post('/api/telegram/purge-cached-user', (req: Request, res: Response) => {
     }
   }
 
+  // Clear any in-memory session referencing the deleted user
+  for (const [sessId, sess] of activeTelegramSessions.entries()) {
+    const sessUid = sess?.user?.id ? String(sess.user.id) : '';
+    const sessTg = sess?.telegramId ? String(sess.telegramId) : '';
+    if ((targetUserId && sessUid === targetUserId) || (tgIdStr && sessTg === tgIdStr)) {
+      activeTelegramSessions.delete(sessId);
+    }
+  }
+
   res.json({ ok: true, purged: changed });
+});
+
+// Helper to send Telegram message to student chat
+async function sendTelegramMessage(chatId: number | string, text: string) {
+  const botToken = await getTelegramBotToken();
+  if (!botToken) {
+    console.log(`[Telegram Bot (token not set)] Message to chat ${chatId}: "${text}"`);
+    return;
+  }
+  try {
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: text,
+      }),
+    });
+    const result: any = await resp.json();
+    console.log(`[Telegram Bot] Message sent to chat ${chatId}:`, result?.ok ? 'SUCCESS' : result);
+  } catch (err: any) {
+    console.warn(`[Telegram Bot] Failed to send message to chat ${chatId}:`, err.message);
+  }
+}
+
+// Main Telegram Webhook endpoint for @Ra3d6_bot
+app.post('/api/telegram/webhook', async (req: Request, res: Response) => {
+  try {
+    const update = req.body;
+    console.log('[Telegram Webhook] Received update:', JSON.stringify(update));
+
+    const message = update?.message || update?.edited_message || update?.callback_query?.message;
+    if (!message) {
+      res.json({ ok: true, ignored: 'No message object' });
+      return;
+    }
+
+    const text = (message.text || update?.callback_query?.data || '').trim();
+    const chatId = message.chat?.id || update?.callback_query?.from?.id;
+    const from = update?.callback_query?.from || message.from;
+
+    if (!from || !chatId) {
+      res.json({ ok: true, ignored: 'No from/chat' });
+      return;
+    }
+
+    // Process /start command or any interaction from the student
+    const isStartCommand = text.startsWith('/start') || text.toLowerCase().includes('start') || text === 'ابدأ' || text === 'بدء';
+    const parts = text.split(' ');
+    const startParam = parts[1] || ''; // e.g. "login" or "login_tg_12345"
+
+    let targetSessionId = '';
+    if (startParam.startsWith('login_')) {
+      targetSessionId = startParam.replace('login_', '').trim();
+    } else if (startParam === 'login' || !startParam || isStartCommand) {
+      targetSessionId = latestPendingSessionId || 'default';
+    }
+
+    const telegramId = from.id;
+    const firstName = from.first_name || 'طالب';
+    const lastName = from.last_name || '';
+    const fullName = [firstName, lastName].filter(Boolean).join(' ') || 'طالب رعد';
+    const username = from.username || '';
+
+    let authenticatedUser: any = null;
+
+    // 1. Firestore persistence: update/create user and save chat ID (unless quota backed off)
+    const cachedExistingTgUser = telegramUsersCache.get(String(telegramId));
+    if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
+      try {
+        // Look up student cleanly (string first, then numeric fallback)
+        let userDoc: any = null;
+        if (cachedExistingTgUser?.id && !String(cachedExistingTgUser.id).startsWith('tg_')) {
+          try {
+            const directSnap = await getDoc(doc(telegramDb, 'users', String(cachedExistingTgUser.id)));
+            recordServerFirestoreOp('read', 1, 'فحص حساب تيليجرام بالمعرف');
+            if (directSnap.exists()) {
+              userDoc = directSnap;
+            }
+          } catch {}
+        }
+
+        if (!userDoc) {
+          const qStr = query(collection(telegramDb, 'users'), where('telegramId', '==', String(telegramId)));
+          let userSnap = await getDocs(qStr);
+          recordServerFirestoreOp('read', Math.max(1, userSnap.size), 'بحث طالب تيليجرام بالبوت');
+          if (userSnap.empty) {
+            const qNum = query(collection(telegramDb, 'users'), where('telegramId', '==', Number(telegramId)));
+            userSnap = await getDocs(qNum);
+            recordServerFirestoreOp('read', Math.max(1, userSnap.size), 'بحث طالب تيليجرام بالبوت');
+          }
+          if (!userSnap.empty) {
+            userDoc = userSnap.docs[0];
+          }
+        }
+
+        if (userDoc) {
+          const existingData = userDoc.data();
+          const resolvedName = (from.first_name || from.last_name)
+            ? fullName
+            : (existingData.name || fullName);
+          const resolvedUsername = username || existingData.telegramUsername || '';
+          const resolvedChatId = String(chatId);
+          const nowIso = new Date().toISOString();
+
+          authenticatedUser = {
+            ...existingData,
+            id: userDoc.id,
+            name: resolvedName,
+            telegramUsername: resolvedUsername,
+            telegramChatId: resolvedChatId,
+            lastLoginAt: nowIso,
+          };
+
+          const updatePayload: Record<string, any> = {};
+          if (resolvedName && resolvedName !== (existingData.name || '')) {
+            updatePayload.name = resolvedName;
+          }
+          if (resolvedUsername && resolvedUsername !== (existingData.telegramUsername || '')) {
+            updatePayload.telegramUsername = resolvedUsername;
+          }
+          if (resolvedChatId !== String(existingData.telegramChatId || '')) {
+            updatePayload.telegramChatId = resolvedChatId;
+          }
+
+          if (Object.keys(updatePayload).length > 0) {
+            updatePayload.lastLoginAt = nowIso;
+            await updateDoc(doc(telegramDb, 'users', userDoc.id), updatePayload);
+            recordServerFirestoreOp('write', 1, 'تحديث بيانات تيليجرام عند الدخول');
+            console.log(`[Telegram Webhook] Synced changed profile fields for ${userDoc.id}:`, Object.keys(updatePayload));
+          } else {
+            console.log(`[Telegram Webhook] Profile unchanged for ${userDoc.id} — skipped redundant write`);
+          }
+        } else {
+          const newUserData = {
+            name: fullName,
+            email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${telegramId}@raad.platform`,
+            password: `auto_tg_${telegramId}`,
+            daysAllowed: 0,
+            isUnlimited: false,
+            isVip: false,
+            subscriptionStatus: 'unspecified',
+            subscriptionStartDate: '',
+            subscriptionEndDate: '',
+            isCounterPaused: false,
+            pausedRemainingDays: 0,
+            enrolledCourseIds: [],
+            telegramId: String(telegramId),
+            telegramChatId: String(chatId),
+            telegramUsername: username,
+            photoUrl: '',
+            createdAt: new Date().toISOString(),
+            lastLoginAt: new Date().toISOString(),
+          };
+          const newDocRef = doc(collection(telegramDb, 'users'));
+          await setDoc(newDocRef, newUserData);
+          recordServerFirestoreOp('write', 1, 'إنشاء طالب جديد عبر البوت');
+
+          // Default mistakes folder
+          try {
+            await addDoc(collection(telegramDb, 'folders'), {
+              userId: newDocRef.id,
+              courseId: 'course_default_1',
+              title: 'مجلد الاخطاء',
+              isDefaultMistakesFolder: true,
+              createdAt: new Date().toISOString(),
+            });
+            recordServerFirestoreOp('write', 1, 'إنشاء مجلد الأخطاء');
+          } catch (fErr) {}
+
+          authenticatedUser = {
+            ...newUserData,
+            id: newDocRef.id,
+          };
+          console.log(`[Telegram Webhook] Created new student profile ${newDocRef.id} with chatId ${chatId}`);
+        }
+
+        // 2. Broadcast authenticated session cleanly (at most 2 writes, no broad pending query scan)
+        const sessionPayload = {
+          sessionId: targetSessionId || 'default',
+          status: 'authenticated',
+          telegramId: String(telegramId),
+          telegramChatId: String(chatId),
+          user: authenticatedUser,
+          createdAt: new Date().toISOString(),
+          authenticatedAt: new Date().toISOString(),
+        };
+
+        const sessionWrites: Promise<any>[] = [
+          setDoc(doc(telegramDb, 'telegram_login_sessions', 'global_latest'), sessionPayload),
+        ];
+        if (targetSessionId && targetSessionId !== 'global_latest') {
+          sessionWrites.push(setDoc(doc(telegramDb, 'telegram_login_sessions', targetSessionId), sessionPayload));
+        } else if (!targetSessionId) {
+          sessionWrites.push(setDoc(doc(telegramDb, 'telegram_login_sessions', 'default'), sessionPayload));
+        }
+        await Promise.all(sessionWrites);
+        recordServerFirestoreOp('write', sessionWrites.length, 'حفظ جلسة تيليجرام');
+      } catch (dbErr) {
+        noteServerFirestoreError(dbErr);
+        console.warn('[Telegram Webhook] Firestore quota/fallback notice:', (dbErr as any)?.message || dbErr);
+      }
+    }
+
+    if (!authenticatedUser) {
+      if (cachedExistingTgUser) {
+        authenticatedUser = {
+          ...cachedExistingTgUser,
+          telegramId: String(telegramId),
+          telegramChatId: String(chatId),
+          telegramUsername: username || cachedExistingTgUser.telegramUsername || '',
+          lastLoginAt: new Date().toISOString(),
+        };
+      } else {
+        authenticatedUser = {
+          id: `tg_${telegramId}`,
+          name: fullName,
+          email: `tg_${telegramId}@raad.platform`,
+          daysAllowed: 0,
+          isUnlimited: false,
+          isVip: false,
+          subscriptionStatus: 'unspecified',
+          subscriptionStartDate: '',
+          subscriptionEndDate: '',
+          isCounterPaused: false,
+          pausedRemainingDays: 0,
+          enrolledCourseIds: [],
+          telegramId: String(telegramId),
+          telegramChatId: String(chatId),
+          telegramUsername: username,
+          createdAt: new Date().toISOString(),
+          lastLoginAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    persistTelegramUserEntry(authenticatedUser);
+
+    // 3. Save in memory for instant local polling
+    const sessionRecord: TelegramSessionData = {
+      sessionId: targetSessionId || 'default',
+      status: 'authenticated',
+      user: authenticatedUser,
+      telegramId: telegramId,
+      telegramChatId: chatId,
+      createdAt: new Date().toISOString(),
+      authenticatedAt: new Date().toISOString(),
+    };
+    if (targetSessionId) {
+      activeTelegramSessions.set(targetSessionId, sessionRecord);
+    }
+    if (latestPendingSessionId) {
+      activeTelegramSessions.set(latestPendingSessionId, sessionRecord);
+    }
+    activeTelegramSessions.set('global_latest', sessionRecord);
+    activeTelegramSessions.set('default', sessionRecord);
+
+    // 4. Send exact confirmation message requested by user:
+    // "تم تسجيل دخولك بنجاح! يمكنك العودة للموقع الآن."
+    await sendTelegramMessage(chatId, 'تم تسجيل دخولك بنجاح! يمكنك العودة للموقع الآن.');
+
+    res.json({ ok: true, authenticated: true, sessionId: targetSessionId, chatId });
+    return;
+  } catch (err: any) {
+    console.error('[Telegram Webhook] Uncaught error:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Setup webhook helper endpoint: sets token, calls Telegram API, saves to Firestore
+app.all('/api/telegram/setup-webhook', async (req: Request, res: Response) => {
+  const token = req.body?.token || req.query?.token || (await getTelegramBotToken());
+  const appUrl = (req.body?.appUrl || req.query?.appUrl || process.env.APP_URL || '').replace(/\/$/, '');
+
+  if (!token) {
+    res.status(400).json({
+      success: false,
+      error: 'TELEGRAM_BOT_TOKEN is required. Please provide it via body { token: "..." } or query ?token=...',
+      manualLinkTemplate: `https://api.telegram.org/bot<YOUR_BOT_TOKEN>/setWebhook?url=${encodeURIComponent(`${appUrl || 'https://YOUR_DOMAIN'}/api/telegram/webhook`)}`,
+    });
+    return;
+  }
+
+  if (!appUrl) {
+    res.status(400).json({ success: false, error: 'appUrl or APP_URL is required' });
+    return;
+  }
+
+  const webhookUrl = `${appUrl}/api/telegram/webhook`;
+  try {
+    // 1. Verify token with Telegram getMe
+    const meResp = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+    const meData: any = await meResp.json();
+    if (!meData?.ok) {
+      res.status(400).json({
+        success: false,
+        error: 'Invalid bot token or Telegram rejected token',
+        telegramError: meData,
+      });
+      return;
+    }
+
+    // 2. Set webhook on Telegram
+    const setResp = await fetch(
+      `https://api.telegram.org/bot${token}/setWebhook?url=${encodeURIComponent(webhookUrl)}&drop_pending_updates=true`
+    );
+    const setData: any = await setResp.json();
+
+    // 3. Save token to Firestore & memory cache
+    await saveTelegramBotToken(token);
+
+    // 4. Get webhook info
+    const infoResp = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+    const infoData: any = await infoResp.json();
+
+    res.json({
+      success: true,
+      bot: meData.result,
+      webhookUrl,
+      setWebhookResult: setData,
+      webhookInfo: infoData.result,
+      manualActivationUrl: `https://api.telegram.org/bot${token}/setWebhook?url=${encodeURIComponent(webhookUrl)}`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Set token via simple GET: /api/telegram/set-token?token=...
+app.get('/api/telegram/set-token', async (req: Request, res: Response) => {
+  const token = req.query.token as string;
+  if (!token) {
+    res.status(400).send('Please provide ?token=YOUR_BOT_TOKEN');
+    return;
+  }
+  const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+  const webhookUrl = `${appUrl}/api/telegram/webhook`;
+  try {
+    await saveTelegramBotToken(token);
+    const resp = await fetch(`https://api.telegram.org/bot${token}/setWebhook?url=${encodeURIComponent(webhookUrl)}&drop_pending_updates=true`);
+    const data = await resp.json();
+    res.json({ success: true, tokenSaved: true, setWebhookResult: data, webhookUrl });
+  } catch (e: any) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// Simulate webhook login for testing: /api/telegram/simulate-login
+app.all('/api/telegram/simulate-login', async (req: Request, res: Response) => {
+  const telegramId = req.query.telegramId || req.body?.telegramId || '99887766';
+  const name = req.query.name || req.body?.name || 'طالب تجريبي';
+  const username = req.query.username || req.body?.username || 'student_test';
+  const sessionId = (req.query.sessionId as string) || (req.body?.sessionId as string) || latestPendingSessionId || 'default';
+
+  const simulatedUser = {
+    id: `tg_${telegramId}`,
+    name: String(name),
+    email: `${username}@telegram.user`,
+    telegramId: String(telegramId),
+    telegramChatId: String(telegramId),
+    telegramUsername: String(username),
+    daysAllowed: 0,
+    isUnlimited: false,
+    isVip: false,
+    subscriptionStatus: 'unspecified',
+    subscriptionStartDate: '',
+    subscriptionEndDate: '',
+    isCounterPaused: false,
+    pausedRemainingDays: 0,
+    enrolledCourseIds: [],
+    createdAt: new Date().toISOString(),
+    lastLoginAt: new Date().toISOString(),
+  };
+
+  const sessionPayload = {
+    sessionId,
+    status: 'authenticated',
+    telegramId: String(telegramId),
+    telegramChatId: String(telegramId),
+    user: simulatedUser,
+    createdAt: new Date().toISOString(),
+    authenticatedAt: new Date().toISOString(),
+  };
+
+  if (telegramDb) {
+    try {
+      await setDoc(doc(telegramDb, 'telegram_login_sessions', sessionId), sessionPayload);
+      await setDoc(doc(telegramDb, 'telegram_login_sessions', 'global_latest'), sessionPayload);
+      await setDoc(doc(telegramDb, 'telegram_login_sessions', 'default'), sessionPayload);
+      recordServerFirestoreOp('write', 3, 'جلسة دخول تجريبية');
+    } catch (e) {}
+  }
+
+  activeTelegramSessions.set(sessionId, sessionPayload as any);
+  activeTelegramSessions.set('global_latest', sessionPayload as any);
+  activeTelegramSessions.set('default', sessionPayload as any);
+
+  res.json({
+    success: true,
+    message: 'Simulated login successful! Any open browser tab waiting for bot login will now log in.',
+    user: simulatedUser,
+    sessionId,
+  });
 });
 
 // ================= REAL FIREBASE USAGE ENDPOINTS (0 EXTRA FIRESTORE READS) =================
@@ -2678,6 +2901,53 @@ app.get('/api/firebase-usage', async (req: Request, res: Response) => {
   });
 });
 
+// Status of Telegram Webhook
+app.get('/api/telegram/status', async (req: Request, res: Response) => {
+  const token = await getTelegramBotToken();
+  const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+  const webhookUrl = appUrl ? `${appUrl}/api/telegram/webhook` : null;
+
+  let webhookInfo: any = null;
+  if (token) {
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+      webhookInfo = await resp.json();
+    } catch (e) {}
+  }
+
+  res.json({
+    botName: 'Ra3d6_bot',
+    botUsername: '@Ra3d6_bot',
+    hasToken: Boolean(token),
+    appUrl: appUrl || null,
+    webhookUrl,
+    manualWebhookUrl: token && webhookUrl ? `https://api.telegram.org/bot${token}/setWebhook?url=${encodeURIComponent(webhookUrl)}` : null,
+    manualWebhookTemplate: webhookUrl ? `https://api.telegram.org/bot<TOKEN>/setWebhook?url=${encodeURIComponent(webhookUrl)}` : null,
+    webhookInfo: webhookInfo?.result || null,
+    activeSessionsCount: activeTelegramSessions.size,
+    latestPendingSessionId,
+  });
+});
+
+async function autoConfigureTelegramWebhook() {
+  const token = await getTelegramBotToken();
+  const appUrl = (process.env.APP_URL || '').replace(/\/$/, '');
+  if (token && appUrl) {
+    try {
+      const webhookUrl = `${appUrl}/api/telegram/webhook`;
+      const resp = await fetch(
+        `https://api.telegram.org/bot${token}/setWebhook?url=${encodeURIComponent(webhookUrl)}&drop_pending_updates=true`
+      );
+      const data = await resp.json();
+      console.log(`[Telegram Auto-Webhook] Configured webhook for @Ra3d6_bot:`, data);
+    } catch (e: any) {
+      console.warn(`[Telegram Auto-Webhook] Failed to configure webhook:`, e.message);
+    }
+  } else {
+    console.log('[Telegram Auto-Webhook] Waiting for bot token to register webhook');
+  }
+}
+
 async function startServer() {
   const httpServer = http.createServer(app);
   httpServer.requestTimeout = 15 * 60 * 1000;
@@ -2703,6 +2973,7 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running at http://0.0.0.0:${PORT}`);
+    autoConfigureTelegramWebhook().catch(() => {});
   });
 }
 

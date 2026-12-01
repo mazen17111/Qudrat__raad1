@@ -1,65 +1,24 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   ArrowRight,
   ZoomIn,
+  Check,
   FolderPlus,
   Flag,
   Clock,
   CheckCircle2,
   AlertCircle,
   ListChecks,
-  User,
-  PanelLeft,
-  X,
 } from 'lucide-react';
 import { BaseExamSystemProps } from './examSystemTypes';
 import { ExamQuestionImage } from '../../utils/examImagePack';
 import { ExamPenMenuButton, ExamPenOverlay, ExamPenMode } from '../ExamPenOverlay';
-import { useDialect } from '../../utils/dialect';
-
-const SIDEBAR_SIDE_STORAGE_KEY = 'nimer_sidebar_side';
-const FONT_SIZE_STORAGE_KEY = 'nimer_font_size';
-const OPTIONS_FONT_SIZE_STORAGE_KEY = 'nimer_options_font_size_v1';
-const MIN_NIMR_FONT_SIZE = 12;
-const MAX_NIMR_FONT_SIZE = 22;
-const DEFAULT_QUESTION_FONT_SIZE = 15;
-const DEFAULT_OPTIONS_FONT_SIZE = MAX_NIMR_FONT_SIZE;
-
-function loadInitialSidebarSide(): 'left' | 'right' {
-  if (typeof window === 'undefined') return 'left';
-  try {
-    const saved = window.localStorage.getItem(SIDEBAR_SIDE_STORAGE_KEY);
-    if (saved === 'right' || saved === 'left') return saved;
-  } catch {}
-  return 'left';
-}
-
-function loadInitialFontSize(): number {
-  if (typeof window === 'undefined') return DEFAULT_QUESTION_FONT_SIZE;
-  try {
-    const raw = Number(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY));
-    if (Number.isFinite(raw) && raw >= MIN_NIMR_FONT_SIZE && raw <= MAX_NIMR_FONT_SIZE) {
-      return raw;
-    }
-  } catch {}
-  return DEFAULT_QUESTION_FONT_SIZE;
-}
-
-function loadInitialOptionsFontSize(): number {
-  if (typeof window === 'undefined') return DEFAULT_OPTIONS_FONT_SIZE;
-  try {
-    const raw = Number(window.localStorage.getItem(OPTIONS_FONT_SIZE_STORAGE_KEY));
-    if (Number.isFinite(raw) && raw >= MIN_NIMR_FONT_SIZE && raw <= MAX_NIMR_FONT_SIZE) {
-      return raw;
-    }
-  } catch {}
-  return DEFAULT_OPTIONS_FONT_SIZE;
-}
 
 const NimrQuestionNumberGrid = React.memo<{
   totalQuestions: number;
   currentIdx: number;
   selectedAnswers: Record<number, number>;
+  visitedIndices: Record<number, boolean>;
   markedForReview: Record<number, boolean>;
   isDarkMode: boolean;
   onSelectIndex: (idx: number) => void;
@@ -67,45 +26,44 @@ const NimrQuestionNumberGrid = React.memo<{
   totalQuestions,
   currentIdx,
   selectedAnswers,
+  visitedIndices,
   markedForReview,
   isDarkMode,
   onSelectIndex,
 }) => (
-  <div className="grid grid-cols-6 gap-1.5 max-h-[240px] overflow-y-auto p-0.5 justify-items-center">
+  <div className="grid grid-cols-6 gap-1.5 max-h-[290px] overflow-y-auto p-0.5">
     {Array.from({ length: totalQuestions }, (_, i) => {
       const isCurrent = i === currentIdx;
       const isAnswered = selectedAnswers[i] !== undefined;
+      const isVisited = !!visitedIndices[i];
       const isMarked = !!markedForReview[i];
 
-      let cellClasses = isDarkMode
-        ? 'bg-slate-800 border border-slate-600 text-slate-300 hover:border-teal-400'
-        : 'bg-white border border-[#CBD5E1] text-[#64748B] hover:border-[#00796B]';
-
-      let preserveColors = false;
-      if (isCurrent) {
-        cellClasses = 'bg-[#F97316] border border-[#EA580C] text-white shadow-xs';
-        preserveColors = true;
-      } else if (isMarked) {
-        cellClasses = 'bg-[#EAB308] border border-[#CA8A04] text-[#1E293B]';
-        preserveColors = true;
-      } else if (isAnswered) {
-        cellClasses = 'bg-[#16A34A] border border-[#15803D] text-white';
-        preserveColors = true;
+      let btnBg = 'bg-[#ff5722]';
+      if (isAnswered) {
+        btnBg = 'bg-[#2e7d32]';
+      } else if (isVisited) {
+        btnBg = 'bg-[#4a90e2]';
       }
 
       return (
         <button
           key={i}
           type="button"
-          data-preserve-colors={preserveColors ? 'true' : undefined}
+          data-preserve-colors="true"
           onClick={() => onSelectIndex(i)}
-          className={`w-7 h-7 rounded text-xs font-bold tabular-nums cursor-pointer transition-transform active:scale-95 flex items-center justify-center relative ${cellClasses}`}
+          className={`h-[35px] text-white border-none rounded-[3px] font-bold cursor-pointer transition-all flex items-center justify-center relative text-xs ${btnBg} ${
+            isCurrent
+              ? isDarkMode
+                ? 'ring-2 ring-teal-300 scale-105 z-10 shadow-md font-black'
+                : 'ring-2 ring-[#00a59a] scale-105 z-10 shadow-md font-black'
+              : 'hover:opacity-90'
+          }`}
           title={`الانتقال للسؤال رقم ${i + 1}`}
         >
           <span>{i + 1}</span>
-          {isCurrent && isMarked && (
+          {isMarked && (
             <span
-              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#EAB308] ring-1 ring-white"
+              className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-300 ring-1 ring-black shadow"
               title="مميز للمراجعة"
             />
           )}
@@ -130,6 +88,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
   currentUser,
   nationalId,
   examTitle,
+  currentDateStr,
   handleRequestExit,
   finishTest,
   setShowFolderModalForQ,
@@ -141,108 +100,23 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
   setShowEquationsModal,
   isDarkMode = false,
 }) => {
-  const { dialect } = useDialect();
   const currentQ = safeQuestions[currentIdx] || safeQuestions[0];
   const safeOptions = Array.isArray(currentQ?.options) && currentQ.options.length > 0
     ? currentQ.options
     : ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'];
 
-  const [sidebarSide, setSidebarSide] = useState<'left' | 'right'>(loadInitialSidebarSide);
-  const [questionFontSize, setQuestionFontSize] = useState<number>(loadInitialFontSize);
-  const [optionsFontSize, setOptionsFontSize] = useState<number>(loadInitialOptionsFontSize);
-  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const visitedCount = useMemo(() => Object.keys(visitedIndices).length, [visitedIndices]);
+  const unvisitedCount = Math.max(0, safeQuestions.length - visitedCount);
+  const answeredCount = useMemo(() => Object.keys(selectedAnswers).length, [selectedAnswers]);
+  const remainingCount = Math.max(0, safeQuestions.length - answeredCount);
+  const markedCount = useMemo(() => Object.values(markedForReview).filter(Boolean).length, [markedForReview]);
 
   const [showFinalReview, setShowFinalReview] = useState(false);
   const [showConfirmFinishModal, setShowConfirmFinishModal] = useState(false);
-  const [showDeferredModal, setShowDeferredModal] = useState(false);
-  const [isFinishConfirmArmed, setIsFinishConfirmArmed] = useState(false);
-
   const [isInstructionsOpen, setIsInstructionsOpen] = useState(true);
   const [isSectionOpen, setIsSectionOpen] = useState(true);
   const [reviewToast, setReviewToast] = useState<string | null>(null);
   const [penMode, setPenMode] = useState<ExamPenMode>(null);
-
-  const answeredCount = useMemo(() => Object.keys(selectedAnswers).length, [selectedAnswers]);
-  const remainingCount = Math.max(0, safeQuestions.length - answeredCount);
-  const markedIndices = useMemo(
-    () =>
-      safeQuestions
-        .map((_, idx) => (markedForReview[idx] ? idx : -1))
-        .filter((idx) => idx !== -1),
-    [safeQuestions, markedForReview]
-  );
-  const markedCount = markedIndices.length;
-
-  useEffect(() => {
-    if (!isFinishConfirmArmed) return;
-    const timer = window.setTimeout(() => {
-      setIsFinishConfirmArmed(false);
-    }, 4500);
-    return () => window.clearTimeout(timer);
-  }, [isFinishConfirmArmed]);
-
-  const toggleSidebarSide = useCallback(() => {
-    setSidebarSide((prev) => {
-      const next: 'left' | 'right' = prev === 'left' ? 'right' : 'left';
-      try {
-        window.localStorage.setItem(SIDEBAR_SIDE_STORAGE_KEY, next);
-      } catch {}
-      return next;
-    });
-  }, []);
-
-  const stepFontSizes = useCallback((delta: number) => {
-    setQuestionFontSize((prev) => {
-      const clamped = Math.max(MIN_NIMR_FONT_SIZE, Math.min(MAX_NIMR_FONT_SIZE, prev + delta));
-      try {
-        window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(clamped));
-      } catch {}
-      return clamped;
-    });
-    setOptionsFontSize((prev) => {
-      const clamped = Math.max(MIN_NIMR_FONT_SIZE, Math.min(MAX_NIMR_FONT_SIZE, prev + delta));
-      try {
-        window.localStorage.setItem(OPTIONS_FONT_SIZE_STORAGE_KEY, String(clamped));
-      } catch {}
-      return clamped;
-    });
-  }, []);
-
-  const resetDefaultFontSizes = useCallback(() => {
-    setQuestionFontSize(DEFAULT_QUESTION_FONT_SIZE);
-    setOptionsFontSize(DEFAULT_OPTIONS_FONT_SIZE);
-    try {
-      window.localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(DEFAULT_QUESTION_FONT_SIZE));
-      window.localStorage.setItem(OPTIONS_FONT_SIZE_STORAGE_KEY, String(DEFAULT_OPTIONS_FONT_SIZE));
-    } catch {}
-  }, []);
-
-  const handleSelectQuestion = useCallback(
-    (idx: number) => {
-      setCurrentIdx(idx);
-      setIsMobileSidebarOpen(false);
-    },
-    [setCurrentIdx]
-  );
-
-  const difficultyLabel = currentQ?.difficulty?.trim() || 'متوسط';
-  const studentAccountLine =
-    currentUser?.email ||
-    (currentUser?.telegramUsername ? `@${currentUser.telegramUsername}` : '');
-
-  const noUnansweredToast =
-    dialect === 'eg'
-      ? 'عاش! جاوبت على كل الأسئلة بالكامل ✓'
-      : dialect === 'sa'
-      ? 'كفو! جاوبت على جميع الأسئلة بالكامل ✓'
-      : 'رائع! جميع الأسئلة مكتملة ومجاب عليها بالكامل ✓';
-
-  const noMarkedToast =
-    dialect === 'eg'
-      ? 'مفيش أسئلة مؤجلة للمراجعة دلوقتي'
-      : dialect === 'sa'
-      ? 'ما فيه أسئلة مؤجلة للمراجعة الحين'
-      : 'لا توجد أسئلة مؤجلة أو مميزة للمراجعة حالياً';
 
   const handleReviewIncomplete = () => {
     const firstUnanswered = safeQuestions.findIndex((_, idx) => selectedAnswers[idx] === undefined);
@@ -250,7 +124,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
       setCurrentIdx(firstUnanswered);
       setShowFinalReview(false);
     } else {
-      setReviewToast(noUnansweredToast);
+      setReviewToast('رائع! جميع الأسئلة مكتملة ومجاب عليها بالكامل ✓');
       setTimeout(() => setReviewToast(null), 3500);
     }
   };
@@ -266,359 +140,374 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
       setCurrentIdx(firstMarked);
       setShowFinalReview(false);
     } else {
-      setReviewToast(noMarkedToast);
+      setReviewToast('لا توجد أسئلة مميزة للمراجعة حالياً');
       setTimeout(() => setReviewToast(null), 3500);
     }
   };
 
-  const handleFinishButtonClick = () => {
-    if (!isFinishConfirmArmed) {
-      setIsFinishConfirmArmed(true);
-      return;
-    }
-    setIsFinishConfirmArmed(false);
-    setIsMobileSidebarOpen(false);
-    setShowFinalReview(true);
-  };
-
-  // ================= صفحة المراجعة النهائية - نظام نمر (#00796B) =================
+  // ================= صفحة المراجعة النهائية - نظام نمر (قياس #00a59a) =================
   if (showFinalReview) {
     return (
       <div
         data-exam-root="true"
         data-exam-dark={isDarkMode ? 'true' : 'false'}
-        className={`w-screen h-screen flex flex-col select-none overflow-hidden transition-colors ${
-          isDarkMode ? 'bg-[#0b1120] text-slate-100' : 'bg-white text-slate-800'
+        className={`w-full min-h-screen flex flex-col font-sans select-none transition-colors ${
+          isDarkMode ? 'bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f8] text-[#333]'
         }`}
         dir="rtl"
       >
-        {/* الشريط العلوي المطابق */}
+        {/* الهيدر العلوي بلون نظام نمر */}
         <header
           data-preserve-colors="true"
-          className="h-12 bg-[#00796B] text-white px-4 flex items-center justify-between text-xs sm:text-sm font-bold shrink-0"
+          className={`text-white flex flex-wrap justify-between items-center gap-3 px-5 py-3 text-sm sm:text-[15px] font-bold shrink-0 shadow-md ${
+            isDarkMode ? 'bg-[#007a71] border-b border-teal-500/30' : 'bg-[#00a59a]'
+          }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="text-xl font-bold tracking-wide">قياس</div>
+            <span className="opacity-70">|</span>
+            <span>{examTitle || 'اختبارات القدرات'} - مراجعة الإجابات</span>
             <button
               type="button"
               onClick={() => setShowFinalReview(false)}
-              className="h-8 px-3 rounded bg-[#005B4F] hover:bg-[#004D40] border border-white/30 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1"
+              className="text-xs bg-[#008f85] hover:bg-[#006961] text-white px-3 py-1.5 rounded transition cursor-pointer border border-white/25 font-bold"
+              title="العودة لمتابعة حل الاختبار"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span>العودة للأسئلة</span>
+              العودة لمتابعة الحل ←
             </button>
-            <span className="hidden sm:inline tabular-nums">
-              مجموع الأسئلة في الاختبار : {safeQuestions.length}
+          </div>
+
+          <div className="flex items-center gap-4 text-xs sm:text-sm">
+            <span className="hidden sm:inline bg-white/15 px-2.5 py-1 rounded">
+              الطالب: {currentUser?.name || 'طالب'}
             </span>
-          </div>
-
-          <div className="truncate max-w-[180px] sm:max-w-md px-2">
-            عنوان الاختبار : {examTitle || 'اختبار القدرات'}
-          </div>
-
-          <div className="flex items-center gap-2 font-mono tabular-nums bg-[#005B4F] px-3 py-1 rounded border border-white/25 text-xs">
-            <Clock className="w-3.5 h-3.5" />
-            <span>{isTimed ? formatTime(timeLeft) : 'تدريب حر'}</span>
+            <div className="flex items-center gap-1.5 font-mono bg-[#008f85] px-3 py-1 rounded border border-white/20">
+              <Clock className="w-4 h-4" />
+              <span>{isTimed ? formatTime(timeLeft) : 'تدريب حر'}</span>
+            </div>
           </div>
         </header>
 
-        {/* المحتوى الرئيسي للمراجعة */}
-        <div
-          className={`flex-1 p-4 sm:p-6 overflow-y-auto ${
-            isDarkMode ? 'bg-[#0b1120]' : 'bg-[#F8FAFC]'
-          }`}
-        >
-          <div className="max-w-6xl mx-auto flex flex-col gap-4">
-            {/* بطاقات الملخص */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div
-                className={`border rounded-lg p-3 flex items-center justify-between ${
-                  isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-[#CBD5E1]'
-                }`}
-              >
-                <div>
-                  <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                    مجموع الأسئلة
-                  </div>
-                  <div className={`text-xl font-black mt-0.5 tabular-nums ${isDarkMode ? 'text-teal-400' : 'text-[#00796B]'}`}>
-                    {safeQuestions.length}
-                  </div>
-                </div>
-                <ListChecks className="w-6 h-6 text-[#00796B]" />
-              </div>
-
-              <div
-                className={`border rounded-lg p-3 flex items-center justify-between ${
-                  isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-[#CBD5E1]'
-                }`}
-              >
-                <div>
-                  <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                    تم الإجابة
-                  </div>
-                  <div className="text-xl font-black mt-0.5 tabular-nums text-[#16A34A]">
-                    {answeredCount}
-                  </div>
-                </div>
-                <CheckCircle2 className="w-6 h-6 text-[#16A34A]" />
-              </div>
-
-              <div
-                className={`border rounded-lg p-3 flex items-center justify-between ${
-                  isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-[#CBD5E1]'
-                }`}
-              >
-                <div>
-                  <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                    غير مجاب
-                  </div>
-                  <div className="text-xl font-black text-[#F97316] mt-0.5 tabular-nums">{remainingCount}</div>
-                </div>
-                <AlertCircle className="w-6 h-6 text-[#F97316]" />
-              </div>
-
-              <div
-                className={`border rounded-lg p-3 flex items-center justify-between ${
-                  isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-[#CBD5E1]'
-                }`}
-              >
-                <div>
-                  <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                    الأسئلة المرحلة
-                  </div>
-                  <div className="text-xl font-black text-[#EAB308] mt-0.5 tabular-nums">{markedCount}</div>
-                </div>
-                <Flag className="w-6 h-6 text-[#EAB308]" />
-              </div>
-            </div>
-
-            {/* إرشادات المراجعة */}
+        {/* المحتوى الرئيسي */}
+        <div className="flex-1 p-4 sm:p-5 max-w-[1400px] w-full mx-auto flex flex-col gap-4 overflow-y-auto">
+          {/* ملخص سريع بحالات نمر المعتمدة */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div
-              className={`border rounded-lg overflow-hidden ${
-                isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-[#CBD5E1]'
+              className={`border rounded p-3 flex items-center justify-between shadow-xs ${
+                isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
               }`}
             >
-              <div
-                data-preserve-colors="true"
-                onClick={() => setIsInstructionsOpen(!isInstructionsOpen)}
-                className="bg-[#00796B] text-white px-4 py-2.5 font-bold text-sm flex items-center justify-between cursor-pointer"
-              >
-                <span>إرشادات المراجعة النهائية</span>
-                <span className="text-xs font-normal opacity-90">
-                  {isInstructionsOpen ? 'طي' : 'عرض'}
-                </span>
-              </div>
-              {isInstructionsOpen && (
-                <div className={`p-4 text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                  اضغط على أي سؤال في الجدول أدناه للرجوع إليه وتعديل إجابتك قبل اعتماد التسليم النهائي، أو استخدم أزرار المراجعة السريعة بالأسفل.
+              <div>
+                <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-[#666]'}`}>
+                  مجموع الأسئلة
                 </div>
-              )}
+                <div className={`text-xl font-black mt-0.5 tabular-nums ${isDarkMode ? 'text-teal-400' : 'text-[#00796b]'}`}>
+                  {safeQuestions.length}
+                </div>
+              </div>
+              <ListChecks className="w-6 h-6 text-[#00a59a]" />
             </div>
 
-            {/* جدول مراجعة الأسئلة */}
             <div
-              className={`border rounded-lg overflow-hidden ${
-                isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-[#CBD5E1]'
+              className={`border rounded p-3 flex items-center justify-between shadow-xs ${
+                isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
               }`}
             >
-              <div
-                data-preserve-colors="true"
-                onClick={() => setIsSectionOpen(!isSectionOpen)}
-                className="bg-[#00796B] text-white px-4 py-2.5 font-bold text-sm flex justify-between items-center cursor-pointer"
-              >
-                <span>ملخص الأسئلة والإجابات</span>
-                <span className="text-xs bg-[#005B4F] px-2.5 py-0.5 rounded tabular-nums">
-                  {remainingCount > 0 ? `${remainingCount} غير مجاب` : 'جميع الأسئلة مكتملة ✓'}
-                </span>
+              <div>
+                <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-[#666]'}`}>
+                  تمت الإجابة
+                </div>
+                <div className={`text-xl font-black mt-0.5 tabular-nums ${isDarkMode ? 'text-emerald-400' : 'text-[#2e7d32]'}`}>
+                  {answeredCount}
+                </div>
               </div>
+              <CheckCircle2 className="w-6 h-6 text-[#2e7d32]" />
+            </div>
 
-              {isSectionOpen && (
+            <div
+              className={`border rounded p-3 flex items-center justify-between shadow-xs ${
+                isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
+              }`}
+            >
+              <div>
+                <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-[#666]'}`}>
+                  غير مكتمل
+                </div>
+                <div className="text-xl font-black text-[#ff5722] mt-0.5 tabular-nums">{remainingCount}</div>
+              </div>
+              <AlertCircle className="w-6 h-6 text-[#ff5722]" />
+            </div>
+
+            <div
+              className={`border rounded p-3 flex items-center justify-between shadow-xs ${
+                isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
+              }`}
+            >
+              <div>
+                <div className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-[#666]'}`}>
+                  مميز للمراجعة
+                </div>
+                <div className="text-xl font-black text-amber-500 mt-0.5 tabular-nums">{markedCount}</div>
+              </div>
+              <Flag className="w-6 h-6 text-amber-500" />
+            </div>
+          </div>
+
+          {/* صندوق الإرشادات */}
+          <div
+            className={`border rounded shadow-xs overflow-hidden ${
+              isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#dcdcdc]'
+            }`}
+          >
+            <div
+              data-preserve-colors="true"
+              onClick={() => setIsInstructionsOpen(!isInstructionsOpen)}
+              className={`text-white px-4 py-2.5 font-bold flex items-center justify-between cursor-pointer select-none ${
+                isDarkMode ? 'bg-[#007a71]' : 'bg-[#00a59a]'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <span>{isInstructionsOpen ? '⊟' : '⊞'}</span>
+                <span>إرشادات المراجعة</span>
+              </span>
+              <span className="text-xs font-normal opacity-90">
+                {isInstructionsOpen ? 'طي الإرشادات' : 'عرض الإرشادات'}
+              </span>
+            </div>
+            {isInstructionsOpen && (
+              <div className={`p-4 sm:px-5 text-sm leading-[1.8] ${isDarkMode ? 'text-slate-300' : 'text-[#444]'}`}>
+                فيما يلي ملخص لإجاباتك في نظام نمر، يمكنك مراجعة أسئلتك بثلاث (3) طرق مختلفة عبر الأزرار بالأسفل:
+                <ol className="mr-5 mt-1.5 space-y-1 list-decimal">
+                  <li>مراجعة جميع الأسئلة وإجاباتك من البداية.</li>
+                  <li>مراجعة الأسئلة غير المكتملة التي لم تتم الإجابة عليها.</li>
+                  <li>مراجعة الأسئلة المميزة بعلامة للمراجعة.</li>
+                </ol>
                 <div
-                  className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 border-t ${
-                    isDarkMode ? 'border-slate-800' : 'border-[#E2E8F0]'
+                  className={`mt-2.5 text-xs font-bold p-2.5 rounded border ${
+                    isDarkMode
+                      ? 'text-teal-300 bg-teal-500/10 border-teal-500/30'
+                      : 'text-[#00796b] bg-[#00a59a]/10 border-[#00a59a]/25'
                   }`}
                 >
-                  {safeQuestions.map((_, idx) => {
-                    const isAnswered = selectedAnswers[idx] !== undefined;
-                    const isVisited = !!visitedIndices[idx];
-                    const isFlagged = !!markedForReview[idx];
+                  💡 يمكنك النقر مباشرة على أي سؤال من الجدول أدناه للانتقال إليه وتعديل إجابتك قبل التسليم النهائي.
+                </div>
+              </div>
+            )}
+          </div>
 
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          setCurrentIdx(idx);
-                          setShowFinalReview(false);
-                        }}
-                        className={`raad-card-interactive p-3.5 border-l border-b flex justify-between items-center text-right cursor-pointer group ${
-                          isDarkMode
-                            ? 'bg-slate-900 border-slate-800 hover:bg-slate-800'
-                            : 'bg-white border-[#E2E8F0] hover:bg-[#F0FDFA]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5">
+          {/* جدول مراجعة أسئلة القسم */}
+          <div
+            className={`border rounded shadow-xs overflow-hidden ${
+              isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#dcdcdc]'
+            }`}
+          >
+            <div
+              data-preserve-colors="true"
+              onClick={() => setIsSectionOpen(!isSectionOpen)}
+              className={`text-white px-4 py-2.5 font-bold flex justify-between items-center cursor-pointer select-none ${
+                isDarkMode ? 'bg-[#007a71]' : 'bg-[#00a59a]'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <span>{isSectionOpen ? '⊟' : '⊞'}</span>
+                <span>القسم الأول - ملخص الأسئلة</span>
+              </span>
+              <span className="text-xs sm:text-sm font-bold bg-[#008f85] px-2.5 py-0.5 rounded">
+                {remainingCount > 0 ? `(${remainingCount} غير مكتمل)` : 'جميع الأسئلة مكتملة ✓'}
+              </span>
+            </div>
+
+            {isSectionOpen && (
+              <div
+                className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 border-t ${
+                  isDarkMode ? 'border-slate-800' : 'border-[#e0e0e0]'
+                }`}
+              >
+                {safeQuestions.map((_, idx) => {
+                  const isAnswered = selectedAnswers[idx] !== undefined;
+                  const isVisited = !!visitedIndices[idx];
+                  const isFlagged = !!markedForReview[idx];
+
+                  return (
+                    <div
+                      key={idx}
+                      onClick={() => {
+                        setCurrentIdx(idx);
+                        setShowFinalReview(false);
+                      }}
+                      className={`raad-card-interactive p-3.5 sm:px-4 border-l border-b flex justify-between items-center cursor-pointer select-none group ${
+                        isDarkMode
+                          ? 'bg-[#111827] border-slate-800 hover:bg-slate-800/80'
+                          : 'bg-white border-[#e0e0e0] hover:bg-[#f0f9f8]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          data-preserve-colors="true"
+                          className={`w-7 h-7 rounded-[3px] flex items-center justify-center text-xs font-bold text-white shrink-0 ${
+                            isAnswered
+                              ? 'bg-[#2e7d32]'
+                              : isVisited
+                              ? 'bg-[#4a90e2]'
+                              : 'bg-[#ff5722]'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <div className="flex flex-col">
                           <span
-                            data-preserve-colors="true"
-                            className={`w-7 h-7 rounded flex items-center justify-center text-xs font-bold tabular-nums shrink-0 ${
-                              isFlagged
-                                ? 'bg-[#EAB308] text-[#1E293B]'
-                                : isAnswered
-                                ? 'bg-[#16A34A] text-white'
-                                : 'bg-slate-400 text-white'
+                            className={`text-sm font-bold ${
+                              isDarkMode
+                                ? 'text-slate-100 group-hover:text-teal-300'
+                                : 'text-[#333] group-hover:text-[#00796b]'
                             }`}
                           >
-                            {idx + 1}
+                            السؤال {idx + 1}
                           </span>
-                          <div className="flex flex-col">
-                            <span
-                              className={`text-sm font-bold ${
-                                isDarkMode
-                                  ? 'text-slate-100 group-hover:text-teal-300'
-                                  : 'text-slate-800 group-hover:text-[#00796B]'
-                              }`}
-                            >
-                              السؤال {idx + 1}
-                            </span>
-                            <span
-                              className={`text-[11px] font-bold ${
-                                isAnswered
-                                  ? 'text-[#16A34A]'
-                                  : isVisited
-                                  ? 'text-[#F97316]'
-                                  : 'text-slate-500'
-                              }`}
-                            >
-                              {isAnswered ? 'تم الإجابة ✓' : isVisited ? 'غير مجاب' : 'لم يُعرض'}
-                            </span>
-                          </div>
+                          <span
+                            className={`text-[11px] font-bold ${
+                              isAnswered
+                                ? isDarkMode
+                                  ? 'text-emerald-400'
+                                  : 'text-[#2e7d32]'
+                                : isVisited
+                                ? 'text-[#4a90e2]'
+                                : 'text-[#ff5722]'
+                            }`}
+                          >
+                            {isAnswered ? 'تمت الإجابة ✓' : isVisited ? 'تمت زيارته (غير مجاب)' : 'لم تتم زيارته'}
+                          </span>
                         </div>
+                      </div>
 
-                        <Flag
-                          className={`w-4 h-4 ${
-                            isFlagged
-                              ? 'text-[#EAB308] fill-[#EAB308]'
-                              : isDarkMode
-                              ? 'text-slate-700'
-                              : 'text-slate-300'
-                          }`}
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      <span
+                        className={`text-base transition ${
+                          isFlagged
+                            ? 'text-amber-500 font-black scale-125'
+                            : isDarkMode
+                            ? 'text-slate-600'
+                            : 'text-[#ccc]'
+                        }`}
+                        title={isFlagged ? 'مميز للمراجعة' : 'غير مميز'}
+                      >
+                        ⚑
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* شريط أزرار المراجعة والتسليم */}
-        <div
+        {/* الشريط السفلي لأزرار المراجعة والتسليم بلون نمر */}
+        <footer
           data-preserve-colors="true"
-          className="bg-[#E8EEF2] dark:bg-slate-900 border-t border-[#CBD5E1] dark:border-slate-800 px-4 py-2.5 flex flex-wrap justify-between items-center gap-2 shrink-0"
+          className={`text-white flex flex-wrap justify-between items-center px-3 py-2 sm:py-0 sm:h-[56px] gap-2 shrink-0 shadow-inner ${
+            isDarkMode ? 'bg-[#007a71] border-t border-teal-500/30' : 'bg-[#00a59a]'
+          }`}
         >
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-0 sm:h-full">
             <button
               type="button"
               onClick={handleReviewAll}
-              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-3.5 py-2 rounded text-xs font-bold cursor-pointer transition"
+              className="bg-[#008f85] hover:bg-[#006961] text-white border-l border-white/20 px-4 py-2 sm:py-0 sm:h-full rounded sm:rounded-none text-xs sm:text-sm font-bold cursor-pointer transition whitespace-nowrap"
             >
-              مراجعة الكل
+              📋 مراجعة الكل
             </button>
             <button
               type="button"
               onClick={handleReviewIncomplete}
-              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-3.5 py-2 rounded text-xs font-bold cursor-pointer transition tabular-nums"
+              className="bg-[#008f85] hover:bg-[#006961] text-white border-l border-white/20 px-4 py-2 sm:py-0 sm:h-full rounded sm:rounded-none text-xs sm:text-sm font-bold cursor-pointer transition whitespace-nowrap"
             >
-              غير المجاب ({remainingCount})
+              ✕ مراجعة الغير مكتمل ({remainingCount})
             </button>
             <button
               type="button"
               onClick={handleReviewMarked}
-              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-3.5 py-2 rounded text-xs font-bold cursor-pointer transition tabular-nums"
+              className="bg-[#008f85] hover:bg-[#006961] text-white border-l border-white/20 px-4 py-2 sm:py-0 sm:h-full rounded sm:rounded-none text-xs sm:text-sm font-bold cursor-pointer transition whitespace-nowrap"
             >
-              الأسئلة المؤجلة ({markedCount})
+              ⚑ مراجعة المميز ({markedCount})
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setShowConfirmFinishModal(true)}
-            className="bg-[#DC2626] hover:bg-[#B91C1C] text-white px-5 py-2 rounded text-xs sm:text-sm font-black cursor-pointer transition shadow-sm"
+            className="bg-[#f44336] hover:bg-[#d32f2f] text-white px-6 py-2 sm:py-0 sm:h-full rounded sm:rounded-none text-sm sm:text-[15px] font-black cursor-pointer flex items-center gap-2 transition whitespace-nowrap shadow-sm"
           >
-            اعتماد وتسليم الاختبار ✓
+            <span>✓ إنهاء المراجعة وتسليم الاختبار</span>
           </button>
-        </div>
-
-        {/* الشريط السفلي الرسمي لمنصة رعد */}
-        <footer
-          data-preserve-colors="true"
-          className="h-9 bg-[#00796B] text-white px-4 flex items-center justify-start text-xs font-bold shrink-0"
-        >
-          محاكي اختبار النمر ( رعد للقدرات )
         </footer>
 
+        {/* إشعار عائم Toast */}
         {reviewToast && (
           <div
             data-preserve-colors="true"
-            className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 bg-[#00796B] text-white px-5 py-2 rounded-lg shadow-xl text-xs sm:text-sm font-bold border border-white/25"
+            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-[#00796b] text-white px-6 py-2.5 rounded-full shadow-2xl text-sm font-bold border border-white/30"
           >
             {reviewToast}
           </div>
         )}
 
-        {/* نافذة تأكيد التسليم */}
+        {/* نافذة تأكيد تسليم الاختبار النهائي */}
         {showConfirmFinishModal && (
           <div className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4">
             <div
-              className={`rounded-xl shadow-2xl border max-w-md w-full overflow-hidden text-right ${
+              className={`rounded-lg shadow-2xl border max-w-md w-full overflow-hidden text-right ${
                 isDarkMode
                   ? 'bg-slate-900 border-slate-700 text-slate-100'
-                  : 'bg-white border-[#CBD5E1] text-slate-800'
+                  : 'bg-white border-[#dcdcdc] text-[#333]'
               }`}
               dir="rtl"
             >
               <div
                 data-preserve-colors="true"
-                className="bg-[#00796B] text-white px-5 py-3 font-bold text-sm sm:text-base flex justify-between items-center"
+                className="bg-[#00a59a] text-white px-5 py-3 font-bold text-base flex justify-between items-center"
               >
                 <span>تأكيد إنهاء الاختبار وتسليمه</span>
                 <button
                   type="button"
                   onClick={() => setShowConfirmFinishModal(false)}
-                  className="text-white hover:text-amber-200 cursor-pointer"
+                  className="text-white hover:text-amber-200 text-lg font-bold cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  ✕
                 </button>
               </div>
-              <div className="p-5 space-y-4">
+              <div className="p-6 space-y-4">
                 {remainingCount > 0 ? (
                   <div
-                    className={`p-3.5 border rounded-lg text-sm leading-relaxed ${
+                    className={`p-4 border rounded text-sm leading-relaxed ${
                       isDarkMode
                         ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
                         : 'bg-amber-50 border-amber-300 text-amber-900'
                     }`}
                   >
-                    لديك <strong className="tabular-nums">{remainingCount}</strong> أسئلة لم تتم الإجابة عليها. هل أنت متأكد من تسليم الاختبار الآن؟
+                    ⚠️ <strong>تنبيه هام:</strong> لديك <strong>{remainingCount}</strong> أسئلة غير مكتملة (لم تقم بالإجابة عليها).
+                    <p className={`mt-2 text-xs ${isDarkMode ? 'text-amber-300' : 'text-amber-800'}`}>
+                      هل أنت متأكد من إنهاء المراجعة وتسليم الاختبار نهائياً؟
+                    </p>
                   </div>
                 ) : (
-                  <p className={`text-sm font-semibold leading-relaxed ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
-                    لقد أتممت الإجابة على جميع الأسئلة (<span className="tabular-nums">{safeQuestions.length}</span> سؤالاً). هل تريد تسليم الاختبار الآن؟
+                  <p className={`text-sm font-semibold leading-relaxed ${isDarkMode ? 'text-slate-200' : 'text-[#333]'}`}>
+                    لقد قمت بالإجابة على جميع الأسئلة ({safeQuestions.length} سؤالاً).
+                    <br />
+                    هل أنت متأكد من إنهاء المراجعة وتسليم الاختبار وعرض النتيجة النهائية؟
                   </p>
                 )}
 
                 <div
-                  className={`flex items-center justify-end gap-2.5 pt-3 border-t ${
-                    isDarkMode ? 'border-slate-800' : 'border-[#E2E8F0]'
+                  className={`flex items-center justify-end gap-3 pt-3 border-t ${
+                    isDarkMode ? 'border-slate-800' : 'border-[#eee]'
                   }`}
                 >
                   <button
                     type="button"
                     onClick={() => setShowConfirmFinishModal(false)}
-                    className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer ${
+                    className={`px-5 py-2 rounded text-sm font-bold transition cursor-pointer ${
                       isDarkMode
                         ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                        : 'bg-[#F1F5F9] hover:bg-slate-200 text-slate-700'
+                        : 'bg-[#eee] hover:bg-[#e0e0e0] text-[#333]'
                     }`}
                   >
                     العودة للمراجعة
@@ -630,9 +519,9 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                       setShowConfirmFinishModal(false);
                       finishTest();
                     }}
-                    className="px-5 py-2 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs sm:text-sm font-bold transition cursor-pointer"
+                    className="px-6 py-2 rounded bg-[#00a59a] hover:bg-[#008f85] text-white text-sm font-bold transition shadow cursor-pointer"
                   >
-                    تأكيد التسليم ✓
+                    نعم، تسليم الاختبار نهائياً ✓
                   </button>
                 </div>
               </div>
@@ -643,402 +532,314 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
     );
   }
 
-  // ================= واجهة اختبار نظام نمر المطابقة تماماً =================
-  const sidebarContent = (
-    <>
-      {/* 1. بطاقة الوقت المتبقي (أعلى القائمة) */}
-      <div
-        className={`rounded-lg border p-2.5 text-center ${
-          isDarkMode
-            ? 'bg-slate-800/85 border-slate-700'
-            : 'bg-[#F4F7F9] border-[#CBD5E1]'
-        }`}
-      >
-        <div
-          className={`text-[11px] font-bold mb-0.5 ${
-            isDarkMode ? 'text-slate-400' : 'text-[#64748B]'
-          }`}
-        >
-          الوقت المتبقي
-        </div>
-        <div
-          className={`text-[28px] leading-tight font-bold font-mono tabular-nums ${
-            isTimed && timeLeft <= 60
-              ? 'text-[#DC2626]'
-              : isDarkMode
-              ? 'text-slate-100'
-              : 'text-[#1E293B]'
-          }`}
-        >
-          {isTimed ? formatTime(timeLeft) : 'حر'}
-        </div>
-      </div>
-
-      {/* 2. بطاقة بيانات الطالب والإحصائيات */}
-      <div
-        className={`rounded-lg border p-2.5 text-center ${
-          isDarkMode
-            ? 'bg-slate-900 border-slate-700'
-            : 'bg-white border-[#CBD5E1]'
-        }`}
-      >
-        {/* أيقونة مستخدم رمادية مربعة في المنتصف */}
-        <div
-          className={`w-11 h-11 rounded mx-auto mb-2 flex items-center justify-center ${
-            isDarkMode
-              ? 'bg-slate-800 text-slate-400 border border-slate-700'
-              : 'bg-[#E2E8F0] text-[#64748B] border border-[#CBD5E1]'
-          }`}
-        >
-          <User className="w-6 h-6" />
-        </div>
-
-        {/* بيانات الطالب الحقيقية في الجلسة */}
-        <div className="space-y-0.5 text-center">
-          <div
-            className={`text-xs font-black truncate ${
-              isDarkMode ? 'text-white' : 'text-[#1E293B]'
-            }`}
-            title={currentUser?.name || 'طالب رعد'}
-          >
-            {currentUser?.name || 'طالب رعد'}
-          </div>
-          {studentAccountLine && (
-            <div
-              dir="ltr"
-              className={`text-[10px] truncate ${
-                isDarkMode ? 'text-slate-400' : 'text-[#64748B]'
-              }`}
-              title={studentAccountLine}
-            >
-              {studentAccountLine}
-            </div>
-          )}
-          <div
-            className={`text-[10px] font-mono tabular-nums ${
-              isDarkMode ? 'text-slate-400' : 'text-[#64748B]'
-            }`}
-          >
-            المعرف: {nationalId}
-          </div>
-        </div>
-
-        {/* خط فاصل رفيع */}
-        <div
-          className={`border-t my-2 ${
-            isDarkMode ? 'border-slate-800' : 'border-[#E2E8F0]'
-          }`}
-        />
-
-        <div
-          className={`text-xs font-bold tabular-nums ${
-            isDarkMode ? 'text-slate-200' : 'text-[#1E293B]'
-          }`}
-        >
-          مجموع الأسئلة: {safeQuestions.length}
-        </div>
-
-        {/* شارتان صغيرتان جنباً إلى جنب */}
-        <div className="grid grid-cols-2 gap-1.5 mt-2">
-          <div
-            data-preserve-colors="true"
-            className="bg-[#16A34A] text-white rounded py-1 px-1 text-[11px] font-bold tabular-nums whitespace-nowrap"
-          >
-            تم الإجابة {answeredCount}
-          </div>
-          <div
-            data-preserve-colors="true"
-            className="bg-[#64748B] text-white rounded py-1 px-1 text-[11px] font-bold tabular-nums whitespace-nowrap"
-          >
-            مميز {markedCount}
-          </div>
-        </div>
-      </div>
-
-      {/* 3. بطاقة شبكة أرقام الأسئلة */}
-      <div
-        className={`rounded-lg border p-2 ${
-          isDarkMode
-            ? 'bg-slate-900 border-slate-700'
-            : 'bg-white border-[#CBD5E1]'
-        }`}
-      >
-        <NimrQuestionNumberGrid
-          totalQuestions={safeQuestions.length}
-          currentIdx={currentIdx}
-          selectedAnswers={selectedAnswers}
-          markedForReview={markedForReview}
-          isDarkMode={isDarkMode}
-          onSelectIndex={handleSelectQuestion}
-        />
-      </div>
-
-      {/* 4. بطاقة أزرار التحكم السريعة (أسفل القائمة - شبكة 2 × 2) */}
-      <div className="grid grid-cols-2 gap-1.5 mt-auto">
-        <button
-          type="button"
-          data-preserve-colors="true"
-          onClick={() => setShowExamInstructionsModal(true)}
-          className="bg-[#2B6CB0] hover:bg-[#235891] text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap"
-        >
-          تعليمات الاختبار
-        </button>
-        <button
-          type="button"
-          data-preserve-colors="true"
-          onClick={() => setShowSectionModal(true)}
-          className="bg-[#2B6CB0] hover:bg-[#235891] text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap"
-        >
-          تعليمات القسم
-        </button>
-        <button
-          type="button"
-          data-preserve-colors="true"
-          onClick={() => setShowEquationsModal(true)}
-          className="bg-[#2B6CB0] hover:bg-[#235891] text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap"
-        >
-          القوانين
-        </button>
-        <button
-          type="button"
-          data-preserve-colors="true"
-          onClick={handleFinishButtonClick}
-          className={`text-white rounded py-2 px-1 text-[11px] font-bold cursor-pointer transition active:scale-95 whitespace-nowrap ${
-            isFinishConfirmArmed
-              ? 'bg-[#B91C1C] hover:bg-[#991B1B] ring-2 ring-red-300/70'
-              : 'bg-[#DC2626] hover:bg-[#B91C1C]'
-          }`}
-          title={
-            isFinishConfirmArmed
-              ? 'اضغط مرة أخرى لتأكيد إنهاء الاختبار والمراجعة'
-              : 'إنهاء الاختبار'
-          }
-        >
-          {isFinishConfirmArmed ? 'تأكيد الإنهاء؟' : 'إنهاء الاختبار'}
-        </button>
-      </div>
-    </>
-  );
-
   return (
     <div
-      dir="rtl"
       data-exam-root="true"
       data-exam-dark={isDarkMode ? 'true' : 'false'}
-      className={`h-screen w-screen flex flex-col select-none overflow-hidden transition-colors ${
-        isDarkMode ? 'bg-[#0b1120] text-slate-100' : 'bg-white text-slate-800'
+      className={`flex flex-col flex-1 w-full font-sans min-h-screen transition-colors ${
+        isDarkMode ? 'bg-[#0b1120] text-slate-100' : 'bg-[#f4f6f8] text-[#333]'
       }`}
     >
-      {/* ================= الشريط العلوي (48px) ================= */}
+      {/* ================= الهيدر العلوي ================= */}
       <header
         data-preserve-colors="true"
-        className="h-12 bg-[#00796B] text-white px-3 sm:px-4 flex items-center justify-between text-xs sm:text-sm font-bold shrink-0 gap-2"
+        className={`text-white flex justify-between items-center py-2 px-5 font-bold text-base select-none shadow-sm shrink-0 ${
+          isDarkMode ? 'bg-[#007a71] border-b border-teal-500/30' : 'bg-[#00a59a]'
+        }`}
       >
-        {/* أقصى اليمين */}
-        <div className="flex items-center gap-2 shrink-0 min-w-0">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={handleRequestExit}
-            title="الخروج والعودة للكورس"
-            aria-label="الخروج والعودة للكورس"
-            className="w-7 h-7 rounded bg-[#005B4F] hover:bg-[#004D40] border border-white/25 flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
+            className="p-1 px-2.5 rounded bg-[#008f85] hover:bg-[#006961] text-white text-xs transition cursor-pointer flex items-center gap-1 font-bold"
+            title="الخروج من الاختبار والعودة للمنصة"
           >
             <ArrowRight className="w-3.5 h-3.5" />
+            <span>خروج</span>
           </button>
-          <span className="tabular-nums truncate">
-            مجموع الأسئلة في الاختبار : {safeQuestions.length}
-          </span>
+          <div className="text-xl font-bold tracking-wide">قياس</div>
         </div>
 
-        {/* المنتصف */}
-        <div className="truncate max-w-[140px] sm:max-w-md text-center px-1">
-          عنوان الاختبار : {examTitle || 'اختبار القدرات'}
+        <div className="flex items-center gap-3">
+          <div className="font-mono text-sm sm:text-base tracking-wider">{currentDateStr}</div>
         </div>
 
-        {/* أقصى اليسار */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowDeferredModal(true)}
-            title="عرض الأسئلة المرحلة / المؤجلة للمراجعة"
-            className="hidden sm:inline tabular-nums hover:underline cursor-pointer"
-          >
-            الأسئلة المرحلة : {markedCount}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowDeferredModal(true)}
-            title="عرض الأسئلة المرحلة / المؤجلة للمراجعة"
-            className="sm:hidden tabular-nums text-[11px] hover:underline cursor-pointer"
-          >
-            المرحلة : {markedCount}
-          </button>
-
-          {/* زر فتح القائمة على الجوال */}
-          <button
-            type="button"
-            onClick={() => setIsMobileSidebarOpen((v) => !v)}
-            title="عرض قائمة الأسئلة والوقت"
-            aria-label="عرض قائمة الأسئلة والوقت"
-            className="md:hidden w-8 h-8 rounded bg-[#005B4F] hover:bg-[#004D40] border border-white/30 flex items-center justify-center transition active:scale-95 cursor-pointer"
-          >
-            <PanelLeft className="w-4 h-4" />
-          </button>
-
-          {/* زر تبديل مكان القائمة الجانبية (يمين / يسار) — 32px × 32px */}
-          <button
-            type="button"
-            onClick={toggleSidebarSide}
-            title="تبديل مكان القائمة الجانبية (يمين / يسار)"
-            aria-label="تبديل مكان القائمة الجانبية (يمين / يسار)"
-            className="hidden md:flex w-8 h-8 rounded bg-[#005B4F] hover:bg-[#004D40] border border-white/30 items-center justify-center transition-transform active:scale-95 cursor-pointer text-base leading-none"
-          >
-            ⇄
-          </button>
+        <div className="text-sm sm:text-base font-bold truncate max-w-[180px] sm:max-w-md">
+          {examTitle || 'اختبارات القدرات'}
         </div>
       </header>
 
-      {/* ================= المحتوى الرئيسي ================= */}
-      <div
-        className={`flex-1 flex flex-col overflow-hidden relative ${
-          sidebarSide === 'left' ? 'md:flex-row' : 'md:flex-row-reverse'
-        }`}
-      >
-        {/* منطقة عرض السؤال والخيارات */}
-        <main
-          className={`flex-1 flex flex-col justify-between p-3 sm:p-4 overflow-y-auto ${
-            isDarkMode ? 'bg-[#111827]' : 'bg-white'
-          }`}
-        >
-          <div>
-            {/* شريط أدوات السؤال العلوي */}
+      {/* ================= الحاوية الرئيسية (main-container) ================= */}
+      <div className="flex flex-col lg:flex-row gap-4 p-3.5 sm:p-4 max-w-[1400px] w-full mx-auto flex-1 items-start">
+        {/* ================= الشريط الجانبي (sidebar: 280px) ================= */}
+        <div className="w-full lg:w-[280px] shrink-0 flex flex-col gap-3">
+          {/* Card 1: الوقت المتبقي */}
+          <div
+            className={`border rounded p-2.5 text-center shadow-xs ${
+              isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
+            }`}
+          >
+            <div className={`text-sm mb-1 font-bold ${isDarkMode ? 'text-slate-400' : 'text-[#666]'}`}>
+              الوقت المتبقي
+            </div>
             <div
-              className={`flex items-center justify-between gap-2 flex-wrap pb-2.5 mb-3.5 border-b ${
-                isDarkMode ? 'border-slate-800' : 'border-[#E2E8F0]'
+              className={`text-[26px] font-bold font-mono tabular-nums ${
+                isDarkMode ? 'text-sky-400' : 'text-[#2b73b6]'
               }`}
             >
-              {/* على اليمين: كبسولة السؤال + مستوى الصعوبة */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  data-preserve-colors="true"
-                  className="inline-flex items-center rounded-full bg-[#00796B] text-white font-bold px-3.5 py-1 text-xs sm:text-sm tabular-nums"
-                >
-                  السؤال {currentIdx + 1}
-                </span>
+              {isTimed ? formatTime(timeLeft) : 'تدريب حر'}
+            </div>
+          </div>
 
-                <span
-                  data-preserve-colors={!isDarkMode ? 'true' : undefined}
-                  className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-bold border ${
+          {/* Card 2: بطاقة بيانات الطالب */}
+          <div
+            className={`border rounded p-2.5 text-center shadow-xs ${
+              isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
+            }`}
+          >
+            <div
+              className={`flex flex-col gap-1.5 text-right text-[13px] p-2 rounded border ${
+                isDarkMode
+                  ? 'bg-slate-900/90 border-slate-800 text-slate-300'
+                  : 'bg-[#fafafa] border-[#eee] text-[#333]'
+              }`}
+            >
+              <div>
+                <strong>اسم الطالب:</strong>{' '}
+                <span className={`font-bold ${isDarkMode ? 'text-white' : 'text-[#111]'}`}>
+                  {currentUser?.name || 'اسم الطالب هنا'}
+                </span>
+              </div>
+              <div>
+                <strong>رقم الهوية:</strong>{' '}
+                <span className={`font-mono font-bold ${isDarkMode ? 'text-white' : 'text-[#111]'}`}>
+                  {nationalId}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3: معلومات القسم والشبكة الإحصائية والأسئلة والأزرار */}
+          <div
+            className={`border rounded p-2.5 text-center shadow-xs space-y-3 ${
+              isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
+            }`}
+          >
+            <div
+              className={`text-[13px] font-bold border-b pb-1.5 text-right leading-relaxed ${
+                isDarkMode ? 'border-slate-800 text-slate-200' : 'border-[#eee] text-[#333]'
+              }`}
+            >
+              القسم الحالي: 1 / 1<br />
+              مجموع الأسئلة: {safeQuestions.length}
+            </div>
+
+            {/* شبكة الإحصائيات (stats-grid) */}
+            <div className="grid grid-cols-4 gap-1.5 text-center">
+              <div>
+                <div
+                  className={`py-1 px-0.5 rounded text-sm font-bold border ${
                     isDarkMode
-                      ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
-                      : 'bg-[#E6F4EA] border-[#81C995] text-[#00796B]'
+                      ? 'bg-slate-900 text-slate-200 border-slate-700'
+                      : 'bg-white text-[#333] border-[#ccc]'
                   }`}
                 >
-                  {difficultyLabel}
-                </span>
-
-                {currentQCustomFolders.map((cf) => (
-                  <span
-                    key={cf.id}
-                    className={`text-[11px] px-2.5 py-0.5 rounded-full border font-bold ${
-                      isDarkMode
-                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                        : 'bg-amber-50 text-amber-800 border-amber-300'
-                    }`}
-                  >
-                    📁 {cf.title}
-                  </span>
-                ))}
+                  {unvisitedCount}
+                </div>
+                <div
+                  className={`text-[10px] mt-1 h-7 flex items-center justify-center leading-tight font-bold ${
+                    isDarkMode ? 'text-slate-400' : 'text-[#333]'
+                  }`}
+                >
+                  لم تتم زيارته
+                </div>
               </div>
-
-              {/* على اليسار: أزرار الخط + القلم + إضافة لمجلد */}
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
+              <div>
+                <div
                   data-preserve-colors="true"
-                  onClick={() => stepFontSizes(-1)}
-                  disabled={questionFontSize <= MIN_NIMR_FONT_SIZE && optionsFontSize <= MIN_NIMR_FONT_SIZE}
-                  title="تصغير الخط"
-                  className="h-7 min-w-[30px] px-2 rounded bg-[#2A8C82] hover:bg-[#217068] disabled:opacity-45 text-white text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
+                  className="py-1 px-0.5 rounded text-sm font-bold bg-[#4a90e2] text-white"
                 >
-                  -A
-                </button>
-                <button
-                  type="button"
+                  {visitedCount}
+                </div>
+                <div
+                  className={`text-[10px] mt-1 h-7 flex items-center justify-center leading-tight font-bold ${
+                    isDarkMode ? 'text-slate-400' : 'text-[#333]'
+                  }`}
+                >
+                  تمت زيارته
+                </div>
+              </div>
+              <div>
+                <div
                   data-preserve-colors="true"
-                  onClick={resetDefaultFontSizes}
-                  title="الحجم الافتراضي للخط"
-                  className="h-7 min-w-[30px] px-2 rounded bg-[#2A8C82] hover:bg-[#217068] text-white text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
+                  className="py-1 px-0.5 rounded text-sm font-bold bg-[#2e7d32] text-white"
                 >
-                  A
-                </button>
-                <button
-                  type="button"
+                  {answeredCount}
+                </div>
+                <div
+                  className={`text-[10px] mt-1 h-7 flex items-center justify-center leading-tight font-bold ${
+                    isDarkMode ? 'text-slate-400' : 'text-[#333]'
+                  }`}
+                >
+                  تمت الإجابة
+                </div>
+              </div>
+              <div>
+                <div
                   data-preserve-colors="true"
-                  onClick={() => stepFontSizes(1)}
-                  disabled={questionFontSize >= MAX_NIMR_FONT_SIZE && optionsFontSize >= MAX_NIMR_FONT_SIZE}
-                  title="تكبير الخط"
-                  className="h-7 min-w-[30px] px-2 rounded bg-[#2A8C82] hover:bg-[#217068] disabled:opacity-45 text-white text-xs font-bold flex items-center justify-center transition active:scale-95 cursor-pointer"
+                  className="py-1 px-0.5 rounded text-sm font-bold bg-[#ff5722] text-white"
                 >
-                  +A
-                </button>
-
-                <ExamPenMenuButton
-                  activeMode={penMode}
-                  onSelectMode={setPenMode}
-                  variant="nimr"
-                  isDarkMode={isDarkMode}
-                  compact
-                />
-
-                <button
-                  type="button"
-                  data-preserve-colors="true"
-                  onClick={() => setShowFolderModalForQ(currentQ)}
-                  title="إضافة السؤال إلى مجلد أو إزالته"
-                  aria-label="إضافة السؤال إلى مجلد"
-                  className="h-7 px-2 rounded bg-[#2A8C82] hover:bg-[#217068] text-white text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer"
+                  {remainingCount}
+                </div>
+                <div
+                  className={`text-[10px] mt-1 h-7 flex items-center justify-center leading-tight font-bold ${
+                    isDarkMode ? 'text-slate-400' : 'text-[#333]'
+                  }`}
                 >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                </button>
+                  باقي من القسم
+                </div>
               </div>
             </div>
 
-            {/* مسرح السؤال التفاعلي مع دعم القلم والسبورة */}
-            <div className="relative min-h-[200px]">
-              <ExamPenOverlay
-                mode={penMode}
-                questionKey={currentQ?.id || currentIdx}
-                isDarkMode={isDarkMode}
-                onClose={() => setPenMode(null)}
-              />
+            {/* شبكة أرقام الأسئلة (questions-grid: 6 أعمدة) */}
+            <NimrQuestionNumberGrid
+              totalQuestions={safeQuestions.length}
+              currentIdx={currentIdx}
+              selectedAnswers={selectedAnswers}
+              visitedIndices={visitedIndices}
+              markedForReview={markedForReview}
+              isDarkMode={isDarkMode}
+              onSelectIndex={setCurrentIdx}
+            />
 
-              {/* نص السؤال */}
+            {/* أزرار أسفل الشريط الجانبي (sidebar-actions: 2x2) */}
+            <div
+              className={`grid grid-cols-2 gap-2 mt-2 pt-2.5 border-t ${
+                isDarkMode ? 'border-slate-800' : 'border-[#eee]'
+              }`}
+            >
+              <button
+                type="button"
+                data-preserve-colors="true"
+                onClick={() => setShowExamInstructionsModal(true)}
+                className="py-2.5 px-1 rounded text-white font-bold cursor-pointer text-xs sm:text-[13px] bg-[#00a59a] hover:bg-[#008f85] transition"
+              >
+                تعليمات الاختبار
+              </button>
+              <button
+                type="button"
+                data-preserve-colors="true"
+                onClick={() => setShowSectionModal(true)}
+                className="py-2.5 px-1 rounded text-white font-bold cursor-pointer text-xs sm:text-[13px] bg-[#00a59a] hover:bg-[#008f85] transition"
+              >
+                تعليمات القسم
+              </button>
+              <button
+                type="button"
+                data-preserve-colors="true"
+                onClick={() => setShowEquationsModal(true)}
+                className="py-2.5 px-1 rounded text-white font-bold cursor-pointer text-xs sm:text-[13px] bg-[#00a59a] hover:bg-[#008f85] transition"
+              >
+                المعادلات
+              </button>
+              <button
+                type="button"
+                data-preserve-colors="true"
+                onClick={() => setShowFinalReview(true)}
+                className="py-2.5 px-1 rounded text-white font-bold cursor-pointer text-xs sm:text-[13px] bg-[#f44336] hover:bg-[#d32f2f] transition"
+              >
+                إنهاء الاختبار
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* ================= منطقة عرض السؤال وصورته (content-area) ================= */}
+        <div
+          className={`flex-1 border rounded p-4 sm:p-5 flex flex-col justify-between shadow-xs min-h-[580px] w-full ${
+            isDarkMode ? 'bg-[#111827] border-slate-800' : 'bg-white border-[#e0e0e0]'
+          }`}
+        >
+          {/* Question Top Bar: Folder button + Pen/Whiteboard Tool right beside it */}
+          <div
+            className={`flex justify-between items-center border-b pb-2.5 mb-4 gap-2 flex-wrap ${
+              isDarkMode ? 'border-slate-800' : 'border-[#eee]'
+            }`}
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              {currentQCustomFolders.map((cf) => (
+                <span
+                  key={cf.id}
+                  className={`text-[11px] px-2 py-0.5 rounded border font-bold ${
+                    isDarkMode
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                      : 'bg-amber-50 text-amber-800 border-amber-300'
+                  }`}
+                >
+                  📁 {cf.title}
+                </span>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowFolderModalForQ(currentQ)}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-bold transition cursor-pointer ${
+                  isDarkMode
+                    ? 'border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300'
+                    : 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
+                }`}
+                title="إضافة السؤال إلى مجلد أو حذفه منه"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-amber-500" />
+                <span>إدارة المجلدات</span>
+              </button>
+
+              {/* أداة القلم والسبورة بجانب زر إضافة السؤال لمجلد */}
+              <ExamPenMenuButton
+                activeMode={penMode}
+                onSelectMode={setPenMode}
+                variant="nimr"
+                isDarkMode={isDarkMode}
+              />
+            </div>
+
+            <div className={`text-lg font-bold ${isDarkMode ? 'text-slate-200' : 'text-[#444]'}`}>
+              رقم السؤال {currentIdx + 1}
+            </div>
+          </div>
+
+          {/* Interactive Question Stage (wrapped with relative so Canvas Overlay & Whiteboard work cleanly here without covering header bar) */}
+          <div className="relative flex-1 flex flex-col justify-between min-h-[420px]">
+            <ExamPenOverlay
+              mode={penMode}
+              questionKey={currentQ?.id || currentIdx}
+              isDarkMode={isDarkMode}
+              onClose={() => setPenMode(null)}
+            />
+
+            <div>
+              {/* Question Text */}
               {currentQ.questionText && (
                 <h3
-                  className={`text-right font-bold mb-3 ${
-                    isDarkMode ? 'text-slate-100' : 'text-slate-800'
+                  className={`text-base sm:text-lg font-bold leading-relaxed mb-4 ${
+                    isDarkMode ? 'text-slate-100' : 'text-[#333]'
                   }`}
-                  style={{ fontSize: `${questionFontSize}px`, lineHeight: 1.6 }}
                 >
                   {currentQ.questionText}
                 </h3>
               )}
 
-              {/* صورة السؤال الكمية */}
+              {/* مكان صورة السؤال المرفوعة */}
               {currentQ.imageUrl && (
                 <div
-                  className={`text-center my-2.5 p-2 border rounded-lg relative ${
-                    isDarkMode
-                      ? 'bg-slate-900/80 border-slate-700'
-                      : 'bg-white border-[#CBD5E1]'
+                  className={`text-center my-4 p-2.5 border rounded-md relative group ${
+                    isDarkMode ? 'bg-slate-900/80 border-slate-700' : 'bg-white border-[#e8e8e8]'
                   }`}
                 >
                   <ExamQuestionImage
                     id="questionImage"
                     src={currentQ.imageUrl}
                     alt="صورة السؤال"
-                    className="max-w-full max-h-[220px] sm:max-h-[250px] mx-auto rounded object-contain cursor-pointer"
+                    className="max-w-full max-h-[460px] mx-auto rounded object-contain cursor-pointer"
                     onClick={() => {
                       setZoomedImageUrl(currentQ.imageUrl || null);
                       setImageZoomScale(1);
@@ -1051,17 +852,17 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                       setZoomedImageUrl(currentQ.imageUrl || null);
                       setImageZoomScale(1);
                     }}
-                    className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/85 hover:bg-slate-900 text-amber-300 text-[11px] font-bold flex items-center gap-1 shadow transition cursor-pointer"
+                    className="absolute top-2 left-2 px-2.5 py-1 rounded bg-black/75 hover:bg-black text-amber-300 text-xs font-bold flex items-center gap-1 shadow transition cursor-pointer"
                     title="تكبير صورة السؤال"
                   >
-                    <ZoomIn className="w-3 h-3 text-amber-400" />
-                    <span>تكبير</span>
+                    <ZoomIn className="w-3.5 h-3.5 text-amber-400" />
+                    <span>تكبير 🔍</span>
                   </button>
                 </div>
               )}
 
-              {/* بطاقات الخيارات الأربعة */}
-              <div className="space-y-2 my-3">
+              {/* 4 Choices / Options */}
+              <div className="space-y-2.5 my-4">
                 {safeOptions.map((option, optIdx) => {
                   const isSelected = selectedAnswers[currentIdx] === optIdx;
                   const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
@@ -1071,262 +872,104 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                       key={optIdx}
                       type="button"
                       onClick={() => handleSelectOption(currentIdx, optIdx)}
-                      className={`w-full rounded-lg border min-h-[46px] px-4 py-2.5 text-right transition-all duration-150 flex items-center gap-2.5 cursor-pointer ${
+                      className={`w-full text-right p-3.5 rounded border transition-all flex items-center justify-between text-sm md:text-base font-bold cursor-pointer ${
                         isSelected
                           ? isDarkMode
-                            ? 'bg-teal-950/45 border-[#00A59A] ring-1 ring-[#00A59A] text-teal-100'
-                            : 'bg-[#F0FDFA] border-[#00796B] ring-1 ring-[#00796B] text-[#005B4F]'
+                            ? 'bg-teal-500/20 border-teal-400 text-teal-200 ring-2 ring-teal-400/50'
+                            : 'bg-[#00a59a]/10 border-[#00a59a] text-[#00796b] ring-2 ring-[#00a59a]'
                           : isDarkMode
-                          ? 'bg-slate-900 border-slate-700 hover:border-teal-400/60 hover:bg-slate-800/80 text-slate-100'
-                          : 'bg-white border-[#CBD5E1] hover:border-[#00796B]/60 hover:bg-[#F8FAFC] text-slate-800'
+                          ? 'bg-slate-900/70 hover:bg-slate-800 border-slate-700 text-slate-200'
+                          : 'bg-[#fafafa] hover:bg-[#f0f9f8] border-[#e0e0e0] text-[#333]'
                       }`}
-                      style={{ fontSize: `${optionsFontSize}px` }}
                     >
-                      {/* دائرة الاختيار (Radio Circle) على أقصى اليمين */}
-                      <span
-                        data-preserve-colors={isSelected ? 'true' : undefined}
-                        className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
-                          isSelected
-                            ? 'border-[#00796B] bg-[#00796B]'
-                            : isDarkMode
-                            ? 'border-slate-500 bg-slate-800'
-                            : 'border-[#94A3B8] bg-white'
-                        }`}
-                      >
-                        {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                      </span>
-
-                      <span
-                        className={`font-black shrink-0 ${
-                          isSelected
-                            ? isDarkMode
-                              ? 'text-teal-300'
-                              : 'text-[#00796B]'
-                            : isDarkMode
-                            ? 'text-slate-400'
-                            : 'text-slate-500'
-                        }`}
-                      >
-                        {letter})
-                      </span>
-
-                      <span className="font-bold leading-snug text-right flex-1">
-                        {option}
-                      </span>
+                      <div className="flex items-center gap-3">
+                        <span
+                          data-preserve-colors={isSelected ? 'true' : undefined}
+                          className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
+                            isSelected
+                              ? 'bg-[#00a59a] text-white'
+                              : isDarkMode
+                              ? 'bg-slate-800 text-slate-300'
+                              : 'bg-[#eee] text-[#555]'
+                          }`}
+                        >
+                          {letter}
+                        </span>
+                        <span>{option}</span>
+                      </div>
+                      {isSelected && (
+                        <div
+                          data-preserve-colors="true"
+                          className="w-5 h-5 rounded-full bg-[#00a59a] text-white flex items-center justify-center shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </div>
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
-          </div>
 
-          {/* الشريط السفلي لمنطقة السؤال */}
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2.5 border-t pt-3 mt-4 ${
-              isDarkMode ? 'border-slate-800' : 'border-[#E2E8F0]'
-            }`}
-          >
-            {/* على اليمين: السؤال السابق + حفظ و التالي */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={currentIdx === 0}
-                onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold border disabled:opacity-45 disabled:cursor-not-allowed transition active:scale-95 cursor-pointer ${
-                  isDarkMode
-                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                    : 'bg-[#F1F5F9] hover:bg-slate-200 text-[#64748B] border-[#CBD5E1]'
+            {/* أسفل محتوى السؤال والأزرار (content-footer) */}
+            <div
+              className={`flex justify-between items-center border-t pt-4 mt-4 gap-2 flex-wrap ${
+                isDarkMode ? 'border-slate-800' : 'border-[#eee]'
+              }`}
+            >
+              <label
+                className={`flex items-center gap-2 text-sm cursor-pointer select-none ${
+                  isDarkMode ? 'text-slate-300' : 'text-[#555]'
                 }`}
               >
-                السؤال السابق
-              </button>
-
-              <button
-                type="button"
-                data-preserve-colors={selectedAnswers[currentIdx] !== undefined ? 'true' : undefined}
-                onClick={() => {
-                  if (currentIdx < safeQuestions.length - 1) {
-                    setCurrentIdx(currentIdx + 1);
-                  } else {
-                    setShowFinalReview(true);
+                <input
+                  type="checkbox"
+                  id="reviewCheck"
+                  checked={!!markedForReview[currentIdx]}
+                  onChange={(e) =>
+                    setMarkedForReview((prev) => ({
+                      ...prev,
+                      [currentIdx]: e.target.checked,
+                    }))
                   }
-                }}
-                className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition active:scale-95 cursor-pointer ${
-                  selectedAnswers[currentIdx] !== undefined
-                    ? 'bg-[#00796B] hover:bg-[#00695C] text-white shadow-xs'
-                    : isDarkMode
-                    ? 'bg-slate-700 hover:bg-slate-600 text-slate-200'
-                    : 'bg-[#CBD5E1] hover:bg-[#94A3B8] text-slate-700'
-                }`}
-              >
-                {currentIdx < safeQuestions.length - 1 ? 'حفظ و التالي' : 'حفظ و إنهاء للمراجعة'}
-              </button>
-            </div>
+                  className="w-4 h-4 text-[#00a59a] rounded border-gray-300 focus:ring-[#00a59a] cursor-pointer"
+                />
+                <span>تمييز السؤال للمراجعة</span>
+              </label>
 
-            {/* على اليسار: أضف السؤال للمراجعة */}
-            <label
-              className={`rounded-lg border px-3 py-1.5 flex items-center gap-2 cursor-pointer text-xs sm:text-sm font-bold transition ${
-                markedForReview[currentIdx]
-                  ? isDarkMode
-                    ? 'bg-amber-500/15 border-amber-400 text-amber-200'
-                    : 'bg-amber-50 border-[#EAB308] text-amber-900'
-                  : isDarkMode
-                  ? 'bg-slate-900 border-slate-700 text-slate-200 hover:border-teal-500/60'
-                  : 'bg-white border-[#CBD5E1] text-slate-700 hover:border-[#00796B]/60'
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={!!markedForReview[currentIdx]}
-                onChange={(e) =>
-                  setMarkedForReview((prev) => ({
-                    ...prev,
-                    [currentIdx]: e.target.checked,
-                  }))
-                }
-                className="w-4 h-4 accent-[#00796B] rounded cursor-pointer"
-              />
-              <span>أضف السؤال للمراجعة</span>
-            </label>
-          </div>
-        </main>
-
-        {/* القائمة الجانبية لسطح المكتب والتابلت (240px ثابتة وقابلة للنقل يميناً ويساراً) */}
-        <aside
-          className={`hidden md:flex w-60 p-2.5 flex-col gap-2.5 shrink-0 overflow-y-auto border-x ${
-            isDarkMode
-              ? 'bg-[#0f172a] border-slate-800'
-              : 'bg-[#E8EEF2] border-[#CBD5E1]'
-          }`}
-        >
-          {sidebarContent}
-        </aside>
-
-        {/* درج القائمة الجانبية على الجوال عند فتحه */}
-        {isMobileSidebarOpen && (
-          <div
-            onClick={() => setIsMobileSidebarOpen(false)}
-            className="md:hidden fixed inset-0 top-12 bottom-9 z-40 bg-slate-950/70 flex justify-end"
-          >
-            <aside
-              onClick={(e) => e.stopPropagation()}
-              className={`w-64 max-w-[85vw] h-full p-2.5 flex flex-col gap-2.5 overflow-y-auto border-x shadow-2xl ${
-                isDarkMode
-                  ? 'bg-[#0f172a] border-slate-800'
-                  : 'bg-[#E8EEF2] border-[#CBD5E1]'
-              }`}
-            >
-              <div className="flex items-center justify-between pb-1">
-                <span className="text-xs font-black">لوحة الأسئلة والوقت</span>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsMobileSidebarOpen(false)}
-                  className="p-1 rounded hover:bg-slate-500/20 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              {sidebarContent}
-            </aside>
-          </div>
-        )}
-      </div>
-
-      {/* ================= الشريط السفلي (36px) ================= */}
-      <footer
-        data-preserve-colors="true"
-        className="h-9 bg-[#00796B] text-white px-4 flex items-center justify-start text-xs font-bold shrink-0"
-      >
-        محاكي اختبار النمر ( رعد للقدرات )
-      </footer>
-
-      {/* ================= نافذة الأسئلة المؤجلة ================= */}
-      {showDeferredModal && (
-        <div
-          onClick={() => setShowDeferredModal(false)}
-          className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-lg rounded-xl border shadow-2xl overflow-hidden text-right ${
-              isDarkMode
-                ? 'bg-slate-900 border-slate-700 text-slate-100'
-                : 'bg-white border-[#CBD5E1] text-slate-800'
-            }`}
-            dir="rtl"
-          >
-            <div
-              data-preserve-colors="true"
-              className="bg-[#2B6CB0] text-white px-4 py-3 flex items-center justify-between font-bold text-sm"
-            >
-              <span className="flex items-center gap-2">
-                <Flag className="w-4 h-4 text-[#EAB308]" />
-                <span>الأسئلة المؤجلة للمراجعة ({markedCount})</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowDeferredModal(false)}
-                className="p-1 rounded hover:bg-white/15 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 max-h-[60vh] overflow-y-auto space-y-2">
-              {markedIndices.length === 0 ? (
-                <div
-                  className={`p-5 text-center rounded-lg border text-xs sm:text-sm ${
+                  disabled={currentIdx === 0}
+                  onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+                  className={`px-4 py-2 rounded text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer border ${
                     isDarkMode
-                      ? 'bg-slate-800/60 border-slate-700 text-slate-300'
-                      : 'bg-[#F8FAFC] border-[#CBD5E1] text-slate-600'
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      : 'bg-[#f0f0f0] hover:bg-[#e4e4e4] text-[#444] border-[#ddd]'
                   }`}
                 >
-                  {noMarkedToast}. يمكنك تعليم أي سؤال عبر مربع «أضف السؤال للمراجعة» أسفل السؤال.
-                </div>
-              ) : (
-                markedIndices.map((qIdx) => {
-                  const q = safeQuestions[qIdx];
-                  const isAns = selectedAnswers[qIdx] !== undefined;
-                  return (
-                    <button
-                      key={qIdx}
-                      type="button"
-                      onClick={() => {
-                        setCurrentIdx(qIdx);
-                        setShowDeferredModal(false);
-                      }}
-                      className={`w-full p-3 rounded-lg border flex items-center justify-between gap-3 text-right transition cursor-pointer ${
-                        isDarkMode
-                          ? 'bg-slate-800/70 border-slate-700 hover:border-teal-400'
-                          : 'bg-white border-[#CBD5E1] hover:bg-[#F0FDFA] hover:border-[#00796B]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          data-preserve-colors="true"
-                          className="w-7 h-7 rounded bg-[#EAB308] text-[#1E293B] text-xs font-bold flex items-center justify-center shrink-0 tabular-nums"
-                        >
-                          {qIdx + 1}
-                        </span>
-                        <span className="text-xs sm:text-sm font-bold truncate">
-                          {q?.questionText || `السؤال رقم ${qIdx + 1}`}
-                        </span>
-                      </div>
-                      <span
-                        className={`text-[11px] font-bold shrink-0 ${
-                          isAns ? 'text-[#16A34A]' : 'text-[#F97316]'
-                        }`}
-                      >
-                        {isAns ? 'مجاب' : 'غير مجاب'}
-                      </span>
-                    </button>
-                  );
-                })
-              )}
+                  السابق
+                </button>
+
+                <button
+                  type="button"
+                  data-preserve-colors="true"
+                  onClick={() => {
+                    if (currentIdx < safeQuestions.length - 1) {
+                      setCurrentIdx(currentIdx + 1);
+                    } else {
+                      setShowFinalReview(true);
+                    }
+                  }}
+                  className="bg-[#00a59a] hover:bg-[#008f85] text-white border-none py-2.5 px-6 rounded-md text-base font-bold cursor-pointer transition shadow-sm"
+                >
+                  {currentIdx < safeQuestions.length - 1 ? 'حفظ والتالي' : 'إنهاء ومراجعة الاختبار ✓'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 };
