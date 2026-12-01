@@ -383,35 +383,35 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
         {/* الشريط العلوي المطابق */}
         <header
           data-preserve-colors="true"
-          className="h-12 bg-[#00796B] text-white px-4 flex items-center justify-between text-xs sm:text-sm font-bold shrink-0"
+          className="h-12 bg-[#00796B] text-white px-2.5 sm:px-4 flex items-center justify-between text-xs sm:text-sm font-bold shrink-0 gap-2"
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => setShowFinalReview(false)}
-              className="h-8 px-3 rounded bg-[#005B4F] hover:bg-[#004D40] border border-white/30 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1"
+              className="h-8 px-2.5 sm:px-3 rounded bg-[#005B4F] hover:bg-[#004D40] border border-white/30 text-white text-[11px] sm:text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span>العودة للأسئلة</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <span>العودة<span className="hidden xs:inline sm:inline"> للأسئلة</span></span>
             </button>
             <span className="hidden sm:inline tabular-nums">
               مجموع الأسئلة في الاختبار : {safeQuestions.length}
             </span>
           </div>
 
-          <div className="truncate max-w-[180px] sm:max-w-md px-2">
-            عنوان الاختبار : {examTitle || 'اختبار القدرات'}
+          <div className="truncate max-w-[130px] sm:max-w-md px-1 text-center">
+            <span className="hidden sm:inline">عنوان الاختبار : </span>{examTitle || 'اختبار القدرات'}
           </div>
 
-          <div className="flex items-center gap-2 font-mono tabular-nums bg-[#005B4F] px-3 py-1 rounded border border-white/25 text-xs">
-            <Clock className="w-3.5 h-3.5" />
-            <span>{isTimed ? formatTime(timeLeft) : 'تدريب حر'}</span>
+          <div className="flex items-center gap-1.5 font-mono tabular-nums bg-[#005B4F] px-2.5 sm:px-3 py-1 rounded border border-white/25 text-[11px] sm:text-xs shrink-0">
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>{isTimed ? formatTime(timeLeft) : 'حر'}</span>
           </div>
         </header>
 
         {/* المحتوى الرئيسي للمراجعة */}
         <div
-          className={`flex-1 p-4 sm:p-6 overflow-y-auto ${
+          className={`flex-1 p-3 sm:p-6 overflow-y-auto ${
             isDarkMode ? 'bg-[#0b1120]' : 'bg-[#F8FAFC]'
           }`}
         >
@@ -602,36 +602,36 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
         {/* شريط أزرار المراجعة والتسليم */}
         <div
           data-preserve-colors="true"
-          className="bg-[#E8EEF2] dark:bg-slate-900 border-t border-[#CBD5E1] dark:border-slate-800 px-4 py-2.5 flex flex-wrap justify-between items-center gap-2 shrink-0"
+          className="bg-[#E8EEF2] dark:bg-slate-900 border-t border-[#CBD5E1] dark:border-slate-800 px-3 sm:px-4 py-2.5 flex flex-col sm:flex-row sm:flex-wrap justify-between items-stretch sm:items-center gap-2 shrink-0"
         >
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={handleReviewAll}
-              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-3.5 py-2 rounded text-xs font-bold cursor-pointer transition"
+              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-2 sm:px-3.5 py-2 rounded text-[11px] sm:text-xs font-bold cursor-pointer transition text-center"
             >
               مراجعة الكل
             </button>
             <button
               type="button"
               onClick={handleReviewIncomplete}
-              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-3.5 py-2 rounded text-xs font-bold cursor-pointer transition tabular-nums"
+              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-2 sm:px-3.5 py-2 rounded text-[11px] sm:text-xs font-bold cursor-pointer transition tabular-nums text-center"
             >
               غير المجاب ({remainingCount})
             </button>
             <button
               type="button"
               onClick={handleReviewMarked}
-              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-3.5 py-2 rounded text-xs font-bold cursor-pointer transition tabular-nums"
+              className="bg-[#2B6CB0] hover:bg-[#235891] text-white px-2 sm:px-3.5 py-2 rounded text-[11px] sm:text-xs font-bold cursor-pointer transition tabular-nums text-center"
             >
-              الأسئلة المؤجلة ({markedCount})
+              المؤجلة ({markedCount})
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setShowConfirmFinishModal(true)}
-            className="bg-[#DC2626] hover:bg-[#B91C1C] text-white px-5 py-2 rounded text-xs sm:text-sm font-black cursor-pointer transition shadow-sm"
+            className="w-full sm:w-auto bg-[#DC2626] hover:bg-[#B91C1C] text-white px-5 py-2.5 sm:py-2 rounded text-xs sm:text-sm font-black cursor-pointer transition shadow-sm text-center"
           >
             اعتماد وتسليم الاختبار ✓
           </button>
@@ -865,10 +865,10 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
       {/* ================= الشريط العلوي (48px) ================= */}
       <header
         data-preserve-colors="true"
-        className="h-12 bg-[#00796B] text-white px-3 sm:px-4 flex items-center justify-between text-xs sm:text-sm font-bold shrink-0 gap-2"
+        className="h-12 bg-[#00796B] text-white px-2.5 sm:px-4 flex items-center justify-between text-xs sm:text-sm font-bold shrink-0 gap-1.5 sm:gap-2"
       >
         {/* أقصى اليمين */}
-        <div className="flex items-center gap-2 shrink-0 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
           <button
             type="button"
             onClick={handleRequestExit}
@@ -878,14 +878,17 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
           >
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
-          <span className="tabular-nums truncate">
-            مجموع الأسئلة في الاختبار : {safeQuestions.length}
+          <span className="tabular-nums truncate text-[11px] sm:text-sm">
+            <span className="hidden sm:inline">مجموع الأسئلة في الاختبار : </span>
+            <span className="sm:hidden">الأسئلة: </span>
+            {safeQuestions.length}
           </span>
         </div>
 
         {/* المنتصف */}
-        <div className="truncate max-w-[140px] sm:max-w-md text-center px-1">
-          عنوان الاختبار : {examTitle || 'اختبار القدرات'}
+        <div className="truncate max-w-[130px] sm:max-w-md text-center px-1 text-[11px] sm:text-sm">
+          <span className="hidden sm:inline">عنوان الاختبار : </span>
+          {examTitle || 'اختبار القدرات'}
         </div>
 
         {/* أقصى اليسار */}
@@ -939,7 +942,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
       >
         {/* منطقة عرض السؤال والخيارات */}
         <main
-          className={`flex-1 flex flex-col justify-between p-4 sm:p-6 overflow-y-auto ${
+          className={`flex-1 flex flex-col justify-between p-3 sm:p-6 overflow-y-auto ${
             isDarkMode ? 'bg-[#111827]' : 'bg-white'
           }`}
         >
@@ -1155,17 +1158,17 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
 
           {/* الشريط السفلي لمنطقة السؤال */}
           <div
-            className={`flex flex-wrap items-center justify-between gap-2.5 border-t pt-3.5 mt-4 ${
+            className={`flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 border-t pt-3.5 mt-4 ${
               isDarkMode ? 'border-slate-800' : 'border-[#E2E8F0]'
             }`}
           >
             {/* على اليمين: السؤال السابق + حفظ و التالي */}
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 disabled={currentIdx === 0}
                 onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-                className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-bold border disabled:opacity-45 disabled:cursor-not-allowed transition active:scale-95 cursor-pointer ${
+                className={`px-3 sm:px-4 py-2.5 sm:py-2 rounded-lg text-xs sm:text-sm font-bold border disabled:opacity-45 disabled:cursor-not-allowed transition active:scale-95 cursor-pointer text-center ${
                   isDarkMode
                     ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                     : 'bg-[#F1F5F9] hover:bg-slate-200 text-[#64748B] border-[#CBD5E1]'
@@ -1184,7 +1187,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                     setShowFinalReview(true);
                   }
                 }}
-                className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition active:scale-95 cursor-pointer ${
+                className={`px-3 sm:px-4 py-2.5 sm:py-2 rounded-lg text-xs sm:text-sm font-bold transition active:scale-95 cursor-pointer text-center ${
                   selectedAnswers[currentIdx] !== undefined
                     ? 'bg-[#00796B] hover:bg-[#00695C] text-white shadow-xs'
                     : isDarkMode
@@ -1198,7 +1201,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
 
             {/* على اليسار: زر أبيض بإطار #CBD5E1 وحواف دائرية — أضف السؤال للمراجعة وبجانبه Checkbox */}
             <label
-              className={`rounded-full border px-4 py-2 flex items-center gap-2 cursor-pointer text-xs sm:text-sm font-bold transition ${
+              className={`rounded-full border px-4 py-2 flex items-center justify-center sm:justify-start gap-2 cursor-pointer text-xs sm:text-sm font-bold transition w-full sm:w-auto ${
                 markedForReview[currentIdx]
                   ? isDarkMode
                     ? 'bg-amber-500/15 border-amber-400 text-amber-200'

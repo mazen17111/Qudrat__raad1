@@ -1610,7 +1610,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           : 'bg-white text-slate-900'
       }`}
     >
-      {/* Top Header: Neat and tight on mobile without gaps */}
+      {/* Top Header: Neat 2-row layout on mobile, single row on desktop */}
       <header
         className={`sticky top-0 z-30 px-2.5 sm:px-4 md:px-8 py-2 sm:py-3 border-b flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 transition shadow-sm ${
           currentThemeColor === 'black'
@@ -1624,18 +1624,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         } : {}}
       >
         {/* Brand & Student Welcome - Platform Logo on any browser */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="order-1 flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-initial">
           <BrandLogo
             customLogoUrl={systemSettings.logoUrl}
             size="md"
             primaryColor={activeTheme?.primary || '#059669'}
           />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <h1 className="text-sm sm:text-lg md:text-xl font-black tracking-tight truncate">منصة أقسام رعد</h1>
               {activeCourse && (
                 <span
-                  className="text-[10px] sm:text-xs font-black px-2.5 py-0.5 rounded-full border truncate max-w-[140px] sm:max-w-xs transition-colors shadow-xs"
+                  className="text-[10px] sm:text-xs font-black px-2 sm:px-2.5 py-0.5 rounded-full border truncate max-w-[125px] sm:max-w-xs transition-colors shadow-xs"
                   style={{
                     backgroundColor: `${activeTheme?.primary || '#2563eb'}20`,
                     borderColor: `${activeTheme?.primary || '#2563eb'}50`,
@@ -1655,7 +1655,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 100% بإذن الله
               </span>
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
               <p className={`text-[11px] sm:text-xs truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-bold'}`}>
                 {t.welcomeShort} {currentUser.name}
               </p>
@@ -1675,8 +1675,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           </div>
         </div>
 
-        {/* Navigation Actions: Features, Exam Countdown, Stats, Folders, Theme, Logout */}
-        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+        {/* Navigation Actions: Row 2 on mobile, middle on desktop */}
+        <div className={`order-3 lg:order-2 w-full lg:w-auto lg:mr-auto pt-1.5 lg:pt-0 border-t lg:border-t-0 flex flex-wrap items-center justify-start sm:justify-end gap-1.5 sm:gap-2 ${
+          isDarkMode ? 'border-slate-800/70' : 'border-slate-200/80'
+        }`}>
           {/* كلمة المميزات باللون الذهبي وبجانبها بطاقة موعد الاختبار الذكية */}
           <button
             onClick={() => {
@@ -1711,11 +1713,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           {currentUser.certificateIssued && (
             <button
               onClick={() => setShowCertificateModal(true)}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-black border transition shadow-md bg-gradient-to-r from-amber-500/20 to-yellow-500/20 border-amber-400 text-amber-300 hover:scale-105 cursor-pointer"
+              className="flex items-center gap-1 px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-black border transition shadow-md bg-gradient-to-r from-amber-500/20 to-yellow-500/20 border-amber-400 text-amber-300 hover:scale-105 cursor-pointer"
               title="عرض وطباعة شهادتي المعتمدة"
             >
               <Award className="w-3.5 h-3.5 text-amber-400" />
-              <span>شهادتي 🎓</span>
+              <span>شهادتي</span>
             </button>
           )}
 
@@ -1731,7 +1733,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             <Folder className="w-3.5 h-3.5 text-amber-500" />
             <span className={isDarkMode ? 'text-white' : 'text-slate-900 font-bold'}>{t.foldersBtn}</span>
           </button>
+        </div>
 
+        {/* Theme + Profile Dropdown: Top-left on mobile, far-left on desktop */}
+        <div className="order-2 lg:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             onClick={toggleDarkMode}
             className={`p-1.5 sm:p-2 rounded-xl border transition ${
@@ -2152,7 +2157,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     : 'bg-gradient-to-r from-amber-50/80 via-white to-amber-50/60 border-amber-300 shadow-sm'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-500 flex items-center justify-center text-slate-950 shrink-0 shadow-sm group-hover:scale-105 transition-transform">
                       <Film className="w-4 h-4 stroke-[2.2]" />
@@ -2188,7 +2193,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         leftEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       }
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl font-black text-[11px] sm:text-xs shrink-0 transition-all transform active:scale-95 cursor-pointer shadow-sm ${
+                    className={`flex items-center justify-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl font-black text-[11px] sm:text-xs w-full sm:w-auto shrink-0 transition-all transform active:scale-95 cursor-pointer shadow-sm ${
                       isShowingIntroOnLeft
                         ? 'bg-amber-400 text-slate-950 ring-1 ring-amber-300 shadow-amber-400/20'
                         : 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow-amber-500/20'
@@ -2204,12 +2209,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             {/* When unlocked resource is selected: 3 TABS (فيديوهات، اختبارات، ملفات) */}
             {effectiveResourceId && (
               <div
-                className={`p-4 md:p-5 rounded-3xl border shadow-xl space-y-4 ${
+                className={`p-3 sm:p-4 md:p-5 rounded-3xl border shadow-xl space-y-3.5 sm:space-y-4 ${
                   isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                 }`}
               >
                 {/* The 3 Tabs */}
-                <div className={`grid grid-cols-3 gap-1.5 p-1 rounded-2xl border ${
+                <div className={`grid grid-cols-3 gap-1 sm:gap-1.5 p-1 rounded-2xl border ${
                   isDarkMode ? 'bg-slate-800/60 border-slate-700/60' : 'bg-slate-100 border-slate-200'
                 }`}>
                   <button
@@ -2217,7 +2222,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       pauseAllVideos();
                       setActiveTab('videos');
                     }}
-                    className={`py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition ${
+                    className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition ${
                       activeTab === 'videos'
                         ? 'text-white shadow-md'
                         : isDarkMode
@@ -2232,7 +2237,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         : {}
                     }
                   >
-                    <PlayCircle className="w-3.5 h-3.5" />
+                    <PlayCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>{t.videosTab} ({resourceVideos.length})</span>
                   </button>
 
@@ -2241,7 +2246,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       pauseAllVideos();
                       setActiveTab('exams');
                     }}
-                    className={`py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition ${
+                    className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition ${
                       activeTab === 'exams'
                         ? 'bg-amber-600 text-white shadow-md'
                         : isDarkMode
@@ -2249,7 +2254,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         : 'text-slate-700 hover:text-black hover:bg-white/80'
                     }`}
                   >
-                    <Award className="w-3.5 h-3.5" />
+                    <Award className="w-3.5 h-3.5 shrink-0" />
                     <span>{t.examsTab} ({resourceExams.length})</span>
                   </button>
 
@@ -2258,7 +2263,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       pauseAllVideos();
                       setActiveTab('files');
                     }}
-                    className={`py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition ${
+                    className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition ${
                       activeTab === 'files'
                         ? 'bg-emerald-600 text-white shadow-md'
                         : isDarkMode
@@ -2266,7 +2271,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         : 'text-slate-700 hover:text-black hover:bg-white/80'
                     }`}
                   >
-                    <FileText className="w-3.5 h-3.5" />
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
                     <span>{t.filesTab} ({resourceFiles.length})</span>
                   </button>
                 </div>
@@ -2431,15 +2436,15 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
               return (
                 <div
-                  className={`rounded-3xl border overflow-hidden shadow-2xl p-4 md:p-6 transition-all ${
+                  className={`rounded-3xl border overflow-hidden shadow-2xl p-3 sm:p-4 md:p-6 transition-all ${
                     isDarkMode ? 'bg-gradient-to-b from-slate-900 to-slate-950 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                   }`}
                 >
                   {/* Watch Confirmation Bar ABOVE the video ("واجعل فوق كل فيديو زر تم تاكيد المشاهدة") */}
-                  <div className={`flex flex-wrap items-center justify-between gap-3 p-3 mb-4 rounded-2xl border ${
+                  <div className={`flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 p-2.5 sm:p-3 mb-3.5 sm:mb-4 rounded-2xl border ${
                     isDarkMode ? 'bg-slate-800/90 border-slate-700/80' : 'bg-slate-50 border-slate-200 shadow-sm'
                   }`}>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className={`text-xs font-black ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
                         حالة مشاهدة هذا الفيديو:
                       </span>
@@ -2455,7 +2460,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
                       {/* Cross-site PiP button above the video (hidden for YouTube links) */}
                       {!/(?:youtu\.be\/|(?:www\.|m\.)?youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i.test(
                         resolveVideoUrl(activeVideoItem.url || '')
@@ -2469,7 +2474,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               setLessonPipTrigger((prev) => prev + 1);
                             }
                           }}
-                          className={`px-3 py-2 rounded-xl text-xs font-black transition-all duration-200 hover:scale-105 active:scale-95 flex items-center gap-1.5 shadow-sm cursor-pointer border ${
+                          className={`flex-1 sm:flex-initial justify-center px-3 py-2 rounded-xl text-xs font-black transition-all duration-200 hover:scale-105 active:scale-95 flex items-center gap-1.5 shadow-sm cursor-pointer border ${
                             isDarkMode
                               ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border-amber-500/40'
                               : 'bg-white hover:bg-slate-100 text-slate-800 border-amber-400/60'
@@ -2484,7 +2489,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       <button
                         type="button"
                         onClick={() => handleToggleWatchVideo(activeVideoItem.id)}
-                        className={`px-4 py-2 rounded-xl text-xs font-black transition flex items-center gap-2 shadow-md ${
+                        className={`flex-1 sm:flex-initial justify-center px-4 py-2 rounded-xl text-xs font-black transition flex items-center gap-2 shadow-md ${
                           isWatched
                             ? 'bg-emerald-600 hover:bg-rose-600 text-white group cursor-pointer'
                             : 'text-white hover:opacity-90 shadow-lg cursor-pointer'
@@ -2536,9 +2541,9 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </div>
 
                   {/* Video Info */}
-                  <div className="mt-5 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <h2 className={`text-xl md:text-2xl font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                  <div className="mt-4 sm:mt-5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+                      <h2 className={`text-lg sm:text-xl md:text-2xl font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                         {activeVideoItem.title}
                       </h2>
                       {isWatched && (
@@ -2550,12 +2555,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     </div>
 
                     {activeVideoItem.description && (
-                      <p className={`text-sm leading-relaxed pt-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-700'}`}>
+                      <p className={`text-xs sm:text-sm leading-relaxed pt-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-700'}`}>
                         {activeVideoItem.description}
                       </p>
                     )}
 
-                    <div className={`pt-3 border-t flex items-center justify-between text-xs ${
+                    <div className={`pt-3 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs ${
                       isDarkMode ? 'border-slate-800/60 text-slate-500' : 'border-slate-200 text-slate-600 font-bold'
                     }`}>
                       <span>المصدر: {selectedResourceObj?.title || 'عام'}</span>
@@ -2592,7 +2597,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         {linkedExams.map((linkedEx) => (
                           <div
                             key={linkedEx.id}
-                            className={`raad-card-interactive raad-attachment-card rounded-3xl p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-4 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
+                            className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-3.5 sm:space-y-4 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className={`raad-attachment-icon px-3 py-1 rounded-full text-xs font-black ${linkedExamTheme.badgeBg} ${linkedExamTheme.badgeText} border ${linkedExamTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
@@ -2648,7 +2653,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           return (
                             <div
                               key={linkedFl.id}
-                              className={`raad-card-interactive raad-attachment-card rounded-3xl p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-4 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
+                              className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-3.5 sm:space-y-4 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className={`raad-attachment-icon px-3 py-1 rounded-full text-xs font-black ${linkedFileTheme.badgeBg} ${linkedFileTheme.badgeText} border ${linkedFileTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
@@ -2954,7 +2959,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {/* ================= FLOATING MINI-PLAYER (صورة مصغرة مع شعار المنصة) ================= */}
       {isMiniPlayerOpen && activeVideo && (
         <div
-          className="fixed bottom-5 left-5 z-[9999] w-72 sm:w-80 md:w-96 rounded-3xl overflow-hidden shadow-2xl border-2 border-emerald-500/70 bg-gradient-to-b from-slate-900 to-slate-950 animate-in slide-in-from-bottom-5 duration-300 select-none flex flex-col transition-all"
+          className="fixed bottom-3 left-3 right-3 sm:right-auto sm:bottom-5 sm:left-5 z-[9999] w-auto sm:w-80 md:w-96 rounded-3xl overflow-hidden shadow-2xl border-2 border-emerald-500/70 bg-gradient-to-b from-slate-900 to-slate-950 animate-in slide-in-from-bottom-5 duration-300 select-none flex flex-col transition-all"
           dir="rtl"
         >
           {/* Mini-Player Header with Platform Logo & Video Title */}

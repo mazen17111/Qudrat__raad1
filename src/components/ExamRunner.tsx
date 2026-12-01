@@ -137,46 +137,46 @@ const MemoReviewQuestionCard = React.memo<{
 
   return (
     <div
-      className={`raad-card-interactive raad-question-row p-5 rounded-2xl border ${
+      className={`raad-card-interactive raad-question-row p-4 sm:p-5 rounded-2xl border transition-all ${
         isCorrect
           ? isDarkMode
-            ? 'bg-emerald-950/15 border-emerald-500/30'
-            : 'bg-emerald-50/50 border-emerald-200'
+            ? 'bg-emerald-950/20 border-emerald-500/30'
+            : 'bg-emerald-50/60 border-emerald-200/90'
           : isDarkMode
-          ? 'bg-rose-950/15 border-rose-500/30'
-          : 'bg-rose-50/50 border-rose-200'
+          ? 'bg-rose-950/20 border-rose-500/30'
+          : 'bg-rose-50/60 border-rose-200/90'
       }`}
     >
-      <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-        <div className="space-y-3 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-blue-500/20 text-blue-600 border border-blue-500/30">
+      <div className="flex flex-col md:flex-row md:items-start justify-between gap-3.5 sm:gap-4">
+        <div className="space-y-3 flex-1 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            <span className="text-[11px] sm:text-xs font-black px-2.5 py-0.5 rounded-lg bg-blue-500/20 text-blue-600 border border-blue-500/30">
               سؤال {idx + 1}
             </span>
 
             {isCorrect ? (
-              <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-600 border border-emerald-500/30 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
+              <span className="text-[11px] sm:text-xs font-black px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-600 border border-emerald-500/30 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span>إجابة صحيحة ✓</span>
               </span>
             ) : (
-              <span className="text-xs font-black px-2.5 py-0.5 rounded-lg bg-rose-500/20 text-rose-600 border border-rose-500/30 flex items-center gap-1">
-                <XCircle className="w-3.5 h-3.5" />
+              <span className="text-[11px] sm:text-xs font-black px-2.5 py-0.5 rounded-lg bg-rose-500/20 text-rose-600 border border-rose-500/30 flex items-center gap-1">
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>{isUnanswered ? 'لم يتم الحل' : 'إجابة خاطئة'}</span>
               </span>
             )}
 
             {!isCorrect && (
-              <span className="text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1">
-                <BookmarkPlus className="w-3.5 h-3.5" />
-                <span>تم الحفظ في مجلد الأخطاء تلقائياً 📌</span>
+              <span className="text-[10px] sm:text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>محفوظ في مجلد الأخطاء 📌</span>
               </span>
             )}
 
             {customFolders.map((f) => (
               <span
                 key={f.id}
-                className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 flex items-center gap-1"
+                className="text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 flex items-center gap-1"
               >
                 📁 {f.title}
               </span>
@@ -202,11 +202,12 @@ const MemoReviewQuestionCard = React.memo<{
               </div>
               <button
                 type="button"
+                data-preserve-colors="true"
                 onClick={() => onZoomImage(q.imageUrl || '')}
                 className="absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-black/85 hover:bg-black text-amber-300 text-[11px] font-bold border border-amber-500/40 flex items-center gap-1 shadow transition cursor-pointer"
               >
                 <ZoomIn className="w-3 h-3 text-amber-400" />
-                <span>تكبير الصورة 🔍</span>
+                <span>تكبير الصورة</span>
               </button>
             </div>
           )}
@@ -217,7 +218,7 @@ const MemoReviewQuestionCard = React.memo<{
               const isUserChoice = optIdx === userAns;
 
               let optStyle = isDarkMode
-                ? 'bg-slate-800/40 border-slate-700/60 text-slate-300'
+                ? 'bg-slate-800/50 border-slate-700/70 text-slate-300'
                 : 'bg-white border-slate-200 text-black font-medium';
 
               if (isCorrectChoice) {
@@ -233,11 +234,11 @@ const MemoReviewQuestionCard = React.memo<{
               return (
                 <div
                   key={optIdx}
-                  className={`p-3 rounded-xl border text-xs md:text-sm flex items-center justify-between ${optStyle}`}
+                  className={`p-3 rounded-xl border text-xs md:text-sm flex items-center justify-between gap-2 ${optStyle}`}
                 >
-                  <span>{typeof opt === 'string' ? opt : String(opt ?? '')}</span>
-                  {isCorrectChoice && <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
-                  {isUserChoice && !isCorrectChoice && <XCircle className="w-4 h-4 text-rose-500" />}
+                  <span className="leading-relaxed">{typeof opt === 'string' ? opt : String(opt ?? '')}</span>
+                  {isCorrectChoice && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />}
+                  {isUserChoice && !isCorrectChoice && <XCircle className="w-4 h-4 text-rose-500 shrink-0" />}
                 </div>
               );
             })}
@@ -245,9 +246,9 @@ const MemoReviewQuestionCard = React.memo<{
 
           {q.explanation && (
             <div
-              className={`p-3 rounded-xl border text-xs leading-relaxed ${
+              className={`p-3 sm:p-3.5 rounded-xl border text-xs leading-relaxed ${
                 isDarkMode
-                  ? 'bg-slate-800/60 border-slate-700/80 text-slate-300'
+                  ? 'bg-slate-800/70 border-slate-700/80 text-slate-200'
                   : 'bg-slate-50 border-slate-300 text-black font-semibold'
               }`}
             >
@@ -257,17 +258,18 @@ const MemoReviewQuestionCard = React.memo<{
           )}
         </div>
 
-        <div className="flex flex-col items-end gap-2 shrink-0">
+        <div className="flex flex-col sm:flex-row md:flex-col items-stretch sm:items-center md:items-end gap-2 shrink-0 w-full md:w-auto pt-1 md:pt-0">
           <button
+            type="button"
             onClick={() => onOpenFolderModal(q)}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black transition whitespace-nowrap shadow-sm border ${
+            className={`w-full md:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-black transition whitespace-nowrap shadow-sm border cursor-pointer ${
               isDarkMode
                 ? 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/40 hover:border-amber-400'
                 : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-400 font-black'
             }`}
             title="إضافة أو حذف السؤال من مجلداتك"
           >
-            <FolderPlus className="w-4 h-4 text-amber-500" />
+            <FolderPlus className="w-4 h-4 text-amber-500 shrink-0" />
             <span>إدارة مجلدات السؤال</span>
           </button>
         </div>
@@ -348,6 +350,8 @@ export const getStudentLevelData = (percentage: number): StudentLevelData => {
 export interface ExamResultVisualTheme {
   rightGradient: string;
   ringColor: string;
+  ringGlow: string;
+  accentGlowBg: string;
   headline: string;
   levelLabel: string;
 }
@@ -356,9 +360,11 @@ export const getExamResultTheme = (percentage: number, isDarkMode: boolean): Exa
   if (percentage >= 90) {
     return {
       rightGradient: isDarkMode
-        ? 'linear-gradient(135deg, #064E3B 0%, #047857 52%, #0D9488 100%)'
-        : 'linear-gradient(135deg, #059669 0%, #0D9488 55%, #10B981 100%)',
-      ringColor: '#34D399',
+        ? 'linear-gradient(140deg, #042F2E 0%, #065F46 48%, #0F766E 100%)'
+        : 'linear-gradient(140deg, #047857 0%, #059669 52%, #0D9488 100%)',
+      ringColor: '#FBBF24',
+      ringGlow: 'rgba(251, 191, 36, 0.45)',
+      accentGlowBg: 'radial-gradient(circle at 75% 25%, rgba(251, 191, 36, 0.24), transparent 58%)',
       headline: 'أداء استثنائي يقرّبك من الدرجة الكاملة',
       levelLabel: 'ممتاز',
     };
@@ -366,9 +372,11 @@ export const getExamResultTheme = (percentage: number, isDarkMode: boolean): Exa
   if (percentage >= 80) {
     return {
       rightGradient: isDarkMode
-        ? 'linear-gradient(135deg, #172554 0%, #1E40AF 52%, #0284C7 100%)'
-        : 'linear-gradient(135deg, #1D4ED8 0%, #0284C7 55%, #0EA5E9 100%)',
+        ? 'linear-gradient(140deg, #0F172A 0%, #1E3A8A 50%, #0369A1 100%)'
+        : 'linear-gradient(140deg, #1E40AF 0%, #1D4ED8 50%, #0284C7 100%)',
       ringColor: '#38BDF8',
+      ringGlow: 'rgba(56, 189, 248, 0.45)',
+      accentGlowBg: 'radial-gradient(circle at 75% 25%, rgba(56, 189, 248, 0.22), transparent 58%)',
       headline: 'مستوى رائع ومتميز، خطوة بسيطة عن القمة',
       levelLabel: 'جيد جداً',
     };
@@ -376,28 +384,34 @@ export const getExamResultTheme = (percentage: number, isDarkMode: boolean): Exa
   if (percentage >= 70) {
     return {
       rightGradient: isDarkMode
-        ? 'linear-gradient(135deg, #1B385C 0%, #155376 52%, #0B7C7E 100%)'
-        : 'linear-gradient(135deg, #1E4D7B 0%, #176A8F 55%, #0D9488 100%)',
-      ringColor: '#22C58B',
-      headline: 'كل محاولة تقرّبك من هدفك',
+        ? 'linear-gradient(140deg, #0E293E 0%, #155E75 50%, #0F766E 100%)'
+        : 'linear-gradient(140deg, #164E63 0%, #0E7490 52%, #0D9488 100%)',
+      ringColor: '#2DD4BF',
+      ringGlow: 'rgba(45, 212, 191, 0.4)',
+      accentGlowBg: 'radial-gradient(circle at 75% 25%, rgba(45, 212, 191, 0.2), transparent 58%)',
+      headline: 'نتيجة موفقة! كل محاولة تقرّبك من القمة',
       levelLabel: 'جيد',
     };
   }
   if (percentage >= 50) {
     return {
       rightGradient: isDarkMode
-        ? 'linear-gradient(135deg, #5C280A 0%, #9A3412 52%, #C2410C 100%)'
-        : 'linear-gradient(135deg, #D97706 0%, #EA580C 55%, #F59E0B 100%)',
-      ringColor: '#FBBF24',
+        ? 'linear-gradient(140deg, #3B1806 0%, #92400E 52%, #B45309 100%)'
+        : 'linear-gradient(140deg, #B45309 0%, #D97706 55%, #EA580C 100%)',
+      ringColor: '#FCD34D',
+      ringGlow: 'rgba(252, 211, 77, 0.4)',
+      accentGlowBg: 'radial-gradient(circle at 75% 25%, rgba(251, 191, 36, 0.22), transparent 58%)',
       headline: 'تقدّم جيد، واصل التدريب لرفع نتيجتك',
       levelLabel: 'مقبول',
     };
   }
   return {
     rightGradient: isDarkMode
-      ? 'linear-gradient(135deg, #4C0519 0%, #881337 52%, #BE123C 100%)'
-      : 'linear-gradient(135deg, #DC2626 0%, #E11D48 55%, #F43F5E 100%)',
-    ringColor: '#FB7185',
+      ? 'linear-gradient(140deg, #3B0718 0%, #881337 52%, #9F1239 100%)'
+      : 'linear-gradient(140deg, #9F1239 0%, #BE123C 55%, #E11D48 100%)',
+    ringColor: '#FDA4AF',
+    ringGlow: 'rgba(253, 164, 175, 0.4)',
+    accentGlowBg: 'radial-gradient(circle at 75% 25%, rgba(251, 113, 133, 0.2), transparent 58%)',
     headline: 'بداية الطريق للتطور — راجع أخطاءك الآن',
     levelLabel: 'يحتاج للمراجعة',
   };
@@ -1348,89 +1362,148 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   // ================= 4. RESULTS / FINISHED SCREEN =================
   if (isFinished) {
+    const finalDuration =
+      timeSpentSeconds > 0
+        ? timeSpentSeconds
+        : Math.max(1, Math.round((Date.now() - examStartTime) / 1000));
+    const answeredTotalInRun = Object.keys(selectedAnswers).length;
+
     if (resultDisplayMode === 'my_results') {
       return (
         <div
           dir="rtl"
           data-exam-root="true"
           data-exam-dark={isDarkMode ? 'true' : 'false'}
-          className={`min-h-[75vh] flex items-center justify-center p-4 md:p-8 ${
+          className={`min-h-[82vh] flex items-center justify-center p-3.5 sm:p-6 md:p-10 ${
             isDarkMode ? 'text-white' : 'text-slate-900'
           }`}
         >
           <div
-            className={`w-full max-w-xl rounded-3xl border shadow-2xl p-6 sm:p-10 text-center space-y-6 ${
+            className={`w-full max-w-xl rounded-[28px] overflow-hidden border shadow-2xl relative ${
               isDarkMode
-                ? 'bg-[#21262E] border-white/10 shadow-slate-950/60'
-                : 'bg-white border-slate-200 shadow-slate-200/80'
+                ? 'bg-[#171C24] border-white/12 shadow-black/70'
+                : 'bg-white border-slate-200/90 shadow-slate-300/60'
             }`}
           >
-            <div className="w-20 h-20 rounded-3xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 mx-auto flex items-center justify-center shadow-lg">
-              <CheckCircle2 className="w-10 h-10" />
+            {/* Top ceremonial jewel banner */}
+            <div
+              data-preserve-colors="true"
+              className="relative px-6 pt-8 pb-7 text-center overflow-hidden"
+              style={{
+                backgroundImage: isDarkMode
+                  ? 'linear-gradient(140deg, #052E24 0%, #065F46 50%, #0D9488 100%)'
+                  : 'linear-gradient(140deg, #047857 0%, #059669 52%, #0D9488 100%)',
+              }}
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-16 -right-16 w-48 h-48 rounded-full bg-amber-300/15 blur-2xl"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-16 -left-16 w-48 h-48 rounded-full bg-emerald-200/15 blur-2xl"
+              />
+
+              <div className="relative z-10 flex flex-col items-center space-y-3.5">
+                <div className="w-20 h-20 rounded-3xl bg-white/15 backdrop-blur-md border border-white/30 text-amber-300 flex items-center justify-center shadow-2xl">
+                  <Trophy className="w-10 h-10 drop-shadow" />
+                </div>
+
+                <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-white/15 border border-white/25 text-white text-xs font-black">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-amber-300" />
+                  <span>تم تسليم الاختبار بنجاح</span>
+                </span>
+
+                <h2 className="text-xl sm:text-2xl font-black text-white leading-snug">
+                  تم حفظ نتيجتك في قسم «نتائجي»
+                </h2>
+              </div>
             </div>
 
-            <div className="space-y-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-black">
-                <Award className="w-3.5 h-3.5" />
-                <span>تم تسليم الاختبار بنجاح</span>
-              </span>
-              <h2 className="text-2xl sm:text-3xl font-black leading-snug">
-                تم حفظ نتيجتك في قسم «نتائجي»
-              </h2>
+            {/* Body details & stats chips */}
+            <div className="p-5 sm:p-8 space-y-6 text-center">
               <p
-                className={`text-sm leading-relaxed max-w-md mx-auto font-medium ${
-                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                className={`text-xs sm:text-sm leading-relaxed max-w-md mx-auto font-medium ${
+                  isDarkMode ? 'text-slate-300' : 'text-slate-700'
                 }`}
               >
                 بناءً على اختيارك قبل بدء الاختبار، تم إرسال درجتك وتفاصيل أدائك في{' '}
-                <strong className={isDarkMode ? 'text-white' : 'text-slate-900'}>{examTitle}</strong>{' '}
+                <strong className={isDarkMode ? 'text-white' : 'text-slate-950'}>{examTitle}</strong>{' '}
                 إلى قسم <strong>«نتائجي»</strong> داخل قائمة المميزات للاطلاع عليها في أي وقت.
               </p>
-            </div>
 
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-              {onOpenMyResults && (
+              <div className="grid grid-cols-2 gap-3 max-w-sm mx-auto">
+                <div
+                  className={`p-3 rounded-2xl border ${
+                    isDarkMode ? 'bg-slate-900/70 border-white/10' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <span className={`block text-[11px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    الأسئلة المجابة
+                  </span>
+                  <span className={`block text-base sm:text-lg font-black tabular-nums mt-0.5 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                    {answeredTotalInRun} / {safeQuestions.length}
+                  </span>
+                </div>
+                <div
+                  className={`p-3 rounded-2xl border ${
+                    isDarkMode ? 'bg-slate-900/70 border-white/10' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <span className={`block text-[11px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    الوقت المستغرق
+                  </span>
+                  <span className={`block text-base sm:text-lg font-black font-mono tabular-nums mt-0.5 ${isDarkMode ? 'text-white' : 'text-slate-900'}`} dir="ltr">
+                    {formatDigitalTime(finalDuration)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center justify-center gap-2.5 sm:gap-3 pt-1">
+                {onOpenMyResults && (
+                  <button
+                    type="button"
+                    data-preserve-colors="true"
+                    onClick={onOpenMyResults}
+                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-[#006837] hover:bg-[#00552d] text-white font-black text-xs sm:text-sm shadow-lg shadow-emerald-900/30 transition cursor-pointer"
+                  >
+                    <Trophy className="w-4 h-4 text-amber-300" />
+                    <span>عرض نتيجتي في قسم «نتائجي»</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    finishSubmittedRef.current = false;
+                    setSelectedAnswers({});
+                    setCurrentIdx(0);
+                    setShowQuestionsReview(false);
+                    setIsFinished(false);
+                    setTimeLeft(totalSeconds);
+                    setExamStartTime(Date.now());
+                    setTimeSpentSeconds(0);
+                  }}
+                  className={`w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl font-black text-xs sm:text-sm transition border cursor-pointer ${
+                    isDarkMode
+                      ? 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-900 border-slate-300'
+                  }`}
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>إعادة الاختبار</span>
+                </button>
+
                 <button
                   type="button"
                   data-preserve-colors="true"
-                  onClick={onOpenMyResults}
-                  className="w-full sm:w-auto flex items-center justify-center gap-2 px-7 py-3.5 rounded-2xl bg-[#006837] hover:bg-[#00552d] text-white font-black text-sm shadow-lg transition cursor-pointer"
+                  onClick={handleRequestExit}
+                  className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs sm:text-sm transition shadow-lg shadow-blue-600/25 cursor-pointer"
                 >
-                  <Trophy className="w-4 h-4" />
-                  <span>عرض نتيجتي في قسم «نتائجي»</span>
+                  <Home className="w-4 h-4" />
+                  <span>العودة للمنصة</span>
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  finishSubmittedRef.current = false;
-                  setSelectedAnswers({});
-                  setCurrentIdx(0);
-                  setShowQuestionsReview(false);
-                  setIsFinished(false);
-                  setTimeLeft(totalSeconds);
-                  setExamStartTime(Date.now());
-                  setTimeSpentSeconds(0);
-                }}
-                className={`w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl font-black text-sm transition border cursor-pointer ${
-                  isDarkMode
-                    ? 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-900 border-slate-300'
-                }`}
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>إعادة الاختبار</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleRequestExit}
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm transition shadow-lg shadow-blue-600/25 cursor-pointer"
-              >
-                <Home className="w-4 h-4" />
-                <span>العودة للمنصة</span>
-              </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1447,274 +1520,442 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const wrongAnsweredCount = Math.max(0, safeQuestions.length - score - unansweredCount);
     const answeredCount = Math.max(0, safeQuestions.length - unansweredCount);
     const wrongCount = safeQuestions.length - score;
-    const finalDuration =
-      timeSpentSeconds > 0
-        ? timeSpentSeconds
-        : Math.max(1, Math.round((Date.now() - examStartTime) / 1000));
+    const accuracyPercent = answeredCount > 0 ? Math.round((score / answeredCount) * 100) : 0;
+    const avgSecondsPerQuestion = answeredCount > 0 ? Math.max(1, Math.round(finalDuration / answeredCount)) : 0;
+
     const resultTheme = getExamResultTheme(percentage, isDarkMode);
+    const levelData = getStudentLevelData(percentage);
 
     // SVG circular progress gauge math
-    const gaugeRadius = 64;
+    const gaugeRadius = 62;
     const gaugeCircumference = 2 * Math.PI * gaugeRadius;
     const clampedPct = Math.max(0, Math.min(100, percentage));
     const gaugeDashOffset = gaugeCircumference - (clampedPct / 100) * gaugeCircumference;
+
+    const correctSharePct = Math.round((score / total) * 100);
+    const wrongSharePct = Math.round((wrongAnsweredCount / total) * 100);
+    const unansweredSharePct = Math.max(0, 100 - correctSharePct - wrongSharePct);
 
     return (
       <div
         dir="rtl"
         data-exam-root="true"
         data-exam-dark={isDarkMode ? 'true' : 'false'}
-        className={`p-4 md:p-8 max-w-6xl mx-auto space-y-6 ${
+        className={`p-3 sm:p-6 md:p-8 max-w-6xl mx-auto space-y-5 sm:space-y-6 ${
           isDarkMode ? 'text-white' : 'text-slate-900'
         }`}
       >
-        {/* ================= MAIN 2-PANEL RESULT SUMMARY CARD ================= */}
+        {/* ================= LUXURY CEREMONIAL 2-PANEL RESULT CARD ================= */}
         <div
-          className={`rounded-3xl overflow-hidden border shadow-2xl grid grid-cols-1 lg:grid-cols-12 items-stretch ${
+          className={`rounded-[26px] sm:rounded-[30px] overflow-hidden border shadow-2xl grid grid-cols-1 lg:grid-cols-12 items-stretch ${
             isDarkMode
-              ? 'bg-[#21262E] border-white/12 shadow-slate-950/50'
-              : 'bg-white border-slate-200 shadow-slate-200/80'
+              ? 'bg-[#171C24] border-white/12 shadow-black/65'
+              : 'bg-white border-slate-200/95 shadow-slate-300/60'
           }`}
         >
-          {/* RIGHT PANEL (على اليمين في RTL): الدرجة والنسبة المئوية بشكل أكبر واللون المتغير حسب النتيجة */}
+          {/* RIGHT PANEL (على اليمين في RTL): الواجهة الاحتفالية الفاخرة بالدرجة والنسبة والتقدير */}
           <div
-            className="lg:col-span-6 p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-6 relative overflow-hidden"
+            className="lg:col-span-6 p-5 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-5 sm:gap-6 relative overflow-hidden"
             style={{ backgroundImage: resultTheme.rightGradient }}
           >
-            {/* Circular Progress Gauge (Far right in RTL) */}
+            {/* Subtle luminous architectural glow & decorative rings */}
             <div
-              className={`w-44 h-44 sm:w-52 sm:h-52 rounded-full shrink-0 flex items-center justify-center relative shadow-2xl ${
-                isDarkMode ? 'bg-[#2A303A]' : 'bg-white'
-              }`}
-            >
-              <svg
-                className="w-full h-full -rotate-90 p-2"
-                viewBox="0 0 160 160"
-                aria-label={`النتيجة ${percentage} بالمئة والدرجة ${score} من ${total}`}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{ backgroundImage: resultTheme.accentGlowBg }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-16 -left-16 w-52 h-52 rounded-full border border-white/10"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-10 -right-10 w-40 h-40 rounded-full border border-white/10"
+            />
+
+            {/* Precision Dual-Ring Circular Gauge */}
+            <div className="relative shrink-0 flex items-center justify-center">
+              <div
+                aria-hidden="true"
+                className="absolute -inset-2 rounded-full opacity-40 blur-md"
+                style={{ backgroundColor: resultTheme.ringColor }}
+              />
+              <div
+                className={`relative w-40 h-40 sm:w-48 sm:h-48 rounded-full flex items-center justify-center shadow-2xl ring-4 ring-white/20 ${
+                  isDarkMode ? 'bg-[#161B23]' : 'bg-white'
+                }`}
               >
-                <circle
-                  cx="80"
-                  cy="80"
-                  r={gaugeRadius}
-                  fill="none"
-                  stroke={isDarkMode ? '#353941' : '#E2E8F0'}
-                  strokeWidth="11"
-                />
-                <circle
-                  cx="80"
-                  cy="80"
-                  r={gaugeRadius}
-                  fill="none"
-                  stroke={resultTheme.ringColor}
-                  strokeWidth="11"
-                  strokeLinecap="round"
-                  strokeDasharray={gaugeCircumference}
-                  strokeDashoffset={gaugeDashOffset}
-                  className="transition-all duration-700"
-                />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-                <div
-                  className="flex items-baseline justify-center gap-0.5 tabular-nums leading-none"
-                  dir="ltr"
+                <svg
+                  className="w-full h-full -rotate-90 p-2"
+                  viewBox="0 0 160 160"
+                  aria-label={`النتيجة ${percentage} بالمئة والدرجة ${score} من ${total}`}
                 >
-                  <span
-                    className={`badge-colored text-5xl sm:text-6xl font-black tracking-tight ${
-                      isDarkMode ? 'text-white' : 'text-slate-900'
+                  {/* Subtle inner decorative track */}
+                  <circle
+                    cx="80"
+                    cy="80"
+                    r={gaugeRadius - 9}
+                    fill="none"
+                    stroke={isDarkMode ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)'}
+                    strokeWidth="1.5"
+                    strokeDasharray="4 4"
+                  />
+                  {/* Background progress track */}
+                  <circle
+                    cx="80"
+                    cy="80"
+                    r={gaugeRadius}
+                    fill="none"
+                    stroke={isDarkMode ? '#2A313D' : '#E2E8F0'}
+                    strokeWidth="11"
+                  />
+                  {/* Active illuminated arc */}
+                  <circle
+                    cx="80"
+                    cy="80"
+                    r={gaugeRadius}
+                    fill="none"
+                    stroke={resultTheme.ringColor}
+                    strokeWidth="11"
+                    strokeLinecap="round"
+                    strokeDasharray={gaugeCircumference}
+                    strokeDashoffset={gaugeDashOffset}
+                    style={{ filter: `drop-shadow(0 0 8px ${resultTheme.ringGlow})` }}
+                    className="transition-all duration-700"
+                  />
+                </svg>
+
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+                  <div
+                    className="flex items-baseline justify-center gap-0.5 tabular-nums leading-none"
+                    dir="ltr"
+                  >
+                    <span
+                      className={`badge-colored text-4xl sm:text-5xl font-black tracking-tight ${
+                        isDarkMode ? 'text-white' : 'text-slate-900'
+                      }`}
+                    >
+                      {percentage}
+                    </span>
+                    <span
+                      className={`badge-colored text-xl sm:text-2xl font-black ${
+                        isDarkMode ? 'text-white/90' : 'text-slate-700'
+                      }`}
+                    >
+                      %
+                    </span>
+                  </div>
+
+                  <div
+                    className={`mt-2 px-3 py-0.5 rounded-full text-xs sm:text-sm font-black tabular-nums border ${
+                      isDarkMode
+                        ? 'bg-white/10 border-white/15 text-slate-100'
+                        : 'bg-slate-100 border-slate-200 text-slate-900'
                     }`}
                   >
-                    {percentage}
-                  </span>
-                  <span
-                    className={`badge-colored text-2xl sm:text-3xl font-black ${
-                      isDarkMode ? 'text-white/90' : 'text-slate-700'
-                    }`}
-                  >
-                    %
-                  </span>
-                </div>
-                <div
-                  className={`mt-2 px-3 py-0.5 rounded-full text-sm sm:text-base font-black tabular-nums ${
-                    isDarkMode ? 'bg-white/10 text-slate-100' : 'bg-slate-100 text-slate-900'
-                  }`}
-                >
-                  <span className={`badge-colored ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                    {score} / {total}
-                  </span>
+                    <span className={`badge-colored ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                      {score} / {total}
+                    </span>
+                  </div>
+
+                  {/* 5-star tier indicator */}
+                  <div className="flex items-center gap-0.5 mt-1.5" aria-hidden="true">
+                    {Array.from({ length: 5 }).map((_, starIdx) => (
+                      <Star
+                        key={starIdx}
+                        className={`w-3 h-3 ${
+                          starIdx < levelData.stars
+                            ? 'text-amber-400 fill-amber-400'
+                            : isDarkMode
+                            ? 'text-slate-700'
+                            : 'text-slate-300'
+                        }`}
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Motivational Headline, Prominent Score/Percentage & Pill Badge */}
+            {/* Motivational Headline, Glassmorphic Metrics & Royal Grade Tier */}
             <div
               data-preserve-colors="true"
-              className="flex-1 flex flex-col items-center sm:items-start text-center sm:text-right space-y-3.5 min-w-0"
+              className="relative z-10 flex-1 flex flex-col items-center sm:items-start text-center sm:text-right space-y-3 sm:space-y-3.5 min-w-0 w-full"
             >
-              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/15 border border-white/20 text-xs font-bold text-white whitespace-nowrap">
-                <Trophy className="w-3.5 h-3.5 shrink-0" />
-                <span>نتيجتك في هذه المحاولة</span>
-              </span>
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-sm border border-white/25 text-[11px] sm:text-xs font-bold text-white whitespace-nowrap">
+                  <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>{levelData.statusTitle}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-300/40 text-[11px] font-black text-amber-200 whitespace-nowrap">
+                  <Medal className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>التقدير: {resultTheme.levelLabel}</span>
+                </span>
+              </div>
 
-              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 w-full">
-                <div className="px-4 py-2 rounded-xl bg-white/15 border border-white/25 flex items-baseline gap-2">
-                  <span className="text-xs sm:text-sm font-bold text-white/90">الدرجة:</span>
-                  <span className="text-2xl sm:text-3xl font-black text-white tabular-nums leading-none">
-                    {score}
-                  </span>
-                  <span className="text-sm sm:text-base font-bold text-white/85 tabular-nums">
-                    من {total}
-                  </span>
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center justify-center sm:justify-start gap-2 w-full">
+                <div className="px-3.5 py-2.5 rounded-2xl bg-black/20 backdrop-blur-sm border border-white/20 flex flex-col sm:flex-row sm:items-baseline justify-center sm:justify-start gap-0.5 sm:gap-2">
+                  <span className="text-[11px] sm:text-xs font-bold text-white/80">الدرجة:</span>
+                  <div className="flex items-baseline justify-center gap-1">
+                    <span className="text-xl sm:text-2xl font-black text-white tabular-nums leading-none">
+                      {score}
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold text-white/80 tabular-nums">
+                      / {total}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="px-4 py-2 rounded-xl bg-white/15 border border-white/25 flex items-baseline gap-2">
-                  <span className="text-xs sm:text-sm font-bold text-white/90">النسبة:</span>
-                  <span className="text-2xl sm:text-3xl font-black text-white tabular-nums leading-none" dir="ltr">
+                <div className="px-3.5 py-2.5 rounded-2xl bg-black/20 backdrop-blur-sm border border-white/20 flex flex-col sm:flex-row sm:items-baseline justify-center sm:justify-start gap-0.5 sm:gap-2">
+                  <span className="text-[11px] sm:text-xs font-bold text-white/80">النسبة:</span>
+                  <span className="text-xl sm:text-2xl font-black text-amber-300 tabular-nums leading-none" dir="ltr">
                     {percentage}%
                   </span>
                 </div>
               </div>
 
-              <h2 className="text-xl sm:text-2xl font-black text-white leading-snug text-balance">
+              <h2 className="text-lg sm:text-2xl font-black text-white leading-snug text-balance">
                 {resultTheme.headline}
               </h2>
 
-              <div className="flex items-center gap-2 text-xs font-bold text-white/85 flex-wrap justify-center sm:justify-start">
-                <span className="truncate max-w-[230px]">{examTitle}</span>
-                <span aria-hidden="true">·</span>
-                <span>التقدير: {resultTheme.levelLabel}</span>
+              <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-white/85 flex-wrap justify-center sm:justify-start">
+                <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="truncate max-w-[230px] sm:max-w-[260px]">{examTitle}</span>
               </div>
             </div>
           </div>
 
-          {/* LEFT PANEL (على اليسار في RTL): بطاقات الإحصائيات + الوقت والأسئلة المجابة */}
+          {/* LEFT PANEL (على اليسار في RTL): بطاقات الإحصائيات الفاخرة + شريط الدقة + الوقت */}
           <div
-            className={`lg:col-span-6 p-6 sm:p-7 flex flex-col justify-between gap-5 ${
-              isDarkMode ? 'bg-[#21262E] text-white' : 'bg-white text-slate-900'
+            className={`lg:col-span-6 p-4 sm:p-7 flex flex-col justify-between gap-4 sm:gap-5 ${
+              isDarkMode ? 'bg-[#171C24] text-white' : 'bg-white text-slate-900'
             }`}
           >
-            {/* Top 3 Solid Stat Boxes: صحيحة / خاطئة / غير مجابة */}
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
+            {/* Header Strip */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <div
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+                    isDarkMode
+                      ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                      : 'bg-amber-50 border-amber-200 text-amber-700'
+                  }`}
+                >
+                  <Target className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className={`text-sm font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                    ملخص الأداء الدقيق
+                  </h3>
+                  <p className={`text-[11px] font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {levelData.quote}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Top 3 Jewel Stat Cards: صحيحة / خاطئة / غير مجابة */}
+            <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
               {/* صحيحة */}
               <div
                 data-preserve-colors="true"
-                className="rounded-2xl py-4 px-2 sm:px-3 bg-[#016E5E] text-white flex flex-col items-center justify-center text-center shadow-sm"
+                className="rounded-2xl p-3 sm:p-4 text-white flex flex-col items-center justify-center text-center shadow-lg relative overflow-hidden border border-white/15"
+                style={{
+                  backgroundImage: 'linear-gradient(155deg, #065F46 0%, #059669 100%)',
+                }}
               >
+                <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center mb-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-white" />
+                </div>
                 <span className="text-2xl sm:text-3xl font-black tabular-nums leading-tight">
                   {score}
                 </span>
-                <span className="text-xs sm:text-sm font-bold mt-1 text-white/95">
+                <span className="text-[11px] sm:text-xs font-bold mt-0.5 text-white/95">
                   صحيحة
+                </span>
+                <span className="text-[10px] font-bold text-white/80 tabular-nums mt-0.5" dir="ltr">
+                  {correctSharePct}%
                 </span>
               </div>
 
               {/* خاطئة */}
               <div
                 data-preserve-colors="true"
-                className="rounded-2xl py-4 px-2 sm:px-3 bg-[#A60B2E] text-white flex flex-col items-center justify-center text-center shadow-sm"
+                className="rounded-2xl p-3 sm:p-4 text-white flex flex-col items-center justify-center text-center shadow-lg relative overflow-hidden border border-white/15"
+                style={{
+                  backgroundImage: 'linear-gradient(155deg, #881337 0%, #E11D48 100%)',
+                }}
               >
+                <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center mb-1.5">
+                  <XCircle className="w-4 h-4 text-white" />
+                </div>
                 <span className="text-2xl sm:text-3xl font-black tabular-nums leading-tight">
                   {wrongAnsweredCount}
                 </span>
-                <span className="text-xs sm:text-sm font-bold mt-1 text-white/95">
+                <span className="text-[11px] sm:text-xs font-bold mt-0.5 text-white/95">
                   خاطئة
+                </span>
+                <span className="text-[10px] font-bold text-white/80 tabular-nums mt-0.5" dir="ltr">
+                  {wrongSharePct}%
                 </span>
               </div>
 
               {/* غير مجابة */}
               <div
                 data-preserve-colors="true"
-                className="rounded-2xl py-4 px-2 sm:px-3 bg-[#BE4D05] text-white flex flex-col items-center justify-center text-center shadow-sm"
+                className="rounded-2xl p-3 sm:p-4 text-white flex flex-col items-center justify-center text-center shadow-lg relative overflow-hidden border border-white/15"
+                style={{
+                  backgroundImage: 'linear-gradient(155deg, #9A3412 0%, #EA580C 100%)',
+                }}
               >
+                <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center mb-1.5">
+                  <HelpCircle className="w-4 h-4 text-white" />
+                </div>
                 <span className="text-2xl sm:text-3xl font-black tabular-nums leading-tight">
                   {unansweredCount}
                 </span>
-                <span className="text-xs sm:text-sm font-bold mt-1 text-white/95">
+                <span className="text-[11px] sm:text-xs font-bold mt-0.5 text-white/95">
                   غير مجابة
+                </span>
+                <span className="text-[10px] font-bold text-white/80 tabular-nums mt-0.5" dir="ltr">
+                  {unansweredSharePct}%
                 </span>
               </div>
             </div>
 
-            {/* Divider & Bottom Metrics Row: الوقت المستغرق + الأسئلة المجابة */}
+            {/* Segmented Accuracy Bar */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span className={isDarkMode ? 'text-slate-300' : 'text-slate-600'}>
+                  توزيع الإجابات ({total} سؤال)
+                </span>
+                <span className="badge-colored text-emerald-600 dark:text-emerald-400 font-black tabular-nums" dir="ltr">
+                  دقة الإجابة: {accuracyPercent}%
+                </span>
+              </div>
+              <div
+                className={`h-2.5 w-full rounded-full overflow-hidden flex ${
+                  isDarkMode ? 'bg-slate-800' : 'bg-slate-200'
+                }`}
+              >
+                {correctSharePct > 0 && (
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-700"
+                    style={{ width: `${correctSharePct}%` }}
+                  />
+                )}
+                {wrongSharePct > 0 && (
+                  <div
+                    className="h-full bg-rose-500 transition-all duration-700"
+                    style={{ width: `${wrongSharePct}%` }}
+                  />
+                )}
+                {unansweredSharePct > 0 && (
+                  <div
+                    className="h-full bg-amber-500 transition-all duration-700"
+                    style={{ width: `${unansweredSharePct}%` }}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Precision Telemetry Tiles */}
             <div
-              className={`pt-4 border-t grid grid-cols-2 gap-4 items-center ${
+              className={`pt-3.5 border-t grid grid-cols-2 gap-3 items-stretch ${
                 isDarkMode ? 'border-white/10' : 'border-slate-200'
               }`}
             >
               {/* الوقت المستغرق */}
-              <div className="flex flex-col items-center sm:items-start text-center sm:text-right">
+              <div
+                className={`p-3 rounded-2xl border flex flex-col justify-between ${
+                  isDarkMode ? 'bg-slate-900/65 border-white/10' : 'bg-slate-50 border-slate-200/80'
+                }`}
+              >
                 <div
-                  className={`flex items-center gap-1.5 text-xs sm:text-sm font-bold ${
+                  className={`flex items-center gap-1.5 text-[11px] sm:text-xs font-bold ${
                     isDarkMode ? 'text-slate-400' : 'text-slate-600'
                   }`}
                 >
-                  <Clock className="w-4 h-4 shrink-0" />
+                  <Clock className="w-3.5 h-3.5 shrink-0 text-sky-500" />
                   <span>الوقت المستغرق</span>
                 </div>
-                <div
-                  className={`text-lg sm:text-xl font-black font-mono tabular-nums mt-1 ${
-                    isDarkMode ? 'text-white' : 'text-slate-900'
-                  }`}
-                  dir="ltr"
-                >
-                  {formatDigitalTime(finalDuration)}
+                <div className="flex items-baseline justify-between gap-2 mt-1.5 flex-wrap">
+                  <span
+                    className={`text-base sm:text-lg font-black font-mono tabular-nums ${
+                      isDarkMode ? 'text-white' : 'text-slate-900'
+                    }`}
+                    dir="ltr"
+                  >
+                    {formatDigitalTime(finalDuration)}
+                  </span>
+                  <span className={`text-[10px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {formatArabicTime(finalDuration)}
+                  </span>
                 </div>
               </div>
 
-              {/* الأسئلة المجابة */}
-              <div className="flex flex-col items-center sm:items-start text-center sm:text-right">
+              {/* الأسئلة المجابة ومعدل السرعة */}
+              <div
+                className={`p-3 rounded-2xl border flex flex-col justify-between ${
+                  isDarkMode ? 'bg-slate-900/65 border-white/10' : 'bg-slate-50 border-slate-200/80'
+                }`}
+              >
                 <div
-                  className={`flex items-center gap-1.5 text-xs sm:text-sm font-bold ${
+                  className={`flex items-center gap-1.5 text-[11px] sm:text-xs font-bold ${
                     isDarkMode ? 'text-slate-400' : 'text-slate-600'
                   }`}
                 >
-                  <ListChecks className="w-4 h-4 shrink-0" />
-                  <span>الأسئلة المجابة</span>
+                  <ListChecks className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                  <span>الإنجاز والسرعة</span>
                 </div>
-                <div
-                  className={`text-lg sm:text-xl font-black tabular-nums mt-1 ${
-                    isDarkMode ? 'text-white' : 'text-slate-900'
-                  }`}
-                >
-                  {answeredCount}{' '}
+                <div className="flex items-baseline justify-between gap-2 mt-1.5 flex-wrap">
                   <span
-                    className={`text-xs sm:text-sm font-bold ${
-                      isDarkMode ? 'text-slate-400' : 'text-slate-500'
+                    className={`text-base sm:text-lg font-black tabular-nums ${
+                      isDarkMode ? 'text-white' : 'text-slate-900'
                     }`}
                   >
-                    من {total}
+                    {answeredCount}{' '}
+                    <span className={`text-[11px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                      من {total}
+                    </span>
                   </span>
+                  {avgSecondsPerQuestion > 0 && (
+                    <span className={`text-[10px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                      {avgSecondsPerQuestion} ث/سؤال
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Action Buttons & Mistake Transfer Notice */}
+        {/* Action Console & Mistake Transfer Notice */}
         <div
-          className={`rounded-3xl border p-5 sm:p-6 shadow-xl space-y-5 ${
-            isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'
+          className={`rounded-3xl border p-4 sm:p-6 shadow-xl space-y-4 sm:space-y-5 ${
+            isDarkMode ? 'bg-[#171C24] border-white/10' : 'bg-white border-slate-200'
           }`}
         >
           {wrongCount > 0 ? (
             <div
               className={`p-4 sm:p-5 border rounded-2xl text-right ${
                 isDarkMode
-                  ? 'bg-indigo-950/50 border-indigo-500/40'
-                  : 'bg-indigo-50/80 border-indigo-300 text-slate-900'
+                  ? 'bg-indigo-950/45 border-indigo-500/35'
+                  : 'bg-indigo-50/85 border-indigo-200 text-slate-900'
               }`}
             >
-              <div className="flex items-start gap-3.5">
+              <div className="flex items-start gap-3">
                 <div className="p-2.5 rounded-xl bg-indigo-500/20 text-indigo-500 border border-indigo-500/30 shrink-0">
                   <BookmarkPlus className="w-5 h-5" />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <h4
                     className={`text-sm sm:text-base font-black flex items-center gap-2 flex-wrap ${
                       isDarkMode ? 'text-white' : 'text-indigo-950'
                     }`}
                   >
                     <span>تم نقل أخطائك تلقائياً إلى مجلد الأخطاء</span>
-                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-400/30 font-black">
+                    <span className="text-[11px] sm:text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-400/30 font-black">
                       {wrongCount} سؤال
                     </span>
                   </h4>
@@ -1729,14 +1970,22 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               </div>
             </div>
           ) : (
-            <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-600 dark:text-emerald-400 text-xs md:text-sm font-black text-center">
-              ✨ أداء استثنائي! لا توجد أخطاء في هذا الاختبار، درجتك كاملة 100%!
+            <div
+              className={`p-4 border rounded-2xl text-xs md:text-sm font-black text-center flex items-center justify-center gap-2 ${
+                isDarkMode
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>أداء استثنائي! لا توجد أخطاء في هذا الاختبار، درجتك كاملة 100%!</span>
             </div>
           )}
 
-          {/* Action Buttons */}
-          <div className="flex flex-wrap items-center justify-center gap-3">
+          {/* Action Buttons — stacked cleanly on mobile, inline on sm+ */}
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center justify-center gap-2.5 sm:gap-3">
             <button
+              type="button"
               onClick={() => {
                 finishSubmittedRef.current = false;
                 setSelectedAnswers({});
@@ -1747,7 +1996,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 setExamStartTime(Date.now());
                 setTimeSpentSeconds(0);
               }}
-              className={`flex items-center gap-2 px-6 py-3 rounded-2xl font-black text-xs md:text-sm transition border cursor-pointer ${
+              className={`w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl font-black text-xs sm:text-sm transition border cursor-pointer ${
                 isDarkMode
                   ? 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
                   : 'bg-slate-100 hover:bg-slate-200 text-slate-900 border-slate-300'
@@ -1761,7 +2010,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               type="button"
               data-preserve-colors={showQuestionsReview ? undefined : 'true'}
               onClick={() => setShowQuestionsReview((prev) => !prev)}
-              className={`flex items-center gap-2 px-7 py-3 rounded-2xl font-black text-xs md:text-sm transition shadow-lg cursor-pointer ${
+              className={`w-full sm:w-auto flex items-center justify-center gap-2 px-7 py-3.5 rounded-2xl font-black text-xs sm:text-sm transition shadow-lg cursor-pointer ${
                 showQuestionsReview
                   ? isDarkMode
                     ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/50 shadow-amber-500/10'
@@ -1783,8 +2032,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </button>
 
             <button
+              type="button"
+              data-preserve-colors="true"
               onClick={handleRequestExit}
-              className="flex items-center gap-2 px-8 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs md:text-sm transition shadow-lg shadow-blue-600/30 cursor-pointer"
+              className="w-full sm:w-auto flex items-center justify-center gap-2 px-8 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs sm:text-sm transition shadow-lg shadow-blue-600/30 cursor-pointer"
             >
               <Home className="w-4 h-4" />
               <span>العودة للمنصة</span>
@@ -1794,19 +2045,19 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
         {/* Detailed Question Review List (Collapsible) */}
         {showQuestionsReview && (
-        <div className={`border rounded-3xl p-6 md:p-8 shadow-xl space-y-6 animate-in fade-in duration-200 ${
-          isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'
+        <div className={`border rounded-3xl p-4 sm:p-6 md:p-8 shadow-xl space-y-5 sm:space-y-6 animate-in fade-in duration-200 ${
+          isDarkMode ? 'bg-[#171C24] border-white/10' : 'bg-white border-slate-200'
         }`}>
-          <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b border-slate-200 dark:border-slate-800">
             <div>
-              <h3 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-black'}`}>
+              <h3 className={`text-base sm:text-lg font-black ${isDarkMode ? 'text-white' : 'text-black'}`}>
                 مراجعة تفصيلية لجميع الأسئلة
               </h3>
               <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-black font-semibold'}`}>
                 راجع إجاباتك وقارنها بالحل الصحيح والتوضيحات المرفقة
               </p>
             </div>
-            <span className={`text-xs font-black px-3 py-1 rounded-full border ${
+            <span className={`text-xs font-black px-3 py-1 rounded-full border shrink-0 ${
               isDarkMode ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-100 text-black border-slate-300'
             }`}>
               إجمالي {safeQuestions.length} سؤال

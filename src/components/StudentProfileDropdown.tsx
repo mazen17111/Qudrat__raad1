@@ -144,7 +144,7 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
       {isOpen && (
         <div
           data-no-hover-scale="true"
-          className={`absolute left-0 sm:right-auto sm:left-0 mt-2 w-72 rounded-lg border shadow-2xl p-3 z-50 animate-in fade-in zoom-in-95 duration-150 ${
+          className={`absolute left-0 sm:right-auto sm:left-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-lg border shadow-2xl p-3 z-50 animate-in fade-in zoom-in-95 duration-150 ${
             isDarkMode
               ? 'bg-slate-900 border-slate-700/90 text-white shadow-slate-950/80'
               : 'bg-white border-slate-200 text-slate-900 shadow-slate-300/60'

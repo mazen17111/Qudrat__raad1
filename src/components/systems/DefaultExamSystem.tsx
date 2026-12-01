@@ -410,15 +410,15 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
 
         {/* Bottom Review Actions Bar */}
         <div
-          className={`border rounded-2xl p-3 sm:p-4 shadow-xl flex flex-wrap items-center justify-between gap-3 ${
+          className={`border rounded-2xl p-3 sm:p-4 shadow-xl flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 ${
             isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200'
           }`}
         >
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 xs:grid-cols-3 sm:flex sm:flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleReviewAll}
-              className={`px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer ${
+              className={`w-full sm:w-auto px-3.5 sm:px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer text-center ${
                 isDarkMode
                   ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
                   : 'bg-slate-100 border-slate-300 text-slate-900 hover:bg-slate-200'
@@ -430,25 +430,25 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
             <button
               type="button"
               onClick={handleReviewIncomplete}
-              className={`px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer ${
+              className={`w-full sm:w-auto px-3.5 sm:px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer text-center ${
                 isDarkMode
                   ? 'bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25'
                   : 'bg-rose-50 border-rose-300 text-rose-900 hover:bg-rose-100'
               }`}
             >
-              ✕ مراجعة الغير مكتمل ({remainingCount})
+              ✕ الغير مكتمل ({remainingCount})
             </button>
 
             <button
               type="button"
               onClick={handleReviewMarked}
-              className={`px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer ${
+              className={`w-full sm:w-auto px-3.5 sm:px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer text-center ${
                 isDarkMode
                   ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
                   : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
               }`}
             >
-              ⭐ مراجعة المميز بعلامة ({markedCount})
+              ⭐ المميز بعلامة ({markedCount})
             </button>
           </div>
 
@@ -456,9 +456,9 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
             type="button"
             data-preserve-colors="true"
             onClick={() => setShowConfirmFinishModal(true)}
-            className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm transition shadow-lg shadow-emerald-600/25 cursor-pointer flex items-center gap-2"
+            className="w-full sm:w-auto px-6 py-3 sm:py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm transition shadow-lg shadow-emerald-600/25 cursor-pointer flex items-center justify-center gap-2"
           >
-            <CheckCircle2 className="w-4 h-4" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>إنهاء المراجعة وتسليم الاختبار</span>
           </button>
         </div>
@@ -938,12 +938,12 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           </div>
 
           {/* Bottom Navigation */}
-          <div className="flex items-center justify-between gap-3 pt-4 border-t border-slate-800/40 mt-6">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-4 border-t border-slate-800/40 mt-4 sm:mt-6">
             <button
               type="button"
               disabled={currentIdx === 0}
               onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-              className={`flex items-center gap-1.5 px-4 sm:px-5 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`flex items-center justify-center gap-1.5 px-4 sm:px-5 py-2.5 rounded-xl border text-xs sm:text-sm font-black transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex-1 sm:flex-initial ${
                 isDarkMode
                   ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200'
                   : 'border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800'
@@ -962,7 +962,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                   setShowFinalReview(true);
                 }
               }}
-              className="flex items-center gap-1.5 px-6 sm:px-8 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-black transition shadow-lg shadow-blue-600/25 cursor-pointer"
+              className="flex items-center justify-center gap-1.5 px-5 sm:px-8 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-black transition shadow-lg shadow-blue-600/25 cursor-pointer flex-[1.5] sm:flex-initial"
             >
               <span>{currentIdx < safeQuestions.length - 1 ? 'حفظ والتالي' : 'إنهاء ومراجعة الاختبار ✓'}</span>
               <ArrowLeft className="w-4 h-4" />

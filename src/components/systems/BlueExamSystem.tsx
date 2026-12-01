@@ -113,30 +113,31 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         {/* الشريط العلوي */}
         <header
           data-preserve-colors="true"
-          className={`text-white flex justify-between items-center px-5 py-3 text-[15px] font-bold shrink-0 shadow-md ${
+          className={`text-white flex flex-wrap sm:flex-nowrap justify-between items-center gap-2 px-3 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-[15px] font-bold shrink-0 shadow-md ${
             isDarkMode ? 'bg-[#0f354f] border-b border-sky-500/30' : 'bg-[#1b4f72]'
           }`}
         >
-          <div className="flex items-center gap-3">
-            <span>{examTitle || 'اختبار القدرات العامة - القسم العلمي'} - سري جداً - محاكي درب</span>
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+            <span className="truncate">{examTitle || 'اختبار القدرات العامة - القسم العلمي'} - سري جداً</span>
             <button
               type="button"
               onClick={() => setShowFinalReview(false)}
-              className="text-xs bg-white/10 hover:bg-white/20 text-white px-2.5 py-1 rounded transition cursor-pointer border border-white/20"
+              className="text-[11px] sm:text-xs bg-white/15 hover:bg-white/25 text-white px-2 sm:px-2.5 py-1 rounded transition cursor-pointer border border-white/25 shrink-0 whitespace-nowrap"
               title="متابعة حل الاختبار"
             >
-              العودة لمتابعة الحل ←
+              متابعة الحل ←
             </button>
           </div>
-          <div className="flex items-center gap-2 font-mono">
+          <div className="flex items-center gap-1.5 sm:gap-2 font-mono shrink-0 text-xs sm:text-[15px]">
             <span>{isTimed ? formatTime(timeLeft) : 'حر'}</span>
-            <span>⏱ الوقت المتبقي</span>
+            <span className="hidden xs:inline sm:inline">⏱ الوقت المتبقي</span>
+            <span className="xs:hidden sm:hidden">⏱</span>
           </div>
         </header>
 
         {/* المحتوى الرئيسي */}
         <div
-          className={`flex-1 p-5 overflow-y-auto flex flex-col gap-5 ${
+          className={`flex-1 p-3 sm:p-5 overflow-y-auto flex flex-col gap-3.5 sm:gap-5 ${
             isDarkMode ? 'bg-[#0b1120]' : 'bg-[#f4f6f8]'
           }`}
         >
@@ -287,37 +288,37 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         <footer
           data-preserve-colors="true"
           data-no-hover-scale="true"
-          className={`text-white flex justify-end items-center p-0 h-[55px] shrink-0 overflow-x-auto shadow-inner ${
+          className={`text-white grid grid-cols-2 sm:flex sm:justify-end sm:items-center p-0 sm:h-[55px] min-h-[52px] shrink-0 shadow-inner ${
             isDarkMode ? 'bg-[#0f354f] border-t border-sky-500/30' : 'bg-[#1b4f72]'
           }`}
         >
           <button
             type="button"
             onClick={() => setShowConfirmFinishModal(true)}
-            className="bg-[#1b4f72] hover:bg-[#0f354f] text-white border-none border-r border-white/20 h-full px-6 text-[15px] font-bold cursor-pointer flex items-center gap-2 transition whitespace-nowrap"
+            className="bg-[#1b4f72] hover:bg-[#0f354f] text-white border-b border-l sm:border-b-0 sm:border-r border-white/20 py-2.5 sm:py-0 sm:h-full px-2.5 sm:px-6 text-xs sm:text-[15px] font-bold cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition whitespace-nowrap"
           >
             <span>⚑ انهاء المراجعة</span>
           </button>
           <button
             type="button"
             onClick={handleReviewIncomplete}
-            className="bg-[#154360] hover:bg-[#0f354f] text-white border-none border-r border-white/20 h-full px-6 text-[15px] font-bold cursor-pointer flex items-center gap-2 transition whitespace-nowrap"
+            className="bg-[#154360] hover:bg-[#0f354f] text-white border-b sm:border-b-0 sm:border-r border-white/20 py-2.5 sm:py-0 sm:h-full px-2.5 sm:px-6 text-xs sm:text-[15px] font-bold cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition whitespace-nowrap"
           >
             <span>✕ مراجعة الغير مكتمل</span>
           </button>
           <button
             type="button"
             onClick={handleReviewAll}
-            className="bg-[#154360] hover:bg-[#0f354f] text-white border-none border-r border-white/20 h-full px-6 text-[15px] font-bold cursor-pointer flex items-center gap-2 transition whitespace-nowrap"
+            className="bg-[#154360] hover:bg-[#0f354f] text-white border-l sm:border-r border-white/20 py-2.5 sm:py-0 sm:h-full px-2.5 sm:px-6 text-xs sm:text-[15px] font-bold cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition whitespace-nowrap"
           >
             <span>📋 مراجعة الكل</span>
           </button>
           <button
             type="button"
             onClick={handleReviewMarked}
-            className="bg-[#154360] hover:bg-[#0f354f] text-white border-none border-r border-white/20 h-full px-6 text-[15px] font-bold cursor-pointer flex items-center gap-2 transition whitespace-nowrap"
+            className="bg-[#154360] hover:bg-[#0f354f] text-white sm:border-r border-white/20 py-2.5 sm:py-0 sm:h-full px-2.5 sm:px-6 text-xs sm:text-[15px] font-bold cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 transition whitespace-nowrap"
           >
-            <span>⚑ مراجعة المميز بعلامة</span>
+            <span>⚑ المميز بعلامة</span>
           </button>
         </footer>
 
@@ -431,24 +432,24 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         {/* ================= 1. الشريط العلوي الرئيسي (Top Navigation Bar) ================= */}
         <header
           data-preserve-colors="true"
-          className={`text-white flex justify-between items-center px-4 h-12 shrink-0 border-b border-white/20 select-none ${
+          className={`text-white flex justify-between items-center gap-2 px-2.5 sm:px-4 h-12 shrink-0 border-b border-white/20 select-none ${
             isDarkMode ? 'bg-[#0f354f]' : 'bg-[#005A8C]'
           }`}
         >
           {/* Top Left: Timer & Question Counter */}
-          <div className="flex items-center gap-5 text-sm sm:text-[15px] font-medium">
+          <div className="flex items-center gap-2.5 sm:gap-5 text-xs sm:text-[15px] font-medium shrink-0">
             {/* Timer */}
-            <div className="flex items-center gap-1.5 font-mono">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-white">
+            <div className="flex items-center gap-1 sm:gap-1.5 font-mono">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-white shrink-0 sm:w-[18px] sm:h-[18px]">
                 <circle cx="12" cy="12" r="10"></circle>
                 <polyline points="12 6 12 12 16 14"></polyline>
               </svg>
-              <span>{isTimed ? `الوقت المتبقي ${formatTime(timeLeft)}` : 'تدريب حر 🎯'}</span>
+              <span>{isTimed ? <><span className="hidden sm:inline">الوقت المتبقي </span>{formatTime(timeLeft)}</> : 'حر 🎯'}</span>
             </div>
 
             {/* Question Counter */}
-            <div className="flex items-center gap-1.5">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-white">
+            <div className="flex items-center gap-1 sm:gap-1.5">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="hidden sm:block text-white">
                 <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
                 <line x1="8" y1="21" x2="16" y2="21"></line>
                 <line x1="12" y1="17" x2="12" y2="21"></line>
@@ -458,8 +459,8 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
           </div>
 
           {/* Top Right: Lightning Icon & Exam/Course Title */}
-          <div className="flex items-center gap-2 text-sm sm:text-base font-medium truncate max-w-[55%]">
-            <span className="text-[#ffeb3b] text-lg font-bold">⚡</span>
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-base font-medium truncate max-w-[52%] sm:max-w-[55%]">
+            <span className="text-[#ffeb3b] text-base sm:text-lg font-bold shrink-0">⚡</span>
             <span className="truncate">
               {examTitle || 'محاكي الأقسام - النظام الأزرق'}
               {currentUser?.name ? ` - ${currentUser.name}` : ''}
@@ -471,7 +472,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         <div
           data-preserve-colors="true"
           data-no-hover-scale="true"
-          className={`border-t border-white/20 flex items-center h-[38px] px-2 shrink-0 select-none overflow-x-auto text-sm ${
+          className={`border-t border-white/20 flex items-center h-[40px] sm:h-[38px] px-1 sm:px-2 shrink-0 select-none overflow-x-auto text-xs sm:text-sm ${
             isDarkMode ? 'bg-[#0c2d44]' : 'bg-[#005A8C]'
           }`}
         >
@@ -560,7 +561,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
 
         {/* ================= 3. منطقة عرض السؤال والتقسيم (Main Content Layout: Split Screen) ================= */}
         <main
-          className={`relative flex flex-1 h-[calc(100vh-128px)] overflow-hidden ${
+          className={`relative flex flex-1 min-h-0 overflow-hidden ${
             isDarkMode ? 'bg-[#111827]' : 'bg-white'
           }`}
         >
@@ -574,17 +575,17 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
 
           {/* الجزء الأيمن (السؤال والخيارات) */}
           <section
-            className={`w-full md:w-1/2 p-5 sm:p-10 lg:px-12 lg:py-10 flex flex-col overflow-y-auto ${
+            className={`w-full md:w-1/2 p-4 sm:p-10 lg:px-12 lg:py-10 flex flex-col overflow-y-auto ${
               isDarkMode ? 'bg-[#111827]' : 'bg-white'
             }`}
           >
             {/* نص السؤال */}
             {currentQ.questionText && (
               <h2
-                className={`font-bold mb-7 leading-relaxed ${
+                className={`font-bold mb-5 sm:mb-7 leading-relaxed ${
                   isDarkMode ? 'text-sky-300' : 'text-[#4a148c]'
                 } ${
-                  fontSizeMode === 'large' ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-[22px]'
+                  fontSizeMode === 'large' ? 'text-xl sm:text-3xl' : 'text-lg sm:text-[22px]'
                 }`}
               >
                 {currentQ.questionText}
@@ -679,7 +680,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
         <footer
           data-preserve-colors="true"
           data-no-hover-scale="true"
-          className={`h-[42px] flex justify-between items-center shrink-0 select-none px-0 ${
+          className={`min-h-[46px] sm:h-[42px] flex justify-between items-center shrink-0 select-none px-0 ${
             isDarkMode ? 'bg-[#0f354f] border-t border-sky-500/25' : 'bg-[#005A8C]'
           }`}
         >
@@ -688,9 +689,9 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
             <button
               type="button"
               onClick={() => setShowEquationsModal(true)}
-              className="bg-transparent border-none text-white h-full px-5 text-sm sm:text-base font-bold flex items-center gap-2 cursor-pointer border-l border-white/30 hover:bg-white/10 transition"
+              className="bg-transparent border-none text-white h-full px-2.5 sm:px-5 text-xs sm:text-base font-bold flex items-center gap-1 sm:gap-2 cursor-pointer border-l border-white/30 hover:bg-white/10 transition whitespace-nowrap"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="sm:w-[18px] sm:h-[18px] shrink-0">
                 <circle cx="12" cy="12" r="10"></circle>
                 <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
                 <line x1="12" y1="17" x2="12.01" y2="17"></line>
@@ -701,11 +702,11 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
             <button
               type="button"
               onClick={() => setShowFinalReview(true)}
-              className="bg-transparent border-none text-[#ffeb3b] hover:bg-white/10 h-full px-4 text-sm font-bold flex items-center gap-1.5 cursor-pointer border-l border-white/30 transition"
+              className="bg-transparent border-none text-[#ffeb3b] hover:bg-white/10 h-full px-2.5 sm:px-4 text-xs sm:text-sm font-bold flex items-center gap-1 sm:gap-1.5 cursor-pointer border-l border-white/30 transition whitespace-nowrap"
               title="إنهاء الاختبار والانتقال للمراجعة النهائية"
             >
-              <Flag className="w-4 h-4 fill-[#ffeb3b]" />
-              <span>إنهاء الاختبار</span>
+              <Flag className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-[#ffeb3b] shrink-0" />
+              <span>إنهاء<span className="hidden sm:inline"> الاختبار</span></span>
             </button>
           </div>
 
@@ -715,7 +716,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
               <button
                 type="button"
                 onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-                className="bg-transparent border-none text-white h-full px-5 text-sm font-bold flex items-center gap-1.5 cursor-pointer border-r border-white/30 hover:bg-white/10 transition"
+                className="bg-transparent border-none text-white h-full px-2.5 sm:px-5 text-xs sm:text-sm font-bold flex items-center gap-1 cursor-pointer border-r border-white/30 hover:bg-white/10 transition whitespace-nowrap"
               >
                 <span>السابق →</span>
               </button>
@@ -730,7 +731,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
                   setShowFinalReview(true);
                 }
               }}
-              className="bg-transparent border-none text-white h-full px-6 text-base font-bold flex items-center gap-2 cursor-pointer border-r border-white/30 hover:bg-white/10 transition"
+              className="bg-transparent border-none text-white h-full px-3 sm:px-6 text-xs sm:text-base font-bold flex items-center gap-1.5 cursor-pointer border-r border-white/30 hover:bg-white/10 transition whitespace-nowrap"
             >
               <span>{currentIdx < safeQuestions.length - 1 ? '← التالي' : 'إنهاء الاختبار ⚑'}</span>
             </button>

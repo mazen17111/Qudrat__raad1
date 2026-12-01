@@ -416,21 +416,22 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
         }`}
       >
         <div
-          className={`p-5 md:p-6 text-2xl font-bold border-b text-white ${
+          className={`px-4 py-3.5 md:p-6 text-xl md:text-2xl font-bold border-b text-white flex items-center justify-between ${
             qiyasDarkMode ? 'border-[#003b1f]' : 'border-[#00552d]'
           }`}
         >
-          رعد
+          <span>رعد</span>
+          <span className="md:hidden text-xs font-semibold text-white/80">محاكي النتائج والاختبارات</span>
         </div>
-        <nav className="mt-2 md:mt-4 flex flex-col">
+        <nav className="md:mt-4 grid grid-cols-2 md:flex md:flex-col">
           {/* الخانة الجديدة: الاختبارات (فوق نتائجي) */}
           <button
             type="button"
             onClick={() => setActiveSidebarTab('exams')}
-            className={`flex items-center gap-3 px-6 py-4 text-right font-semibold text-white cursor-pointer transition ${
+            className={`flex items-center justify-center md:justify-start gap-2 md:gap-3 px-3 py-3 md:px-6 md:py-4 text-right font-semibold text-sm md:text-base text-white cursor-pointer transition border-b-4 md:border-b-0 md:border-r-4 ${
               activeSidebarTab === 'exams'
-                ? `border-r-4 border-white ${qiyasDarkMode ? 'bg-[#003b1f]' : 'bg-[#00552d]'}`
-                : `border-r-4 border-transparent ${
+                ? `border-white ${qiyasDarkMode ? 'bg-[#003b1f]' : 'bg-[#00552d]'}`
+                : `border-transparent ${
                     qiyasDarkMode ? 'hover:bg-[#003b1f]/60' : 'hover:bg-[#00552d]/60'
                   }`
             }`}
@@ -443,10 +444,10 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveSidebarTab('results')}
-            className={`flex items-center gap-3 px-6 py-4 text-right font-semibold text-white cursor-pointer transition ${
+            className={`flex items-center justify-center md:justify-start gap-2 md:gap-3 px-3 py-3 md:px-6 md:py-4 text-right font-semibold text-sm md:text-base text-white cursor-pointer transition border-b-4 md:border-b-0 md:border-r-4 ${
               activeSidebarTab === 'results'
-                ? `border-r-4 border-white ${qiyasDarkMode ? 'bg-[#003b1f]' : 'bg-[#00552d]'}`
-                : `border-r-4 border-transparent ${
+                ? `border-white ${qiyasDarkMode ? 'bg-[#003b1f]' : 'bg-[#00552d]'}`
+                : `border-transparent ${
                     qiyasDarkMode ? 'hover:bg-[#003b1f]/60' : 'hover:bg-[#00552d]/60'
                   }`
             }`}
@@ -459,17 +460,17 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
 
       {/* المحتوى الرئيسي */}
       <main
-        className={`flex-1 p-5 sm:p-6 md:p-10 flex flex-col ${
+        className={`flex-1 p-3.5 sm:p-6 md:p-10 flex flex-col ${
           qiyasDarkMode ? 'bg-slate-950' : 'bg-[#f4f6f5]'
         }`}
       >
         {/* الشريط العلوي: زر التبديل بين الوضع الداكن والفاتح + زر الرجوع */}
-        <div className="flex items-center justify-end gap-3 mb-6">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 sm:gap-3 mb-4 sm:mb-6">
           <button
             type="button"
             onClick={() => setQiyasDarkMode((prev) => !prev)}
             title={qiyasDarkMode ? 'التبديل للوضع الفاتح' : 'التبديل للوضع الداكن'}
-            className={`flex items-center gap-2 px-4 py-2 rounded-md border text-sm font-semibold shadow-sm transition cursor-pointer ${
+            className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-md border text-xs sm:text-sm font-semibold shadow-sm transition cursor-pointer ${
               qiyasDarkMode
                 ? 'bg-slate-900 border-slate-700 text-amber-300 hover:bg-slate-800'
                 : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-100'
@@ -492,7 +493,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
             id="closeResultsBtn"
             type="button"
             onClick={onClose}
-            className={`flex items-center gap-2 px-4 py-2 border rounded-md shadow-sm transition cursor-pointer font-semibold text-sm ${
+            className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 border rounded-md shadow-sm transition cursor-pointer font-semibold text-xs sm:text-sm ${
               qiyasDarkMode
                 ? 'bg-slate-900 border-slate-700 text-slate-100 hover:bg-slate-800'
                 : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-100'
@@ -507,7 +508,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
         {activeSidebarTab === 'results' ? (
           <div className="max-w-5xl w-full mx-auto">
             <h1
-              className={`text-2xl font-bold mb-2 ${
+              className={`text-xl sm:text-2xl font-bold mb-1.5 sm:mb-2 ${
                 qiyasDarkMode ? 'text-white' : 'text-gray-900'
               }`}
             >
@@ -616,7 +617,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
                   return (
                     <div
                       key={attemptKey}
-                      className={`rounded-xl border shadow-sm p-6 relative transition ${
+                      className={`rounded-xl border shadow-sm p-4 sm:p-6 relative transition ${
                         qiyasDarkMode
                           ? 'bg-slate-900 border-slate-800 text-slate-100'
                           : 'bg-white border-gray-200 text-gray-800'
@@ -627,7 +628,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
                         type="button"
                         onClick={() => window.print()}
                         title="طباعة النتيجة"
-                        className={`absolute top-5 left-5 p-2 border rounded-lg cursor-pointer transition ${
+                        className={`absolute top-4 sm:top-5 left-4 sm:left-5 p-2 border rounded-lg cursor-pointer transition ${
                           qiyasDarkMode
                             ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
                             : 'border-gray-300 text-gray-600 hover:bg-gray-50'
@@ -636,7 +637,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
                         🖨️
                       </button>
 
-                      <div className="pl-11 mb-5 text-right">
+                      <div className="pl-11 mb-4 sm:mb-5 text-right">
                         <h2
                           className={`font-bold text-sm sm:text-base leading-snug line-clamp-2 ${
                             qiyasDarkMode ? 'text-white' : 'text-gray-800'
@@ -667,7 +668,7 @@ export const MyResultsQiyasModal: React.FC<MyResultsQiyasModalProps> = ({
                       </div>
 
                       {/* دائرة الدرجة الكلية */}
-                      <div className="relative w-44 h-44 mx-auto mb-6 flex items-center justify-center">
+                      <div className="relative w-36 h-36 sm:w-44 sm:h-44 mx-auto mb-5 sm:mb-6 flex items-center justify-center">
                         <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
                           <circle
                             cx="50"

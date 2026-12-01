@@ -186,9 +186,9 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
             : 'bg-white border-slate-200 text-slate-700'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 pt-10 pb-6 space-y-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-8 lg:px-12 pt-8 sm:pt-10 pb-6 space-y-6 sm:space-y-8">
           {/* ================= TOP 3-COLUMN GRID ================= */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-8 lg:gap-12 text-right">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8 lg:gap-12 text-right">
             {/* Column 1 (Right in RTL): Logo + Name + Tagline + Follow Us */}
             <div className="space-y-4">
               <div className="flex items-center gap-3">
@@ -387,7 +387,7 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
             <div
               role="group"
               aria-label="اختيار اللهجة"
-              className={`inline-flex items-center gap-1 p-1 rounded-xl border ${
+              className={`grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl border w-full sm:w-auto max-w-sm sm:max-w-none ${
                 isDarkMode
                   ? 'bg-slate-900 border-slate-800'
                   : 'bg-slate-100 border-slate-200'
@@ -401,7 +401,7 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
                     type="button"
                     onClick={() => setDialect(option.id)}
                     aria-pressed={isActive}
-                    className={`px-3.5 sm:px-4 py-1.5 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                    className={`px-2 sm:px-4 py-1.5 rounded-lg text-[11px] sm:text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 sm:gap-1.5 ${
                       isActive
                         ? isDarkMode
                           ? 'bg-emerald-600 text-white shadow-sm'
@@ -411,7 +411,7 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
                         : 'text-slate-700 hover:text-slate-950 hover:bg-white'
                     }`}
                   >
-                    {isActive && <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />}
+                    {isActive && <Check className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 stroke-[3]" />}
                     <span>{option.label}</span>
                   </button>
                 );
@@ -475,7 +475,7 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
                 المملكة العربية السعودية
               </span>
               <span
-                className={`px-2.5 py-1 rounded-md border whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-md border text-center ${
                   isDarkMode
                     ? 'bg-slate-900/90 border-slate-800 text-slate-300'
                     : 'bg-slate-100 border-slate-200 text-slate-700'

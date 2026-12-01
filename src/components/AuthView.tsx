@@ -633,44 +633,44 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }`}
     >
       {/* Top Navbar */}
-      <header className="p-4 md:px-8 flex items-center justify-between gap-3 max-w-6xl mx-auto w-full">
+      <header className="p-3 sm:p-4 md:px-8 flex items-center justify-between gap-2 sm:gap-3 max-w-6xl mx-auto w-full">
         {/* Top-Right Logo & Brand Title */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <BrandLogo
             customLogoUrl={systemSettings.logoUrl}
             size="md"
             primaryColor={activeTheme?.primary || '#059669'}
           />
-          <div>
-            <h1 className="text-lg md:text-xl font-black">منصة أقسام رعد</h1>
-            <p className={`text-[11px] ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-bold'}`}>
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-lg md:text-xl font-black truncate">منصة أقسام رعد</h1>
+            <p className={`hidden sm:block text-[11px] truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-bold'}`}>
               {t.authGateSubtitle}
             </p>
           </div>
         </div>
 
         {/* Back to Landing + Day/Night Mode Toggle */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
               setError('');
               setViewMode('landing');
             }}
-            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-black transition cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl border text-[11px] sm:text-xs font-black transition cursor-pointer whitespace-nowrap ${
               isDarkMode
                 ? 'bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800'
                 : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-100 shadow-xs'
             }`}
           >
-            <ArrowRight className="w-3.5 h-3.5" />
-            <span>العودة للرئيسية</span>
+            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+            <span>الرئيسية<span className="hidden sm:inline"> · العودة</span></span>
           </button>
 
           <button
             type="button"
             onClick={toggleDarkMode}
-            className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-black transition shadow-xs cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-black transition shadow-xs cursor-pointer whitespace-nowrap ${
               isDarkMode
                 ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
                 : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 shadow-xs'
@@ -684,11 +684,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
       </header>
 
       {/* Main Clean Login Area: ONLY Telegram Login or Email Login */}
-      <main className="flex-1 max-w-xl mx-auto w-full px-4 sm:px-6 py-6 md:py-10 flex items-center justify-center">
+      <main className="flex-1 max-w-xl mx-auto w-full px-3.5 sm:px-6 py-4 sm:py-6 md:py-10 flex items-center justify-center">
         <div className="w-full space-y-4">
           {/* Method Switcher Tabs (تسجيل الدخول عبر تليجرام أو البريد الإلكتروني) */}
           <div
-            className={`flex items-center gap-2 p-1.5 rounded-2xl border shadow-lg ${
+            className={`grid grid-cols-2 gap-1.5 sm:gap-2 p-1.5 rounded-2xl border shadow-lg ${
               isDarkMode
                 ? 'bg-slate-900/90 border-slate-800'
                 : 'bg-white border-slate-200'
@@ -701,7 +701,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 setAuthMode('telegram');
                 setError('');
               }}
-              className={`flex-1 py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              className={`py-2.5 px-2 sm:px-3 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition cursor-pointer whitespace-nowrap ${
                 authMode === 'telegram'
                   ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-lg shadow-sky-600/30'
                   : isDarkMode
@@ -709,8 +709,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   : 'text-slate-700 hover:text-slate-950'
               }`}
             >
-              <Send className="w-4 h-4 fill-current" />
-              <span>تسجيل الدخول عبر تليجرام</span>
+              <Send className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current shrink-0" />
+              <span className="sm:hidden">عبر تليجرام</span>
+              <span className="hidden sm:inline">تسجيل الدخول عبر تليجرام</span>
             </button>
 
             <button
@@ -720,7 +721,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 setAuthMode('email');
                 setError('');
               }}
-              className={`flex-1 py-2.5 px-3 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+              className={`py-2.5 px-2 sm:px-3 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition cursor-pointer whitespace-nowrap ${
                 authMode === 'email'
                   ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-600/30'
                   : isDarkMode
@@ -728,8 +729,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   : 'text-slate-700 hover:text-slate-950'
               }`}
             >
-              <Mail className="w-4 h-4" />
-              <span>تسجيل الدخول عبر البريد الإلكتروني</span>
+              <Mail className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="sm:hidden">البريد الإلكتروني</span>
+              <span className="hidden sm:inline">تسجيل الدخول عبر البريد الإلكتروني</span>
             </button>
           </div>
 
@@ -764,7 +766,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               ) : (
                 /* 2. EMAIL / PASSWORD FORM */
                 <div
-                  className={`w-full p-6 sm:p-8 rounded-3xl border shadow-2xl relative transition-all ${
+                  className={`w-full p-5 sm:p-8 rounded-3xl border shadow-2xl relative transition-all ${
                     isDarkMode
                       ? 'bg-slate-900 border-slate-800 shadow-slate-950/50'
                       : 'bg-white border-slate-200 shadow-xl shadow-slate-200/50'
@@ -909,7 +911,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       </main>
 
       {/* ================= SOFT BLUE NOTE BANNER (Below Login Form) ================= */}
-      <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pb-8">
+      <div className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 pb-8">
         <div
           className={`p-3.5 sm:p-4 rounded-2xl border shadow-sm transition-all flex flex-col md:flex-row items-center justify-between gap-3.5 ${
             isDarkMode
@@ -917,7 +919,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               : 'bg-gradient-to-r from-blue-50 via-white to-sky-50/70 border-blue-200 shadow-blue-100/60'
           }`}
         >
-          <div className="flex items-center gap-3 w-full md:w-auto">
+          <div className="flex items-start sm:items-center gap-3 w-full md:w-auto">
             <div
               data-preserve-colors="true"
               className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/25"
@@ -943,7 +945,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </div>
           </div>
 
-          <div className="w-full md:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+          <div className="w-full md:w-auto grid grid-cols-2 sm:flex sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
             <button
               type="button"
               data-preserve-colors="true"
@@ -952,10 +954,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 setIsSignUp(true);
                 setError('');
               }}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-sky-600 hover:from-blue-500 hover:to-sky-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 transition transform active:scale-95 cursor-pointer whitespace-nowrap"
+              className="px-2.5 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-sky-600 hover:from-blue-500 hover:to-sky-500 text-white font-black text-[11px] sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 shadow-md shadow-blue-600/20 transition transform active:scale-95 cursor-pointer whitespace-nowrap"
             >
-              <UserPlus className="w-4 h-4" />
-              <span>إنشاء حساب بالبريد</span>
+              <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span>إنشاء حساب</span>
             </button>
             <button
               type="button"
@@ -964,14 +966,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 setIsSignUp(false);
                 setError('');
               }}
-              className={`px-4 py-2.5 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition transform active:scale-95 cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 sm:px-4 py-2.5 rounded-xl border font-black text-[11px] sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition transform active:scale-95 cursor-pointer whitespace-nowrap ${
                 isDarkMode
                   ? 'bg-slate-800 hover:bg-slate-700 border-blue-500/40 text-blue-300'
                   : 'bg-white hover:bg-blue-50 border-blue-300 text-blue-800'
               }`}
             >
-              <Mail className="w-4 h-4" />
-              <span>تسجيل الدخول بالبريد</span>
+              <Mail className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span>دخول بالبريد</span>
             </button>
           </div>
         </div>

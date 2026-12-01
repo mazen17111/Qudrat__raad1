@@ -372,18 +372,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-8">
           {/* Zone 1: Single-line Brand Title */}
           <a
             href="#hero"
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 sm:gap-2.5 whitespace-nowrap shrink-0 min-w-0"
           >
             <BrandLogo
               customLogoUrl={systemSettings.logoUrl}
               size="sm"
               primaryColor={activeTheme?.primary || '#059669'}
             />
-            <span className="text-base sm:text-lg font-black tracking-tight">
+            <span className="text-sm sm:text-lg font-black tracking-tight truncate">
               منصة أقسام رعد
             </span>
           </a>
@@ -425,7 +425,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <button
               type="button"
               onClick={toggleDarkMode}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl border text-[11px] sm:text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                 isDarkMode
                   ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
                   : 'bg-slate-100 border-slate-200 text-slate-900 hover:bg-slate-200'
@@ -437,6 +437,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Clean Mobile Sub-Nav Strip */}
+        <nav
+          className={`md:hidden border-t px-3 py-2 flex items-center justify-around gap-2 text-[11px] font-bold overflow-x-auto ${
+            isDarkMode
+              ? 'border-slate-800/80 bg-slate-950/90 text-slate-300'
+              : 'border-slate-100 bg-slate-50/90 text-slate-700'
+          }`}
+        >
+          <a href="#hero" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+            {t.landingNavHome}
+          </a>
+          <a href="#excellence-100" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+            {t.landingNavExcellence}
+          </a>
+          <a href="#platform-tech" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+            {t.landingNavTech}
+          </a>
+          <a href="#contact-us" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+            {t.landingNavContact}
+          </a>
+        </nav>
       </header>
 
       <main className="flex-1">
@@ -449,10 +471,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               : 'bg-gradient-to-b from-white via-slate-50 to-white border-slate-200'
           }`}
         >
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 lg:py-24 flex flex-col items-center text-center">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-20 lg:py-24 flex flex-col items-center text-center">
             {/* Large Prominent Uploaded Platform Logo */}
             <div
-              className={`p-3 sm:p-4 rounded-2xl border shadow-xl mb-7 ${
+              className={`p-2.5 sm:p-4 rounded-2xl border shadow-xl mb-5 sm:mb-7 ${
                 isDarkMode
                   ? 'bg-slate-900/90 border-slate-800 shadow-black/40'
                   : 'bg-white border-slate-200 shadow-slate-200/70'
@@ -467,7 +489,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             {/* Bold Main Platform Headline */}
             <h1
-              className={`text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight text-balance leading-tight ${
+              className={`text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight text-balance leading-tight ${
                 isDarkMode ? 'text-white' : 'text-slate-950'
               }`}
             >
@@ -475,7 +497,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </h1>
 
             <p
-              className={`mt-4 max-w-2xl text-sm sm:text-base lg:text-lg leading-relaxed font-semibold ${
+              className={`mt-3.5 sm:mt-4 max-w-2xl text-xs sm:text-base lg:text-lg leading-relaxed font-semibold ${
                 isDarkMode ? 'text-slate-300' : 'text-slate-700'
               }`}
             >
@@ -483,12 +505,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </p>
 
             {/* Single Prominent Primary CTA Button */}
-            <div className="mt-8 sm:mt-10">
+            <div className="mt-6 sm:mt-10 w-full sm:w-auto">
               <button
                 type="button"
                 data-preserve-colors="true"
                 onClick={onGoToLogin}
-                className="inline-flex items-center justify-center gap-3 px-8 sm:px-10 py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-black text-base sm:text-lg shadow-xl shadow-emerald-600/25 transition cursor-pointer whitespace-nowrap"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 sm:gap-3 px-6 sm:px-10 py-3.5 sm:py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-black text-sm sm:text-lg shadow-xl shadow-emerald-600/25 transition cursor-pointer whitespace-nowrap"
               >
                 <span>{t.landingLoginCta}</span>
                 <ArrowLeft className="w-5 h-5 shrink-0" />
@@ -566,9 +588,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
 
             {/* Centerpiece: Prominent "100" Visual Hub */}
-            <div className="lg:col-span-4 flex flex-col items-center justify-center py-4 order-1 lg:order-2">
+            <div className="lg:col-span-4 flex flex-col items-center justify-center py-2 sm:py-4 order-1 lg:order-2">
               <div
-                className={`relative w-56 h-56 sm:w-64 sm:h-64 rounded-full border-2 flex items-center justify-center p-4 ${
+                className={`relative w-48 h-48 sm:w-64 sm:h-64 rounded-full border-2 flex items-center justify-center p-3.5 sm:p-4 ${
                   isDarkMode
                     ? 'bg-slate-900/60 border-emerald-500/35 shadow-2xl shadow-emerald-950/50'
                     : 'bg-white border-emerald-500/40 shadow-xl shadow-emerald-100'
@@ -577,15 +599,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 {/* Inner Structural Ring */}
                 <div
                   data-preserve-colors="true"
-                  className="w-full h-full rounded-full bg-gradient-to-br from-emerald-600 via-teal-600 to-blue-700 flex flex-col items-center justify-center text-white text-center shadow-inner p-4"
+                  className="w-full h-full rounded-full bg-gradient-to-br from-emerald-600 via-teal-600 to-blue-700 flex flex-col items-center justify-center text-white text-center shadow-inner p-3 sm:p-4"
                 >
                   <div
-                    className="text-6xl sm:text-7xl font-black tabular-nums tracking-tight leading-none"
+                    className="text-5xl sm:text-7xl font-black tabular-nums tracking-tight leading-none"
                     dir="ltr"
                   >
                     100
                   </div>
-                  <div className="mt-2 text-xs sm:text-sm font-black text-white/95">
+                  <div className="mt-1.5 sm:mt-2 text-xs sm:text-sm font-black text-white/95">
                     هدفنا الدرجة الكاملة
                   </div>
                 </div>
@@ -736,9 +758,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* ================= 4. CONTACT US SECTION (قسم تواصل معنا) ================= */}
         <section
           id="contact-us"
-          className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20"
+          className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-20"
         >
-          <div className="text-center max-w-xl mx-auto mb-8 sm:mb-10">
+          <div className="text-center max-w-xl mx-auto mb-6 sm:mb-10">
             <h2
               className={`text-2xl sm:text-3xl font-black tracking-tight ${
                 isDarkMode ? 'text-white' : 'text-slate-950'
@@ -747,7 +769,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               تواصل معنا
             </h2>
             <p
-              className={`mt-2 text-sm font-medium ${
+              className={`mt-2 text-xs sm:text-sm font-medium ${
                 isDarkMode ? 'text-slate-400' : 'text-slate-600'
               }`}
             >
@@ -755,27 +777,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-6">
             {/* Rectangle 1: WhatsApp */}
             <a
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="raad-card-interactive group rounded-2xl p-6 sm:p-7 bg-[#128C7E] hover:bg-[#0F766E] text-white shadow-xl shadow-emerald-900/20 flex items-center justify-between gap-4"
+              className="raad-card-interactive group rounded-2xl p-4 sm:p-7 bg-[#128C7E] hover:bg-[#0F766E] text-white shadow-xl shadow-emerald-900/20 flex items-center justify-between gap-3 sm:gap-4"
             >
-              <div className="flex items-center gap-4 min-w-0">
-                <div className="w-14 h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+              <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
                   {/* Official WhatsApp Glyph */}
-                  <svg viewBox="0 0 32 32" className="w-8 h-8 fill-white" aria-hidden="true">
+                  <svg viewBox="0 0 32 32" className="w-7 h-7 sm:w-8 sm:h-8 fill-white" aria-hidden="true">
                     <path d="M16 3C8.82 3 3 8.82 3 16c0 2.48.7 4.88 2.02 6.96L3.3 29l6.24-1.64A12.93 12.93 0 0 0 16 29c7.18 0 13-5.82 13-13S23.18 3 16 3zm0 23.6c-2.06 0-4.08-.56-5.84-1.62l-.42-.25-3.7.97.99-3.6-.27-.44A10.56 10.56 0 0 1 5.4 16c0-5.85 4.75-10.6 10.6-10.6S26.6 10.15 26.6 16 21.85 26.6 16 26.6zm5.82-7.93c-.32-.16-1.88-.93-2.17-1.03-.29-.11-.5-.16-.71.16-.21.32-.82 1.03-1 1.24-.19.21-.37.24-.69.08-.32-.16-1.35-.5-2.57-1.59-.95-.85-1.59-1.9-1.78-2.22-.19-.32-.02-.49.14-.65.14-.14.32-.37.48-.56.16-.19.21-.32.32-.53.11-.21.05-.4-.03-.56-.08-.16-.71-1.72-.98-2.35-.26-.62-.52-.54-.71-.55h-.61c-.21 0-.56.08-.85.4-.29.32-1.11 1.08-1.11 2.64 0 1.56 1.14 3.07 1.3 3.28.16.21 2.24 3.42 5.42 4.79.76.33 1.35.52 1.81.67.76.24 1.45.21 2 .13.61-.09 1.88-.77 2.15-1.51.26-.74.26-1.38.18-1.51-.08-.13-.29-.21-.61-.37z" />
                   </svg>
                 </div>
                 <div className="text-right min-w-0">
-                  <h3 className="text-lg sm:text-xl font-black text-white">
+                  <h3 className="text-base sm:text-xl font-black text-white">
                     تواصل عبر واتساب
                   </h3>
-                  <p className="text-xs sm:text-sm text-white/90 font-medium mt-0.5 truncate">
+                  <p className="text-[11px] sm:text-sm text-white/90 font-medium mt-0.5 truncate">
                     رد سريع للاستفسارات والاشتراكات
                   </p>
                 </div>
@@ -789,20 +811,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="raad-card-interactive group rounded-2xl p-6 sm:p-7 bg-[#0088CC] hover:bg-[#0073AD] text-white shadow-xl shadow-sky-900/20 flex items-center justify-between gap-4"
+              className="raad-card-interactive group rounded-2xl p-4 sm:p-7 bg-[#0088CC] hover:bg-[#0073AD] text-white shadow-xl shadow-sky-900/20 flex items-center justify-between gap-3 sm:gap-4"
             >
-              <div className="flex items-center gap-4 min-w-0">
-                <div className="w-14 h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+              <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
                   {/* Official Telegram Glyph */}
-                  <svg viewBox="0 0 32 32" className="w-8 h-8 fill-white" aria-hidden="true">
+                  <svg viewBox="0 0 32 32" className="w-7 h-7 sm:w-8 sm:h-8 fill-white" aria-hidden="true">
                     <path d="M27.7 5.2a1.4 1.4 0 0 0-1.46-.22L4.2 13.78a1.4 1.4 0 0 0 .06 2.62l5.6 1.87 2.1 6.72a1.2 1.2 0 0 0 2.02.48l3.15-3.22 5.95 4.41a1.4 1.4 0 0 0 2.2-.84l3.7-19.04a1.4 1.4 0 0 0-1.28-1.58zm-4.12 4.35-9.78 8.92a.8.8 0 0 0-.24.46l-.48 3.43-1.46-4.66 11.96-8.15z" />
                   </svg>
                 </div>
                 <div className="text-right min-w-0">
-                  <h3 className="text-lg sm:text-xl font-black text-white">
+                  <h3 className="text-base sm:text-xl font-black text-white">
                     تواصل عبر تليجرام
                   </h3>
-                  <p className="text-xs sm:text-sm text-white/90 font-medium mt-0.5 truncate">
+                  <p className="text-[11px] sm:text-sm text-white/90 font-medium mt-0.5 truncate">
                     الدعم المباشر ومتابعة التحديثات
                   </p>
                 </div>

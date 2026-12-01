@@ -406,7 +406,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
     >
       {/* ================= TOP HEADER ================= */}
       <header
-        className={`sticky top-0 z-40 px-3 sm:px-6 md:px-8 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-3 shadow-md ${
+        className={`sticky top-0 z-40 px-2.5 sm:px-6 md:px-8 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 sm:gap-3 shadow-md ${
           currentThemeColor === 'black'
             ? 'bg-[#232730] border-white/15'
             : isDarkMode
@@ -415,19 +415,19 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
         }`}
       >
         {/* Brand: Completely normal text, no pointer or button hover */}
-        <div className="flex items-center gap-2.5 sm:gap-3.5 cursor-default select-none">
+        <div className="flex items-center gap-2 sm:gap-3.5 cursor-default select-none min-w-0">
           <BrandLogo
             customLogoUrl={systemSettings.logoUrl}
             size="md"
             primaryColor={activeTheme?.primary || '#2563eb'}
           />
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className={`text-sm sm:text-base md:text-lg font-black tracking-tight cursor-default ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <h1 className={`text-sm sm:text-base md:text-lg font-black tracking-tight cursor-default truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                 {t.portalTitle}
               </h1>
               <span
-                className="text-[10px] sm:text-xs px-2 py-0.5 rounded-full font-black uppercase tracking-wider"
+                className="hidden sm:inline-block text-[10px] sm:text-xs px-2 py-0.5 rounded-full font-black uppercase tracking-wider shrink-0"
                 style={{
                   backgroundColor: `${activeTheme?.primary || '#2563eb'}20`,
                   color: activeTheme?.accent || '#38bdf8',
@@ -436,14 +436,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 {t.portalBadge}
               </span>
             </div>
-            <p className={`text-[11px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+            <p className={`text-[11px] font-bold truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
               {t.welcomeShort} <strong className={isDarkMode ? 'text-white' : 'text-slate-950'}>{currentUser.name}</strong>
             </p>
           </div>
         </div>
 
         {/* Header Right Actions */}
-        <div className="flex items-center gap-2 sm:gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           {/* Quick Enrolled Courses Counter Badge */}
           <div
             onClick={() => setActiveListView('paid')}
@@ -464,11 +464,11 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             <button
               type="button"
               onClick={() => setShowCertificateModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-400 bg-gradient-to-r from-amber-500/20 to-yellow-500/20 text-amber-300 text-xs font-black shadow-md transition hover:scale-105 cursor-pointer"
+              className="flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-xl border border-amber-400 bg-gradient-to-r from-amber-500/20 to-yellow-500/20 text-amber-300 text-[11px] sm:text-xs font-black shadow-md transition hover:scale-105 cursor-pointer"
               title="عرض وطباعة شهادتي المعتمدة"
             >
-              <Award className="w-3.5 h-3.5 text-amber-400" />
-              <span>شهادتي 🎓</span>
+              <Award className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>شهادتي</span>
             </button>
           )}
 
@@ -609,31 +609,31 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2.5 sm:gap-3 w-full -mb-1">
+        <div className="grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2 sm:gap-3 w-full -mb-1">
           <a
             href={whatsappInquiryUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95 whitespace-nowrap"
+            className="flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] sm:text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95 text-center"
           >
-            <MessageCircle className="w-4 h-4" />
-            <span>الاستفسارات عبر الواتس 📱</span>
+            <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="truncate">الاستفسارات عبر الواتس 📱</span>
           </a>
           <a
             href={telegramInquiryUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95 whitespace-nowrap"
+            className="flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-[11px] sm:text-xs shadow-md transition cursor-pointer hover:scale-[1.02] active:scale-95 text-center"
           >
-            <Send className="w-4 h-4" />
-            <span>الاستفسارات عبر التليجرام ✈️</span>
+            <Send className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="truncate">الاستفسارات عبر التليجرام ✈️</span>
           </a>
         </div>
 
         {/* ================= مستطيل الطالب الطويل بالعرض: الصورة + مرحباً واسم الطالب + الألوان المتاحة + شكل الحواف ================= */}
         <section
           aria-label="ترحيب الطالب وتخصيص مظهر المنصة"
-          className={`w-full rounded-2xl border px-4 py-3.5 sm:px-6 sm:py-4 shadow-md transition-colors flex flex-col gap-3 ${
+          className={`w-full rounded-2xl border px-3.5 py-3 sm:px-6 sm:py-4 shadow-md transition-colors flex flex-col gap-3 ${
             currentThemeColor === 'black'
               ? 'bg-[#232730] border-white/15 text-slate-100'
               : isDarkMode
@@ -747,21 +747,21 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           />
 
           {/* 3. شكل الحواف (حواف منحنية / حواف عادية حادة) - حفظ محلي بدون فايربيس */}
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5 text-right">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3.5 text-right">
             <span
-              className={`text-sm sm:text-base font-black shrink-0 ${
+              className={`text-xs sm:text-base font-black shrink-0 ${
                 isDarkMode || currentThemeColor === 'black' ? 'text-slate-200' : 'text-slate-800'
               }`}
             >
               شكل الحواف:
             </span>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-2.5 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => handleRadiusSelect('rounded')}
                 aria-pressed={activeRadiusStyle === 'rounded'}
-                className={`px-3.5 py-2 rounded-lg border flex items-center justify-center gap-2 text-xs sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 sm:px-3.5 py-2 rounded-lg border flex items-center justify-center gap-1.5 sm:gap-2 text-[11px] sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                   activeRadiusStyle === 'rounded'
                     ? isDarkMode || currentThemeColor === 'black'
                       ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/40 shadow-sm'
@@ -773,7 +773,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               >
                 <span
                   data-radius-preview="rounded"
-                  className={`w-4 h-4 border-2 shrink-0 ${
+                  className={`w-3.5 h-3.5 sm:w-4 sm:h-4 border-2 shrink-0 ${
                     activeRadiusStyle === 'rounded'
                       ? 'border-sky-400 bg-sky-500/25'
                       : 'border-slate-400 dark:border-slate-500'
@@ -781,7 +781,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 />
                 <span>حواف منحنية</span>
                 {activeRadiusStyle === 'rounded' && (
-                  <Check className="w-4 h-4 text-sky-400 shrink-0 stroke-[3]" />
+                  <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400 shrink-0 stroke-[3]" />
                 )}
               </button>
 
@@ -789,7 +789,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 type="button"
                 onClick={() => handleRadiusSelect('sharp')}
                 aria-pressed={activeRadiusStyle === 'sharp'}
-                className={`px-3.5 py-2 rounded-lg border flex items-center justify-center gap-2 text-xs sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 sm:px-3.5 py-2 rounded-lg border flex items-center justify-center gap-1.5 sm:gap-2 text-[11px] sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                   activeRadiusStyle === 'sharp'
                     ? isDarkMode || currentThemeColor === 'black'
                       ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/40 shadow-sm'
@@ -801,7 +801,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               >
                 <span
                   data-radius-preview="sharp"
-                  className={`w-4 h-4 border-2 shrink-0 ${
+                  className={`w-3.5 h-3.5 sm:w-4 sm:h-4 border-2 shrink-0 ${
                     activeRadiusStyle === 'sharp'
                       ? 'border-sky-400 bg-sky-500/25'
                       : 'border-slate-400 dark:border-slate-500'
@@ -809,7 +809,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 />
                 <span>حواف عادية (حادة)</span>
                 {activeRadiusStyle === 'sharp' && (
-                  <Check className="w-4 h-4 text-sky-400 shrink-0 stroke-[3]" />
+                  <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-400 shrink-0 stroke-[3]" />
                 )}
               </button>
             </div>
@@ -827,16 +827,16 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           />
 
           {/* 4. اختيار اللهجة (المصرية / السعودية / فصحى) - حفظ محلي بدون فايربيس */}
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5 text-right">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3.5 text-right">
             <span
-              className={`text-sm sm:text-base font-black shrink-0 ${
+              className={`text-xs sm:text-base font-black shrink-0 ${
                 isDarkMode || currentThemeColor === 'black' ? 'text-slate-200' : 'text-slate-800'
               }`}
             >
               {t.footerDialectTitle}:
             </span>
 
-            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5" role="group" aria-label="اختيار اللهجة">
+            <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2.5 w-full sm:w-auto" role="group" aria-label="اختيار اللهجة">
               {DIALECT_OPTIONS.map((option) => {
                 const isSelected = dialect === option.id;
                 return (
@@ -845,7 +845,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                     type="button"
                     onClick={() => setDialect(option.id)}
                     aria-pressed={isSelected}
-                    className={`px-3.5 py-2 rounded-lg border flex items-center justify-center gap-2 text-xs sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`px-2 sm:px-3.5 py-2 rounded-lg border flex items-center justify-center gap-1 sm:gap-2 text-[11px] sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                       isSelected
                         ? isDarkMode || currentThemeColor === 'black'
                           ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 ring-2 ring-emerald-400/40 shadow-sm'
@@ -857,7 +857,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   >
                     <span>{option.label}</span>
                     {isSelected && (
-                      <Check className="w-4 h-4 text-emerald-400 shrink-0 stroke-[3]" />
+                      <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0 stroke-[3]" />
                     )}
                   </button>
                 );
@@ -884,7 +884,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   <img
                     src={systemSettings.logoUrl}
                     alt="شعار منصة أقسام رعد"
-                    className="w-36 h-36 sm:w-44 sm:h-44 md:w-48 md:h-48 object-contain drop-shadow-[0_12px_24px_rgba(37,99,235,0.35)] transition-transform duration-200 hover:scale-105"
+                    className="w-24 h-24 sm:w-44 sm:h-44 md:w-48 md:h-48 object-contain drop-shadow-[0_12px_24px_rgba(37,99,235,0.35)] transition-transform duration-200 hover:scale-105"
                     decoding="async"
                   />
                 ) : (
@@ -895,7 +895,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   />
                 )}
                 <div className="mt-1 space-y-0.5">
-                  <h3 className={`text-base sm:text-lg font-black tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                  <h3 className={`text-sm sm:text-lg font-black tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                     منصة أقسام رعد ⚡
                   </h3>
                   <p className="text-[11px] text-slate-400 font-bold">
@@ -922,12 +922,12 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               </div>
 
               {/* القائمة الرأسية - الخانات الـ 4 تحت بعض بالترتيب المحدد من المستخدم وبشكل عريض ومريح ومرفوع للأعلى */}
-              <div className="flex flex-col gap-2.5">
+              <div className="flex flex-col gap-2 sm:gap-2.5">
                 {/* 1. الكورسات المتفعلة (تتصدر القائمة دائماً) */}
                 <button
                   type="button"
                   onClick={() => setActiveListView('paid')}
-                  className={`w-full p-3 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
+                  className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'paid'
                       ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 text-white border-emerald-400 shadow-xl shadow-emerald-600/30 ring-2 ring-emerald-500/30'
                       : isDarkMode
@@ -935,8 +935,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={`p-2.5 rounded-xl shrink-0 ${
+                  <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                    <div className={`p-2 sm:p-2.5 rounded-xl shrink-0 ${
                       activeListView === 'paid'
                         ? 'bg-white/20 text-white'
                         : isDarkMode
@@ -981,7 +981,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveListView('available')}
-                  className={`w-full p-3 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
+                  className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'available'
                       ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-600 text-white border-blue-400 shadow-xl shadow-blue-600/30 ring-2 ring-blue-500/30'
                       : isDarkMode
@@ -989,8 +989,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={`p-2.5 rounded-xl shrink-0 ${
+                  <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                    <div className={`p-2 sm:p-2.5 rounded-xl shrink-0 ${
                       activeListView === 'available'
                         ? 'bg-white/20 text-white'
                         : isDarkMode
@@ -1035,7 +1035,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveListView('steps')}
-                  className={`w-full p-3 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
+                  className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'steps'
                       ? 'bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 text-white border-purple-400 shadow-xl shadow-purple-600/30 ring-2 ring-purple-500/30'
                       : isDarkMode
@@ -1043,8 +1043,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={`p-2.5 rounded-xl shrink-0 ${
+                  <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                    <div className={`p-2 sm:p-2.5 rounded-xl shrink-0 ${
                       activeListView === 'steps'
                         ? 'bg-white/20 text-white'
                         : isDarkMode
@@ -1087,7 +1087,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveListView('contact')}
-                  className={`w-full p-3 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
+                  className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'contact'
                       ? 'bg-gradient-to-r from-amber-600 via-orange-600 to-amber-600 text-white border-amber-400 shadow-xl shadow-amber-600/30 ring-2 ring-amber-500/30'
                       : isDarkMode
@@ -1095,8 +1095,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={`p-2.5 rounded-xl shrink-0 ${
+                  <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                    <div className={`p-2 sm:p-2.5 rounded-xl shrink-0 ${
                       activeListView === 'contact'
                         ? 'bg-white/20 text-white'
                         : isDarkMode
@@ -1162,14 +1162,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'paid' && (
               <div className="space-y-4">
                 {/* Title Bar */}
-                <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
                   isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                 }`}>
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
                       <Award className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                         {t.coursesEnrolledTitle} ({paidCourses.length})
                       </h3>
@@ -1178,7 +1178,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-black">
+                  <span className="text-[11px] sm:text-xs px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-black shrink-0">
                     {t.portalAvailableTag}
                   </span>
                 </div>
@@ -1214,7 +1214,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       <button
                         type="button"
                         onClick={() => setActiveListView('available')}
-                        className="inline-flex items-center justify-center gap-2.5 px-8 py-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-sm sm:text-base shadow-xl shadow-blue-600/30 hover:scale-[1.02] active:scale-95 transition-all cursor-pointer ring-2 ring-blue-400/30"
+                        className="inline-flex items-center justify-center gap-2.5 px-6 sm:px-8 py-3.5 sm:py-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-sm sm:text-base shadow-xl shadow-blue-600/30 hover:scale-[1.02] active:scale-95 transition-all cursor-pointer ring-2 ring-blue-400/30"
                       >
                         <Zap className="w-5 h-5" />
                         <span>{t.portalEmptyBtn}</span>
@@ -1224,7 +1224,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   </div>
                 ) : (
                   /* مستطيلات دورات عريضة وأنيقة بالصورة بنسبة العرض الصحيحة وزر دخول للمنصة */
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-7">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 md:gap-7">
                     {paidCourses.map((course) => (
                       <MemoEnrolledCourseCard
                         key={course.id}
@@ -1244,14 +1244,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'available' && (
               <div className="space-y-4">
                 {/* Title Bar */}
-                <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
                   isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                 }`}>
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-blue-500/20 text-blue-400">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-blue-500/20 text-blue-400 shrink-0">
                       <BookOpen className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                         {t.coursesAvailableTitle} ({sortedCourses.length})
                       </h3>
@@ -1260,7 +1260,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs px-3 py-1 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 font-black">
+                  <span className="text-[11px] sm:text-xs px-3 py-1 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 font-black shrink-0">
                     {t.portalBadge}
                   </span>
                 </div>
@@ -1277,7 +1277,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   </div>
                 ) : (
                   /* مستطيلات دورات عريضة وأنيقة بالصورة بنسبة العرض الصحيحة بجانب بعضهما */
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-7">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 md:gap-7">
                     {sortedCourses.map((course, idx) => (
                       <MemoAvailableCourseCard
                         key={course.id}
@@ -1303,14 +1303,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'steps' && (
               <div className="space-y-5">
                 {/* Title Bar */}
-                <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
                   isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                 }`}>
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-purple-500/20 text-purple-400">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-purple-500/20 text-purple-400 shrink-0">
                       <Sparkles className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                         خطوات التسجيل والتفعيل داخل منصة أقسام رعد 📝
                       </h3>
@@ -1319,7 +1319,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs px-3 py-1 rounded-full bg-purple-500/20 text-purple-400 border border-purple-500/30 font-black">
+                  <span className="text-[11px] sm:text-xs px-3 py-1 rounded-full bg-purple-500/20 text-purple-400 border border-purple-500/30 font-black shrink-0">
                     دليل الطالب 🎯
                   </span>
                 </div>
@@ -1471,14 +1471,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'contact' && (
               <div className="space-y-5">
                 {/* Title Bar */}
-                <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
                   isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                 }`}>
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400 shrink-0">
                       <Phone className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                         قنوات التواصل المباشرة مع المشرف 📞
                       </h3>
@@ -1487,7 +1487,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs px-3 py-1 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-black">
+                  <span className="text-[11px] sm:text-xs px-3 py-1 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-black shrink-0">
                     دعم سريع ⚡
                   </span>
                 </div>

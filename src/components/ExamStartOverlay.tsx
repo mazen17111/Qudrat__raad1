@@ -119,10 +119,10 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
       </div>
 
       {/* Main Content Container */}
-      <div className="relative z-10 min-h-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 flex flex-col justify-between gap-6">
+      <div className="relative z-10 min-h-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 flex flex-col justify-between gap-4 sm:gap-6">
         {/* Top Navigation Strip */}
         <header
-          className={`flex items-center justify-between gap-4 pb-4 border-b ${
+          className={`flex items-center justify-between gap-3 pb-3.5 sm:pb-4 border-b ${
             isDark ? 'border-slate-800/80' : 'border-slate-200'
           }`}
         >
@@ -189,9 +189,9 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                 </div>
 
                 {/* Theme Switcher Bar (الوضع الليلي 🌙 | الوضع النهاري ☀️) */}
-                <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
+                <div className="flex flex-col sm:items-end gap-1.5 shrink-0 w-full sm:w-auto">
                   <div
-                    className={`inline-flex items-center gap-1 p-1 rounded-xl border shadow-sm ${
+                    className={`grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 rounded-xl border shadow-sm w-full sm:w-auto ${
                       isDark
                         ? 'bg-slate-900 border-slate-700/90'
                         : 'bg-slate-100 border-slate-200'
@@ -209,7 +209,7 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                       type="button"
                       onClick={() => onSelectTheme('dark')}
                       data-preserve-colors={isDark ? 'true' : undefined}
-                      className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                         isDark
                           ? 'bg-slate-800 text-amber-300 border border-slate-600 shadow-sm'
                           : 'text-slate-600 hover:text-slate-950 hover:bg-white/70'
@@ -223,7 +223,7 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                       type="button"
                       onClick={() => onSelectTheme('light')}
                       data-preserve-colors={!isDark ? 'true' : undefined}
-                      className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                         !isDark
                           ? 'bg-[#005A8C] text-white shadow-sm'
                           : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
@@ -246,7 +246,7 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectSystem('nimr')}
-                  className={`group raad-card-interactive text-right rounded-2xl p-5 sm:p-6 border-2 flex flex-col justify-between gap-5 cursor-pointer ${
+                  className={`group raad-card-interactive text-right rounded-2xl p-4 sm:p-6 border-2 flex flex-col justify-between gap-4 sm:gap-5 cursor-pointer ${
                     selectedSystem === 'nimr'
                       ? isDark
                         ? 'bg-slate-900/95 border-[#00a59a] ring-2 ring-[#00a59a]/30 shadow-2xl shadow-teal-950/50'
@@ -349,7 +349,7 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectSystem('blue')}
-                  className={`group raad-card-interactive text-right rounded-2xl p-5 sm:p-6 border-2 flex flex-col justify-between gap-5 cursor-pointer ${
+                  className={`group raad-card-interactive text-right rounded-2xl p-4 sm:p-6 border-2 flex flex-col justify-between gap-4 sm:gap-5 cursor-pointer ${
                     selectedSystem === 'blue'
                       ? isDark
                         ? 'bg-slate-900/95 border-sky-400 ring-2 ring-sky-400/30 shadow-2xl shadow-sky-950/50'
@@ -438,7 +438,7 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectSystem('standard')}
-                  className={`group raad-card-interactive text-right rounded-2xl p-5 sm:p-6 border-2 flex flex-col justify-between gap-5 cursor-pointer ${
+                  className={`group raad-card-interactive text-right rounded-2xl p-4 sm:p-6 border-2 flex flex-col justify-between gap-4 sm:gap-5 cursor-pointer ${
                     selectedSystem === 'standard'
                       ? isDark
                         ? 'bg-slate-900/95 border-blue-400 ring-2 ring-blue-400/30 shadow-2xl shadow-blue-950/50'
