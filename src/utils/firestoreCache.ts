@@ -1,4 +1,4 @@
-import { collection, doc, getDocs, getDocsFromCache, setDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, getDocsFromCache, getDocsFromServer, setDoc } from 'firebase/firestore';
 import {
   db,
   resolveVideoUrl,
@@ -21,8 +21,8 @@ export const CACHED_CONTENT_ITEMS_KEY = 'raad_cached_content_items';
 const CATALOG_META_KEY = 'raad_catalog_cache_meta';
 
 // When systemSettings.catalogUpdatedAt matches our cached version, cache stays valid indefinitely (0 reads until real admin update).
-// Fallback TTL applies only when no catalogUpdatedAt exists yet on system_settings/global.
-const UNVERSIONED_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+// Short fallback TTL applies only when no catalogUpdatedAt exists yet on system_settings/global.
+const UNVERSIONED_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
 const CATALOG_UPDATED_EVENT = 'raad-catalog-updated';
 
 interface CatalogCacheMeta {
@@ -334,6 +334,18 @@ async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<C
   }
 }
 
+async function getCollectionFreshOrFallback(colName: string) {
+  const colRef = collection(db, colName);
+  try {
+    return await getDocsFromServer(colRef);
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      throw err;
+    }
+    return await getDocs(colRef);
+  }
+}
+
 export async function syncCatalogFromFirestore({
   force = false,
   remoteVersion,
@@ -370,7 +382,7 @@ export async function syncCatalogFromFirestore({
 
   inFlightSync = (async () => {
     try {
-      const coursesSnapPromise = getDocs(collection(db, 'courses')).then((coursesSnap) => {
+      const coursesSnapPromise = getCollectionFreshOrFallback('courses').then((coursesSnap) => {
         // Push fresh course images & metadata to UI immediately without waiting for heavy content_items
         if (syncSeq === activeSyncSequence && !coursesSnap.empty) {
           const fastCourses: CourseItem[] = [];
@@ -383,9 +395,9 @@ export async function syncCatalogFromFirestore({
 
       const [coursesSnap, sectionsSnap, resourcesSnap, itemsSnap] = await Promise.all([
         coursesSnapPromise,
-        includeContent ? getDocs(collection(db, 'sections')) : Promise.resolve(null),
-        includeContent ? getDocs(collection(db, 'resources')) : Promise.resolve(null),
-        includeContent ? getDocs(collection(db, 'content_items')) : Promise.resolve(null),
+        includeContent ? getCollectionFreshOrFallback('sections') : Promise.resolve(null),
+        includeContent ? getCollectionFreshOrFallback('resources') : Promise.resolve(null),
+        includeContent ? getCollectionFreshOrFallback('content_items') : Promise.resolve(null),
       ]);
 
       const countedReads =
@@ -446,16 +458,8 @@ export async function syncCatalogFromFirestore({
             ...(resourcesSnap ? { resources: resourcesList } : {}),
             ...(itemsSnap ? { contentItems: itemsList } : {}),
           },
-          { version: remoteVersion, emit: false, markSynced: false }
+          { version: remoteVersion, emit: true, markSynced: true }
         );
-
-        catalogSyncedThisSession = true;
-        const now = Date.now();
-        writeMeta({
-          coursesFetchedAt: now,
-          ...(includeContent ? { contentFetchedAt: now } : {}),
-          ...(remoteVersion ? { version: remoteVersion } : {}),
-        });
       }
 
       return {

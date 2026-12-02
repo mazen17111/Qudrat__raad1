@@ -1,11 +1,57 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, Plugin} from 'vite';
+
+const APP_BUILD_VERSION =
+  process.env.BUILD_VERSION ||
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+function appVersionManifestPlugin(): Plugin {
+  const versionPayload = JSON.stringify({
+    version: APP_BUILD_VERSION,
+    builtAt: new Date().toISOString(),
+  });
+
+  return {
+    name: 'raad-app-version-manifest',
+    transformIndexHtml(html) {
+      return {
+        html,
+        tags: [
+          {
+            tag: 'meta',
+            attrs: {
+              name: 'app-build-version',
+              content: APP_BUILD_VERSION,
+            },
+            injectTo: 'head',
+          },
+        ],
+      };
+    },
+    configureServer(server) {
+      server.middlewares.use('/version.json', (_req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+        res.end(versionPayload);
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: versionPayload,
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), appVersionManifestPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(process.cwd(), '.'),

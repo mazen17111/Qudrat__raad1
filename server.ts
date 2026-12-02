@@ -368,7 +368,10 @@ async function getMonitoringAccessToken(): Promise<MonitoringAuthResult> {
     return { token: process.env.GOOGLE_MONITORING_ACCESS_TOKEN, mode: 'env_token' };
   }
 
-  const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  const rawSa =
+    process.env.FIREBASE_SERVICE_ACCOUNT ||
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+    process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
   if (rawSa && rawSa.trim()) {
     if (cachedMonitoringAccessToken && Date.now() < cachedMonitoringAccessToken.expiresAt - 60_000) {
       return {
@@ -384,7 +387,7 @@ async function getMonitoringAccessToken(): Promise<MonitoringAuthResult> {
         token: null,
         mode: 'none',
         errorReason: 'invalid_service_account_json',
-        errorMessage: 'صيغة FIREBASE_SERVICE_ACCOUNT_JSON غير صالحة كـ JSON.',
+        errorMessage: 'صيغة متغير البيئة FIREBASE_SERVICE_ACCOUNT غير صالحة كـ JSON.',
       };
     }
 
@@ -471,7 +474,7 @@ async function getMonitoringAccessToken(): Promise<MonitoringAuthResult> {
       token: null,
       mode: 'none',
       errorReason: 'missing_iam_credentials',
-      errorMessage: 'متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON غير مضاف في إعدادات الخادم.',
+      errorMessage: 'متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضبوط في إعدادات الخادم (Secrets).',
     };
   }
 
@@ -495,7 +498,7 @@ async function getMonitoringAccessToken(): Promise<MonitoringAuthResult> {
     token: null,
     mode: 'none',
     errorReason: 'missing_iam_credentials',
-    errorMessage: 'متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON غير مضاف في إعدادات الخادم.',
+    errorMessage: 'متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضبوط في إعدادات الخادم (Secrets).',
   };
 }
 
@@ -2596,6 +2599,16 @@ app.get('/api/firebase-usage', async (req: Request, res: Response) => {
             ok: true,
             source: 'cloud_monitoring' as const,
             monitoringConnected: true,
+            envConfigured: Boolean(
+              (
+                process.env.FIREBASE_SERVICE_ACCOUNT ||
+                process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+                process.env.GOOGLE_SERVICE_ACCOUNT_JSON ||
+                process.env.GOOGLE_MONITORING_ACCESS_TOKEN ||
+                ''
+              ).trim()
+            ),
+            requiredEnvVar: 'FIREBASE_SERVICE_ACCOUNT',
             date: ledger.date,
             projectId: targetProjectId,
             databaseId: firebaseDatabaseId,
@@ -2633,7 +2646,7 @@ app.get('/api/firebase-usage', async (req: Request, res: Response) => {
             if (auth.mode === 'metadata') {
               monitoringReason = 'missing_iam_credentials';
               monitoringError =
-                'متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON غير مضاف في إعدادات الخادم (Secrets) — أضفه بصلاحية Monitoring Viewer للاتصال المباشر بـ Firebase Console.';
+                'متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضاف في إعدادات الخادم (Secrets) — أضفه بصلاحية Monitoring Viewer للاتصال المباشر بـ Firebase Console.';
               monitoringForbiddenUntil = Date.now() + 10 * 60_000;
             } else {
               monitoringReason = 'monitoring_permission_denied';
@@ -2653,10 +2666,21 @@ app.get('/api/firebase-usage', async (req: Request, res: Response) => {
   }
 
   // 3. Honest fallback when Cloud Monitoring credentials are not configured yet (0 fake numbers)
+  const envConfigured = Boolean(
+    (
+      process.env.FIREBASE_SERVICE_ACCOUNT ||
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+      process.env.GOOGLE_SERVICE_ACCOUNT_JSON ||
+      process.env.GOOGLE_MONITORING_ACCESS_TOKEN ||
+      ''
+    ).trim()
+  );
   res.json({
     ok: true,
     source: 'platform_ledger' as const,
     monitoringConnected: false,
+    envConfigured,
+    requiredEnvVar: 'FIREBASE_SERVICE_ACCOUNT',
     monitoringReason,
     monitoringError: monitoringError || undefined,
     date: ledger.date,
@@ -2682,7 +2706,23 @@ async function startServer() {
   const httpServer = http.createServer(app);
   httpServer.requestTimeout = 15 * 60 * 1000;
 
+  const applyNoStoreHtmlHeaders = (res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Surrogate-Control', 'no-store');
+  };
+
   if (!isProd) {
+    app.use((req, res, next) => {
+      if (
+        req.method === 'GET' &&
+        (req.path === '/' || req.path === '/index.html' || req.path === '/version.json')
+      ) {
+        applyNoStoreHtmlHeaders(res);
+      }
+      next();
+    });
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -2695,8 +2735,22 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html') || filePath.endsWith('version.json')) {
+            applyNoStoreHtmlHeaders(res);
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          }
+        },
+      })
+    );
+    app.get('*', (_req, res) => {
+      applyNoStoreHtmlHeaders(res);
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }

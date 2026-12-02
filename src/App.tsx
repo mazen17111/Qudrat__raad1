@@ -19,6 +19,7 @@ import {
   OperationType,
   reportFirestoreListenerError,
   subscribeQuotaExceeded,
+  isQuotaExceededActive,
   FIRESTORE_PRICING_URL,
   FIRESTORE_UPGRADE_URL,
 } from './firebase';
@@ -45,7 +46,7 @@ import {
   buildFallbackTelegramUser,
 } from './utils/telegramUserCache';
 import { trackLocalRead, trackLocalWrite } from './utils/localUsageTracker';
-import { doc, getDoc, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { CoursesPortal } from './components/CoursesPortal';
 import { StudentHome } from './components/StudentHome';
@@ -236,6 +237,103 @@ export default function App() {
   const pendingThemeRef = useRef<{ userId: string; color: CourseThemeColor } | null>(null);
   const isLoggingOutRef = useRef<boolean>(false);
   const authEpochRef = useRef<number>(0);
+  const lastSettingsServerCheckAtRef = useRef<number>(0);
+
+  const normalizeSystemSettings = (fetched: Partial<SystemSettings>): SystemSettings => {
+    const mergedFeatures: FeaturesConfig = {
+      telegramMainGroupUrl:
+        fetched.features?.telegramMainGroupUrl ||
+        DEFAULT_SETTINGS.features?.telegramMainGroupUrl ||
+        'https://t.me/raad_qiyas_main',
+      telegramDiscussionGroupUrl:
+        fetched.features?.telegramDiscussionGroupUrl ||
+        DEFAULT_SETTINGS.features?.telegramDiscussionGroupUrl ||
+        'https://t.me/raad_qiyas_discussion',
+      topAchieversUrl:
+        fetched.features?.topAchieversUrl ||
+        fetched.topAchieversUrl ||
+        DEFAULT_SETTINGS.topAchieversUrl ||
+        '',
+      isDiagnosticEnabled: fetched.features?.isDiagnosticEnabled ?? true,
+      isFriendsChallengeEnabled: fetched.features?.isFriendsChallengeEnabled ?? true,
+    };
+    const mergedIntroLesson: IntroLessonConfig = {
+      isActive: fetched.introLesson?.isActive ?? true,
+      title:
+        fetched.introLesson?.title ||
+        DEFAULT_SETTINGS.introLesson?.title ||
+        'الحصة التعريفية لشرح المنصة وطريقة الاستفادة منها',
+      videoUrl: fetched.introLesson?.videoUrl || DEFAULT_SETTINGS.introLesson?.videoUrl || '',
+      description: fetched.introLesson?.description || DEFAULT_SETTINGS.introLesson?.description,
+    };
+    return {
+      ...DEFAULT_SETTINGS,
+      ...fetched,
+      followUsUrl: fetched.followUsUrl || DEFAULT_SETTINGS.followUsUrl || '',
+      topAchieversUrl:
+        fetched.topAchieversUrl ||
+        fetched.features?.topAchieversUrl ||
+        DEFAULT_SETTINGS.topAchieversUrl ||
+        '',
+      features: mergedFeatures,
+      introLesson: mergedIntroLesson,
+    };
+  };
+
+  const applyFreshSystemSettings = (fetched: Partial<SystemSettings>): SystemSettings => {
+    const updated = normalizeSystemSettings(fetched);
+    setSystemSettings(updated);
+    try {
+      localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(updated));
+      if (updated.logoUrl) {
+        localStorage.setItem('raad_platform_logo_url', updated.logoUrl);
+      }
+    } catch {}
+    if (updated.logoUrl) {
+      const img = new Image();
+      img.src = updated.logoUrl;
+    }
+    return updated;
+  };
+
+  const fetchLatestGlobalSettingsFromServer = async (
+    timeoutMs = 2400
+  ): Promise<SystemSettings | null> => {
+    if (isQuotaExceededActive()) return null;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+    lastSettingsServerCheckAtRef.current = Date.now();
+
+    try {
+      const settingsRef = doc(db, 'system_settings', 'global');
+      const snap = await Promise.race([
+        getDocFromServer(settingsRef).catch(async () => {
+          const hasCached = (() => {
+            try {
+              return Boolean(localStorage.getItem(CACHED_SETTINGS_KEY));
+            } catch {
+              return false;
+            }
+          })();
+          if (!hasCached) {
+            return getDoc(settingsRef);
+          }
+          return null;
+        }),
+        new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), timeoutMs);
+        }),
+      ]);
+
+      if (snap && snap.exists()) {
+        if (!snap.metadata?.fromCache) {
+          trackLocalRead(1, 'جلب أحدث إعدادات وتحديثات المنصة');
+        }
+        return applyFreshSystemSettings(snap.data() as Partial<SystemSettings>);
+      }
+    } catch {}
+
+    return null;
+  };
 
   const preloadImageUrl = (url?: string, timeoutMs = 1400): Promise<void> => {
     if (!url || typeof url !== 'string' || !url.trim()) {
@@ -271,81 +369,17 @@ export default function App() {
 
     const startedAt = Date.now();
     const MIN_SPLASH_MS = 1450;
-    const MAX_PRELOAD_WAIT_MS = 3800;
+    const MAX_PRELOAD_WAIT_MS = 4000;
 
     const preloadWork = async () => {
-      let resolvedLogo = systemSettings.logoUrl || '';
-
-      // If brand-new browser has no cached settings/logo yet, read system_settings/global once so uploaded logo renders immediately
-      if (!resolvedLogo) {
-        let hasCachedSettings = false;
-        try {
-          hasCachedSettings = Boolean(
-            localStorage.getItem(CACHED_SETTINGS_KEY) || localStorage.getItem('raad_platform_logo_url')
-          );
-        } catch {}
-
-        if (!hasCachedSettings) {
-          try {
-            const snap = await getDoc(doc(db, 'system_settings', 'global'));
-            if (!snap.metadata?.fromCache) {
-              trackLocalRead(1, 'تحميل شعار وإعدادات المنصة');
-            }
-            if (snap.exists() && seqId === splashSequenceIdRef.current) {
-              const fetched = snap.data() as Partial<SystemSettings>;
-              const updatedSettings: SystemSettings = {
-                ...DEFAULT_SETTINGS,
-                ...fetched,
-                features: {
-                  telegramMainGroupUrl:
-                    fetched.features?.telegramMainGroupUrl ||
-                    DEFAULT_SETTINGS.features?.telegramMainGroupUrl ||
-                    'https://t.me/raad_qiyas_main',
-                  telegramDiscussionGroupUrl:
-                    fetched.features?.telegramDiscussionGroupUrl ||
-                    DEFAULT_SETTINGS.features?.telegramDiscussionGroupUrl ||
-                    'https://t.me/raad_qiyas_discussion',
-                  topAchieversUrl:
-                    fetched.features?.topAchieversUrl ||
-                    fetched.topAchieversUrl ||
-                    DEFAULT_SETTINGS.topAchieversUrl ||
-                    '',
-                  isDiagnosticEnabled: fetched.features?.isDiagnosticEnabled ?? true,
-                  isFriendsChallengeEnabled: fetched.features?.isFriendsChallengeEnabled ?? true,
-                },
-                followUsUrl:
-                  fetched.followUsUrl ||
-                  DEFAULT_SETTINGS.followUsUrl ||
-                  '',
-                topAchieversUrl:
-                  fetched.topAchieversUrl ||
-                  fetched.features?.topAchieversUrl ||
-                  DEFAULT_SETTINGS.topAchieversUrl ||
-                  '',
-                introLesson: {
-                  isActive: fetched.introLesson?.isActive ?? true,
-                  title:
-                    fetched.introLesson?.title ||
-                    DEFAULT_SETTINGS.introLesson?.title ||
-                    'الحصة التعريفية لشرح المنصة وطريقة الاستفادة منها',
-                  videoUrl: fetched.introLesson?.videoUrl || DEFAULT_SETTINGS.introLesson?.videoUrl || '',
-                  description: fetched.introLesson?.description || DEFAULT_SETTINGS.introLesson?.description,
-                },
-              };
-              resolvedLogo = updatedSettings.logoUrl || '';
-              setSystemSettings(updatedSettings);
-              try {
-                localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(updatedSettings));
-                if (resolvedLogo) {
-                  localStorage.setItem('raad_platform_logo_url', resolvedLogo);
-                }
-              } catch {}
-            }
-          } catch {}
-        }
-      }
-
+      // Always check the server for the newest system_settings & catalog version on platform open
+      const freshSettings = await fetchLatestGlobalSettingsFromServer(2400);
       if (seqId !== splashSequenceIdRef.current) return;
+
+      const resolvedLogo = freshSettings?.logoUrl || systemSettings.logoUrl || '';
+      const resolvedCatalogVersion =
+        freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt;
+
       setSplashProgress(40);
 
       if (resolvedLogo) {
@@ -359,7 +393,7 @@ export default function App() {
         try {
           const [catalogSnap] = await Promise.all([
             syncCatalogFromFirestore({
-              remoteVersion: systemSettings.catalogUpdatedAt,
+              remoteVersion: resolvedCatalogVersion,
               includeContent: true,
             }),
             ensureStudentFoldersLoaded(userId).catch(() => {}),
@@ -371,6 +405,10 @@ export default function App() {
             setSections(catalogSnap.sections);
             setResources(catalogSnap.resources);
             setContentItems(catalogSnap.contentItems);
+            setActiveCourse((prev) => {
+              if (!prev) return prev;
+              return catalogSnap.courses.find((c) => c.id === prev.id) || null;
+            });
             setSplashProgress(84);
 
             await Promise.all(
@@ -425,6 +463,23 @@ export default function App() {
     };
   }, []);
 
+  // Refresh latest server settings when student returns to an already-open tab after >60s
+  useEffect(() => {
+    const handleWakeSync = () => {
+      if (isAdminOpen) return;
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSettingsServerCheckAtRef.current < 60_000) return;
+      void fetchLatestGlobalSettingsFromServer(2400);
+    };
+
+    document.addEventListener('visibilitychange', handleWakeSync);
+    window.addEventListener('pageshow', handleWakeSync);
+    return () => {
+      document.removeEventListener('visibilitychange', handleWakeSync);
+      window.removeEventListener('pageshow', handleWakeSync);
+    };
+  }, [isAdminOpen]);
+
   useEffect(() => {
     return subscribeQuotaExceeded((exceeded) => {
       if (exceeded) {
@@ -450,36 +505,7 @@ export default function App() {
           return;
         }
         if (docSnap.exists()) {
-          const fetched = docSnap.data() as Partial<SystemSettings>;
-          const mergedFeatures: FeaturesConfig = {
-            telegramMainGroupUrl: fetched.features?.telegramMainGroupUrl || DEFAULT_SETTINGS.features?.telegramMainGroupUrl || 'https://t.me/raad_qiyas_main',
-            telegramDiscussionGroupUrl: fetched.features?.telegramDiscussionGroupUrl || DEFAULT_SETTINGS.features?.telegramDiscussionGroupUrl || 'https://t.me/raad_qiyas_discussion',
-            topAchieversUrl: fetched.features?.topAchieversUrl || fetched.topAchieversUrl || DEFAULT_SETTINGS.topAchieversUrl || '',
-            isDiagnosticEnabled: fetched.features?.isDiagnosticEnabled ?? true,
-            isFriendsChallengeEnabled: fetched.features?.isFriendsChallengeEnabled ?? true,
-          };
-          const mergedIntroLesson: IntroLessonConfig = {
-            isActive: fetched.introLesson?.isActive ?? true,
-            title: fetched.introLesson?.title || DEFAULT_SETTINGS.introLesson?.title || 'الحصة التعريفية لشرح المنصة وطريقة الاستفادة منها',
-            videoUrl: fetched.introLesson?.videoUrl || DEFAULT_SETTINGS.introLesson?.videoUrl || '',
-            description: fetched.introLesson?.description || DEFAULT_SETTINGS.introLesson?.description,
-          };
-          const updated = {
-            ...DEFAULT_SETTINGS,
-            ...fetched,
-            followUsUrl: fetched.followUsUrl || DEFAULT_SETTINGS.followUsUrl || '',
-            topAchieversUrl: fetched.topAchieversUrl || fetched.features?.topAchieversUrl || DEFAULT_SETTINGS.topAchieversUrl || '',
-            features: mergedFeatures,
-            introLesson: mergedIntroLesson,
-          };
-          setSystemSettings(updated);
-          try {
-            localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(updated));
-          } catch (e) {}
-          if (updated.logoUrl) {
-            const img = new Image();
-            img.src = updated.logoUrl;
-          }
+          applyFreshSystemSettings(docSnap.data() as Partial<SystemSettings>);
         }
       },
       (error) => {

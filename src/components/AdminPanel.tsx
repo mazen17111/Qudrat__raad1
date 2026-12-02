@@ -58,6 +58,8 @@ import {
   Search,
   Database,
   Activity,
+  Key,
+  Copy,
 } from 'lucide-react';
 import {
   StudentUser,
@@ -127,6 +129,8 @@ interface ServerFirebaseUsage {
   ok: boolean;
   source: 'cloud_monitoring' | 'platform_ledger';
   monitoringConnected: boolean;
+  envConfigured?: boolean;
+  requiredEnvVar?: string;
   monitoringReason?: string;
   monitoringError?: string;
   date: string;
@@ -169,14 +173,16 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }) => {
-  const [activeTab, setActiveTab] = useState<'courses' | 'students' | 'platform_lock' | 'announcement' | 'live_stream' | 'content' | 'designs' | 'intro_lesson' | 'features' | 'footer'>('courses');
+  const [activeTab, setActiveTab] = useState<'courses' | 'students' | 'platform_lock' | 'announcement' | 'live_stream' | 'content' | 'designs' | 'intro_lesson' | 'features' | 'footer' | 'firebase_usage'>('courses');
 
   // Unified real daily Firestore usage tracker (Google Cloud Monitoring API + platform ledger, 0 extra Firestore reads)
   const [localUsage, setLocalUsage] = useState<LocalUsageStats>(() => getLocalUsageStats());
   const [serverUsage, setServerUsage] = useState<ServerFirebaseUsage | null>(null);
   const [isRefreshingUsage, setIsRefreshingUsage] = useState(false);
+  const [showFirebaseEnvSetupModal, setShowFirebaseEnvSetupModal] = useState(false);
+  const [copiedEnvVarName, setCopiedEnvVarName] = useState(false);
 
-  const fetchServerFirebaseUsage = async (forceRefresh = false) => {
+  const fetchServerFirebaseUsage = async (forceRefresh = false): Promise<ServerFirebaseUsage | null> => {
     try {
       flushUsageReportsNow();
       const endpoint = forceRefresh ? '/api/firebase-usage?refresh=1' : '/api/firebase-usage';
@@ -185,9 +191,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         const data = (await resp.json()) as ServerFirebaseUsage;
         if (data?.ok) {
           setServerUsage(data);
+          return data;
         }
       }
     } catch {}
+    return null;
+  };
+
+  const handleOpenFirebaseUsageSection = async () => {
+    setActiveTab('firebase_usage');
+    setIsRefreshingUsage(true);
+    const data = await fetchServerFirebaseUsage(true);
+    setIsRefreshingUsage(false);
+    if (data && !data.monitoringConnected && (data.envConfigured === false || data.monitoringReason === 'missing_iam_credentials')) {
+      setShowFirebaseEnvSetupModal(true);
+    } else if (!data && serverUsage && !serverUsage.monitoringConnected && serverUsage.envConfigured === false) {
+      setShowFirebaseEnvSetupModal(true);
+    }
   };
 
   useEffect(() => {
@@ -3248,6 +3268,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             <LinkIcon className="w-4 h-4" />
             <span>الفوتر 🔗</span>
           </button>
+
+          <button
+            onClick={() => {
+              void handleOpenFirebaseUsageSection();
+            }}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition ${
+              activeTab === 'firebase_usage'
+                ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
+                : 'text-emerald-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <Database className="w-4 h-4" />
+            <span>الاستهلاك الفعلي لفايربيس 📊</span>
+          </button>
         </div>
       </div>
 
@@ -3346,13 +3380,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                         <RefreshCw className={`w-3 h-3 ${isRefreshingUsage ? 'animate-spin' : ''}`} />
                         <span>{isRefreshingUsage ? 'جاري التحديث...' : 'تحديث الآن'}</span>
                       </button>
+                      {!isCloudMonitoring && (
+                        <button
+                          type="button"
+                          onClick={() => setShowFirebaseEnvSetupModal(true)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[11px] font-black text-amber-300 hover:text-amber-200 transition cursor-pointer"
+                        >
+                          <Key className="w-3 h-3" />
+                          <span>ضبط FIREBASE_SERVICE_ACCOUNT</span>
+                        </button>
+                      )}
+                      {activeTab !== 'firebase_usage' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleOpenFirebaseUsageSection();
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-bold text-emerald-300 transition cursor-pointer"
+                        >
+                          <Activity className="w-3 h-3" />
+                          <span>فتح القسم</span>
+                        </button>
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                       {isCloudMonitoring
                         ? `الأرقام متطابقة مع Firebase Console لمشروع (${serverUsage?.projectId}) بداية من 00:00 بتوقيت PT — الإجمالي اليوم ${totalOps.toLocaleString('en-US')} عملية بدون أي استهلاك لفايرستور عند الفحص.`
                         : serverUsage?.monitoringError
                         ? `${serverUsage.monitoringError} (لا يزال الفحص بدون أي قراءات فايرستور).`
-                        : `يتتبع العمليات الفعلية للمنصة (0 قراءات فايرستور عند الفحص). للربط المباشر 100% بأرقام Firebase Console أضف FIREBASE_SERVICE_ACCOUNT_JSON في Secrets.`}
+                        : `يتتبع العمليات الفعلية للمنصة (0 قراءات فايرستور عند الفحص). للربط المباشر 100% بأرقام Firebase Console أضف متغير البيئة FIREBASE_SERVICE_ACCOUNT في Secrets.`}
                       {lastOpLabel && !isCloudMonitoring ? ` — آخر عملية: ${lastOpLabel}` : ''}
                     </p>
                   </div>
@@ -3446,6 +3502,167 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* Main Tab Content */}
       <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full">
+        {/* ================= TAB: REAL FIREBASE USAGE DETAILS ================= */}
+        {activeTab === 'firebase_usage' && (() => {
+          const isCloudMonitoring =
+            serverUsage?.source === 'cloud_monitoring' && serverUsage.monitoringConnected;
+          const isEnvMissing =
+            !isCloudMonitoring &&
+            (serverUsage?.envConfigured === false ||
+              serverUsage?.monitoringReason === 'missing_iam_credentials');
+
+          return (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2">
+                    <Database className="w-6 h-6 text-emerald-400" />
+                    <span>قسم الاستهلاك الفعلي لفايربيس (Google Cloud Monitoring)</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    مراقبة عدد القراءات والكتابات والحذف اليومي بدقة عبر متغير البيئة{' '}
+                    <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono" dir="ltr">
+                      FIREBASE_SERVICE_ACCOUNT
+                    </code>{' '}
+                    بدون أي قراءات إضافية من قاعدة البيانات.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setIsRefreshingUsage(true);
+                      const fresh = await fetchServerFirebaseUsage(true);
+                      setIsRefreshingUsage(false);
+                      if (fresh?.monitoringConnected) {
+                        notifySave('تم الاتصال بـ Google Cloud Monitoring بنجاح وجلب أحدث الأرقام الفعلية! ⚡');
+                      } else if (fresh && fresh.envConfigured === false) {
+                        setShowFirebaseEnvSetupModal(true);
+                      }
+                    }}
+                    disabled={isRefreshingUsage}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black shadow-lg transition cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isRefreshingUsage ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingUsage ? 'جاري الفحص...' : 'فحص وتحديث الأرقام الآن'}</span>
+                  </button>
+
+                  {!isCloudMonitoring && (
+                    <button
+                      type="button"
+                      onClick={() => setShowFirebaseEnvSetupModal(true)}
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg transition cursor-pointer"
+                    >
+                      <Key className="w-4 h-4" />
+                      <span>إعداد متغير FIREBASE_SERVICE_ACCOUNT</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {isEnvMissing && (
+                <div className="rounded-3xl border-2 border-amber-500/40 bg-amber-500/10 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0 text-amber-300">
+                      <Key className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="text-sm md:text-base font-black text-amber-200">
+                        متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضبوط حالياً
+                      </h3>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        لعرض الأرقام المطابقة 100% للوحة Firebase Console، يرجى إضافة المتغير{' '}
+                        <code className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 font-mono" dir="ltr">
+                          FIREBASE_SERVICE_ACCOUNT
+                        </code>{' '}
+                        في إعدادات البيئة (Secrets / Environment Variables) بصلاحية{' '}
+                        <span className="font-black text-white">Monitoring Viewer</span>.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowFirebaseEnvSetupModal(true)}
+                    className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shrink-0 cursor-pointer transition"
+                  >
+                    عرض نافذة الإعداد
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-3xl bg-slate-900/90 border border-slate-800 p-5 space-y-3">
+                  <div className="text-xs font-black text-slate-400">حالة الاتصال ومصدر البيانات</div>
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`w-3 h-3 rounded-full ${
+                        isCloudMonitoring ? 'bg-emerald-400' : 'bg-amber-400'
+                      }`}
+                    />
+                    <span className="text-sm font-black text-white">
+                      {isCloudMonitoring
+                        ? 'متصل مباشرة بـ Google Cloud Monitoring API'
+                        : 'وضع الاحتياط المحلي (السجل اليومي للمنصة)'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-400 space-y-1 pt-2 border-t border-slate-800">
+                    <div>
+                      المشروع:{' '}
+                      <span className="text-slate-200 font-mono" dir="ltr">
+                        {serverUsage?.projectId || 'euphoric-acre-pcbh2'}
+                      </span>
+                    </div>
+                    <div>
+                      قاعدة البيانات:{' '}
+                      <span className="text-slate-200 font-mono" dir="ltr">
+                        {serverUsage?.databaseId || 'ai-studio-44eeee5c-699a-48f1-a6e0-19c9b1ea4972'}
+                      </span>
+                    </div>
+                    <div>
+                      حالة متغير البيئة{' '}
+                      <code className="font-mono text-amber-300" dir="ltr">
+                        FIREBASE_SERVICE_ACCOUNT
+                      </code>
+                      :{' '}
+                      <span
+                        className={`font-black ${
+                          serverUsage?.envConfigured ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {serverUsage?.envConfigured ? 'مضبوط ✓' : 'غير مضبوط'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-3xl bg-slate-900/90 border border-slate-800 p-5 space-y-3">
+                  <div className="text-xs font-black text-slate-400">ملخص الحصة اليومية المجانية (00:00 بتوقيت PT)</div>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
+                      <div className="text-slate-400">حد القراءات اليومي</div>
+                      <div className="text-base font-black text-white mt-0.5 tabular-nums">
+                        {(serverUsage?.limits?.reads ?? FREE_DAILY_READS_LIMIT).toLocaleString('en-US')}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
+                      <div className="text-slate-400">حد الكتابات / الحذف</div>
+                      <div className="text-base font-black text-sky-300 mt-0.5 tabular-nums">
+                        {(serverUsage?.limits?.writes ?? FREE_DAILY_WRITES_LIMIT).toLocaleString('en-US')}
+                      </div>
+                    </div>
+                  </div>
+                  {serverUsage?.monitoringError && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 leading-relaxed">
+                      {serverUsage.monitoringError}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* ================= TAB 0: COURSES MANAGEMENT ================= */}
         {activeTab === 'courses' && (
           <div className="space-y-6">
@@ -9704,6 +9921,127 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           logoUrl={systemSettings.logoUrl}
           primaryColor={systemSettings.activeTheme?.primary || '#2563eb'}
         />
+      )}
+
+      {/* ================= MODAL: FIREBASE_SERVICE_ACCOUNT ENVIRONMENT VARIABLE SETUP ================= */}
+      {showFirebaseEnvSetupModal && (
+        <div
+          className="fixed inset-0 z-[130] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="firebase-env-modal-title"
+          onClick={() => setShowFirebaseEnvSetupModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-3xl bg-slate-900 border-2 border-amber-500/40 p-6 space-y-5 shadow-2xl text-right"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-300 shrink-0">
+                  <Key className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="firebase-env-modal-title" className="text-base sm:text-lg font-black text-white">
+                    مطلوب ضبط متغير البيئة FIREBASE_SERVICE_ACCOUNT
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    لتفعيل قراءة الاستهلاك الفعلي مباشرة من Google Cloud Monitoring API
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFirebaseEnvSetupModal(false)}
+                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                aria-label="إغلاق النافذة"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/90 border border-slate-800 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-400">اسم متغير البيئة المطلوب (Environment Variable):</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText('FIREBASE_SERVICE_ACCOUNT').catch(() => {});
+                    setCopiedEnvVarName(true);
+                    window.setTimeout(() => setCopiedEnvVarName(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 transition cursor-pointer"
+                >
+                  {copiedEnvVarName ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedEnvVarName ? 'تم النسخ' : 'نسخ الاسم'}</span>
+                </button>
+              </div>
+              <div
+                dir="ltr"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-amber-300 font-mono text-sm font-bold select-all text-left"
+              >
+                FIREBASE_SERVICE_ACCOUNT
+              </div>
+            </div>
+
+            <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed bg-slate-950/50 border border-slate-800/80 rounded-2xl p-4">
+              <div className="font-black text-white">خطوات التفعيل الآمن (عبر Secrets / Environment Variables):</div>
+              <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
+                <li>
+                  افتح لوحة <span className="font-black text-amber-300">Secrets / Environment Variables</span> في إعدادات المشروع أو الخادم (حمايةً للبيانات لا يتم إدخال المفاتيح الخاصة من المتصفح).
+                </li>
+                <li>
+                  أضف متغير باسم{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono" dir="ltr">
+                    FIREBASE_SERVICE_ACCOUNT
+                  </code>{' '}
+                  وضع بداخله محتوى JSON الخاص بحساب الخدمة (Service Account) بصلاحية{' '}
+                  <span className="font-black text-emerald-300">Monitoring Viewer</span> للمشروع{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-mono" dir="ltr">
+                    {serverUsage?.projectId || 'euphoric-acre-pcbh2'}
+                  </code>
+                  .
+                </li>
+                <li>بعد الحفظ وإعادة تشغيل الخادم، اضغط على «إعادة الفحص الآن» بالأسفل.</li>
+              </ol>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center gap-2.5 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={isRefreshingUsage}
+                onClick={async () => {
+                  setIsRefreshingUsage(true);
+                  const fresh = await fetchServerFirebaseUsage(true);
+                  setIsRefreshingUsage(false);
+                  if (fresh?.monitoringConnected) {
+                    setShowFirebaseEnvSetupModal(false);
+                    notifySave('تم التحقق من FIREBASE_SERVICE_ACCOUNT والاتصال بـ Google Cloud Monitoring بنجاح! ⚡');
+                  } else if (fresh?.envConfigured) {
+                    setShowFirebaseEnvSetupModal(false);
+                    notifySave(
+                      fresh.monitoringError ||
+                        'تم العثور على المتغير، تحقق من صلاحية Monitoring Viewer لحساب الخدمة.'
+                    );
+                  } else {
+                    notifySave('لا يزال المتغير FIREBASE_SERVICE_ACCOUNT غير مضاف في إعدادات الخادم (Secrets).');
+                  }
+                }}
+                className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${isRefreshingUsage ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingUsage ? 'جاري الفحص...' : 'تمت الإضافة — إعادة الفحص الآن'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFirebaseEnvSetupModal(false)}
+                className="w-full sm:w-auto py-3 px-5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs sm:text-sm transition cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

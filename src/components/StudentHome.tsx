@@ -845,6 +845,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   useEffect(() => {
     if (preloadedContentItems) {
       setContentItems(preloadedContentItems);
+      setActiveVideo((prev) => {
+        if (!prev) return prev;
+        const fresh = preloadedContentItems.find((item) => item.id === prev.id);
+        return fresh || null;
+      });
     }
   }, [preloadedContentItems]);
 
