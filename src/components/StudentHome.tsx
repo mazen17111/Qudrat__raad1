@@ -48,6 +48,7 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
 import { ExamCountdownCard } from './ExamCountdownCard';
+import { LessonStudyTimer } from './LessonStudyTimer';
 import { useDialect } from '../utils/dialect';
 import {
   StudentUser,
@@ -2570,140 +2571,361 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     </div>
                   </div>
 
-                  {/* ================= مستطيلين واضحين بألوان جذابة وجميلة تحت الفيديو المختار ================= */}
+                  {/* ================= مؤقت المذاكرة المركزي بين الفيديو والملحقات ================= */}
+                  <div className={`mt-2.5 pt-1 border-t ${
+                    isDarkMode ? 'border-slate-800/70' : 'border-slate-200/80'
+                  }`}>
+                    <LessonStudyTimer
+                      videoId={activeVideoItem.id}
+                      isDarkMode={isDarkMode}
+                      primaryColor={activeTheme?.primary || '#2563eb'}
+                      accentColor={activeTheme?.accent || '#38bdf8'}
+                    />
+                  </div>
+
+                  {/* ================= الملحقات المربوطة بالفيديو بتصميم مبهر وأشكال شفافة متعددة ================= */}
                   {(linkedExams.length > 0 || linkedFiles.length > 0) && (
-                    <div className={`mt-6 pt-5 border-t space-y-4 ${
+                    <div className={`mt-3 pt-3.5 border-t space-y-3 ${
                       isDarkMode ? 'border-slate-800/80' : 'border-slate-200'
                     }`}>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <Sparkles className="w-5 h-5 text-amber-500 animate-pulse" />
-                          <h3 className={`text-base md:text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                            الملحقات التفاعلية المربوطة بهذا الفيديو ⚡
-                          </h3>
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            data-preserve-colors="true"
+                            className="w-8 h-8 rounded-xl flex items-center justify-center shadow-sm shrink-0"
+                            style={{ backgroundColor: activeTheme?.primary || '#2563eb' }}
+                          >
+                            <Layers className="w-4 h-4 text-white" />
+                          </div>
+                          <div>
+                            <h3 className={`text-sm sm:text-base md:text-lg font-black leading-tight ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                              الملحقات المربوطة بهذا الفيديو
+                            </h3>
+                            <p className={`text-[11px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                              مرتبة لسهولة التدريب والمراجعة المباشرة بعد المشاهدة
+                            </p>
+                          </div>
                         </div>
-                        <span className={`text-[11px] font-black px-3 py-1 rounded-full border ${
-                          isDarkMode
-                            ? 'text-amber-400 bg-amber-500/10 border-amber-500/20'
-                            : 'text-amber-800 bg-amber-50 border-amber-300'
-                        }`}>
-                          مربوطة مباشرة بهذا الفيديو
-                        </span>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {linkedExams.length > 0 && (
+                            <span className={`text-[11px] font-black px-2.5 py-1 rounded-xl border tabular-nums ${
+                              isDarkMode
+                                ? 'bg-slate-800/90 border-slate-700 text-slate-200'
+                                : 'bg-slate-100 border-slate-200 text-slate-800'
+                            }`}>
+                              {linkedExams.length} {linkedExams.length === 1 ? 'اختبار' : 'اختبارات'}
+                            </span>
+                          )}
+                          {linkedFiles.length > 0 && (
+                            <span className={`text-[11px] font-black px-2.5 py-1 rounded-xl border tabular-nums ${
+                              isDarkMode
+                                ? 'bg-slate-800/90 border-slate-700 text-slate-200'
+                                : 'bg-slate-100 border-slate-200 text-slate-800'
+                            }`}>
+                              {linkedFiles.length} {linkedFiles.length === 1 ? 'ملف' : 'ملفات'}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      {/* شبكة المستطيلين الواضحين بألوان جذابة وفخمة */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-                        {/* ================= المستطيل الأول: مستطيل الاختبار ================= */}
-                        {linkedExams.map((linkedEx) => (
-                          <div
-                            key={linkedEx.id}
-                            className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-3.5 sm:space-y-4 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className={`raad-attachment-icon px-3 py-1 rounded-full text-xs font-black ${linkedExamTheme.badgeBg} ${linkedExamTheme.badgeText} border ${linkedExamTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
-                                <Award className={`w-3.5 h-3.5 ${linkedExamTheme.iconColor}`} />
-                                <span>اختبار تفاعلي مربوط 📝</span>
-                              </span>
-                              <span className={`text-[11px] font-mono font-black px-2.5 py-0.5 rounded-lg border ${linkedExamTheme.targetBadge}`}>
-                                الهدف: %{linkedEx.targetPercentage || 90}
-                              </span>
-                            </div>
-
-                            <div className="space-y-2">
-                              <div className={`text-[11px] font-black ${linkedExamTheme.label}`}>
-                                اسم الاختبار:
-                              </div>
-                              <h4 className={`text-lg md:text-xl font-black transition-colors leading-snug ${
-                                isDarkMode ? 'text-white' : 'text-slate-950'
-                              } ${linkedExamTheme.titleHover}`}>
-                                {linkedEx.title}
-                              </h4>
-                              {linkedEx.description && (
-                                <p className={`text-xs leading-relaxed line-clamp-2 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                                  {linkedEx.description}
-                                </p>
-                              )}
-                              <div className={`flex items-center gap-3 pt-1 text-xs font-bold ${linkedExamTheme.info}`}>
-                                <span className="flex items-center gap-1">
-                                  <HelpCircle className="w-3.5 h-3.5" />
-                                  <span>{linkedEx.questions?.length || 0} أسئلة</span>
-                                </span>
-                                <span>•</span>
-                                <span className="flex items-center gap-1">
-                                  <Clock className="w-3.5 h-3.5" />
-                                  <span>{linkedEx.durationMinutes || 15} دقيقة</span>
-                                </span>
-                              </div>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handleOpenExamPrompt(linkedEx)}
-                              className={`w-full py-3.5 px-4 rounded-2xl ${linkedExamTheme.button} font-black text-xs md:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer`}
+                        {/* ================= بطاقات الاختبارات المربوطة ================= */}
+                        {linkedExams.map((linkedEx) => {
+                          const needsLightCtaText = !linkedExamTheme.button.includes('text-slate-950');
+                          const examSvgGradId = `examGlow_${linkedEx.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+                          return (
+                            <div
+                              key={linkedEx.id}
+                              className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 border-2 shadow-lg flex flex-col justify-between gap-3.5 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
                             >
-                              <Zap className="w-4 h-4" />
-                              <span>{t.startExamBtn}</span>
-                            </button>
-                          </div>
-                        ))}
+                              {/* Layered transparent geometric, trophy & quiz vector drawings */}
+                              <div
+                                data-transparent-overlay="true"
+                                className="pointer-events-none select-none absolute inset-0 overflow-hidden"
+                                aria-hidden="true"
+                              >
+                                <svg
+                                  viewBox="0 0 360 240"
+                                  fill="none"
+                                  preserveAspectRatio="xMidYMid slice"
+                                  className={`w-full h-full ${linkedExamTheme.iconColor}`}
+                                >
+                                  <defs>
+                                    <radialGradient id={examSvgGradId} cx="20%" cy="85%" r="65%">
+                                      <stop offset="0%" stopColor="currentColor" stopOpacity={isDarkMode ? '0.18' : '0.12'} />
+                                      <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+                                    </radialGradient>
+                                  </defs>
+                                  <rect width="360" height="240" fill={`url(#${examSvgGradId})`} />
 
-                        {/* ================= المستطيل الثاني: مستطيل الملف المربوط ================= */}
+                                  {/* Top-Right Geometric Constellation (Hexagon, Triangle, Dot Matrix) */}
+                                  <g opacity={isDarkMode ? '0.12' : '0.10'}>
+                                    <polygon points="315,18 335,30 335,52 315,64 295,52 295,30" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.06" />
+                                    <polygon points="266,22 280,46 252,46" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.05" />
+                                    <circle cx="332" cy="84" r="14" stroke="currentColor" strokeWidth="1.2" strokeDasharray="3 4" />
+                                    <circle cx="240" cy="24" r="2.2" fill="currentColor" />
+                                    <circle cx="250" cy="24" r="2.2" fill="currentColor" />
+                                    <circle cx="240" cy="34" r="2.2" fill="currentColor" />
+                                    <circle cx="250" cy="34" r="2.2" fill="currentColor" />
+                                  </g>
+
+                                  {/* Floating Transparent Geometric Accents */}
+                                  <g opacity={isDarkMode ? '0.13' : '0.11'}>
+                                    <rect x="172" y="34" width="12" height="12" rx="3" transform="rotate(24 172 34)" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.08" />
+                                    <circle cx="198" cy="186" r="7" stroke="currentColor" strokeWidth="1.3" />
+                                    <circle cx="144" cy="204" r="3.5" fill="currentColor" fillOpacity="0.35" />
+                                    <path d="M222 146L225 153L232 156L225 159L222 166L219 159L212 156L219 153L222 146Z" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.16" />
+                                  </g>
+
+                                  {/* Bottom-Left Hero Vector Composition: Orbital Arcs, Quiz Sheet, Trophy, Mastery Bars & Lightning */}
+                                  <g
+                                    opacity={isDarkMode ? '0.15' : '0.12'}
+                                    className="transition-transform duration-300 origin-[76px_172px] group-hover:scale-105 group-hover:-rotate-1"
+                                  >
+                                    {/* Concentric orbital protractor rings */}
+                                    <circle cx="72" cy="176" r="74" stroke="currentColor" strokeWidth="1.4" strokeDasharray="6 5" />
+                                    <circle cx="72" cy="176" r="52" stroke="currentColor" strokeWidth="1.2" />
+                                    <path d="M18 142A64 64 0 0 1 132 138" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2 5" />
+
+                                    {/* Quiz Sheet with Checkmark Seal */}
+                                    <rect x="26" y="96" width="66" height="84" rx="11" stroke="currentColor" strokeWidth="1.6" fill="currentColor" fillOpacity="0.08" />
+                                    <path d="M39 116H78M39 130H72M39 144H62" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                                    <circle cx="88" cy="164" r="16" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.6" />
+                                    <path d="M81 164L86 169L96 158" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+
+                                    {/* Mini Mastery Bar Chart + Trophy Crest */}
+                                    <rect x="104" y="138" width="8" height="22" rx="2.5" fill="currentColor" fillOpacity="0.28" stroke="currentColor" strokeWidth="1.2" />
+                                    <rect x="116" y="128" width="8" height="32" rx="2.5" fill="currentColor" fillOpacity="0.34" stroke="currentColor" strokeWidth="1.2" />
+                                    <rect x="128" y="116" width="8" height="44" rx="2.5" fill="currentColor" fillOpacity="0.42" stroke="currentColor" strokeWidth="1.2" />
+
+                                    {/* Lightning Bolt Accent */}
+                                    <path d="M114 82L102 99H112L108 113L122 95H112L114 82Z" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.18" strokeLinejoin="round" />
+
+                                    {/* Crisp 4-point Stars */}
+                                    <path d="M38 66L41 74L49 77L41 80L38 88L35 80L27 77L35 74L38 66Z" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.18" />
+                                    <path d="M150 96L152 101L157 103L152 105L150 110L148 105L143 103L148 101L150 96Z" stroke="currentColor" strokeWidth="1.1" fill="currentColor" fillOpacity="0.16" />
+                                  </g>
+                                </svg>
+                              </div>
+
+                              {/* Top Header Row */}
+                              <div className="relative z-10 flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className={`raad-attachment-icon w-9 h-9 rounded-2xl ${linkedExamTheme.badgeBg} border ${linkedExamTheme.badgeBorder} flex items-center justify-center shrink-0 shadow-xs`}>
+                                    <Award className={`w-4 h-4 ${linkedExamTheme.iconColor}`} />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <span className={`block text-[11px] font-black truncate ${linkedExamTheme.badgeText}`}>
+                                      اختبار تفاعلي مربوط
+                                    </span>
+                                    <span className={`block text-[10px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                                      تطبيق مباشر على الدرس
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <span className={`text-[11px] font-mono tabular-nums font-black px-2.5 py-1 rounded-xl border shrink-0 ${linkedExamTheme.targetBadge}`}>
+                                  الهدف {linkedEx.targetPercentage || 90}%
+                                </span>
+                              </div>
+
+                              {/* Main Info Block */}
+                              <div className="relative z-10 space-y-2 flex-1">
+                                <h4 className={`text-base sm:text-lg font-black transition-colors leading-snug ${
+                                  isDarkMode ? 'text-white' : 'text-slate-950'
+                                } ${linkedExamTheme.titleHover}`}>
+                                  {linkedEx.title}
+                                </h4>
+
+                                {linkedEx.description && (
+                                  <p className={`text-xs leading-relaxed line-clamp-2 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                                    {linkedEx.description}
+                                  </p>
+                                )}
+
+                                {/* Organized Metadata Grid */}
+                                <div className={`grid grid-cols-2 gap-2 pt-1.5 border-t ${
+                                  isDarkMode ? 'border-white/10' : 'border-slate-900/10'
+                                }`}>
+                                  <div className={`flex items-center gap-1.5 text-xs font-bold tabular-nums ${linkedExamTheme.info}`}>
+                                    <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{linkedEx.questions?.length || 0} سؤال</span>
+                                  </div>
+                                  <div className={`flex items-center gap-1.5 text-xs font-bold tabular-nums ${linkedExamTheme.info}`}>
+                                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{linkedEx.durationMinutes || 15} دقيقة</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Action Button */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenExamPrompt(linkedEx)}
+                                data-preserve-colors={needsLightCtaText ? 'true' : undefined}
+                                className={`relative z-10 w-full py-3 px-4 rounded-2xl ${linkedExamTheme.button} font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap`}
+                              >
+                                <Zap className="w-4 h-4 shrink-0" />
+                                <span>{t.startExamBtn}</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+
+                        {/* ================= بطاقات الملفات المربوطة ================= */}
                         {linkedFiles.map((linkedFl) => {
                           const fileLink = linkedFl.url || linkedFl.fileData;
+                          const needsLightFileCtaText = !linkedFileTheme.button.includes('text-slate-950');
+                          const fileSvgGradId = `fileGlow_${linkedFl.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
                           return (
                             <div
                               key={linkedFl.id}
-                              className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 md:p-6 border-2 shadow-xl flex flex-col justify-between space-y-3.5 sm:space-y-4 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
+                              className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 border-2 shadow-lg flex flex-col justify-between gap-3.5 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className={`raad-attachment-icon px-3 py-1 rounded-full text-xs font-black ${linkedFileTheme.badgeBg} ${linkedFileTheme.badgeText} border ${linkedFileTheme.badgeBorder} flex items-center gap-1.5 shadow-sm`}>
-                                  <FileText className={`w-3.5 h-3.5 ${linkedFileTheme.iconColor}`} />
-                                  <span>ملف ملخص مربوط 📁</span>
-                                </span>
-                                <span className={`text-[11px] font-mono font-black px-2.5 py-0.5 rounded-lg border ${linkedFileTheme.targetBadge}`}>
-                                  {linkedFl.fileSize || 'ملف PDF'}
+                              {/* Layered transparent open-book, layered notes, pen nib & orbital vector drawings */}
+                              <div
+                                data-transparent-overlay="true"
+                                className="pointer-events-none select-none absolute inset-0 overflow-hidden"
+                                aria-hidden="true"
+                              >
+                                <svg
+                                  viewBox="0 0 360 240"
+                                  fill="none"
+                                  preserveAspectRatio="xMidYMid slice"
+                                  className={`w-full h-full ${linkedFileTheme.iconColor}`}
+                                >
+                                  <defs>
+                                    <radialGradient id={fileSvgGradId} cx="20%" cy="85%" r="65%">
+                                      <stop offset="0%" stopColor="currentColor" stopOpacity={isDarkMode ? '0.18' : '0.12'} />
+                                      <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+                                    </radialGradient>
+                                  </defs>
+                                  <rect width="360" height="240" fill={`url(#${fileSvgGradId})`} />
+
+                                  {/* Top-Right Layered Floating Sheet & Geometric Accents */}
+                                  <g opacity={isDarkMode ? '0.12' : '0.10'}>
+                                    <rect x="292" y="18" width="44" height="54" rx="8" transform="rotate(8 292 18)" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.06" />
+                                    <rect x="282" y="24" width="44" height="54" rx="8" transform="rotate(-6 282 24)" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.04" />
+                                    <path d="M294 42H316M294 52H312" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                                    <circle cx="258" cy="36" r="12" stroke="currentColor" strokeWidth="1.2" strokeDasharray="3 4" />
+                                    <circle cx="338" cy="90" r="3" fill="currentColor" />
+                                  </g>
+
+                                  {/* Floating Transparent Shapes Across Card */}
+                                  <g opacity={isDarkMode ? '0.13' : '0.11'}>
+                                    <polygon points="184,26 196,46 172,46" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.08" />
+                                    <circle cx="212" cy="182" r="8" stroke="currentColor" strokeWidth="1.3" />
+                                    <rect x="164" y="192" width="10" height="10" rx="2.5" transform="rotate(35 164 192)" fill="currentColor" fillOpacity="0.22" />
+                                    <path d="M236 144L239 151L246 154L239 157L236 164L233 157L226 154L233 151L236 144Z" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.16" />
+                                  </g>
+
+                                  {/* Bottom-Left Hero Vector Composition: Open Book, Bookmark Ribbon, Fountain Pen Nib & Orbital Ring */}
+                                  <g
+                                    opacity={isDarkMode ? '0.15' : '0.12'}
+                                    className="transition-transform duration-300 origin-[82px_170px] group-hover:scale-105 group-hover:rotate-1"
+                                  >
+                                    {/* Concentric orbital aura */}
+                                    <circle cx="82" cy="168" r="72" stroke="currentColor" strokeWidth="1.3" strokeDasharray="5 5" />
+                                    <circle cx="82" cy="168" r="52" stroke="currentColor" strokeWidth="1.1" strokeDasharray="2 4" />
+
+                                    {/* Open Book Left & Right Pages */}
+                                    <path
+                                      d="M24 128C24 121 30 116 37 116H68C77 116 82 121 82 129V194C82 188 76 184 68 184H37C30 184 24 179 24 172V128Z"
+                                      stroke="currentColor"
+                                      strokeWidth="1.6"
+                                      fill="currentColor"
+                                      fillOpacity="0.08"
+                                    />
+                                    <path
+                                      d="M140 128C140 121 134 116 127 116H96C87 116 82 121 82 129V194C82 188 88 184 96 184H127C134 184 140 179 140 172V128Z"
+                                      stroke="currentColor"
+                                      strokeWidth="1.6"
+                                      fill="currentColor"
+                                      fillOpacity="0.05"
+                                    />
+                                    {/* Ruled Study Lines */}
+                                    <path d="M36 135H68M36 148H66M36 161H58M95 135H127M95 148H124M95 161H116" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+
+                                    {/* Bookmark Ribbon */}
+                                    <path d="M108 106V132L114 126L120 132V106" stroke="currentColor" strokeWidth="1.5" fill="currentColor" fillOpacity="0.18" strokeLinejoin="round" />
+
+                                    {/* Stylized Fountain Pen Nib / Highlighter */}
+                                    <g transform="translate(116 74) rotate(28)">
+                                      <path d="M12 0L22 20L16 34H8L2 20L12 0Z" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.14" strokeLinejoin="round" />
+                                      <line x1="12" y1="0" x2="12" y2="17" stroke="currentColor" strokeWidth="1.3" />
+                                      <circle cx="12" cy="19" r="2.2" fill="currentColor" />
+                                    </g>
+
+                                    {/* Twinkling 4-point Knowledge Stars */}
+                                    <path d="M48 76L51 84L59 87L51 90L48 98L45 90L37 87L45 84L48 76Z" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.18" />
+                                    <path d="M156 112L158 117L163 119L158 121L156 126L154 121L149 119L154 117L156 112Z" stroke="currentColor" strokeWidth="1.1" fill="currentColor" fillOpacity="0.16" />
+                                  </g>
+                                </svg>
+                              </div>
+
+                              {/* Top Header Row */}
+                              <div className="relative z-10 flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <div className={`raad-attachment-icon w-9 h-9 rounded-2xl ${linkedFileTheme.badgeBg} border ${linkedFileTheme.badgeBorder} flex items-center justify-center shrink-0 shadow-xs`}>
+                                    <FileText className={`w-4 h-4 ${linkedFileTheme.iconColor}`} />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <span className={`block text-[11px] font-black truncate ${linkedFileTheme.badgeText}`}>
+                                      ملف ملخص ومذكرة
+                                    </span>
+                                    <span className={`block text-[10px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                                      مرجع الدرس الشامل
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <span className={`text-[11px] font-mono tabular-nums font-black px-2.5 py-1 rounded-xl border shrink-0 ${linkedFileTheme.targetBadge}`}>
+                                  {linkedFl.fileSize || 'PDF'}
                                 </span>
                               </div>
 
-                              <div className="space-y-2">
-                                <div className={`text-[11px] font-black ${linkedFileTheme.label}`}>
-                                  اسم الملف المرفق:
-                                </div>
-                                <h4 className={`text-lg md:text-xl font-black transition-colors leading-snug ${
+                              {/* Main Info Block */}
+                              <div className="relative z-10 space-y-2 flex-1">
+                                <h4 className={`text-base sm:text-lg font-black transition-colors leading-snug ${
                                   isDarkMode ? 'text-white' : 'text-slate-950'
                                 } ${linkedFileTheme.titleHover}`}>
                                   {linkedFl.title || linkedFl.fileName || 'ملف الشرح والملخص'}
                                 </h4>
+
                                 {linkedFl.description ? (
                                   <p className={`text-xs leading-relaxed line-clamp-2 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                                     {linkedFl.description}
                                   </p>
                                 ) : (
-                                  <p className={`text-xs leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                                  <p className={`text-xs leading-relaxed line-clamp-2 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
                                     ملف ومستند مرفق ومربوط مع هذا الفيديو للمذاكرة والمراجعة الشاملة.
                                   </p>
                                 )}
-                                <div className={`flex items-center gap-3 pt-1 text-xs font-bold ${linkedFileTheme.info}`}>
-                                  <span className="flex items-center gap-1">
-                                    <CheckCircle className="w-3.5 h-3.5" />
-                                    <span>جاهز للانتقال والتحميل الفوري</span>
-                                  </span>
+
+                                <div className={`flex items-center gap-2 pt-1.5 border-t text-xs font-bold ${
+                                  isDarkMode ? 'border-white/10' : 'border-slate-900/10'
+                                } ${linkedFileTheme.info}`}>
+                                  <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>جاهز للفتح والتحميل الفوري</span>
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-2 pt-1">
+                              {/* Action Buttons */}
+                              <div className="relative z-10 flex items-center gap-2">
                                 {fileLink ? (
                                   <a
                                     href={fileLink}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className={`flex-1 py-3.5 px-4 rounded-2xl ${linkedFileTheme.button} font-black text-xs md:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer`}
+                                    data-preserve-colors={needsLightFileCtaText ? 'true' : undefined}
+                                    className={`flex-1 py-3 px-4 rounded-2xl ${linkedFileTheme.button} font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap`}
                                   >
-                                    <FileText className="w-4 h-4" />
-                                    <span>الانتقال للملف وفتحه 📁</span>
+                                    <ExternalLink className="w-4 h-4 shrink-0" />
+                                    <span>فتح وقراءة الملف</span>
                                   </a>
                                 ) : (
-                                  <div className={`flex-1 py-3.5 px-4 rounded-2xl font-bold text-xs text-center ${
+                                  <div className={`flex-1 py-3 px-4 rounded-2xl font-bold text-xs text-center ${
                                     isDarkMode ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-700 border border-slate-200'
                                   }`}>
                                     الملف متوفر للمشاهدة
@@ -2714,12 +2936,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   <a
                                     href={fileLink}
                                     download={linkedFl.fileName || 'document.pdf'}
-                                    className={`p-3.5 rounded-2xl border transition shrink-0 cursor-pointer shadow-md ${
+                                    className={`p-3 rounded-2xl border transition shrink-0 cursor-pointer shadow-sm ${
                                       isDarkMode
                                         ? `bg-slate-800 hover:bg-slate-700 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
-                                        : `bg-slate-50 hover:bg-slate-100 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
+                                        : `bg-white hover:bg-slate-100 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
                                     }`}
                                     title="تحميل الملف للجهاز"
+                                    aria-label="تحميل الملف للجهاز"
                                   >
                                     <Download className="w-4 h-4" />
                                   </a>

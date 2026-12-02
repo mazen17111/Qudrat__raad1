@@ -44,21 +44,32 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
         <div className="relative flex items-center justify-center">
           <div
             aria-hidden="true"
+            data-transparent-overlay="true"
             className="absolute -inset-6 rounded-3xl opacity-30 animate-pulse"
             style={{ background: `radial-gradient(circle, ${primaryColor} 0%, transparent 72%)` }}
           />
-          <div
-            className={`relative p-4 sm:p-5 rounded-3xl border shadow-2xl transition-transform duration-700 ${
-              isDarkMode
-                ? 'bg-slate-900/90 border-slate-800 shadow-black/50'
-                : 'bg-white border-slate-200/90 shadow-slate-200/80'
-            }`}
-          >
-            <BrandLogo
-              customLogoUrl={logoUrl}
-              size="3xl"
-              primaryColor={primaryColor}
+          <div className="raad-boot-float">
+            <div
+              aria-hidden="true"
+              data-transparent-overlay="true"
+              className="raad-boot-halo"
+              style={{
+                background: `conic-gradient(from 0deg, transparent 0%, ${primaryColor} 40%, #f59e0b 70%, transparent 100%)`,
+              }}
             />
+            <div
+              className={`relative p-4 sm:p-5 rounded-3xl border shadow-2xl transition-transform duration-700 ${
+                isDarkMode
+                  ? 'bg-slate-900/90 border-slate-800 shadow-black/50'
+                  : 'bg-white border-slate-200/90 shadow-slate-200/80'
+              }`}
+            >
+              <BrandLogo
+                customLogoUrl={logoUrl}
+                size="3xl"
+                primaryColor={primaryColor}
+              />
+            </div>
           </div>
         </div>
 

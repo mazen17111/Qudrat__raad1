@@ -9,10 +9,16 @@ interface ExamCountdownCardProps {
 }
 
 const STORAGE_KEY_PREFIX = 'raad_student_exam_date_';
+const START_STORAGE_KEY_PREFIX = 'raad_student_exam_start_';
 const LEGACY_GLOBAL_STORAGE_KEY = 'raad_student_exam_date';
+const LEGACY_GLOBAL_START_KEY = 'raad_student_exam_start';
 
 function getStorageKey(studentId?: string): string {
   return studentId ? `${STORAGE_KEY_PREFIX}${studentId}` : LEGACY_GLOBAL_STORAGE_KEY;
+}
+
+function getStartStorageKey(studentId?: string): string {
+  return studentId ? `${START_STORAGE_KEY_PREFIX}${studentId}` : LEGACY_GLOBAL_START_KEY;
 }
 
 function parseIsoDateLocal(dateStr: string): Date | null {
@@ -35,6 +41,14 @@ function formatTodayLocalIso(now: Date): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function calculateDaysBetween(startStr: string | null, endStr: string | null): number | null {
+  if (!startStr || !endStr) return null;
+  const startMidnight = parseIsoDateLocal(startStr);
+  const endMidnight = parseIsoDateLocal(endStr);
+  if (!startMidnight || !endMidnight) return null;
+  return Math.round((endMidnight.getTime() - startMidnight.getTime()) / (1000 * 60 * 60 * 24));
 }
 
 function calculateDaysRemaining(dateStr: string | null, now: Date): number | null {
@@ -61,16 +75,42 @@ function loadSavedExamDate(studentId?: string): string | null {
   return null;
 }
 
-function saveExamDateLocally(studentId: string | undefined, dateStr: string | null): void {
+function loadSavedStartDate(studentId?: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const key = getStartStorageKey(studentId);
+    const val = window.localStorage.getItem(key);
+    if (val && parseIsoDateLocal(val)) return val;
+    if (studentId) {
+      const legacyVal = window.localStorage.getItem(LEGACY_GLOBAL_START_KEY);
+      if (legacyVal && parseIsoDateLocal(legacyVal)) return legacyVal;
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return null;
+}
+
+function saveExamDateLocally(
+  studentId: string | undefined,
+  dateStr: string | null,
+  startStr?: string | null
+): void {
   if (typeof window === 'undefined') return;
   try {
     const key = getStorageKey(studentId);
+    const startKey = getStartStorageKey(studentId);
     if (dateStr && parseIsoDateLocal(dateStr)) {
       window.localStorage.setItem(key, dateStr);
+      if (startStr && parseIsoDateLocal(startStr)) {
+        window.localStorage.setItem(startKey, startStr);
+      }
     } else {
       window.localStorage.removeItem(key);
+      window.localStorage.removeItem(startKey);
       if (studentId) {
         window.localStorage.removeItem(LEGACY_GLOBAL_STORAGE_KEY);
+        window.localStorage.removeItem(LEGACY_GLOBAL_START_KEY);
       }
     }
   } catch {
@@ -78,12 +118,18 @@ function saveExamDateLocally(studentId: string | undefined, dateStr: string | nu
   }
 }
 
+const RING_RADIUS = 18.5;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
 export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
   studentId,
   isDarkMode,
 }) => {
   const { t } = useDialect();
   const [savedDate, setSavedDate] = useState<string | null>(() => loadSavedExamDate(studentId));
+  const [savedStartDate, setSavedStartDate] = useState<string | null>(() =>
+    loadSavedStartDate(studentId)
+  );
   const [now, setNow] = useState<Date>(() => new Date());
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [draftDate, setDraftDate] = useState<string>('');
@@ -91,6 +137,7 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
   // Re-sync if studentId changes (still 0 Firebase reads)
   useEffect(() => {
     setSavedDate(loadSavedExamDate(studentId));
+    setSavedStartDate(loadSavedStartDate(studentId));
   }, [studentId]);
 
   // Automatically keep device date up-to-date across midnight, tab focus, and 1-min tick
@@ -140,6 +187,26 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
     [draftDate, now]
   );
 
+  // Remaining fraction (1.0 when far / just set -> decreases toward 0.0 as exam date approaches)
+  const remainingFraction = useMemo(() => {
+    if (daysRemaining === null || daysRemaining <= 0) return 0;
+    const totalFromStart = calculateDaysBetween(savedStartDate, savedDate);
+    const effectiveTotal = Math.max(1, totalFromStart || Math.max(30, daysRemaining), daysRemaining);
+    return Math.max(0, Math.min(1, daysRemaining / effectiveTotal));
+  }, [daysRemaining, savedStartDate, savedDate]);
+
+  const ringStrokeDashoffset = useMemo(() => {
+    return RING_CIRCUMFERENCE * (1 - remainingFraction);
+  }, [remainingFraction]);
+
+  // Dynamic ring color as exam gets closer
+  const ringStrokeColor = useMemo(() => {
+    if (daysRemaining === null || daysRemaining <= 0) return '#f59e0b';
+    if (daysRemaining <= 3 || remainingFraction <= 0.18) return '#f43f5e';
+    if (daysRemaining <= 10 || remainingFraction <= 0.45) return '#f97316';
+    return '#f59e0b';
+  }, [daysRemaining, remainingFraction]);
+
   const openPicker = useCallback(() => {
     setDraftDate(savedDate || todayIso);
     setIsPickerOpen(true);
@@ -153,17 +220,21 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
     (e: React.FormEvent) => {
       e.preventDefault();
       if (!draftDate || !parseIsoDateLocal(draftDate)) return;
-      saveExamDateLocally(studentId, draftDate);
+      const startToSave =
+        draftDate === savedDate && savedStartDate ? savedStartDate : todayIso;
+      saveExamDateLocally(studentId, draftDate, startToSave);
       setSavedDate(draftDate);
+      setSavedStartDate(startToSave);
       setNow(new Date());
       setIsPickerOpen(false);
     },
-    [draftDate, studentId]
+    [draftDate, savedDate, savedStartDate, studentId, todayIso]
   );
 
   const handleDelete = useCallback(() => {
     saveExamDateLocally(studentId, null);
     setSavedDate(null);
+    setSavedStartDate(null);
     setDraftDate('');
     setIsPickerOpen(false);
   }, [studentId]);
@@ -185,18 +256,15 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
 
   return (
     <>
-      {/* Sleek Golden/Dark Smart Exam Countdown Card next to "المميزات" */}
-      <div
-        className={`relative inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl border transition shadow-sm ${
-          daysRemaining === 0
-            ? 'bg-gradient-to-r from-amber-500/25 via-yellow-500/25 to-emerald-500/20 border-amber-400 shadow-amber-500/10'
-            : isDarkMode
-            ? 'bg-gradient-to-r from-slate-900/95 via-amber-500/15 to-amber-400/20 border-amber-400/75 hover:border-amber-300'
-            : 'bg-gradient-to-r from-amber-500/15 via-amber-400/20 to-yellow-500/15 border-amber-400 hover:border-amber-500'
-        }`}
-      >
-        {/* State 1: No date selected yet */}
-        {daysRemaining === null && (
+      {/* State 1: No date selected yet -> Sleek prompt rectangle */}
+      {daysRemaining === null ? (
+        <div
+          className={`relative inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 rounded-xl border transition shadow-sm ${
+            isDarkMode
+              ? 'bg-gradient-to-r from-slate-900/95 via-amber-500/15 to-amber-400/20 border-amber-400/75 hover:border-amber-300'
+              : 'bg-gradient-to-r from-amber-500/15 via-amber-400/20 to-yellow-500/15 border-amber-400 hover:border-amber-500'
+          }`}
+        >
           <button
             type="button"
             onClick={openPicker}
@@ -210,100 +278,123 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
               {t.examCountdownSetBtn}
             </span>
           </button>
-        )}
+        </div>
+      ) : (
+        /* States 2, 3, 4: Date is set -> Shrinks into a sleek compact circular countdown ring */
+        <button
+          type="button"
+          onClick={openPicker}
+          data-keep-circle="true"
+          title={
+            daysRemaining > 0
+              ? `${t.examCountdownRemainingPrefix} ${daysRemaining} ${t.examCountdownDayUnit}${formattedSavedDate ? ` (${formattedSavedDate})` : ''} — ${t.examCountdownEditTitle}`
+              : daysRemaining === 0
+              ? `${t.examCountdownTodayMsg} — ${t.examCountdownEditTitle}`
+              : `${t.examCountdownPassedLabel} — ${t.examCountdownSetNewBtn}`
+          }
+          aria-label={
+            daysRemaining > 0
+              ? `${t.examCountdownRemainingPrefix} ${daysRemaining} ${t.examCountdownDayUnit}`
+              : daysRemaining === 0
+              ? t.examCountdownTodayMsg
+              : t.examCountdownSetNewBtn
+          }
+          className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform hover:scale-105 active:scale-95 shadow-md group ${
+            isDarkMode
+              ? 'bg-slate-900/95 border border-slate-700/80 text-white'
+              : 'bg-white border border-amber-200 text-slate-900'
+          }`}
+        >
+          {/* Shrinking Circular Progress SVG Ring */}
+          <svg
+            className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
+            viewBox="0 0 44 44"
+            aria-hidden="true"
+          >
+            {/* Track circle */}
+            <circle
+              cx="22"
+              cy="22"
+              r={RING_RADIUS}
+              fill="none"
+              stroke={isDarkMode ? 'rgba(148, 163, 184, 0.22)' : 'rgba(245, 158, 11, 0.18)'}
+              strokeWidth="3.5"
+            />
+            {/* Decreasing remaining arc */}
+            {daysRemaining > 0 && (
+              <circle
+                cx="22"
+                cy="22"
+                r={RING_RADIUS}
+                fill="none"
+                stroke={ringStrokeColor}
+                strokeWidth="3.5"
+                strokeLinecap="round"
+                strokeDasharray={RING_CIRCUMFERENCE}
+                strokeDashoffset={ringStrokeDashoffset}
+                style={{ transition: 'stroke-dashoffset 0.5s ease, stroke 0.3s ease' }}
+              />
+            )}
+            {daysRemaining === 0 && (
+              <circle
+                cx="22"
+                cy="22"
+                r={RING_RADIUS}
+                fill="none"
+                stroke="#10b981"
+                strokeWidth="3.5"
+                strokeDasharray="4 3"
+              />
+            )}
+          </svg>
 
-        {/* State 2: Upcoming Exam (daysRemaining > 0) */}
-        {daysRemaining !== null && daysRemaining > 0 && (
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={openPicker}
-              title={formattedSavedDate ? `${t.examCountdownPreviewLabel} ${formattedSavedDate}` : t.examCountdownEditTitle}
-              className="flex items-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-black cursor-pointer"
-            >
-              <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0 hidden sm:inline" />
-              <span className={isDarkMode ? 'text-slate-100 whitespace-nowrap' : 'text-slate-900 whitespace-nowrap'}>
-                {t.examCountdownRemainingPrefix}
+          {/* Center Readout inside the circle */}
+          {daysRemaining > 0 ? (
+            <div className="relative z-10 flex flex-col items-center justify-center leading-none text-center px-0.5">
+              <span
+                className={`font-black tabular-nums leading-none ${
+                  daysRemaining >= 100 ? 'text-[10px]' : 'text-xs sm:text-[13px]'
+                } ${isDarkMode ? 'text-amber-300' : 'text-slate-900'}`}
+              >
+                {daysRemaining}
               </span>
-              <span className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-lg bg-amber-500/25 border border-amber-400/60 text-amber-700 dark:text-amber-300 font-black tabular-nums whitespace-nowrap">
-                <span>{daysRemaining}</span>
-                <span>{t.examCountdownDayUnit}</span>
+              <span
+                className={`text-[8px] font-extrabold leading-none mt-0.5 ${
+                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                }`}
+              >
+                {t.examCountdownDayUnit}
               </span>
-            </button>
-            <button
-              type="button"
-              onClick={openPicker}
-              title={t.examCountdownEditTitle}
-              aria-label={t.examCountdownEditTitle}
-              className={`p-1 rounded-lg border transition cursor-pointer shrink-0 ${
-                isDarkMode
-                  ? 'bg-slate-800/80 border-amber-400/35 text-amber-300 hover:bg-slate-700 hover:border-amber-300'
-                  : 'bg-white/80 border-amber-300 text-amber-700 hover:bg-amber-50'
-              }`}
-            >
-              <Pencil className="w-3 h-3" />
-            </button>
-          </div>
-        )}
+            </div>
+          ) : daysRemaining === 0 ? (
+            <div className="relative z-10 flex flex-col items-center justify-center leading-none text-center">
+              <Sparkles className="w-3 h-3 text-emerald-400 animate-pulse" />
+              <span className={`text-[8px] font-black leading-none mt-0.5 ${isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>
+                اليوم
+              </span>
+            </div>
+          ) : (
+            <div className="relative z-10 flex flex-col items-center justify-center leading-none text-center">
+              <Calendar className="w-3.5 h-3.5 text-amber-400" />
+              <span className={`text-[7.5px] font-black leading-none mt-0.5 ${isDarkMode ? 'text-amber-300' : 'text-amber-700'}`}>
+                جديد
+              </span>
+            </div>
+          )}
 
-        {/* State 3: Exam Day (daysRemaining === 0) */}
-        {daysRemaining === 0 && (
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={openPicker}
-              className="flex items-center gap-1.5 text-[11px] sm:text-xs font-black cursor-pointer text-right"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 animate-pulse" />
-              <span className="text-amber-700 dark:text-amber-200 font-black leading-tight">
-                {t.examCountdownTodayMsg}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={openPicker}
-              title={t.examCountdownEditTitle}
-              aria-label={t.examCountdownEditTitle}
-              className={`p-1 rounded-lg border transition cursor-pointer shrink-0 ${
-                isDarkMode
-                  ? 'bg-slate-800/80 border-amber-400/40 text-amber-300 hover:bg-slate-700'
-                  : 'bg-white/80 border-amber-300 text-amber-700 hover:bg-amber-50'
-              }`}
-            >
-              <Pencil className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
-        {/* State 4: Date Passed (daysRemaining < 0) */}
-        {daysRemaining !== null && daysRemaining < 0 && (
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={openPicker}
-              className="flex items-center gap-1.5 text-[11px] sm:text-xs font-black cursor-pointer group"
-            >
-              <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="px-2 py-0.5 rounded-lg bg-amber-500 text-slate-950 font-black group-hover:bg-amber-400 transition whitespace-nowrap">
-                {t.examCountdownSetNewBtn}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={openPicker}
-              title={t.examCountdownEditTitle}
-              aria-label={t.examCountdownEditTitle}
-              className={`p-1 rounded-lg border transition cursor-pointer shrink-0 ${
-                isDarkMode
-                  ? 'bg-slate-800/80 border-amber-400/35 text-amber-300 hover:bg-slate-700'
-                  : 'bg-white/80 border-amber-300 text-amber-700 hover:bg-amber-50'
-              }`}
-            >
-              <Pencil className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-      </div>
+          {/* Tiny edit pencil dot indicator on corner */}
+          <span
+            data-keep-circle="true"
+            className={`absolute -bottom-0.5 -left-0.5 w-4 h-4 rounded-full flex items-center justify-center border shadow-xs transition-transform group-hover:scale-110 ${
+              isDarkMode
+                ? 'bg-slate-800 border-amber-400/60 text-amber-300'
+                : 'bg-amber-50 border-amber-400 text-amber-700'
+            }`}
+          >
+            <Pencil className="w-2.5 h-2.5" />
+          </span>
+        </button>
+      )}
 
       {/* Calendar Date Picker Modal (portaled to body to escape sticky header backdrop-filter) */}
       {isPickerOpen && typeof document !== 'undefined' && createPortal(
