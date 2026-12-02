@@ -47,7 +47,6 @@ import {
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
 } from '../utils/telegramUserCache';
-import { trackLocalRead, trackLocalWrite, trackLocalCacheHit } from '../utils/localUsageTracker';
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
@@ -266,7 +265,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (!isQuotaExceededActive()) {
           const qStr = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
           const userSnap = await getDocs(qStr);
-          trackLocalRead(Math.max(1, userSnap.size), 'التحقق من حساب تيليجرام');
           const nowIso = new Date().toISOString();
 
           if (!userSnap.empty) {
@@ -294,7 +292,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 },
                 { merge: true }
               );
-              trackLocalWrite(1, 'تحديث بيانات تيليجرام عند الدخول');
               firestoreResolvedUser = mergedUser;
             }
           } else {
@@ -326,7 +323,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
               lastLoginAt: nowIso,
             };
             await setDoc(newDocRef, newUser);
-            trackLocalWrite(1, 'إنشاء طالب تيليجرام جديد');
             createLocalFolder(newDocRef.id, {
               courseId: 'course_default_1',
               title: 'مجلد الأخطاء',
@@ -381,7 +377,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
           setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
           return;
         }
-        trackLocalCacheHit(1, 'دخول تيليجرام من الكاش المحلي');
         finalizeTelegramLogin(
           buildFallbackTelegramUser({
             telegramId: telegramIdStr,
@@ -463,7 +458,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
         let bannedSnap;
         try {
           bannedSnap = await getDocs(bannedQuery);
-          trackLocalRead(Math.max(1, bannedSnap.size), 'التحقق من البريد المحظور');
         } catch (banErr) {
           if (isQuotaExceededError(banErr) || isTransientFirestoreError(banErr)) {
             bannedSnap = await getDocsFromCache(bannedQuery).catch(() => ({ empty: true } as any));
@@ -481,7 +475,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
         // 2. Check if email already exists
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
         const userSnap = await getDocs(userQuery);
-        trackLocalRead(Math.max(1, userSnap.size), 'التحقق من وجود البريد');
         if (!userSnap.empty) {
           setError('هذا البريد الإلكتروني مسجل بالفعل، يرجى تسجيل الدخول');
           setLoading(false);
@@ -514,7 +507,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
         };
 
         await setDoc(newUserRef, newUser);
-        trackLocalWrite(1, 'إنشاء حساب بريد جديد');
 
         // Provision default immutable "مجلد الأخطاء" permanently in local storage (0 Firestore writes)
         createLocalFolder(newUser.id, {
@@ -534,12 +526,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
         let usedUserCache = false;
         try {
           userSnap = await getDocs(userQuery);
-          trackLocalRead(Math.max(1, userSnap.size), 'تسجيل الدخول بالبريد');
         } catch (queryErr) {
           if (isQuotaExceededError(queryErr) || isTransientFirestoreError(queryErr)) {
             userSnap = await getDocsFromCache(userQuery);
             usedUserCache = true;
-            trackLocalCacheHit(1, 'تسجيل الدخول بالبريد من الكاش');
           } else {
             throw queryErr;
           }
@@ -551,7 +541,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
             try {
               const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
               const bannedSnap = await getDocs(bannedQuery);
-              trackLocalRead(Math.max(1, bannedSnap.size), 'فحص حظر البريد');
               if (!bannedSnap.empty) {
                 setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
                 setLoading(false);

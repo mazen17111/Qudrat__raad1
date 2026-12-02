@@ -104,7 +104,6 @@ import {
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
 import { saveCatalogToCache } from '../utils/firestoreCache';
-import { trackLocalRead, trackLocalWrite, trackLocalCacheHit } from '../utils/localUsageTracker';
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
 
@@ -862,9 +861,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         onSnapshot(
           collection(db, 'sections'),
           (snap) => {
-            if (!snap.metadata?.fromCache) {
-              trackLocalRead(Math.max(1, snap.size), 'مزامنة الأقسام');
-            }
             const list: SectionItem[] = [];
             snap.forEach((d) => list.push({ id: d.id, ...d.data() } as SectionItem));
             list.sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -888,9 +884,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         onSnapshot(
           collection(db, 'resources'),
           (snap) => {
-            if (!snap.metadata?.fromCache) {
-              trackLocalRead(Math.max(1, snap.size), 'مزامنة المصادر');
-            }
             const list: ResourceItem[] = [];
             snap.forEach((d) => list.push({ id: d.id, ...d.data() } as ResourceItem));
             list.sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -911,9 +904,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         onSnapshot(
           collection(db, 'content_items'),
           (snap) => {
-            if (!snap.metadata?.fromCache) {
-              trackLocalRead(Math.max(1, snap.size), 'مزامنة المحتوى');
-            }
             const list: ContentItem[] = [];
             snap.forEach((d) => {
               const raw = { id: d.id, ...d.data() } as ContentItem;
@@ -1082,7 +1072,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           watchedVideoIds: arrayUnion(videoId),
         });
       }
-      trackLocalWrite(1, 'تحديث حالة مشاهدة فيديو');
     } catch (err) {
       console.error('Error toggling watched video status:', err);
       // Revert if error
@@ -1099,7 +1088,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       await updateDoc(userRef, {
         watchedVideoIds: arrayUnion(videoId),
       });
-      trackLocalWrite(1, 'تأكيد إتمام مشاهدة فيديو');
     } catch (err) {
       console.error('Error marking video as ended:', err);
     }
@@ -1138,7 +1126,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         if (cachedSnap.exists()) {
           const cachedData = cachedSnap.data();
           if (Array.isArray(cachedData.questions) && cachedData.questions.length > 0) {
-            trackLocalCacheHit(1, 'جلب أسئلة الاختبار من الكاش');
             finalQuestions = cachedData.questions;
           }
         }
@@ -1147,10 +1134,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
     if (finalQuestions.length === 0) {
       try {
-        const fetchPromise = getDoc(doc(db, 'content_items', examToStart.id)).then((s) => {
-          trackLocalRead(1, 'جلب أسئلة اختبار');
-          return s;
-        });
+        const fetchPromise = getDoc(doc(db, 'content_items', examToStart.id));
         const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 800));
         const snap = (await Promise.race([fetchPromise, timeoutPromise])) as any;
         if (snap && snap.exists && snap.exists()) {

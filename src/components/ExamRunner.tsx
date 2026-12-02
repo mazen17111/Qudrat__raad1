@@ -77,7 +77,6 @@ import {
   doc,
   writeBatch,
 } from 'firebase/firestore';
-import { trackLocalWrite } from '../utils/localUsageTracker';
 
 interface FolderQuestionDoc {
   id: string; // Document ID in folder_questions collection
@@ -1165,7 +1164,6 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           });
           await batch.commit();
         }
-        trackLocalWrite(batchOps.length, 'حفظ نتيجة الاختبار');
       }
 
       onFinishExam({ percentage, examId, isFolderExam });

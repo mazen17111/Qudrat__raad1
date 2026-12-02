@@ -7,7 +7,6 @@ import {
   OperationType,
 } from '../firebase';
 import { FolderItem, FolderQuestionItem } from '../types';
-import { trackLocalRead, trackLocalCacheHit } from './localUsageTracker';
 
 export interface LocalDeletedSignature {
   courseId: string;
@@ -604,7 +603,6 @@ export async function ensureStudentFoldersLoaded(
   // 2. If already merged with legacy Firestore or offline/quota-exceeded, serve 100% locally (0 Firestore reads)
   if (!force && (bucket.remoteMergedOnce || bucket.foldersSyncedThisSession || isQuotaExceededActive())) {
     bucket.foldersSyncedThisSession = true;
-    trackLocalCacheHit(1, 'قراءة المجلدات من التخزين المحلي الدائم');
     return { folders: bucket.folders, folderQuestions: bucket.folderQuestions };
   }
 
@@ -639,10 +637,6 @@ export async function ensureStudentFoldersLoaded(
       }
 
       const [foldersSnap, fqSnap] = result;
-      trackLocalRead(
-        Math.max(1, foldersSnap.size) + Math.max(1, fqSnap.size),
-        'دمج المجلدات القديمة بأمان'
-      );
 
       const remoteFolders: FolderItem[] = [];
       foldersSnap.forEach((d) => {

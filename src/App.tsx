@@ -45,7 +45,6 @@ import {
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
 } from './utils/telegramUserCache';
-import { trackLocalRead, trackLocalWrite } from './utils/localUsageTracker';
 import { doc, getDoc, getDocFromServer, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { CoursesPortal } from './components/CoursesPortal';
@@ -325,9 +324,6 @@ export default function App() {
       ]);
 
       if (snap && snap.exists()) {
-        if (!snap.metadata?.fromCache) {
-          trackLocalRead(1, 'جلب أحدث إعدادات وتحديثات المنصة');
-        }
         return applyFreshSystemSettings(snap.data() as Partial<SystemSettings>);
       }
     } catch {}
@@ -497,9 +493,6 @@ export default function App() {
     const unsub = onSnapshot(
       doc(db, 'system_settings', 'global'),
       (docSnap) => {
-        if (!docSnap.metadata?.fromCache) {
-          trackLocalRead(1, 'مزامنة الإعدادات العامة');
-        }
         if (!docSnap.exists()) {
           void seedInitialPlatformData();
           return;
@@ -591,9 +584,6 @@ export default function App() {
       (docSnap) => {
         if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
           return;
-        }
-        if (!docSnap.metadata?.fromCache) {
-          trackLocalRead(1, 'مزامنة حالة حساب الطالب');
         }
         if (!docSnap.exists() || (docSnap.data() as any)?.isDeleted) {
           // Account was deleted by admin -> perform full browser session wipe immediately (0 extra Firestore writes)
@@ -867,7 +857,6 @@ export default function App() {
 
     if (savedLocal && remoteColor !== savedLocal) {
       setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true })
-        .then(() => trackLocalWrite(1, 'مزامنة لون المنصة'))
         .catch(() => {});
     }
   };
@@ -882,7 +871,6 @@ export default function App() {
         await updateDoc(userRef, {
           enrolledCourseIds: arrayUnion(courseId)
         });
-        trackLocalWrite(1, 'تفعيل كورس للطالب');
       } catch (err) {
         console.error('Error updating enrolled courses in Firestore:', err);
       }
@@ -994,7 +982,6 @@ export default function App() {
       try {
         const userRef = doc(db, 'users', currentUser.id);
         await setDoc(userRef, { preferredThemeColor: color }, { merge: true });
-        trackLocalWrite(1, 'حفظ لون المنصة للطالب');
       } catch (err) {
         console.warn('Failed to update preferredThemeColor in Firestore:', err);
       }
@@ -1032,7 +1019,6 @@ export default function App() {
           { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
           { merge: true }
         )
-          .then(() => trackLocalWrite(1, 'حفظ اللون المخصص للمنصة'))
           .catch(() => {});
       }, 750);
     }

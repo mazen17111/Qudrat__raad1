@@ -192,433 +192,16 @@ loadLocalMediaIndex();
 
 // ================= SERVER FIREBASE FIRESTORE INIT =================
 let telegramDb: any = null;
-let firebaseProjectId = 'euphoric-acre-pcbh2';
-let firebaseDatabaseId = 'ai-studio-44eeee5c-699a-48f1-a6e0-19c9b1ea4972';
 try {
   const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   if (fs.existsSync(cfgPath)) {
     const firebaseConfig = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    if (firebaseConfig.projectId) firebaseProjectId = String(firebaseConfig.projectId);
-    if (firebaseConfig.firestoreDatabaseId) firebaseDatabaseId = String(firebaseConfig.firestoreDatabaseId);
     const fbApp = initializeApp(firebaseConfig, 'serverTelegramApp');
     telegramDb = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
     console.log('[Server] Firebase Firestore initialized successfully');
   }
 } catch (err: any) {
   console.warn('[Server] Firebase init notice in server.ts:', err.message);
-}
-
-// ================= REAL DAILY FIREBASE USAGE LEDGER & CLOUD MONITORING =================
-const usageLedgerPath = path.join(uploadBaseDir, '.firebase-usage-daily.json');
-
-interface DailyUsageLedger {
-  date: string;
-  reads: number;
-  writes: number;
-  deletes: number;
-  cacheHits: number;
-  lastOperationLabel: string;
-  updatedAt: number;
-}
-
-function getFirestoreQuotaDateString(): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Los_Angeles',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
-function createEmptyDailyLedger(): DailyUsageLedger {
-  return {
-    date: getFirestoreQuotaDateString(),
-    reads: 0,
-    writes: 0,
-    deletes: 0,
-    cacheHits: 0,
-    lastOperationLabel: '',
-    updatedAt: Date.now(),
-  };
-}
-
-let dailyUsageLedger: DailyUsageLedger = (() => {
-  const today = getFirestoreQuotaDateString();
-  try {
-    if (fs.existsSync(usageLedgerPath)) {
-      const parsed = JSON.parse(fs.readFileSync(usageLedgerPath, 'utf8')) as Partial<DailyUsageLedger>;
-      if (parsed && parsed.date === today) {
-        return {
-          date: today,
-          reads: Math.max(0, Number(parsed.reads) || 0),
-          writes: Math.max(0, Number(parsed.writes) || 0),
-          deletes: Math.max(0, Number(parsed.deletes) || 0),
-          cacheHits: Math.max(0, Number(parsed.cacheHits) || 0),
-          lastOperationLabel: String(parsed.lastOperationLabel || ''),
-          updatedAt: Number(parsed.updatedAt) || Date.now(),
-        };
-      }
-    }
-  } catch {}
-  return createEmptyDailyLedger();
-})();
-
-let usagePersistTimer: NodeJS.Timeout | null = null;
-function schedulePersistDailyLedger() {
-  if (usagePersistTimer) return;
-  usagePersistTimer = setTimeout(() => {
-    usagePersistTimer = null;
-    try {
-      const tmp = `${usageLedgerPath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(dailyUsageLedger), 'utf8');
-      fs.renameSync(tmp, usageLedgerPath);
-    } catch {}
-  }, 500);
-}
-
-function rollDailyLedgerIfNeeded(): DailyUsageLedger {
-  const today = getFirestoreQuotaDateString();
-  if (dailyUsageLedger.date !== today) {
-    dailyUsageLedger = createEmptyDailyLedger();
-    schedulePersistDailyLedger();
-  }
-  return dailyUsageLedger;
-}
-
-function recordServerFirestoreOp(
-  kind: 'read' | 'write' | 'delete' | 'cacheHit',
-  count = 1,
-  label?: string
-) {
-  const safeCount = Math.max(0, Math.round(count));
-  if (safeCount <= 0) return;
-  const ledger = rollDailyLedgerIfNeeded();
-  if (kind === 'read') ledger.reads += safeCount;
-  else if (kind === 'write') ledger.writes += safeCount;
-  else if (kind === 'delete') ledger.deletes += safeCount;
-  else if (kind === 'cacheHit') ledger.cacheHits += safeCount;
-  if (label) ledger.lastOperationLabel = label;
-  ledger.updatedAt = Date.now();
-  schedulePersistDailyLedger();
-}
-
-let cachedMonitoringAccessToken: {
-  token: string;
-  expiresAt: number;
-  projectIdFromSa?: string;
-} | null = null;
-let cachedMonitoringResult: {
-  expiresAt: number;
-  payload: any;
-} | null = null;
-let monitoringForbiddenUntil = 0;
-
-function base64UrlEncode(input: string | Buffer): string {
-  return Buffer.from(input)
-    .toString('base64')
-    .replace(/=/g, '')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
-}
-
-function parseServiceAccountJson(raw: string): any | null {
-  let trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    try {
-      const unwrapped = JSON.parse(trimmed);
-      if (typeof unwrapped === 'string') {
-        trimmed = unwrapped.trim();
-      }
-    } catch {
-      trimmed = trimmed.slice(1, -1).trim();
-    }
-  }
-  if (!trimmed.startsWith('{')) {
-    try {
-      const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
-      if (decoded.startsWith('{')) {
-        trimmed = decoded;
-      }
-    } catch {}
-  }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return null;
-  }
-}
-
-interface MonitoringAuthResult {
-  token: string | null;
-  mode: 'service_account' | 'env_token' | 'metadata' | 'none';
-  projectIdFromSa?: string;
-  errorReason?: string;
-  errorMessage?: string;
-}
-
-async function getMonitoringAccessToken(): Promise<MonitoringAuthResult> {
-  if (process.env.GOOGLE_MONITORING_ACCESS_TOKEN) {
-    return { token: process.env.GOOGLE_MONITORING_ACCESS_TOKEN, mode: 'env_token' };
-  }
-
-  const rawSa =
-    process.env.FIREBASE_SERVICE_ACCOUNT ||
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-    process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
-  if (rawSa && rawSa.trim()) {
-    if (cachedMonitoringAccessToken && Date.now() < cachedMonitoringAccessToken.expiresAt - 60_000) {
-      return {
-        token: cachedMonitoringAccessToken.token,
-        mode: 'service_account',
-        projectIdFromSa: cachedMonitoringAccessToken.projectIdFromSa,
-      };
-    }
-
-    const sa = parseServiceAccountJson(rawSa);
-    if (!sa || typeof sa !== 'object') {
-      return {
-        token: null,
-        mode: 'none',
-        errorReason: 'invalid_service_account_json',
-        errorMessage: 'صيغة متغير البيئة FIREBASE_SERVICE_ACCOUNT غير صالحة كـ JSON.',
-      };
-    }
-
-    const clientEmail = typeof sa.client_email === 'string' ? sa.client_email.trim() : '';
-    const privateKeyRaw = typeof sa.private_key === 'string' ? sa.private_key : '';
-    const privateKey = privateKeyRaw.replace(/\\n/g, '\n').trim();
-    const projectIdFromSa = typeof sa.project_id === 'string' ? sa.project_id.trim() : undefined;
-
-    if (!clientEmail || !privateKey) {
-      return {
-        token: null,
-        mode: 'none',
-        projectIdFromSa,
-        errorReason: 'incomplete_service_account_json',
-        errorMessage: 'ملف حساب الخدمة يفتقد client_email أو private_key.',
-      };
-    }
-
-    try {
-      const nowSec = Math.floor(Date.now() / 1000);
-      const tokenUri =
-        typeof sa.token_uri === 'string' && sa.token_uri.startsWith('https://')
-          ? sa.token_uri
-          : 'https://oauth2.googleapis.com/token';
-      const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-      const claims = base64UrlEncode(
-        JSON.stringify({
-          iss: clientEmail,
-          scope: 'https://www.googleapis.com/auth/monitoring.read',
-          aud: tokenUri,
-          iat: nowSec,
-          exp: nowSec + 3600,
-        })
-      );
-      const signer = crypto.createSign('RSA-SHA256');
-      signer.update(`${header}.${claims}`);
-      const signature = base64UrlEncode(signer.sign(privateKey));
-      const jwt = `${header}.${claims}.${signature}`;
-
-      const tokenResp = await fetch(tokenUri, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-          assertion: jwt,
-        }),
-      });
-      if (tokenResp.ok) {
-        const tokenJson: any = await tokenResp.json();
-        if (tokenJson.access_token) {
-          cachedMonitoringAccessToken = {
-            token: tokenJson.access_token,
-            expiresAt: Date.now() + (Number(tokenJson.expires_in) || 3600) * 1000,
-            projectIdFromSa,
-          };
-          return {
-            token: tokenJson.access_token,
-            mode: 'service_account',
-            projectIdFromSa,
-          };
-        }
-      }
-      return {
-        token: null,
-        mode: 'none',
-        projectIdFromSa,
-        errorReason: 'oauth_token_exchange_failed',
-        errorMessage: `تعذر الحصول على رمز دخول Google OAuth (رمز الحالة: ${tokenResp.status}).`,
-      };
-    } catch (e: any) {
-      console.warn('[Monitoring Auth] Service account token notice:', e?.message || e);
-      return {
-        token: null,
-        mode: 'none',
-        projectIdFromSa,
-        errorReason: 'service_account_signing_failed',
-        errorMessage: 'تعذر توقيع بيانات اعتماد حساب الخدمة (تحقق من صحة private_key).',
-      };
-    }
-  }
-
-  if (Date.now() < monitoringForbiddenUntil) {
-    return {
-      token: null,
-      mode: 'none',
-      errorReason: 'missing_iam_credentials',
-      errorMessage: 'متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضبوط في إعدادات الخادم (Secrets).',
-    };
-  }
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
-    const mResp = await fetch(
-      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
-      { headers: { 'Metadata-Flavor': 'Google' }, signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (mResp.ok) {
-      const mData: any = await mResp.json();
-      if (mData?.access_token) {
-        return { token: mData.access_token, mode: 'metadata' };
-      }
-    }
-  } catch {}
-
-  return {
-    token: null,
-    mode: 'none',
-    errorReason: 'missing_iam_credentials',
-    errorMessage: 'متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضبوط في إعدادات الخادم (Secrets).',
-  };
-}
-
-function getPacificMidnightIso(): string {
-  const ptDate = getFirestoreQuotaDateString(); // YYYY-MM-DD in America/Los_Angeles
-  // Compute UTC instant corresponding to 00:00:00 in America/Los_Angeles
-  const probeUtc = new Date(`${ptDate}T08:00:00.000Z`);
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(probeUtc);
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value || 0);
-  const ptHourAt08Utc = get('hour') % 24;
-  const offsetHours = 8 - ptHourAt08Utc;
-  const midnightMs = Date.UTC(
-    Number(ptDate.slice(0, 4)),
-    Number(ptDate.slice(5, 7)) - 1,
-    Number(ptDate.slice(8, 10)),
-    offsetHours,
-    0,
-    0
-  );
-  return new Date(midnightMs).toISOString();
-}
-
-async function queryCloudMonitoringSum(
-  accessToken: string,
-  projectId: string,
-  metricType: string,
-  startIso: string,
-  endIso: string
-): Promise<{ ok: true; value: number; seriesCount: number } | { ok: false; status: number; message: string }> {
-  const startMs = Date.parse(startIso);
-  const allSeries: any[] = [];
-  let pageToken = '';
-  let pages = 0;
-
-  do {
-    const url =
-      `https://monitoring.googleapis.com/v3/projects/${encodeURIComponent(projectId)}/timeSeries` +
-      `?filter=${encodeURIComponent(`metric.type="${metricType}"`)}` +
-      `&interval.startTime=${encodeURIComponent(startIso)}` +
-      `&interval.endTime=${encodeURIComponent(endIso)}` +
-      `&aggregation.alignmentPeriod=60s` +
-      `&aggregation.perSeriesAligner=ALIGN_SUM` +
-      `&pageSize=10000` +
-      (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
-
-    const resp = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!resp.ok) {
-      let apiMsg = '';
-      try {
-        const errBody: any = await resp.json();
-        apiMsg = String(errBody?.error?.message || '').slice(0, 180);
-      } catch {}
-      return { ok: false, status: resp.status, message: apiMsg };
-    }
-    const data: any = await resp.json();
-    if (Array.isArray(data.timeSeries)) {
-      allSeries.push(...data.timeSeries);
-    }
-    pageToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
-    pages += 1;
-  } while (pageToken && pages < 20);
-
-  // Filter strictly to this database when resource.labels.database_id is present
-  const dbMatchingSeries = allSeries.filter(
-    (s) => s?.resource?.labels?.database_id && s.resource.labels.database_id === firebaseDatabaseId
-  );
-  const targetSeries = dbMatchingSeries.length > 0 ? dbMatchingSeries : allSeries;
-
-  let sum = 0;
-  for (const series of targetSeries) {
-    for (const point of series.points || []) {
-      const pointEndMs = Date.parse(point?.interval?.endTime || '');
-      if (Number.isFinite(startMs) && Number.isFinite(pointEndMs) && pointEndMs <= startMs) {
-        continue;
-      }
-      const v = point?.value?.int64Value ?? point?.value?.doubleValue ?? 0;
-      sum += Number(v) || 0;
-    }
-  }
-  return { ok: true, value: Math.round(sum), seriesCount: targetSeries.length };
-}
-
-async function queryFirestoreMetricWithFallback(
-  accessToken: string,
-  projectId: string,
-  primaryMetric: string,
-  fallbackMetric: string,
-  startIso: string,
-  endIso: string
-): Promise<
-  | { ok: true; value: number; metricUsed: string }
-  | { ok: false; status: number; message: string }
-> {
-  const primary = await queryCloudMonitoringSum(accessToken, projectId, primaryMetric, startIso, endIso);
-  if (primary.ok && (primary.value > 0 || primary.seriesCount > 0)) {
-    return { ok: true, value: primary.value, metricUsed: primaryMetric };
-  }
-
-  // Fallback for Firestore Enterprise / alternate metric naming if primary returned 0 series or 404/400
-  if ((!primary.ok && (primary.status === 400 || primary.status === 404)) || (primary.ok && primary.seriesCount === 0)) {
-    const fallback = await queryCloudMonitoringSum(accessToken, projectId, fallbackMetric, startIso, endIso);
-    if (fallback.ok && (fallback.value > 0 || !primary.ok || fallback.seriesCount > 0)) {
-      return { ok: true, value: fallback.value, metricUsed: fallbackMetric };
-    }
-  }
-
-  if (primary.ok) {
-    return { ok: true, value: primary.value, metricUsed: primaryMetric };
-  }
-  return primary;
 }
 
 const insecureHttpsAgent = new https.Agent({ rejectUnauthorized: false });
@@ -647,7 +230,6 @@ async function saveMediaToFirebase(
       };
       persistLocalMediaEntry(meta);
       await setDoc(doc(telegramDb, 'media_files', mediaId), meta);
-      recordServerFirestoreOp('write', 1, 'حفظ بيانات ملف وسائط');
       return false;
     }
 
@@ -671,7 +253,6 @@ async function saveMediaToFirebase(
         );
       }
       await Promise.all(promises);
-      recordServerFirestoreOp('write', promises.length, 'رفع أجزاء وسائط');
     }
 
     const meta = {
@@ -687,7 +268,6 @@ async function saveMediaToFirebase(
     };
     persistLocalMediaEntry(meta);
     await setDoc(doc(telegramDb, 'media_files', mediaId), meta);
-    recordServerFirestoreOp('write', 1, 'حفظ بيانات وسائط');
     console.log(`[Media Upload] Saved "${fileName}" (${totalChunks} chunks, ${stat.size} bytes) to Firebase Firestore!`);
     return true;
   } catch (err: any) {
@@ -1110,7 +690,6 @@ async function cacheFirestoreMediaToDisk(meta: any): Promise<string | null> {
           const snaps = await Promise.all(
             indices.map((idx) => getDoc(doc(telegramDb, 'media_files', meta.id, 'chunks', String(idx))))
           );
-          recordServerFirestoreOp('read', indices.length, 'قراءة أجزاء فيديو للكاش');
           for (const snap of snaps) {
             if (!snap.exists()) {
               throw new Error('Missing chunk');
@@ -1211,7 +790,6 @@ async function streamMediaDocFromFirestore(meta: any, req: Request, res: Respons
   for (let cIdx = startChunk; cIdx <= endChunk; cIdx++) {
     if (aborted) break;
     const chunkSnap = await getDoc(doc(telegramDb, 'media_files', meta.id, 'chunks', String(cIdx)));
-    recordServerFirestoreOp('read', 1, 'بث جزء وسائط');
     if (!chunkSnap.exists()) {
       res.end();
       return;
@@ -1263,7 +841,6 @@ app.get('/api/media/:mediaId', async (req: Request, res: Response) => {
     if (!meta && !isNegativelyCached && telegramDb) {
       try {
         const snap = await getDoc(doc(telegramDb, 'media_files', mediaId));
-        recordServerFirestoreOp('read', 1, 'فحص بيانات وسائط');
         if (snap.exists()) {
           meta = snap.data();
           persistLocalMediaEntry(meta);
@@ -1926,7 +1503,6 @@ app.get('/api/stream', async (req: Request, res: Response) => {
       const isNegativelyCached = Boolean(missingTs && Date.now() - missingTs < MISSING_MEDIA_TTL_MS);
       if (!meta && !isNegativelyCached) {
         const snap = await getDoc(doc(telegramDb, 'media_files', cacheKey));
-        recordServerFirestoreOp('read', 1, 'فحص كاش بث خارجي');
         if (snap.exists()) {
           meta = snap.data();
           mediaMetadataCache.set(cacheKey, meta);
@@ -2035,13 +1611,11 @@ async function getTelegramBotToken(): Promise<string | null> {
   if (telegramDb) {
     try {
       const snap = await getDoc(doc(telegramDb, 'system_settings', 'telegram_bot'));
-      recordServerFirestoreOp('read', 1, 'قراءة توكن البوت');
       if (snap.exists() && snap.data().token) {
         cachedBotToken = snap.data().token;
         return cachedBotToken;
       }
       const globSnap = await getDoc(doc(telegramDb, 'system_settings', 'global'));
-      recordServerFirestoreOp('read', 1, 'قراءة الإعدادات العامة للبوت');
       if (globSnap.exists() && globSnap.data().telegramBotToken) {
         cachedBotToken = globSnap.data().telegramBotToken;
         return cachedBotToken;
@@ -2150,7 +1724,6 @@ async function resolveOrCreateTelegramStudent(params: {
       if (Object.keys(diffPayload).length > 0) {
         diffPayload.lastLoginAt = nowIso;
         updateDoc(doc(telegramDb, 'users', String(cached.id)), diffPayload)
-          .then(() => recordServerFirestoreOp('write', 1, 'تحديث بيانات تيليجرام المتغيرة'))
           .catch((e) => noteServerFirestoreError(e));
       }
     }
@@ -2165,11 +1738,9 @@ async function resolveOrCreateTelegramStudent(params: {
       let userDoc: any = null;
       const qStr = query(collection(telegramDb, 'users'), where('telegramId', '==', telegramIdStr));
       let userSnap = await getDocs(qStr);
-      recordServerFirestoreOp('read', Math.max(1, userSnap.size), 'بحث طالب تيليجرام');
       if (userSnap.empty && /^\d+$/.test(telegramIdStr)) {
         const qNum = query(collection(telegramDb, 'users'), where('telegramId', '==', Number(telegramIdStr)));
         userSnap = await getDocs(qNum);
-        recordServerFirestoreOp('read', Math.max(1, userSnap.size), 'بحث طالب تيليجرام');
       }
       if (!userSnap.empty) {
         userDoc = userSnap.docs[0];
@@ -2211,7 +1782,6 @@ async function resolveOrCreateTelegramStudent(params: {
         if (Object.keys(updatePayload).length > 0) {
           updatePayload.lastLoginAt = nowIso;
           await updateDoc(doc(telegramDb, 'users', userDoc.id), updatePayload);
-          recordServerFirestoreOp('write', 1, 'تحديث بيانات تيليجرام عند الدخول');
         }
 
         persistTelegramUserEntry(resolvedUser);
@@ -2247,7 +1817,6 @@ async function resolveOrCreateTelegramStudent(params: {
       };
       const newDocRef = doc(collection(telegramDb, 'users'));
       await setDoc(newDocRef, newUserData);
-      recordServerFirestoreOp('write', 1, 'إنشاء طالب تيليجرام جديد');
 
       try {
         await addDoc(collection(telegramDb, 'folders'), {
@@ -2257,7 +1826,6 @@ async function resolveOrCreateTelegramStudent(params: {
           isDefaultMistakesFolder: true,
           createdAt: nowIso,
         });
-        recordServerFirestoreOp('write', 1, 'إنشاء مجلد الأخطاء');
       } catch {}
 
       const createdUser = { ...newUserData, id: newDocRef.id };
@@ -2404,10 +1972,8 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
   if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
     try {
       let snap = await getDocs(query(collection(telegramDb, 'users'), where('telegramId', '==', tgIdStr)));
-      recordServerFirestoreOp('read', Math.max(1, snap.size), 'استرجاع حساب تيليجرام');
       if (snap.empty && /^\d+$/.test(tgIdStr)) {
         snap = await getDocs(query(collection(telegramDb, 'users'), where('telegramId', '==', Number(tgIdStr))));
-        recordServerFirestoreOp('read', Math.max(1, snap.size), 'استرجاع حساب تيليجرام');
       }
       if (!snap.empty) {
         const d = snap.docs[0];
@@ -2492,214 +2058,6 @@ app.post('/api/telegram/purge-cached-user', (req: Request, res: Response) => {
   }
 
   res.json({ ok: true, purged: changed });
-});
-
-// ================= REAL FIREBASE USAGE ENDPOINTS (0 EXTRA FIRESTORE READS) =================
-app.post('/api/firebase-usage/report', (req: Request, res: Response) => {
-  try {
-    const body = req.body || {};
-    const reads = Math.max(0, Math.min(50000, Math.round(Number(body.reads) || 0)));
-    const writes = Math.max(0, Math.min(50000, Math.round(Number(body.writes) || 0)));
-    const deletes = Math.max(0, Math.min(50000, Math.round(Number(body.deletes) || 0)));
-    const cacheHits = Math.max(0, Math.min(50000, Math.round(Number(body.cacheHits) || 0)));
-    const label = typeof body.label === 'string' ? body.label.slice(0, 80) : undefined;
-
-    if (reads > 0) recordServerFirestoreOp('read', reads, label);
-    if (writes > 0) recordServerFirestoreOp('write', writes, label);
-    if (deletes > 0) recordServerFirestoreOp('delete', deletes, label);
-    if (cacheHits > 0) recordServerFirestoreOp('cacheHit', cacheHits);
-
-    res.json({ ok: true });
-  } catch {
-    res.json({ ok: false });
-  }
-});
-
-app.get('/api/firebase-usage', async (req: Request, res: Response) => {
-  const ledger = rollDailyLedgerIfNeeded();
-  const forceRefresh =
-    req.query.refresh === '1' ||
-    req.query.refresh === 'true' ||
-    req.query.force === '1';
-
-  const LIMITS = {
-    reads: 50000,
-    writes: 20000,
-    deletes: 20000,
-  };
-
-  if (forceRefresh) {
-    cachedMonitoringResult = null;
-    monitoringForbiddenUntil = 0;
-  }
-
-  // 1. Return cached Cloud Monitoring response if fresh (60s TTL) and not forced
-  if (!forceRefresh && cachedMonitoringResult && Date.now() < cachedMonitoringResult.expiresAt) {
-    res.json({
-      ...cachedMonitoringResult.payload,
-      cacheHits: ledger.cacheHits,
-      lastOperationLabel: ledger.lastOperationLabel,
-    });
-    return;
-  }
-
-  let monitoringReason = 'missing_iam_credentials';
-  let monitoringError = '';
-
-  // 2. Query Google Cloud Monitoring API directly (0 Firestore reads/writes)
-  try {
-    const auth = await getMonitoringAccessToken();
-    if (auth.errorReason) {
-      monitoringReason = auth.errorReason;
-    }
-    if (auth.errorMessage) {
-      monitoringError = auth.errorMessage;
-    }
-
-    if (auth.token) {
-      const startIso = getPacificMidnightIso();
-      const endIso = new Date().toISOString();
-      const candidateProjects = Array.from(
-        new Set([firebaseProjectId, auth.projectIdFromSa].filter((p): p is string => Boolean(p)))
-      );
-
-      for (const targetProjectId of candidateProjects) {
-        const [readsRes, writesRes, deletesRes] = await Promise.all([
-          queryFirestoreMetricWithFallback(
-            auth.token,
-            targetProjectId,
-            'firestore.googleapis.com/document/read_count',
-            'firestore.googleapis.com/document/read_ops_count',
-            startIso,
-            endIso
-          ),
-          queryFirestoreMetricWithFallback(
-            auth.token,
-            targetProjectId,
-            'firestore.googleapis.com/document/write_count',
-            'firestore.googleapis.com/document/write_ops_count',
-            startIso,
-            endIso
-          ),
-          queryFirestoreMetricWithFallback(
-            auth.token,
-            targetProjectId,
-            'firestore.googleapis.com/document/delete_count',
-            'firestore.googleapis.com/document/delete_ops_count',
-            startIso,
-            endIso
-          ),
-        ]);
-
-        if (readsRes.ok && writesRes.ok && deletesRes.ok) {
-          const reads = readsRes.value;
-          const writes = writesRes.value;
-          const deletes = deletesRes.value;
-          const payload = {
-            ok: true,
-            source: 'cloud_monitoring' as const,
-            monitoringConnected: true,
-            envConfigured: Boolean(
-              (
-                process.env.FIREBASE_SERVICE_ACCOUNT ||
-                process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-                process.env.GOOGLE_SERVICE_ACCOUNT_JSON ||
-                process.env.GOOGLE_MONITORING_ACCESS_TOKEN ||
-                ''
-              ).trim()
-            ),
-            requiredEnvVar: 'FIREBASE_SERVICE_ACCOUNT',
-            date: ledger.date,
-            projectId: targetProjectId,
-            databaseId: firebaseDatabaseId,
-            quotaWindowStartIso: startIso,
-            reads,
-            writes,
-            deletes,
-            totalOps: reads + writes + deletes,
-            limits: LIMITS,
-            percentages: {
-              reads: Math.min(100, Math.round((reads / LIMITS.reads) * 1000) / 10),
-              writes: Math.min(100, Math.round((writes / LIMITS.writes) * 1000) / 10),
-              deletes: Math.min(100, Math.round((deletes / LIMITS.deletes) * 1000) / 10),
-            },
-            metricsUsed: {
-              reads: readsRes.metricUsed,
-              writes: writesRes.metricUsed,
-              deletes: deletesRes.metricUsed,
-            },
-            cacheHits: ledger.cacheHits,
-            lastOperationLabel: ledger.lastOperationLabel,
-            updatedAt: Date.now(),
-          };
-          cachedMonitoringResult = {
-            expiresAt: Date.now() + 60_000,
-            payload,
-          };
-          res.json(payload);
-          return;
-        }
-
-        const failed = [!readsRes.ok ? readsRes : null, !writesRes.ok ? writesRes : null, !deletesRes.ok ? deletesRes : null].find(Boolean);
-        if (failed && !failed.ok) {
-          if (failed.status === 403 || failed.status === 401) {
-            if (auth.mode === 'metadata') {
-              monitoringReason = 'missing_iam_credentials';
-              monitoringError =
-                'متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضاف في إعدادات الخادم (Secrets) — أضفه بصلاحية Monitoring Viewer للاتصال المباشر بـ Firebase Console.';
-              monitoringForbiddenUntil = Date.now() + 10 * 60_000;
-            } else {
-              monitoringReason = 'monitoring_permission_denied';
-              monitoringError = `حساب الخدمة لا يملك صلاحية Monitoring Viewer أو Cloud Monitoring API غير مفعّل على المشروع (${targetProjectId}).`;
-            }
-          } else {
-            monitoringReason = `monitoring_http_${failed.status}`;
-            monitoringError = `تعذر جلب المقاييس من Google Cloud Monitoring (HTTP ${failed.status}).`;
-          }
-        }
-      }
-    }
-  } catch (e: any) {
-    monitoringReason = 'monitoring_network_error';
-    monitoringError = 'تعذر الاتصال بخدمة Google Cloud Monitoring.';
-    console.warn('[Monitoring API] Notice:', e?.message || e);
-  }
-
-  // 3. Honest fallback when Cloud Monitoring credentials are not configured yet (0 fake numbers)
-  const envConfigured = Boolean(
-    (
-      process.env.FIREBASE_SERVICE_ACCOUNT ||
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-      process.env.GOOGLE_SERVICE_ACCOUNT_JSON ||
-      process.env.GOOGLE_MONITORING_ACCESS_TOKEN ||
-      ''
-    ).trim()
-  );
-  res.json({
-    ok: true,
-    source: 'platform_ledger' as const,
-    monitoringConnected: false,
-    envConfigured,
-    requiredEnvVar: 'FIREBASE_SERVICE_ACCOUNT',
-    monitoringReason,
-    monitoringError: monitoringError || undefined,
-    date: ledger.date,
-    projectId: firebaseProjectId,
-    databaseId: firebaseDatabaseId,
-    reads: ledger.reads,
-    writes: ledger.writes,
-    deletes: ledger.deletes,
-    totalOps: ledger.reads + ledger.writes + ledger.deletes,
-    limits: LIMITS,
-    percentages: {
-      reads: Math.min(100, Math.round((ledger.reads / LIMITS.reads) * 1000) / 10),
-      writes: Math.min(100, Math.round((ledger.writes / LIMITS.writes) * 1000) / 10),
-      deletes: Math.min(100, Math.round((ledger.deletes / LIMITS.deletes) * 1000) / 10),
-    },
-    cacheHits: ledger.cacheHits,
-    lastOperationLabel: ledger.lastOperationLabel,
-    updatedAt: ledger.updatedAt,
-  });
 });
 
 async function startServer() {

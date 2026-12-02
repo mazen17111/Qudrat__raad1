@@ -48,7 +48,6 @@ import {
   isTransientFirestoreError
 } from '../firebase';
 import { transferMistakeImmediately } from '../mistakesService';
-import { trackLocalRead, trackLocalWrite } from '../utils/localUsageTracker';
 import {
   collection,
   doc,
@@ -164,9 +163,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     const unsub = onSnapshot(
       doc(db, 'challenges', targetRoomId),
       (docSnap) => {
-        if (!docSnap.metadata.fromCache) {
-          trackLocalRead(1);
-        }
         if (docSnap.exists()) {
           const data = { id: docSnap.id, ...docSnap.data() } as FriendChallengeDoc;
           if (createdChallenge && !activeChallengeRoom) {
@@ -440,7 +436,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     try {
       const cleanDoc = cleanFirestoreObject(initialDoc);
       await setDoc(challengeRef, cleanDoc);
-      trackLocalWrite(1);
       setCreatedChallenge(initialDoc);
       setCodeRegeneratedNotice('');
     } catch (e) {
@@ -468,7 +463,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         code: newCode,
         updatedAt: new Date().toISOString(),
       }));
-      trackLocalWrite(1);
 
       setCreatedChallenge((prev) => (prev ? { ...prev, code: newCode } : null));
 
@@ -507,7 +501,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     try {
       const q = query(collection(db, 'challenges'), where('code', '==', trimmed));
       const snap = await getDocs(q);
-      trackLocalRead(snap.empty ? 1 : snap.size);
 
       if (snap.empty) {
         setJoinError('لم يتم العثور على تحدي بهذا الكود! تأكد من صحة الرمز.');
@@ -552,7 +545,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         participants: updatedParticipants,
         updatedAt: new Date().toISOString(),
       }));
-      trackLocalWrite(1);
 
       const updatedRoom: FriendChallengeDoc = {
         ...data,
@@ -670,7 +662,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         ...(winnerId ? { winnerId, winnerName } : {}),
         updatedAt: new Date().toISOString(),
       }));
-      trackLocalWrite(1);
 
       if (!isLastQuestion) {
         setTimeout(() => {
@@ -717,7 +708,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         winnerName,
         updatedAt: new Date().toISOString(),
       }));
-      trackLocalWrite(1);
     } catch (e) {
       console.error('Error force finishing challenge:', e);
       if (isQuotaExceededError(e) || isTransientFirestoreError(e)) {

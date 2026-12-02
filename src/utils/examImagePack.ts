@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
-import { trackLocalRead, trackLocalWrite } from './localUsageTracker';
 
 const PACK_PREFIX = 'fbpack://';
 const CACHE_STORAGE_PREFIX = 'raad_img_pack_v1_';
@@ -59,7 +58,6 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
   const promise = (async (): Promise<string[] | null> => {
     try {
       const snap = await getDoc(doc(db, 'exam_image_packs', packId));
-      trackLocalRead(1, 'تحميل حزمة صور اختبار');
       if (!snap.exists()) return null;
       const data = snap.data();
       const images = Array.isArray(data?.images) ? data.images.map((s: any) => String(s || '')) : [];
@@ -136,7 +134,6 @@ export async function saveCompressedExamImagePacks(
       count: packImages.length,
       createdAt: new Date().toISOString(),
     });
-    trackLocalWrite(1, 'حفظ حزمة صور اختبار مضغوطة');
 
     memoryPackCache.set(packId, packImages);
     savePackToLocalStorage(packId, packImages);

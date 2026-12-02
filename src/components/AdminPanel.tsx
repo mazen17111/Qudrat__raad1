@@ -56,10 +56,6 @@ import {
   Play,
   Crown,
   Search,
-  Database,
-  Activity,
-  Key,
-  Copy,
 } from 'lucide-react';
 import {
   StudentUser,
@@ -101,19 +97,6 @@ import {
 } from '../utils/firestoreCache';
 import { removeCachedTelegramUser } from '../utils/telegramUserCache';
 import {
-  getLocalUsageStats,
-  subscribeLocalUsageStats,
-  flushUsageReportsNow,
-  FREE_DAILY_READS_LIMIT,
-  FREE_DAILY_WRITES_LIMIT,
-  FREE_DAILY_DELETES_LIMIT,
-  trackLocalRead,
-  trackLocalWrite,
-  trackLocalDelete,
-  trackLocalCacheHit,
-  type LocalUsageStats,
-} from '../utils/localUsageTracker';
-import {
   collection,
   doc,
   updateDoc,
@@ -124,42 +107,6 @@ import {
   query,
   where
 } from 'firebase/firestore';
-
-interface ServerFirebaseUsage {
-  ok: boolean;
-  source: 'cloud_monitoring' | 'platform_ledger';
-  monitoringConnected: boolean;
-  envConfigured?: boolean;
-  requiredEnvVar?: string;
-  monitoringReason?: string;
-  monitoringError?: string;
-  date: string;
-  projectId: string;
-  databaseId: string;
-  quotaWindowStartIso?: string;
-  reads: number;
-  writes: number;
-  deletes: number;
-  totalOps: number;
-  limits?: {
-    reads: number;
-    writes: number;
-    deletes: number;
-  };
-  percentages?: {
-    reads: number;
-    writes: number;
-    deletes: number;
-  };
-  metricsUsed?: {
-    reads: string;
-    writes: string;
-    deletes: string;
-  };
-  cacheHits: number;
-  lastOperationLabel?: string;
-  updatedAt: number;
-}
 
 const ADMIN_STUDENTS_SYNCED_AT_KEY = 'raad_cached_admin_students_at';
 const ADMIN_ATTEMPTS_CACHE_KEY = 'raad_cached_admin_exam_attempts';
@@ -173,55 +120,7 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }) => {
-  const [activeTab, setActiveTab] = useState<'courses' | 'students' | 'platform_lock' | 'announcement' | 'live_stream' | 'content' | 'designs' | 'intro_lesson' | 'features' | 'footer' | 'firebase_usage'>('courses');
-
-  // Unified real daily Firestore usage tracker (Google Cloud Monitoring API + platform ledger, 0 extra Firestore reads)
-  const [localUsage, setLocalUsage] = useState<LocalUsageStats>(() => getLocalUsageStats());
-  const [serverUsage, setServerUsage] = useState<ServerFirebaseUsage | null>(null);
-  const [isRefreshingUsage, setIsRefreshingUsage] = useState(false);
-  const [showFirebaseEnvSetupModal, setShowFirebaseEnvSetupModal] = useState(false);
-  const [copiedEnvVarName, setCopiedEnvVarName] = useState(false);
-
-  const fetchServerFirebaseUsage = async (forceRefresh = false): Promise<ServerFirebaseUsage | null> => {
-    try {
-      flushUsageReportsNow();
-      const endpoint = forceRefresh ? '/api/firebase-usage?refresh=1' : '/api/firebase-usage';
-      const resp = await fetch(endpoint, { cache: 'no-store' });
-      if (resp.ok) {
-        const data = (await resp.json()) as ServerFirebaseUsage;
-        if (data?.ok) {
-          setServerUsage(data);
-          return data;
-        }
-      }
-    } catch {}
-    return null;
-  };
-
-  const handleOpenFirebaseUsageSection = async () => {
-    setActiveTab('firebase_usage');
-    setIsRefreshingUsage(true);
-    const data = await fetchServerFirebaseUsage(true);
-    setIsRefreshingUsage(false);
-    if (data && !data.monitoringConnected && (data.envConfigured === false || data.monitoringReason === 'missing_iam_credentials')) {
-      setShowFirebaseEnvSetupModal(true);
-    } else if (!data && serverUsage && !serverUsage.monitoringConnected && serverUsage.envConfigured === false) {
-      setShowFirebaseEnvSetupModal(true);
-    }
-  };
-
-  useEffect(() => {
-    setLocalUsage(getLocalUsageStats());
-    const unsub = subscribeLocalUsageStats((stats) => setLocalUsage(stats));
-    void fetchServerFirebaseUsage(false);
-    const timer = window.setInterval(() => {
-      void fetchServerFirebaseUsage(false);
-    }, 30000);
-    return () => {
-      unsub();
-      window.clearInterval(timer);
-    };
-  }, []);
+  const [activeTab, setActiveTab] = useState<'courses' | 'students' | 'platform_lock' | 'announcement' | 'live_stream' | 'content' | 'designs' | 'intro_lesson' | 'features' | 'footer'>('courses');
 
   // Courses management state (initialized immediately from shared local cache)
   const [courses, setCourses] = useState<CourseItem[]>(() => {
@@ -564,7 +463,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           includeContent: true,
         }),
       ]);
-      trackLocalRead(Math.max(1, uSnap.size), 'تحديث يدوي لقائمة الطلاب');
 
       const userList: StudentUser[] = [];
       uSnap.forEach((d) => userList.push({ id: d.id, ...d.data() } as StudentUser));
@@ -650,7 +548,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       getDocs(collection(db, 'users'))
         .then((snapshot) => {
           if (cancelled) return;
-          trackLocalRead(Math.max(1, snapshot.size), 'جلب قائمة الطلاب');
           const list: StudentUser[] = [];
           snapshot.forEach((d) => {
             list.push({ id: d.id, ...d.data() } as StudentUser);
@@ -672,7 +569,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         });
     } else {
       adminStudentsSyncedThisSession = true;
-      trackLocalCacheHit(Math.max(1, students.length || 1), 'قائمة الطلاب من الكاش');
     }
 
     return () => {
@@ -689,7 +585,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', expandedStudentId)))
       .then((snapshot) => {
         if (cancelled) return;
-        trackLocalRead(Math.max(1, snapshot.size), 'سجل اختبارات طالب');
         const studentList: ExamAttempt[] = [];
         snapshot.forEach((d) => {
           studentList.push({ id: d.id, ...d.data() } as ExamAttempt);
@@ -808,7 +703,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           pausedRemainingDays: 0,
         };
         await updateDoc(doc(db, 'users', targetId), { ...patch, subscriptionEndDate: null });
-        trackLocalWrite(1, 'ترقية طالب إلى VIP');
         updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
         notifySave(`تمت ترقية حساب الطالب "${targetName}" إلى VIP ماسي بنجاح 👑!`);
       } else if (isUnlimited) {
@@ -823,7 +717,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           pausedRemainingDays: 0,
         };
         await updateDoc(doc(db, 'users', targetId), { ...patch, subscriptionEndDate: null });
-        trackLocalWrite(1, 'فتح المنصة بشكل مفتوح للطالب');
         updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
         notifySave(`تم إلغاء الاشتراك وفتح المنصة للطالب "${targetName}" بشكل مفتوح دائم ⚡`);
       } else {
@@ -841,7 +734,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           pausedRemainingDays: 0,
         };
         await updateDoc(doc(db, 'users', targetId), patch);
-        trackLocalWrite(1, 'تحديث أيام اشتراك طالب');
         updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
         notifySave(`تم تحديد ${days} يوماً للاشتراك للطالب "${targetName}" بنجاح!`);
       }
@@ -867,7 +759,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         pausedRemainingDays: 0,
       };
       await updateDoc(doc(db, 'users', studentId), patch);
-      trackLocalWrite(1, 'إعادة تعيين اشتراك طالب');
       updateLocalStudents((prev) => prev.map((s) => (s.id === studentId ? { ...s, ...patch } : s)));
       notifySave(`تم إعادة حساب الطالب "${studentName}" لحالة "غير محدد" بنجاح ⏳`);
       setStudentForDaysModal(null);
@@ -887,7 +778,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         subscriptionStatus: willBeVip ? 'vip' : 'unspecified',
       };
       await updateDoc(doc(db, 'users', student.id), patch);
-      trackLocalWrite(1, 'تغيير وضع VIP للطالب');
       updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
       notifySave(
         willBeVip
@@ -920,7 +810,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           subscriptionStatus: 'paused',
         };
         await updateDoc(doc(db, 'users', student.id), patch);
-        trackLocalWrite(1, 'إيقاف عداد اشتراك طالب');
         updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
         notifySave(`تم قفل وتجميد العداد للطالب "${student.name}" بنجاح ⏸️ (تبقى له ${remainingDays} يوم محفوظة)`);
       } else {
@@ -934,7 +823,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           subscriptionStatus: 'active',
         };
         await updateDoc(doc(db, 'users', student.id), patch);
-        trackLocalWrite(1, 'استئناف عداد اشتراك طالب');
         updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
         notifySave(`تم استئناف وتشغيل العداد للطالب "${student.name}" بنجاح ▶️`);
       }
@@ -956,7 +844,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         blockedCustomMessage: blockCustomMessage.trim(),
       };
       await updateDoc(doc(db, 'users', targetId), patch);
-      trackLocalWrite(1, 'قفل حساب طالب');
       updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
       notifySave(`تم قفل المنصة على الطالب "${targetName}" بنجاح.`);
       setStudentForBlockModal(null);
@@ -973,7 +860,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         blockedReason: null,
         blockedCustomMessage: '',
       });
-      trackLocalWrite(1, 'فك قفل حساب طالب');
       updateLocalStudents((prev) =>
         prev.map((s) =>
           s.id === studentId
@@ -1007,7 +893,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         blockedReason: null,
         blockedCustomMessage: '',
       });
-      trackLocalWrite(1, 'تفعيل كورسات للطالب');
       updateLocalStudents((prev) =>
         prev.map((s) =>
           s.id === studentForCourseActivation.id
@@ -1032,7 +917,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       await updateDoc(doc(db, 'users', student.id), {
         isIndividuallyWhitelisted: nextVal,
       });
-      trackLocalWrite(1, 'تحديث استثناء طالب');
       updateLocalStudents((prev) =>
         prev.map((s) => (s.id === student.id ? { ...s, isIndividuallyWhitelisted: nextVal } : s))
       );
@@ -1054,12 +938,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           bannedAt: new Date().toISOString(),
           reason: 'حذف دائم وحظر من لوحة الإدارة',
         });
-        trackLocalWrite(1, 'حظر بريد طالب');
       }
 
       // Single direct delete operation on Firestore: App.tsx's real-time snapshot listener detects !docSnap.exists() immediately
       await deleteDoc(doc(db, 'users', targetStudent.id));
-      trackLocalDelete(1, 'حذف حساب طالب');
 
       // Purge local & server-side cached Telegram profile so student starts from scratch on next login
       removeCachedTelegramUser(targetStudent.telegramId, targetStudent.id);
@@ -1096,7 +978,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         customRedMessage: cleanMsg,
         isRedMessageActive: cleanMsg ? true : false,
       });
-      trackLocalWrite(1, 'حفظ تنبيه مخصص للطالب');
       updateLocalStudents((prev) =>
         prev.map((s) =>
           s.id === studentId
@@ -1120,7 +1001,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       await updateDoc(doc(db, 'users', studentId), {
         isRedMessageActive: nextStatus,
       });
-      trackLocalWrite(1, 'تغيير حالة تنبيه الطالب');
       updateLocalStudents((prev) =>
         prev.map((s) => (s.id === studentId ? { ...s, isRedMessageActive: nextStatus } : s))
       );
@@ -1139,7 +1019,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         customRedMessage: '',
         isRedMessageActive: false,
       });
-      trackLocalWrite(1, 'حذف تنبيه الطالب');
       updateLocalStudents((prev) =>
         prev.map((s) =>
           s.id === studentId ? { ...s, customRedMessage: '', isRedMessageActive: false } : s
@@ -1161,7 +1040,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       await updateDoc(doc(db, 'users', student.id), {
         certificateIssued: null,
       });
-      trackLocalWrite(1, 'إلغاء شهادة طالب');
       updateLocalStudents((prev) =>
         prev.map((s) => (s.id === student.id ? { ...s, certificateIssued: null } : s))
       );
@@ -1215,7 +1093,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       await updateDoc(doc(db, 'users', issuingCertStudent.id), {
         certificateIssued: certData,
       });
-      trackLocalWrite(1, 'إصدار شهادة لطالب');
 
       updateLocalStudents((prev) =>
         prev.map((s) => (s.id === issuingCertStudent.id ? { ...s, certificateIssued: certData } : s))
@@ -1245,7 +1122,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         topAchieversUrl: (lockSettings.topAchieversUrl || '').trim(),
         updatedAt: new Date().toISOString(),
       }, { merge: true });
-      trackLocalWrite(1, 'حفظ إعدادات القفل');
       notifySave('تم تحديث وحفظ إعدادات قفل المنصة بنجاح!');
     } catch (err) {
       console.error(err);
@@ -1264,7 +1140,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         topAchieversUrl: cleanTopAchievers,
         updatedAt: new Date().toISOString(),
       }, { merge: true });
-      trackLocalWrite(1, 'حفظ روابط الفوتر');
       setLockSettings((prev) => ({ ...prev, topAchieversUrl: cleanTopAchievers }));
       setFeaturesState((prev) => ({ ...prev, topAchieversUrl: cleanTopAchievers }));
       notifySave('تم حفظ روابط الفوتر (تابعنا وتجارب المتفوقين) بنجاح!');
@@ -1285,7 +1160,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           updatedAt: new Date().toISOString(),
         },
       }, { merge: true });
-      trackLocalWrite(1, 'حفظ التنبيه العام');
       notifySave('تم حفظ التنبيه العام لجميع الطلاب!');
     } catch (err) {
       console.error(err);
@@ -1301,7 +1175,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           updatedAt: new Date().toISOString(),
         },
       }, { merge: true });
-      trackLocalWrite(1, 'حفظ البث المباشر');
       notifySave('تم تحديث بيانات البث المباشر بنجاح!');
     } catch (err) {
       console.error(err);
@@ -1316,7 +1189,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         activeTheme: themeObj,
         updatedAt: new Date().toISOString(),
       }, { merge: true });
-      trackLocalWrite(1, 'تغيير تصميم المنصة');
       notifySave(`تم تطبيق وحفظ تصميم "${themeObj.name}" لجميع طلاب المنصة فورياً!`);
     } catch (err) {
       console.error('Error saving theme:', err);
@@ -1331,7 +1203,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         logoUrl: platformLogoUrl.trim(),
         updatedAt: new Date().toISOString(),
       }, { merge: true });
-      trackLocalWrite(1, 'حفظ شعار المنصة');
       if (typeof window !== 'undefined' && platformLogoUrl.trim()) {
         try {
           localStorage.setItem('raad_platform_logo_url', platformLogoUrl.trim());
@@ -1452,7 +1323,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         },
         { merge: true }
       );
-      trackLocalWrite(1, 'حفظ الحصة التعريفية');
 
       // 2. Immediate local state + shared cache update
       const updatedCoursesForIntro = courses.map((c) =>
@@ -1469,7 +1339,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             updatedAt: new Date().toISOString(),
           },
           { merge: true }
-        ).then(() => trackLocalWrite(1, 'مزامنة الحصة التعريفية')).catch(() => {});
+        ).catch(() => {});
       }
 
       void bumpCatalogVersion({ courses: updatedCoursesForIntro });
@@ -1686,7 +1556,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       };
 
       await setDoc(courseRef, cleanData, { merge: true });
-      trackLocalWrite(1, 'حفظ كورس');
 
       // Pre-warm image in browser and broadcast immediately to local state + remote students
       try {
@@ -1766,7 +1635,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       for (const resId of Array.from(resourceIds)) {
         try {
           const snap = await getDocs(query(collection(db, 'content_items'), where('resourceId', '==', resId)));
-          trackLocalRead(Math.max(1, snap.size), 'فحص عناصر كورس قبل الحذف');
           snap.forEach((d) => {
             if (!itemIds.has(d.id)) {
               itemsDeletePromises.push(deleteDoc(d.ref).catch(() => {}));
@@ -1784,7 +1652,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       for (const secId of Array.from(sectionIds)) {
         try {
           const snap = await getDocs(query(collection(db, 'resources'), where('sectionId', '==', secId)));
-          trackLocalRead(Math.max(1, snap.size), 'فحص مصادر كورس قبل الحذف');
           snap.forEach((d) => {
             if (!resourceIds.has(d.id)) {
               resourcesDeletePromises.push(deleteDoc(d.ref).catch(() => {}));
@@ -1801,7 +1668,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       try {
         const snap = await getDocs(query(collection(db, 'sections'), where('courseId', '==', courseId)));
-        trackLocalRead(Math.max(1, snap.size), 'فحص أقسام كورس قبل الحذف');
         snap.forEach((d) => {
           sectionsDeletePromises.push(deleteDoc(d.ref).catch(() => {}));
         });
@@ -1811,18 +1677,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       const folderDeletePromises: Promise<any>[] = [];
       try {
         const foldersSnap = await getDocs(query(collection(db, 'folders'), where('courseId', '==', courseId)));
-        trackLocalRead(Math.max(1, foldersSnap.size), 'فحص مجلدات كورس قبل الحذف');
         for (const fDoc of foldersSnap.docs) {
           folderDeletePromises.push(deleteDoc(fDoc.ref).catch(() => {}));
           const fqSnap = await getDocs(query(collection(db, 'folder_questions'), where('folderId', '==', fDoc.id)));
-          trackLocalRead(Math.max(1, fqSnap.size), 'فحص أسئلة مجلدات كورس');
           fqSnap.forEach((fqDoc) => {
             folderDeletePromises.push(deleteDoc(fqDoc.ref).catch(() => {}));
           });
         }
 
         const fqCourseSnap = await getDocs(query(collection(db, 'folder_questions'), where('courseId', '==', courseId)));
-        trackLocalRead(Math.max(1, fqCourseSnap.size), 'فحص أسئلة كورس قبل الحذف');
         fqCourseSnap.forEach((fqDoc) => {
           folderDeletePromises.push(deleteDoc(fqDoc.ref).catch(() => {}));
         });
@@ -1830,12 +1693,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       // 8. Delete the Course document itself
       const courseDocPromise = deleteDoc(doc(db, 'courses', courseId));
-      const allDeleteCount =
-        itemsDeletePromises.length +
-        resourcesDeletePromises.length +
-        sectionsDeletePromises.length +
-        folderDeletePromises.length +
-        1;
 
       await Promise.all([
         ...itemsDeletePromises,
@@ -1844,7 +1701,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         ...folderDeletePromises,
         courseDocPromise,
       ]);
-      trackLocalDelete(allDeleteCount, 'حذف كورس ومحتوياته');
 
       // 9. Update local state + shared cache immediately for zero-delay UI feedback
       const updatedCourses = courses.filter((c) => c.id !== courseId);
@@ -1892,7 +1748,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         createdAt: new Date().toISOString(),
       };
       await setDoc(newRef, newSec);
-      trackLocalWrite(1, 'إضافة قسم جديد');
       const updatedSections = [...sections, newSec].sort((a, b) => (a.order || 0) - (b.order || 0));
       setSections(updatedSections);
       void bumpCatalogVersion({ sections: updatedSections });
@@ -1919,7 +1774,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         courseId: editingSection.courseId || selectedCourseId || 'course_default_1',
       };
       await updateDoc(doc(db, 'sections', editingSection.id), patch);
-      trackLocalWrite(1, 'تعديل قسم');
       const updatedSections = sections
         .map((s) => (s.id === editingSection.id ? { ...s, ...patch } : s))
         .sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -1939,7 +1793,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     try {
       const orderNum = Number(newOrder);
       await updateDoc(doc(db, 'sections', secId), { order: orderNum });
-      trackLocalWrite(1, 'ترتيب قسم');
       const updatedSections = sections
         .map((s) => (s.id === secId ? { ...s, order: orderNum } : s))
         .sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -1980,7 +1833,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         createdAt: new Date().toISOString(),
       };
       await setDoc(newRef, newRes);
-      trackLocalWrite(1, 'إضافة مصدر جديد');
       const updatedResources = [...resources, newRes].sort((a, b) => (a.order || 0) - (b.order || 0));
       setResources(updatedResources);
       void bumpCatalogVersion({ resources: updatedResources });
@@ -2006,7 +1858,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         order: Number(newResourceOrder) || editingResource.order || 1,
       };
       await updateDoc(doc(db, 'resources', editingResource.id), patch);
-      trackLocalWrite(1, 'تعديل مصدر');
       const updatedResources = resources
         .map((r) => (r.id === editingResource.id ? { ...r, ...patch } : r))
         .sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -2026,7 +1877,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     try {
       const orderNum = Number(newOrder);
       await updateDoc(doc(db, 'resources', resId), { order: orderNum });
-      trackLocalWrite(1, 'ترتيب مصدر');
       const updatedResources = resources
         .map((r) => (r.id === resId ? { ...r, order: orderNum } : r))
         .sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -2337,7 +2187,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             createdAt: new Date().toISOString(),
           };
           await setDoc(newResRef, createdAutoResource);
-          trackLocalWrite(1, 'إنشاء مصدر تلقائي للمحتوى');
           targetResId = newResRef.id;
           setSelectedResourceId(targetResId);
         }
@@ -2510,7 +2359,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             linkedExamIds: newExamIds,
             linkedFileIds: newFileIds,
             updatedAt: new Date().toISOString(),
-          }).then(() => trackLocalWrite(1, 'ربط محتوى بفيديو')).catch(() => {});
+          }).catch(() => {});
         }
       }
 
@@ -2557,7 +2406,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       // 3. Persist to Firestore with single merge write + sync shared cache without self re-read
       await setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true });
-      trackLocalWrite(1, 'حفظ عنصر محتوى');
       void bumpCatalogVersion({
         contentItems: updatedItems,
         ...(createdAutoResource ? { resources: effectiveResources } : {}),
@@ -2648,7 +2496,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         linkedFileIds: updatedLinkedFiles,
         updatedAt: new Date().toISOString(),
       });
-      trackLocalWrite(1, 'حفظ ربط سريع للفيديو');
 
       const updatedItems = items.map((it) =>
         it.id === quickLinkVideoId
@@ -2794,19 +2641,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         const secId = deleteTarget.id;
         // 1. Delete Section doc
         await deleteDoc(doc(db, 'sections', secId));
-        let deletedDocsCount = 1;
         // 2. Cascade delete child resources & items
         const resToDelete = resources.filter((r) => r.sectionId === secId);
         for (const r of resToDelete) {
-          await deleteDoc(doc(db, 'resources', r.id)).then(() => { deletedDocsCount++; }).catch(() => {});
+          await deleteDoc(doc(db, 'resources', r.id)).catch(() => {});
         }
         const itemsToDelete = items.filter(
           (it) => resToDelete.some((r) => r.id === it.resourceId)
         );
         for (const it of itemsToDelete) {
-          await deleteDoc(doc(db, 'content_items', it.id)).then(() => { deletedDocsCount++; }).catch(() => {});
+          await deleteDoc(doc(db, 'content_items', it.id)).catch(() => {});
         }
-        trackLocalDelete(deletedDocsCount, 'حذف قسم ومحتوياته');
         nextSections = sections.filter((s) => s.id !== secId);
         nextResources = resources.filter((r) => r.sectionId !== secId);
         nextItems = items.filter((it) => !resToDelete.some((r) => r.id === it.resourceId));
@@ -2822,13 +2667,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         const resId = deleteTarget.id;
         // 1. Delete Resource doc
         await deleteDoc(doc(db, 'resources', resId));
-        let deletedDocsCount = 1;
         // 2. Cascade delete child content items
         const itemsToDelete = items.filter((it) => it.resourceId === resId);
         for (const it of itemsToDelete) {
-          await deleteDoc(doc(db, 'content_items', it.id)).then(() => { deletedDocsCount++; }).catch(() => {});
+          await deleteDoc(doc(db, 'content_items', it.id)).catch(() => {});
         }
-        trackLocalDelete(deletedDocsCount, 'حذف مصدر ومحتوياته');
         nextResources = resources.filter((r) => r.id !== resId);
         nextItems = items.filter((it) => it.resourceId !== resId);
         setResources(nextResources);
@@ -2840,7 +2683,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       } else if (deleteTarget.type === 'item') {
         const itemId = deleteTarget.id;
         await deleteDoc(doc(db, 'content_items', itemId));
-        trackLocalDelete(1, 'حذف عنصر محتوى');
         nextItems = items.filter((it) => it.id !== itemId);
         setItems(nextItems);
         if (editingItem?.id === itemId) {
@@ -2875,7 +2717,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         },
         { merge: true }
       );
-      trackLocalWrite(1, 'تطبيق تصميم المنصة');
       notifySave(`تم تطبيق وتفعيل تصميم "${theme.name}" على المنصة فورياً 🎨`);
     } catch (err) {
       console.error('Error applying theme:', err);
@@ -2917,7 +2758,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         activeTheme: chosenTheme,
         updatedAt: new Date().toISOString(),
       }, { merge: true });
-      trackLocalWrite(1, 'حفظ كافة الإعدادات العامة');
 
       notifySave('تم حفظ وتثبيت جميع التغييرات والإعدادات في السيرفر بنجاح الآن! ⚡');
     } catch (err) {
@@ -2960,7 +2800,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         },
         { merge: true }
       );
-      trackLocalWrite(1, 'حفظ مميزات الكورس');
 
       // 2. Immediate local state + shared cache update
       const updatedCoursesForFeatures = courses.map((c) =>
@@ -2978,7 +2817,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             updatedAt: new Date().toISOString(),
           },
           { merge: true }
-        ).then(() => trackLocalWrite(1, 'مزامنة مميزات المنصة')).catch(() => {});
+        ).catch(() => {});
       } else if (featuresState.topAchieversUrl !== undefined) {
         await setDoc(
           doc(db, 'system_settings', 'global'),
@@ -2987,7 +2826,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             updatedAt: new Date().toISOString(),
           },
           { merge: true }
-        ).then(() => trackLocalWrite(1, 'حفظ رابط تجارب المتفوقين')).catch(() => {});
+        ).catch(() => {});
       }
 
       void bumpCatalogVersion({ courses: updatedCoursesForFeatures });
@@ -3268,401 +3107,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             <LinkIcon className="w-4 h-4" />
             <span>الفوتر 🔗</span>
           </button>
-
-          <button
-            onClick={() => {
-              void handleOpenFirebaseUsageSection();
-            }}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition ${
-              activeTab === 'firebase_usage'
-                ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
-                : 'text-emerald-400 hover:text-white hover:bg-slate-800'
-            }`}
-          >
-            <Database className="w-4 h-4" />
-            <span>الاستهلاك الفعلي لفايربيس 📊</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Real Firebase Daily Usage Counter (0 Extra Firestore Reads/Writes — Auto-Resets at 00:00 PT) */}
-      <div className="bg-slate-900/80 border-b border-slate-800/90 px-4 md:px-8 py-3">
-        <div className="max-w-7xl mx-auto">
-          {(() => {
-            const sameQuotaDate = serverUsage?.date === localUsage.date;
-            const isCloudMonitoring =
-              serverUsage?.source === 'cloud_monitoring' && serverUsage.monitoringConnected;
-            const readsLimit = serverUsage?.limits?.reads ?? FREE_DAILY_READS_LIMIT;
-            const writesLimit = serverUsage?.limits?.writes ?? FREE_DAILY_WRITES_LIMIT;
-            const deletesLimit = serverUsage?.limits?.deletes ?? FREE_DAILY_DELETES_LIMIT;
-
-            const readsCount = isCloudMonitoring
-              ? serverUsage.reads
-              : Math.max(serverUsage && sameQuotaDate ? serverUsage.reads : 0, localUsage.reads);
-            const writesCount = isCloudMonitoring
-              ? serverUsage.writes
-              : Math.max(serverUsage && sameQuotaDate ? serverUsage.writes : 0, localUsage.writes);
-            const deletesCount = isCloudMonitoring
-              ? serverUsage.deletes
-              : Math.max(serverUsage && sameQuotaDate ? serverUsage.deletes : 0, localUsage.deletes || 0);
-            const totalOps = readsCount + writesCount + deletesCount;
-            const cacheHitsCount = Math.max(
-              serverUsage && sameQuotaDate ? serverUsage.cacheHits : 0,
-              localUsage.cacheHits
-            );
-            const displayDate = serverUsage?.date || localUsage.date;
-            const lastOpLabel = serverUsage?.lastOperationLabel || localUsage.lastOperationLabel;
-
-            const readPercent = isCloudMonitoring && serverUsage?.percentages
-              ? serverUsage.percentages.reads
-              : Math.min(100, Math.round((readsCount / readsLimit) * 1000) / 10);
-            const writePercent = isCloudMonitoring && serverUsage?.percentages
-              ? serverUsage.percentages.writes
-              : Math.min(100, Math.round((writesCount / writesLimit) * 1000) / 10);
-            const deletePercent = isCloudMonitoring && serverUsage?.percentages
-              ? serverUsage.percentages.deletes
-              : Math.min(100, Math.round((deletesCount / deletesLimit) * 1000) / 10);
-
-            const totalAttempted = readsCount + cacheHitsCount;
-            const cacheSavingsPct = totalAttempted > 0 ? Math.round((cacheHitsCount / totalAttempted) * 100) : 100;
-            const statusColor =
-              readPercent >= 85 ? 'text-rose-400' : readPercent >= 60 ? 'text-amber-400' : 'text-emerald-400';
-            const barColor =
-              readPercent >= 85 ? 'bg-rose-500' : readPercent >= 60 ? 'bg-amber-500' : 'bg-emerald-500';
-            const lastUpdatedText = serverUsage?.updatedAt
-              ? new Date(serverUsage.updatedAt).toLocaleTimeString('en-US', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                })
-              : '';
-
-            return (
-              <div className="rounded-2xl bg-slate-950/70 border border-slate-800 px-4 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
-                      isCloudMonitoring
-                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                        : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-                    }`}
-                  >
-                    <Database className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-xs md:text-sm font-black text-white">
-                        الاستهلاك الفعلي لفايربيس اليوم
-                      </h3>
-                      {isCloudMonitoring ? (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
-                          متصل مباشرةً بـ Google Cloud Monitoring API (رسمي 100%)
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/25">
-                          وضع الاحتياط المحلي • يتصفّر 00:00 PT
-                        </span>
-                      )}
-                      <span className="text-[10px] text-slate-400 font-semibold tabular-nums">
-                        ({displayDate}{lastUpdatedText ? ` · ${lastUpdatedText}` : ''})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setIsRefreshingUsage(true);
-                          await fetchServerFirebaseUsage(true);
-                          setIsRefreshingUsage(false);
-                        }}
-                        disabled={isRefreshingUsage}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 hover:text-white transition cursor-pointer disabled:opacity-50"
-                        title="جلب أحدث رقم فعلي من السيرفر فوراً بدون أي قراءة من فايرستور"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isRefreshingUsage ? 'animate-spin' : ''}`} />
-                        <span>{isRefreshingUsage ? 'جاري التحديث...' : 'تحديث الآن'}</span>
-                      </button>
-                      {!isCloudMonitoring && (
-                        <button
-                          type="button"
-                          onClick={() => setShowFirebaseEnvSetupModal(true)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[11px] font-black text-amber-300 hover:text-amber-200 transition cursor-pointer"
-                        >
-                          <Key className="w-3 h-3" />
-                          <span>ضبط FIREBASE_SERVICE_ACCOUNT</span>
-                        </button>
-                      )}
-                      {activeTab !== 'firebase_usage' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleOpenFirebaseUsageSection();
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] font-bold text-emerald-300 transition cursor-pointer"
-                        >
-                          <Activity className="w-3 h-3" />
-                          <span>فتح القسم</span>
-                        </button>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                      {isCloudMonitoring
-                        ? `الأرقام متطابقة مع Firebase Console لمشروع (${serverUsage?.projectId}) بداية من 00:00 بتوقيت PT — الإجمالي اليوم ${totalOps.toLocaleString('en-US')} عملية بدون أي استهلاك لفايرستور عند الفحص.`
-                        : serverUsage?.monitoringError
-                        ? `${serverUsage.monitoringError} (لا يزال الفحص بدون أي قراءات فايرستور).`
-                        : `يتتبع العمليات الفعلية للمنصة (0 قراءات فايرستور عند الفحص). للربط المباشر 100% بأرقام Firebase Console أضف متغير البيئة FIREBASE_SERVICE_ACCOUNT في Secrets.`}
-                      {lastOpLabel && !isCloudMonitoring ? ` — آخر عملية: ${lastOpLabel}` : ''}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 shrink-0">
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[125px]">
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 font-bold">
-                      <span>القراءات اليوم</span>
-                      <span className={`${statusColor} tabular-nums`}>{readPercent}%</span>
-                    </div>
-                    <div className="text-sm font-black text-white mt-0.5 tabular-nums">
-                      {readsCount.toLocaleString('en-US')}
-                      <span className="text-[10px] text-slate-500 font-semibold">
-                        {' '}
-                        / {readsLimit.toLocaleString('en-US')}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
-                      <div
-                        className={`h-full ${barColor} rounded-full transition-all duration-300`}
-                        style={{ width: `${Math.max(readsCount > 0 ? 3 : 0, Math.min(100, readPercent))}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[115px]">
-                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-bold">
-                      <span>الكتابات</span>
-                      <span className="text-sky-400 tabular-nums">{writePercent}%</span>
-                    </div>
-                    <div className="text-sm font-black text-sky-300 mt-0.5 tabular-nums">
-                      {writesCount.toLocaleString('en-US')}
-                      <span className="text-[10px] text-slate-500 font-semibold">
-                        {' '}
-                        / {writesLimit.toLocaleString('en-US')}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
-                      <div
-                        className="h-full bg-sky-500 rounded-full transition-all duration-300"
-                        style={{ width: `${Math.max(writesCount > 0 ? 3 : 0, Math.min(100, writePercent))}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[115px]">
-                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-bold">
-                      <span>الحذف</span>
-                      <span className="text-rose-400 tabular-nums">{deletePercent}%</span>
-                    </div>
-                    <div className="text-sm font-black text-rose-300 mt-0.5 tabular-nums">
-                      {deletesCount.toLocaleString('en-US')}
-                      <span className="text-[10px] text-slate-500 font-semibold">
-                        {' '}
-                        / {deletesLimit.toLocaleString('en-US')}
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
-                      <div
-                        className="h-full bg-rose-500 rounded-full transition-all duration-300"
-                        style={{ width: `${Math.max(deletesCount > 0 ? 3 : 0, Math.min(100, deletePercent))}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[95px]">
-                    <div className="text-[10px] text-slate-400 font-bold">إجمالي العمليات</div>
-                    <div className="text-sm font-black text-amber-300 mt-0.5 tabular-nums">
-                      {totalOps.toLocaleString('en-US')}
-                    </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">عملية فعلية</div>
-                  </div>
-
-                  <div className="col-span-2 sm:col-span-1 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 min-w-[105px]">
-                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-bold">
-                      <span>وفّرها الكاش</span>
-                      <span className="text-emerald-400 tabular-nums">{cacheSavingsPct}%</span>
-                    </div>
-                    <div className="text-sm font-black text-emerald-400 mt-0.5 tabular-nums">
-                      {cacheHitsCount.toLocaleString('en-US')}
-                    </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">عملية بدون قراءة</div>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
         </div>
       </div>
 
       {/* Main Tab Content */}
       <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full">
-        {/* ================= TAB: REAL FIREBASE USAGE DETAILS ================= */}
-        {activeTab === 'firebase_usage' && (() => {
-          const isCloudMonitoring =
-            serverUsage?.source === 'cloud_monitoring' && serverUsage.monitoringConnected;
-          const isEnvMissing =
-            !isCloudMonitoring &&
-            (serverUsage?.envConfigured === false ||
-              serverUsage?.monitoringReason === 'missing_iam_credentials');
-
-          return (
-            <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2">
-                    <Database className="w-6 h-6 text-emerald-400" />
-                    <span>قسم الاستهلاك الفعلي لفايربيس (Google Cloud Monitoring)</span>
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-1">
-                    مراقبة عدد القراءات والكتابات والحذف اليومي بدقة عبر متغير البيئة{' '}
-                    <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono" dir="ltr">
-                      FIREBASE_SERVICE_ACCOUNT
-                    </code>{' '}
-                    بدون أي قراءات إضافية من قاعدة البيانات.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setIsRefreshingUsage(true);
-                      const fresh = await fetchServerFirebaseUsage(true);
-                      setIsRefreshingUsage(false);
-                      if (fresh?.monitoringConnected) {
-                        notifySave('تم الاتصال بـ Google Cloud Monitoring بنجاح وجلب أحدث الأرقام الفعلية! ⚡');
-                      } else if (fresh && fresh.envConfigured === false) {
-                        setShowFirebaseEnvSetupModal(true);
-                      }
-                    }}
-                    disabled={isRefreshingUsage}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black shadow-lg transition cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isRefreshingUsage ? 'animate-spin' : ''}`} />
-                    <span>{isRefreshingUsage ? 'جاري الفحص...' : 'فحص وتحديث الأرقام الآن'}</span>
-                  </button>
-
-                  {!isCloudMonitoring && (
-                    <button
-                      type="button"
-                      onClick={() => setShowFirebaseEnvSetupModal(true)}
-                      className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg transition cursor-pointer"
-                    >
-                      <Key className="w-4 h-4" />
-                      <span>إعداد متغير FIREBASE_SERVICE_ACCOUNT</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {isEnvMissing && (
-                <div className="rounded-3xl border-2 border-amber-500/40 bg-amber-500/10 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-start gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0 text-amber-300">
-                      <Key className="w-5 h-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <h3 className="text-sm md:text-base font-black text-amber-200">
-                        متغير البيئة FIREBASE_SERVICE_ACCOUNT غير مضبوط حالياً
-                      </h3>
-                      <p className="text-xs text-slate-300 leading-relaxed">
-                        لعرض الأرقام المطابقة 100% للوحة Firebase Console، يرجى إضافة المتغير{' '}
-                        <code className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 font-mono" dir="ltr">
-                          FIREBASE_SERVICE_ACCOUNT
-                        </code>{' '}
-                        في إعدادات البيئة (Secrets / Environment Variables) بصلاحية{' '}
-                        <span className="font-black text-white">Monitoring Viewer</span>.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowFirebaseEnvSetupModal(true)}
-                    className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shrink-0 cursor-pointer transition"
-                  >
-                    عرض نافذة الإعداد
-                  </button>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="rounded-3xl bg-slate-900/90 border border-slate-800 p-5 space-y-3">
-                  <div className="text-xs font-black text-slate-400">حالة الاتصال ومصدر البيانات</div>
-                  <div className="flex items-center gap-2.5">
-                    <span
-                      className={`w-3 h-3 rounded-full ${
-                        isCloudMonitoring ? 'bg-emerald-400' : 'bg-amber-400'
-                      }`}
-                    />
-                    <span className="text-sm font-black text-white">
-                      {isCloudMonitoring
-                        ? 'متصل مباشرة بـ Google Cloud Monitoring API'
-                        : 'وضع الاحتياط المحلي (السجل اليومي للمنصة)'}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-400 space-y-1 pt-2 border-t border-slate-800">
-                    <div>
-                      المشروع:{' '}
-                      <span className="text-slate-200 font-mono" dir="ltr">
-                        {serverUsage?.projectId || 'euphoric-acre-pcbh2'}
-                      </span>
-                    </div>
-                    <div>
-                      قاعدة البيانات:{' '}
-                      <span className="text-slate-200 font-mono" dir="ltr">
-                        {serverUsage?.databaseId || 'ai-studio-44eeee5c-699a-48f1-a6e0-19c9b1ea4972'}
-                      </span>
-                    </div>
-                    <div>
-                      حالة متغير البيئة{' '}
-                      <code className="font-mono text-amber-300" dir="ltr">
-                        FIREBASE_SERVICE_ACCOUNT
-                      </code>
-                      :{' '}
-                      <span
-                        className={`font-black ${
-                          serverUsage?.envConfigured ? 'text-emerald-400' : 'text-amber-400'
-                        }`}
-                      >
-                        {serverUsage?.envConfigured ? 'مضبوط ✓' : 'غير مضبوط'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded-3xl bg-slate-900/90 border border-slate-800 p-5 space-y-3">
-                  <div className="text-xs font-black text-slate-400">ملخص الحصة اليومية المجانية (00:00 بتوقيت PT)</div>
-                  <div className="grid grid-cols-2 gap-3 text-xs">
-                    <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
-                      <div className="text-slate-400">حد القراءات اليومي</div>
-                      <div className="text-base font-black text-white mt-0.5 tabular-nums">
-                        {(serverUsage?.limits?.reads ?? FREE_DAILY_READS_LIMIT).toLocaleString('en-US')}
-                      </div>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
-                      <div className="text-slate-400">حد الكتابات / الحذف</div>
-                      <div className="text-base font-black text-sky-300 mt-0.5 tabular-nums">
-                        {(serverUsage?.limits?.writes ?? FREE_DAILY_WRITES_LIMIT).toLocaleString('en-US')}
-                      </div>
-                    </div>
-                  </div>
-                  {serverUsage?.monitoringError && (
-                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 leading-relaxed">
-                      {serverUsage.monitoringError}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-
         {/* ================= TAB 0: COURSES MANAGEMENT ================= */}
         {activeTab === 'courses' && (
           <div className="space-y-6">
@@ -5046,7 +4495,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                     };
                     setAnnouncementState(cleared);
                     await setDoc(doc(db, 'system_settings', 'global'), { announcement: cleared }, { merge: true });
-                    trackLocalWrite(1, 'مسح التنبيه العام');
                     notifySave('تم مسح وإلغاء التنبيه العام بنجاح 🗑️');
                   }}
                   className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
@@ -5146,7 +4594,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                     };
                     setLiveStreamState(cleared);
                     await setDoc(doc(db, 'system_settings', 'global'), { liveStream: cleared }, { merge: true });
-                    trackLocalWrite(1, 'إيقاف ومسح البث المباشر');
                     notifySave('تم إيقاف وحذف بيانات البث المباشر بنجاح 🗑️');
                   }}
                   className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
@@ -9921,127 +9368,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           logoUrl={systemSettings.logoUrl}
           primaryColor={systemSettings.activeTheme?.primary || '#2563eb'}
         />
-      )}
-
-      {/* ================= MODAL: FIREBASE_SERVICE_ACCOUNT ENVIRONMENT VARIABLE SETUP ================= */}
-      {showFirebaseEnvSetupModal && (
-        <div
-          className="fixed inset-0 z-[130] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="firebase-env-modal-title"
-          onClick={() => setShowFirebaseEnvSetupModal(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-3xl bg-slate-900 border-2 border-amber-500/40 p-6 space-y-5 shadow-2xl text-right"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-300 shrink-0">
-                  <Key className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 id="firebase-env-modal-title" className="text-base sm:text-lg font-black text-white">
-                    مطلوب ضبط متغير البيئة FIREBASE_SERVICE_ACCOUNT
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    لتفعيل قراءة الاستهلاك الفعلي مباشرة من Google Cloud Monitoring API
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowFirebaseEnvSetupModal(false)}
-                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
-                aria-label="إغلاق النافذة"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="rounded-2xl bg-slate-950/90 border border-slate-800 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-400">اسم متغير البيئة المطلوب (Environment Variable):</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText('FIREBASE_SERVICE_ACCOUNT').catch(() => {});
-                    setCopiedEnvVarName(true);
-                    window.setTimeout(() => setCopiedEnvVarName(false), 2000);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 transition cursor-pointer"
-                >
-                  {copiedEnvVarName ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedEnvVarName ? 'تم النسخ' : 'نسخ الاسم'}</span>
-                </button>
-              </div>
-              <div
-                dir="ltr"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-amber-300 font-mono text-sm font-bold select-all text-left"
-              >
-                FIREBASE_SERVICE_ACCOUNT
-              </div>
-            </div>
-
-            <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed bg-slate-950/50 border border-slate-800/80 rounded-2xl p-4">
-              <div className="font-black text-white">خطوات التفعيل الآمن (عبر Secrets / Environment Variables):</div>
-              <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
-                <li>
-                  افتح لوحة <span className="font-black text-amber-300">Secrets / Environment Variables</span> في إعدادات المشروع أو الخادم (حمايةً للبيانات لا يتم إدخال المفاتيح الخاصة من المتصفح).
-                </li>
-                <li>
-                  أضف متغير باسم{' '}
-                  <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono" dir="ltr">
-                    FIREBASE_SERVICE_ACCOUNT
-                  </code>{' '}
-                  وضع بداخله محتوى JSON الخاص بحساب الخدمة (Service Account) بصلاحية{' '}
-                  <span className="font-black text-emerald-300">Monitoring Viewer</span> للمشروع{' '}
-                  <code className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-mono" dir="ltr">
-                    {serverUsage?.projectId || 'euphoric-acre-pcbh2'}
-                  </code>
-                  .
-                </li>
-                <li>بعد الحفظ وإعادة تشغيل الخادم، اضغط على «إعادة الفحص الآن» بالأسفل.</li>
-              </ol>
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center gap-2.5 pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                disabled={isRefreshingUsage}
-                onClick={async () => {
-                  setIsRefreshingUsage(true);
-                  const fresh = await fetchServerFirebaseUsage(true);
-                  setIsRefreshingUsage(false);
-                  if (fresh?.monitoringConnected) {
-                    setShowFirebaseEnvSetupModal(false);
-                    notifySave('تم التحقق من FIREBASE_SERVICE_ACCOUNT والاتصال بـ Google Cloud Monitoring بنجاح! ⚡');
-                  } else if (fresh?.envConfigured) {
-                    setShowFirebaseEnvSetupModal(false);
-                    notifySave(
-                      fresh.monitoringError ||
-                        'تم العثور على المتغير، تحقق من صلاحية Monitoring Viewer لحساب الخدمة.'
-                    );
-                  } else {
-                    notifySave('لا يزال المتغير FIREBASE_SERVICE_ACCOUNT غير مضاف في إعدادات الخادم (Secrets).');
-                  }
-                }}
-                className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-4 h-4 ${isRefreshingUsage ? 'animate-spin' : ''}`} />
-                <span>{isRefreshingUsage ? 'جاري الفحص...' : 'تمت الإضافة — إعادة الفحص الآن'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowFirebaseEnvSetupModal(false)}
-                className="w-full sm:w-auto py-3 px-5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-xs sm:text-sm transition cursor-pointer"
-              >
-                إغلاق
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );
