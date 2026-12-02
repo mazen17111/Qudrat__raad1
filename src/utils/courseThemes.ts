@@ -1,6 +1,77 @@
-import { ThemeConfig } from '../types';
+import type React from 'react';
+import { CourseThemeColor as CourseThemeColorType, ThemeConfig } from '../types';
 
-export type CourseThemeColor = 'default' | 'red' | 'green' | 'blue' | 'purple' | 'pink' | 'orange' | 'black';
+export type CourseThemeColor = CourseThemeColorType;
+export const DEFAULT_CUSTOM_THEME_HEX = '#0ea5e9';
+export const CUSTOM_THEME_HEX_STORAGE_KEY = 'raad_student_custom_theme_hex';
+
+export function normalizeThemeHex(value: unknown, fallback = DEFAULT_CUSTOM_THEME_HEX): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`.toLowerCase();
+  }
+  return fallback;
+}
+
+function themeHexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = normalizeThemeHex(hex).slice(1);
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+function rgbToHexStr(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return '#' + [clamp(r), clamp(g), clamp(b)].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+export function shadeThemeHex(hex: string, factor: number): string {
+  const { r, g, b } = themeHexToRgb(hex);
+  if (factor >= 0) {
+    return rgbToHexStr(r + (255 - r) * factor, g + (255 - g) * factor, b + (255 - b) * factor);
+  }
+  const scale = 1 + factor;
+  return rgbToHexStr(r * scale, g * scale, b * scale);
+}
+
+export function getThemeContrastTextColor(hex: string): '#ffffff' | '#0f172a' {
+  const { r, g, b } = themeHexToRgb(hex);
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return lum > 0.56 ? '#0f172a' : '#ffffff';
+}
+
+export function loadSavedCustomThemeHex(userId?: string | null): string {
+  if (typeof window === 'undefined') return DEFAULT_CUSTOM_THEME_HEX;
+  try {
+    if (userId) {
+      const perUser = localStorage.getItem(`${CUSTOM_THEME_HEX_STORAGE_KEY}_${userId}`);
+      if (perUser) return normalizeThemeHex(perUser);
+    }
+    const saved = localStorage.getItem(CUSTOM_THEME_HEX_STORAGE_KEY);
+    return normalizeThemeHex(saved);
+  } catch {
+    return DEFAULT_CUSTOM_THEME_HEX;
+  }
+}
+
+export function saveCustomThemeHex(hex: string, userId?: string | null): string {
+  const normalized = normalizeThemeHex(hex);
+  try {
+    localStorage.setItem(CUSTOM_THEME_HEX_STORAGE_KEY, normalized);
+    if (userId) {
+      localStorage.setItem(`${CUSTOM_THEME_HEX_STORAGE_KEY}_${userId}`, normalized);
+    }
+  } catch {}
+  return normalized;
+}
 
 export interface CourseColorOption {
   id: CourseThemeColor;
@@ -60,7 +131,7 @@ export const COURSE_COLOR_OPTIONS: CourseColorOption[] = [
   },
 ];
 
-export const COURSE_COLOR_THEMES: Record<Exclude<CourseThemeColor, 'default'>, ThemeConfig> = {
+export const COURSE_COLOR_THEMES: Record<Exclude<CourseThemeColor, 'default' | 'custom'>, ThemeConfig> = {
   red: {
     id: 'course-red',
     name: 'أحمر ناري مخصص للكورس',
@@ -154,12 +225,35 @@ export const COURSE_COLOR_THEMES: Record<Exclude<CourseThemeColor, 'default'>, T
   },
 };
 
+export function buildCustomCourseTheme(customHex?: string): ThemeConfig {
+  const primary = normalizeThemeHex(customHex);
+  const secondary = shadeThemeHex(primary, -0.2);
+  const accent = shadeThemeHex(primary, 0.35);
+  return {
+    id: 'course-custom',
+    name: 'لون مخصص من اختيار الطالب',
+    primary,
+    secondary,
+    accent,
+    bgGradient: 'from-slate-950 via-slate-900 to-slate-950',
+    cardBg: 'bg-slate-900/90 border-slate-700',
+    headerBg: 'bg-slate-900/95 border-slate-700',
+    accentBorder: 'border-slate-600',
+    badgeBg: 'bg-slate-800 text-slate-100 border-slate-700',
+    buttonGradient: 'from-sky-600 to-blue-600 hover:brightness-110 text-white',
+  };
+}
+
 export function getEffectiveCourseTheme(
   color: CourseThemeColor | undefined,
-  defaultTheme: ThemeConfig
+  defaultTheme: ThemeConfig,
+  customHex?: string
 ): ThemeConfig {
   if (!color || color === 'default') {
     return defaultTheme;
+  }
+  if (color === 'custom') {
+    return buildCustomCourseTheme(customHex);
   }
   return COURSE_COLOR_THEMES[color] || defaultTheme;
 }
@@ -180,9 +274,25 @@ export function getEnterPlatformButtonClass(color: CourseThemeColor | undefined)
       return 'bg-gradient-to-r from-orange-600 via-amber-500 to-orange-600 hover:from-orange-500 hover:to-amber-400 text-white shadow-lg shadow-orange-600/30';
     case 'black':
       return 'bg-[#2B303B] hover:bg-[#353B48] text-white border border-white/20 shadow-md shadow-black/20';
+    case 'custom':
+      return 'hover:brightness-110 shadow-lg border border-white/15';
     default:
       return 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-lg shadow-emerald-600/25';
   }
+}
+
+export function getEnterPlatformButtonStyle(
+  color: CourseThemeColor | undefined,
+  customHex?: string
+): React.CSSProperties | undefined {
+  if (color !== 'custom') return undefined;
+  const primary = normalizeThemeHex(customHex);
+  const darker = shadeThemeHex(primary, -0.18);
+  return {
+    background: `linear-gradient(135deg, ${primary}, ${darker})`,
+    color: getThemeContrastTextColor(primary),
+    boxShadow: `0 10px 22px -6px ${primary}66`,
+  };
 }
 
 export interface LinkedCardTheme {
@@ -196,9 +306,58 @@ export interface LinkedCardTheme {
   info: string;
   button: string;
   iconColor: string;
+  cardStyle?: React.CSSProperties;
+  buttonStyle?: React.CSSProperties;
+  badgeStyle?: React.CSSProperties;
+  iconStyle?: React.CSSProperties;
+  accentStyle?: React.CSSProperties;
 }
 
-export function getLinkedExamCardTheme(color: CourseThemeColor | undefined, isDarkMode: boolean): LinkedCardTheme {
+export function getLinkedExamCardTheme(
+  color: CourseThemeColor | undefined,
+  isDarkMode: boolean,
+  customHex?: string
+): LinkedCardTheme {
+  if (color === 'custom') {
+    const primary = normalizeThemeHex(customHex);
+    const darker = shadeThemeHex(primary, -0.18);
+    const brighter = shadeThemeHex(primary, 0.3);
+    const contrast = getThemeContrastTextColor(primary);
+    return {
+      cardBg: isDarkMode ? 'bg-slate-900/95' : 'bg-white',
+      badgeBg: '',
+      badgeText: isDarkMode ? 'text-slate-100' : 'text-slate-900',
+      badgeBorder: '',
+      targetBadge: isDarkMode ? 'bg-black/40 text-slate-100' : 'bg-slate-100 text-slate-900',
+      label: isDarkMode ? 'text-slate-300' : 'text-slate-700',
+      titleHover: '',
+      info: isDarkMode ? 'text-slate-300' : 'text-slate-700',
+      button: contrast === '#0f172a' ? 'text-slate-950 hover:brightness-105 shadow-lg' : 'text-white hover:brightness-110 shadow-lg',
+      iconColor: '',
+      cardStyle: {
+        borderColor: `${primary}cc`,
+        background: isDarkMode
+          ? `linear-gradient(135deg, ${primary}28 0%, rgba(15, 23, 42, 0.96) 55%, ${darker}24 100%)`
+          : `linear-gradient(135deg, ${primary}14 0%, #ffffff 55%, ${primary}10 100%)`,
+        boxShadow: `0 10px 25px -8px ${primary}33`,
+      },
+      buttonStyle: {
+        background: `linear-gradient(135deg, ${primary}, ${darker})`,
+        color: contrast,
+      },
+      badgeStyle: {
+        backgroundColor: `${primary}24`,
+        borderColor: `${primary}66`,
+        color: isDarkMode ? brighter : darker,
+      },
+      iconStyle: {
+        color: isDarkMode ? brighter : primary,
+      },
+      accentStyle: {
+        color: isDarkMode ? brighter : darker,
+      },
+    };
+  }
   switch (color) {
     case 'red':
       return {
@@ -321,7 +480,51 @@ export function getLinkedExamCardTheme(color: CourseThemeColor | undefined, isDa
   }
 }
 
-export function getLinkedFileCardTheme(color: CourseThemeColor | undefined, isDarkMode: boolean): LinkedCardTheme {
+export function getLinkedFileCardTheme(
+  color: CourseThemeColor | undefined,
+  isDarkMode: boolean,
+  customHex?: string
+): LinkedCardTheme {
+  if (color === 'custom') {
+    const primary = normalizeThemeHex(customHex);
+    const darker = shadeThemeHex(primary, -0.2);
+    const brighter = shadeThemeHex(primary, 0.32);
+    const contrast = getThemeContrastTextColor(primary);
+    return {
+      cardBg: isDarkMode ? 'bg-slate-900/95' : 'bg-white',
+      badgeBg: '',
+      badgeText: isDarkMode ? 'text-slate-100' : 'text-slate-900',
+      badgeBorder: '',
+      targetBadge: isDarkMode ? 'bg-black/40 text-slate-100' : 'bg-slate-100 text-slate-900',
+      label: isDarkMode ? 'text-slate-300' : 'text-slate-700',
+      titleHover: '',
+      info: isDarkMode ? 'text-slate-300' : 'text-slate-700',
+      button: contrast === '#0f172a' ? 'text-slate-950 hover:brightness-105 shadow-lg' : 'text-white hover:brightness-110 shadow-lg',
+      iconColor: '',
+      cardStyle: {
+        borderColor: `${primary}cc`,
+        background: isDarkMode
+          ? `linear-gradient(135deg, ${primary}24 0%, rgba(15, 23, 42, 0.96) 55%, ${darker}22 100%)`
+          : `linear-gradient(135deg, ${primary}12 0%, #ffffff 55%, ${primary}0e 100%)`,
+        boxShadow: `0 10px 25px -8px ${primary}33`,
+      },
+      buttonStyle: {
+        background: `linear-gradient(135deg, ${primary}, ${darker})`,
+        color: contrast,
+      },
+      badgeStyle: {
+        backgroundColor: `${primary}24`,
+        borderColor: `${primary}66`,
+        color: isDarkMode ? brighter : darker,
+      },
+      iconStyle: {
+        color: isDarkMode ? brighter : primary,
+      },
+      accentStyle: {
+        color: isDarkMode ? brighter : darker,
+      },
+    };
+  }
   switch (color) {
     case 'red':
       return {

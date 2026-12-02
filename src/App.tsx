@@ -61,14 +61,26 @@ import {
   saveAndApplyBorderRadiusStyle,
 } from './utils/borderRadiusTheme';
 import { DialectProvider } from './utils/dialect';
-import { getEffectiveCourseTheme } from './utils/courseThemes';
+import {
+  getEffectiveCourseTheme,
+  loadSavedCustomThemeHex,
+  normalizeThemeHex,
+  saveCustomThemeHex,
+} from './utils/courseThemes';
+import {
+  PortalBackgroundTheme,
+  loadSavedBackgroundTheme,
+  loadSavedCustomBackgroundHex,
+  saveBackgroundTheme,
+  saveCustomBackgroundHex,
+} from './utils/backgroundTheme';
 import { AlertTriangle, X } from 'lucide-react';
 
 const STUDENT_SESSION_KEY = 'raad_student_auth_session';
 const THEME_STORAGE_KEY = 'raad_platform_theme_dark';
 const CACHED_SETTINGS_KEY = 'raad_cached_system_settings';
 const COURSE_THEME_STORAGE_KEY = 'raad_student_course_theme_color';
-const VALID_THEME_COLORS: CourseThemeColor[] = ['default', 'red', 'green', 'blue', 'purple', 'pink', 'orange', 'black'];
+const VALID_THEME_COLORS: CourseThemeColor[] = ['default', 'red', 'green', 'blue', 'purple', 'pink', 'orange', 'black', 'custom'];
 
 function normalizeThemeColor(value: unknown): CourseThemeColor | null {
   if (value === 'white') return 'orange';
@@ -896,6 +908,39 @@ export default function App() {
     }
   }, [currentUser?.id]);
 
+  const [customThemeHex, setCustomThemeHex] = useState<string>(() =>
+    loadSavedCustomThemeHex(currentUser?.id)
+  );
+  const customThemeSyncTimerRef = useRef<number | null>(null);
+
+  const [backgroundTheme, setBackgroundTheme] = useState<PortalBackgroundTheme>(() =>
+    loadSavedBackgroundTheme(currentUser?.id)
+  );
+  const [customBackgroundHex, setCustomBackgroundHex] = useState<string>(() =>
+    loadSavedCustomBackgroundHex(currentUser?.id)
+  );
+
+  useEffect(() => {
+    setBackgroundTheme(loadSavedBackgroundTheme(currentUser?.id));
+    setCustomBackgroundHex(loadSavedCustomBackgroundHex(currentUser?.id));
+    const savedCustomHex = loadSavedCustomThemeHex(currentUser?.id);
+    if (currentUser?.preferredCustomThemeHex) {
+      setCustomThemeHex(normalizeThemeHex(currentUser.preferredCustomThemeHex, savedCustomHex));
+    } else {
+      setCustomThemeHex(savedCustomHex);
+    }
+  }, [currentUser?.id]);
+
+  const handleSelectBackgroundTheme = (theme: PortalBackgroundTheme) => {
+    const saved = saveBackgroundTheme(theme, currentUser?.id);
+    setBackgroundTheme(saved);
+  };
+
+  const handleSelectCustomBackgroundHex = (hex: string) => {
+    const saved = saveCustomBackgroundHex(hex, currentUser?.id);
+    setCustomBackgroundHex(saved);
+  };
+
   // Apply charcoal/black mode globally when student's active theme is 'black'
   useEffect(() => {
     const isAllBlack = Boolean(currentUser && !isAdminOpen && courseThemeColor === 'black');
@@ -927,6 +972,43 @@ export default function App() {
       } catch (err) {
         console.warn('Failed to update preferredThemeColor in Firestore:', err);
       }
+    }
+  };
+
+  const handleSelectCustomThemeHex = (hex: string) => {
+    const normalized = saveCustomThemeHex(hex, currentUser?.id);
+    setCustomThemeHex(normalized);
+    setCourseThemeColor('custom');
+    saveThemeForUser(currentUser?.id, 'custom');
+
+    if (currentUser?.id) {
+      const targetUserId = currentUser.id;
+      pendingThemeRef.current = { userId: targetUserId, color: 'custom' };
+      setCurrentUser((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          preferredThemeColor: 'custom' as CourseThemeColor,
+          preferredCustomThemeHex: normalized,
+        };
+        try {
+          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updated));
+        } catch (e) {}
+        return updated;
+      });
+
+      if (customThemeSyncTimerRef.current) {
+        window.clearTimeout(customThemeSyncTimerRef.current);
+      }
+      customThemeSyncTimerRef.current = window.setTimeout(() => {
+        setDoc(
+          doc(db, 'users', targetUserId),
+          { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
+          { merge: true }
+        )
+          .then(() => trackLocalWrite(1, 'حفظ اللون المخصص للمنصة'))
+          .catch(() => {});
+      }, 750);
     }
   };
 
@@ -996,7 +1078,7 @@ export default function App() {
   }, []);
 
   const themeCssVars = useMemo(() => {
-    const effective = getEffectiveCourseTheme(courseThemeColor, systemSettings.activeTheme);
+    const effective = getEffectiveCourseTheme(courseThemeColor, systemSettings.activeTheme, customThemeHex);
     const hex = courseThemeColor === 'black' ? '#cbd5e1' : effective.primary || '#2563eb';
     const clean = hex.replace('#', '');
     let r = 37;
@@ -1018,7 +1100,7 @@ export default function App() {
       '--raad-theme-glow': `rgba(${r}, ${g}, ${b}, 0.28)`,
       '--raad-theme-glow-soft': `rgba(${r}, ${g}, ${b}, 0.16)`,
     } as React.CSSProperties;
-  }, [courseThemeColor, systemSettings.activeTheme]);
+  }, [courseThemeColor, customThemeHex, systemSettings.activeTheme]);
 
   return (
     <DialectProvider>
@@ -1077,8 +1159,14 @@ export default function App() {
               onSelectCourse={handleSelectCourse}
               currentThemeColor={courseThemeColor}
               onSelectThemeColor={handleSelectCourseThemeColor}
+              customThemeHex={customThemeHex}
+              onSelectCustomThemeHex={handleSelectCustomThemeHex}
               borderRadiusStyle={borderRadiusStyle}
               onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
+              backgroundTheme={backgroundTheme}
+              onSelectBackgroundTheme={handleSelectBackgroundTheme}
+              customBackgroundHex={customBackgroundHex}
+              onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
             />
           </ErrorBoundary>
         ) : (
@@ -1095,8 +1183,12 @@ export default function App() {
               onBackToCourses={() => setActiveCourse(null)}
               currentThemeColor={courseThemeColor}
               onSelectThemeColor={handleSelectCourseThemeColor}
+              customThemeHex={customThemeHex}
+              onSelectCustomThemeHex={handleSelectCustomThemeHex}
               borderRadiusStyle={borderRadiusStyle}
               onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
+              backgroundTheme={backgroundTheme}
+              customBackgroundHex={customBackgroundHex}
               preloadedSections={sections}
               preloadedResources={resources}
               preloadedContentItems={contentItems}

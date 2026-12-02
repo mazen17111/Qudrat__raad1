@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   BookOpen,
   Lock,
@@ -25,19 +25,40 @@ import {
   AlertTriangle,
   Crown,
   Pause,
+  Palette,
 } from 'lucide-react';
 import { StudentUser, CourseItem, SystemSettings, CourseThemeColor } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
-import { COURSE_COLOR_OPTIONS, getEnterPlatformButtonClass } from '../utils/courseThemes';
+import {
+  COURSE_COLOR_OPTIONS,
+  getEffectiveCourseTheme,
+  getEnterPlatformButtonClass,
+  getEnterPlatformButtonStyle,
+  getThemeContrastTextColor,
+  loadSavedCustomThemeHex,
+  saveCustomThemeHex,
+} from '../utils/courseThemes';
 import {
   BorderRadiusStyle,
   loadSavedBorderRadiusStyle,
   saveAndApplyBorderRadiusStyle,
 } from '../utils/borderRadiusTheme';
 import { DIALECT_OPTIONS, useDialect } from '../utils/dialect';
+import {
+  PortalBackgroundTheme,
+  PORTAL_BACKGROUND_OPTIONS,
+  BackgroundSurfacePalette,
+  getBackgroundOption,
+  getBackgroundSurfacePalette,
+  loadSavedBackgroundTheme,
+  loadSavedCustomBackgroundHex,
+  saveBackgroundTheme,
+  saveCustomBackgroundHex,
+} from '../utils/backgroundTheme';
+import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
 
 interface CoursesPortalProps {
   currentUser: StudentUser;
@@ -51,38 +72,84 @@ interface CoursesPortalProps {
   onActivateCourse: (courseId: string) => Promise<void>;
   currentThemeColor?: CourseThemeColor;
   onSelectThemeColor?: (color: CourseThemeColor) => void;
+  customThemeHex?: string;
+  onSelectCustomThemeHex?: (hex: string) => void;
   borderRadiusStyle?: BorderRadiusStyle;
   onSelectBorderRadiusStyle?: (style: BorderRadiusStyle) => void;
+  backgroundTheme?: PortalBackgroundTheme;
+  onSelectBackgroundTheme?: (theme: PortalBackgroundTheme) => void;
+  customBackgroundHex?: string;
+  onSelectCustomBackgroundHex?: (hex: string) => void;
 }
+
+const CourseCoverImage: React.FC<{
+  imageUrl?: string;
+  title: string;
+  variant: 'enrolled' | 'available';
+}> = ({ imageUrl, title, variant }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [imageUrl]);
+
+  if (imageUrl && !failed) {
+    return (
+      <img
+        key={imageUrl}
+        src={imageUrl}
+        alt={title}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+        loading="eager"
+        decoding="async"
+      />
+    );
+  }
+
+  return variant === 'enrolled' ? (
+    <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 text-emerald-400">
+      <Award className="w-16 h-16" />
+    </div>
+  ) : (
+    <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-indigo-950 via-slate-900 to-slate-950 text-indigo-400">
+      <BookOpen className="w-16 h-16" />
+    </div>
+  );
+};
 
 const MemoEnrolledCourseCard = React.memo<{
   course: CourseItem;
   isDarkMode: boolean;
+  bgSurface?: BackgroundSurfacePalette | null;
   enterBtnClass: string;
+  enterBtnStyle?: React.CSSProperties;
   enterCourseLabel: string;
   onSelectCourse: (course: CourseItem) => void;
-}>(({ course, isDarkMode, enterBtnClass, enterCourseLabel, onSelectCourse }) => (
+}>(({ course, isDarkMode, bgSurface, enterBtnClass, enterBtnStyle, enterCourseLabel, onSelectCourse }) => (
   <div
+    data-bg-surface={bgSurface?.tone}
+    style={
+      bgSurface
+        ? {
+            backgroundColor: bgSurface.menuBg,
+            borderColor: bgSurface.menuBorder,
+            color: bgSurface.textPrimary,
+            backdropFilter: 'blur(12px)',
+          }
+        : undefined
+    }
     className={`raad-card-interactive rounded-3xl p-5 sm:p-6 border-2 flex flex-col justify-between gap-5 shadow-lg ${
-      isDarkMode
+      bgSurface
+        ? ''
+        : isDarkMode
         ? 'bg-slate-900/95 border-emerald-500/40 hover:border-emerald-400'
         : 'bg-white border-emerald-500/40 hover:border-emerald-500 shadow-sm'
     }`}
   >
     <div className="w-full aspect-video rounded-2xl overflow-hidden bg-slate-800 border border-slate-700/80 shrink-0 relative group shadow-inner">
-      {course.imageUrl ? (
-        <img
-          src={course.imageUrl}
-          alt={course.title}
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-          loading="lazy"
-          decoding="async"
-        />
-      ) : (
-        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 text-emerald-400">
-          <Award className="w-16 h-16" />
-        </div>
-      )}
+      <CourseCoverImage imageUrl={course.imageUrl} title={course.title} variant="enrolled" />
 
       <span className="absolute top-3 right-3 px-3 py-1 rounded-xl bg-emerald-950/95 text-emerald-300 border border-emerald-500/40 text-xs font-black shadow-md">
         مفعل لديك ✓
@@ -103,6 +170,7 @@ const MemoEnrolledCourseCard = React.memo<{
     <button
       type="button"
       onClick={() => onSelectCourse(course)}
+      style={enterBtnStyle}
       className={`w-full py-3.5 sm:py-4 px-4 rounded-2xl font-black text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer ${enterBtnClass}`}
     >
       <Zap className="w-4 h-4" />
@@ -116,7 +184,9 @@ const MemoAvailableCourseCard = React.memo<{
   idx: number;
   isEnrolled: boolean;
   isDarkMode: boolean;
+  bgSurface?: BackgroundSurfacePalette | null;
   enterBtnClass: string;
+  enterBtnStyle?: React.CSSProperties;
   courseCardTag: string;
   enterCourseBtn: string;
   activatePaidBtn: string;
@@ -128,7 +198,9 @@ const MemoAvailableCourseCard = React.memo<{
   idx,
   isEnrolled,
   isDarkMode,
+  bgSurface,
   enterBtnClass,
+  enterBtnStyle,
   courseCardTag,
   enterCourseBtn,
   activatePaidBtn,
@@ -138,8 +210,21 @@ const MemoAvailableCourseCard = React.memo<{
 }) => (
   <div
     onClick={() => onSelectCourseId(course.id)}
+    data-bg-surface={bgSurface?.tone}
+    style={
+      bgSurface
+        ? {
+            backgroundColor: bgSurface.menuBg,
+            borderColor: bgSurface.menuBorder,
+            color: bgSurface.textPrimary,
+            backdropFilter: 'blur(12px)',
+          }
+        : undefined
+    }
     className={`raad-card-interactive rounded-3xl p-5 sm:p-6 border-2 flex flex-col justify-between gap-5 shadow-lg ${
-      isEnrolled
+      bgSurface
+        ? ''
+        : isEnrolled
         ? isDarkMode
           ? 'bg-slate-900/95 border-emerald-500/50 hover:border-emerald-400'
           : 'bg-white border-emerald-500/50 hover:border-emerald-600'
@@ -153,19 +238,7 @@ const MemoAvailableCourseCard = React.memo<{
     }`}
   >
     <div className="w-full aspect-video rounded-2xl overflow-hidden bg-slate-800 border border-slate-700/80 shrink-0 relative group shadow-inner">
-      {course.imageUrl ? (
-        <img
-          src={course.imageUrl}
-          alt={course.title}
-          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-          loading="lazy"
-          decoding="async"
-        />
-      ) : (
-        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-indigo-950 via-slate-900 to-slate-950 text-indigo-400">
-          <BookOpen className="w-16 h-16" />
-        </div>
-      )}
+      <CourseCoverImage imageUrl={course.imageUrl} title={course.title} variant="available" />
 
       <div
         className={`absolute top-3 right-3 px-3 py-1 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md ${
@@ -212,6 +285,7 @@ const MemoAvailableCourseCard = React.memo<{
         e.stopPropagation();
         onActivateClick(course);
       }}
+      style={isEnrolled ? enterBtnStyle : undefined}
       className={`w-full py-3.5 sm:py-4 px-4 rounded-2xl text-white font-black text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-2 cursor-pointer ${
         isEnrolled
           ? enterBtnClass
@@ -252,8 +326,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   onActivateCourse,
   currentThemeColor = 'default',
   onSelectThemeColor,
+  customThemeHex,
+  onSelectCustomThemeHex,
   borderRadiusStyle,
   onSelectBorderRadiusStyle,
+  backgroundTheme,
+  onSelectBackgroundTheme,
+  customBackgroundHex,
+  onSelectCustomBackgroundHex,
 }) => {
   const { dialect, setDialect, t } = useDialect();
   // Sort courses by order
@@ -271,9 +351,18 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
     return sortedCourses.filter((c) => enrolledCourseIdSet.has(c.id));
   }, [sortedCourses, enrolledCourseIdSet]);
 
+  const [localCustomThemeHex, setLocalCustomThemeHex] = useState<string>(() =>
+    loadSavedCustomThemeHex(currentUser?.id)
+  );
+  const activeCustomThemeHex = customThemeHex ?? localCustomThemeHex;
+
   const enterBtnClass = useMemo(
     () => getEnterPlatformButtonClass(currentThemeColor),
     [currentThemeColor]
+  );
+  const enterBtnStyle = useMemo(
+    () => getEnterPlatformButtonStyle(currentThemeColor, activeCustomThemeHex),
+    [currentThemeColor, activeCustomThemeHex]
   );
 
   // Selected course for preview (defaults to first course)
@@ -300,13 +389,54 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
     loadSavedBorderRadiusStyle()
   );
+  const [localBackgroundTheme, setLocalBackgroundTheme] = useState<PortalBackgroundTheme>(() =>
+    loadSavedBackgroundTheme(currentUser?.id)
+  );
+  const [localCustomBackgroundHex, setLocalCustomBackgroundHex] = useState<string>(() =>
+    loadSavedCustomBackgroundHex(currentUser?.id)
+  );
 
   const activeRadiusStyle: BorderRadiusStyle = borderRadiusStyle ?? localRadiusStyle;
+  const activeBackgroundTheme: PortalBackgroundTheme = backgroundTheme ?? localBackgroundTheme;
+  const activeCustomBackgroundHex: string = customBackgroundHex ?? localCustomBackgroundHex;
+  const activeBackgroundOption = getBackgroundOption(activeBackgroundTheme);
+  const bgSurface = useMemo(
+    () =>
+      getBackgroundSurfacePalette(
+        activeBackgroundTheme,
+        isDarkMode || currentThemeColor === 'black',
+        activeCustomBackgroundHex
+      ),
+    [activeBackgroundTheme, isDarkMode, currentThemeColor, activeCustomBackgroundHex]
+  );
 
   const handleRadiusSelect = (style: BorderRadiusStyle) => {
     const applied = saveAndApplyBorderRadiusStyle(style);
     setLocalRadiusStyle(applied);
     onSelectBorderRadiusStyle?.(applied);
+  };
+
+  const handleBackgroundThemeSelect = (theme: PortalBackgroundTheme) => {
+    const applied = saveBackgroundTheme(theme, currentUser?.id);
+    setLocalBackgroundTheme(applied);
+    onSelectBackgroundTheme?.(applied);
+  };
+
+  const handleCustomBackgroundHexPick = (hex: string) => {
+    const normalized = saveCustomBackgroundHex(hex, currentUser?.id);
+    setLocalCustomBackgroundHex(normalized);
+    onSelectCustomBackgroundHex?.(normalized);
+    handleBackgroundThemeSelect('custom');
+  };
+
+  const handleCustomThemeHexPick = (hex: string) => {
+    const normalized = saveCustomThemeHex(hex, currentUser?.id);
+    setLocalCustomThemeHex(normalized);
+    if (onSelectCustomThemeHex) {
+      onSelectCustomThemeHex(normalized);
+    } else {
+      onSelectThemeColor?.('custom');
+    }
   };
 
   // Secret Admin 20-clicks trigger strictly on the word "محفوظة" in the footer
@@ -374,7 +504,10 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
     }
   };
 
-  const activeTheme = systemSettings.activeTheme;
+  const activeTheme = useMemo(
+    () => getEffectiveCourseTheme(currentThemeColor, systemSettings.activeTheme, activeCustomThemeHex),
+    [currentThemeColor, systemSettings.activeTheme, activeCustomThemeHex]
+  );
   const whatsappNum = (systemSettings.whatsappNumber || '966500000000').trim();
   const cleanTelegram = (systemSettings.telegramUsername || '@raad_aksam').replace(/^@/, '').trim();
 
@@ -395,23 +528,39 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
   return (
     <div
-      className={`min-h-screen flex flex-col justify-between transition-colors duration-200 select-none ${
-        currentThemeColor === 'black'
-          ? 'bg-[#1a1d23] text-slate-100'
-          : isDarkMode
-          ? 'bg-slate-950 text-slate-100'
-          : 'bg-slate-50 text-slate-900'
+      className={`relative isolate min-h-screen flex flex-col justify-between transition-colors duration-200 select-none bg-transparent ${
+        currentThemeColor === 'black' || isDarkMode ? 'text-slate-100' : 'text-slate-900'
       }`}
       dir="rtl"
     >
+      <PortalBackgroundCanvas
+        theme={activeBackgroundTheme}
+        customHex={activeCustomBackgroundHex}
+        isDarkMode={isDarkMode}
+        isBlackTheme={currentThemeColor === 'black'}
+      />
+
       {/* ================= TOP HEADER ================= */}
       <header
-        className={`sticky top-0 z-40 px-2.5 sm:px-6 md:px-8 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 sm:gap-3 shadow-md ${
-          currentThemeColor === 'black'
+        data-bg-surface={bgSurface?.tone}
+        style={
+          bgSurface
+            ? {
+                backgroundColor: bgSurface.barBg,
+                borderColor: bgSurface.barBorder,
+                color: bgSurface.textPrimary,
+                backdropFilter: 'blur(14px)',
+              }
+            : undefined
+        }
+        className={`sticky top-0 z-40 px-2.5 sm:px-6 md:px-8 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 sm:gap-3 shadow-md transition-colors ${
+          bgSurface
+            ? ''
+            : currentThemeColor === 'black'
             ? 'bg-[#232730] border-white/15'
             : isDarkMode
-            ? 'bg-slate-900 border-slate-800'
-            : 'bg-white border-slate-200'
+            ? 'bg-slate-900/95 backdrop-blur-md border-slate-800'
+            : 'bg-white/95 backdrop-blur-md border-slate-200'
         }`}
       >
         {/* Brand: Completely normal text, no pointer or button hover */}
@@ -476,8 +625,20 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           <button
             type="button"
             onClick={toggleDarkMode}
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.menuItemBg,
+                    borderColor: bgSurface.menuBorder,
+                  }
+                : undefined
+            }
             className={`p-2 rounded-xl border transition cursor-pointer ${
-              isDarkMode
+              bgSurface
+                ? isDarkMode
+                  ? 'text-amber-300'
+                  : 'text-slate-800 shadow-sm'
+                : isDarkMode
                 ? 'bg-slate-800 border-slate-700 text-amber-300 hover:bg-slate-700'
                 : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100 shadow-sm'
             }`}
@@ -495,15 +656,22 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             }}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
+            customThemeHex={activeCustomThemeHex}
+            onSelectCustomThemeHex={handleCustomThemeHexPick}
             borderRadiusStyle={borderRadiusStyle}
             onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
+            backgroundTheme={activeBackgroundTheme}
+            customBackgroundHex={activeCustomBackgroundHex}
             isDarkMode={isDarkMode}
           />
         </div>
       </header>
 
       {/* ================= MAIN VIEWPORT CONTAINER ================= */}
-      <main className="flex-1 max-w-[1750px] w-full mx-auto p-3 sm:p-4 md:p-5 flex flex-col gap-3 sm:gap-4">
+      <main
+        data-portal-main="true"
+        className="relative z-10 flex-1 max-w-[1750px] w-full mx-auto p-3 sm:p-4 md:p-5 flex flex-col gap-3 sm:gap-4"
+      >
         {/* ================= 2. COUNTER PAUSED BANNER ================= */}
         {currentUser.isCounterPaused && (
           <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-purple-700/90 via-indigo-700/90 to-purple-800/90 text-white shadow-xl shadow-purple-700/20 border-2 border-purple-400 flex flex-wrap items-center justify-between gap-4 animate-in fade-in duration-200">
@@ -633,8 +801,21 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
         {/* ================= مستطيل الطالب الطويل بالعرض: الصورة + مرحباً واسم الطالب + الألوان المتاحة + شكل الحواف ================= */}
         <section
           aria-label="ترحيب الطالب وتخصيص مظهر المنصة"
+          data-bg-surface={bgSurface?.tone}
+          style={
+            bgSurface
+              ? {
+                  backgroundColor: bgSurface.menuBg,
+                  borderColor: bgSurface.menuBorder,
+                  color: bgSurface.textPrimary,
+                  backdropFilter: 'blur(12px)',
+                }
+              : undefined
+          }
           className={`w-full rounded-2xl border px-3.5 py-3 sm:px-6 sm:py-4 shadow-md transition-colors flex flex-col gap-3 ${
-            currentThemeColor === 'black'
+            bgSurface
+              ? ''
+              : currentThemeColor === 'black'
               ? 'bg-[#232730] border-white/15 text-slate-100'
               : isDarkMode
               ? 'bg-slate-900/95 border-slate-800 text-white'
@@ -681,8 +862,11 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
           {/* فاصل */}
           <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
             className={`border-t ${
-              currentThemeColor === 'black'
+              bgSurface
+                ? ''
+                : currentThemeColor === 'black'
                 ? 'border-white/15'
                 : isDarkMode
                 ? 'border-slate-800'
@@ -728,17 +912,256 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   </button>
                 );
               })}
+              {/* اختيار لون مخصص حر للمنصة */}
+              <label
+                title="تحديد لون مخصص للمنصة من اختيارك"
+                aria-label="تحديد لون مخصص للمنصة"
+                data-theme-swatch="true"
+                data-keep-circle="true"
+                style={
+                  bgSurface
+                    ? {
+                        backgroundColor:
+                          currentThemeColor === 'custom'
+                            ? bgSurface.menuElevatedBg
+                            : bgSurface.menuItemBg,
+                        borderColor:
+                          currentThemeColor === 'custom'
+                            ? bgSurface.tone === 'dark'
+                              ? '#ffffff'
+                              : '#0f172a'
+                            : bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                      }
+                    : undefined
+                }
+                className={`relative h-8 sm:h-9 px-2.5 rounded-full flex items-center gap-1.5 text-[11px] sm:text-xs font-black transition cursor-pointer shrink-0 border whitespace-nowrap ${
+                  bgSurface
+                    ? currentThemeColor === 'custom'
+                      ? bgSurface.tone === 'dark'
+                        ? 'ring-2 ring-white/40 shadow-md'
+                        : 'ring-2 ring-slate-900/25 shadow-sm'
+                      : 'hover:opacity-90'
+                    : currentThemeColor === 'custom'
+                    ? isDarkMode
+                      ? 'bg-slate-800 border-white text-white ring-2 ring-white/40 shadow-md'
+                      : 'bg-slate-100 border-slate-900 text-slate-900 ring-2 ring-slate-900/25 shadow-sm'
+                    : isDarkMode || currentThemeColor === 'black'
+                    ? 'bg-slate-800/70 border-slate-600/80 text-slate-200 hover:bg-slate-800 hover:border-slate-400'
+                    : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100 hover:border-slate-500'
+                }`}
+              >
+                <input
+                  type="color"
+                  value={activeCustomThemeHex}
+                  onChange={(e) => handleCustomThemeHexPick(e.target.value)}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  aria-label="اختر لون المنصة بحرية"
+                />
+                <span
+                  data-theme-swatch="true"
+                  data-keep-circle="true"
+                  className="w-4 h-4 rounded-full border border-white/50 shadow-xs shrink-0 flex items-center justify-center"
+                  style={{
+                    background:
+                      currentThemeColor === 'custom'
+                        ? activeCustomThemeHex
+                        : 'conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                  }}
+                >
+                  {currentThemeColor === 'custom' && (
+                    <Check
+                      className="w-2.5 h-2.5 stroke-[3]"
+                      style={{ color: getThemeContrastTextColor(activeCustomThemeHex) }}
+                    />
+                  )}
+                </span>
+                <Palette className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                <span>اختر لون</span>
+              </label>
             </div>
 
             <span className="text-xs sm:text-sm font-bold text-sky-500">
-              ({COURSE_COLOR_OPTIONS.find((c) => c.id === currentThemeColor)?.label || 'الافتراضي'})
+              (
+              {currentThemeColor === 'custom'
+                ? 'لون مخصص'
+                : COURSE_COLOR_OPTIONS.find((c) => c.id === currentThemeColor)?.label || 'الافتراضي'}
+              )
+            </span>
+          </div>
+
+          {/* 2.5 خيار صغير: شكل الخلفية (الافتراضي وهو الطبيعي + ألوان مع رسومات خفيفة + تحديد لون حر) */}
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 text-right pt-0.5">
+            <span
+              className={`text-xs sm:text-sm font-black shrink-0 ${
+                isDarkMode || currentThemeColor === 'black' ? 'text-slate-300' : 'text-slate-700'
+              }`}
+            >
+              شكل الخلفية:
+            </span>
+
+            <div
+              className="flex flex-wrap items-center gap-1.5 sm:gap-2"
+              role="group"
+              aria-label="اختيار شكل ولون الخلفية"
+            >
+              {PORTAL_BACKGROUND_OPTIONS.map((option) => {
+                const isSelected = activeBackgroundTheme === option.id;
+                const swatchStyle = isDarkMode || currentThemeColor === 'black'
+                  ? option.swatchDark
+                  : option.swatchLight;
+
+                if (option.id === 'natural') {
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => handleBackgroundThemeSelect(option.id)}
+                      aria-pressed={isSelected}
+                      aria-label={option.label}
+                      title={option.label}
+                      data-theme-swatch="true"
+                      data-keep-circle="true"
+                      style={
+                        bgSurface
+                          ? {
+                              backgroundColor: bgSurface.menuItemBg,
+                              borderColor: bgSurface.menuBorder,
+                              color: bgSurface.textPrimary,
+                            }
+                          : undefined
+                      }
+                      className={`h-6 sm:h-7 px-2.5 rounded-full flex items-center gap-1.5 text-[11px] font-black transition cursor-pointer shrink-0 border whitespace-nowrap ${
+                        bgSurface
+                          ? 'hover:opacity-90'
+                          : isSelected
+                          ? isDarkMode || currentThemeColor === 'black'
+                            ? 'bg-slate-800 border-sky-400 text-sky-200 ring-2 ring-sky-400/40 shadow-sm'
+                            : 'bg-slate-100 border-slate-900 text-slate-900 ring-2 ring-slate-900/20 shadow-xs'
+                          : isDarkMode || currentThemeColor === 'black'
+                          ? 'bg-slate-800/60 border-slate-600/80 text-slate-300 hover:bg-slate-800'
+                          : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span
+                        data-theme-swatch="true"
+                        data-keep-circle="true"
+                        className="w-3 h-3 rounded-full border border-slate-400/60 shrink-0"
+                        style={{ background: swatchStyle }}
+                      />
+                      <span>{option.shortLabel}</span>
+                      {isSelected && <Check className="w-3 h-3 shrink-0 stroke-[3]" />}
+                    </button>
+                  );
+                }
+
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => handleBackgroundThemeSelect(option.id)}
+                    aria-pressed={isSelected}
+                    aria-label={option.label}
+                    title={option.label}
+                    data-theme-swatch="true"
+                    data-keep-circle="true"
+                    style={{ background: swatchStyle }}
+                    className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-transform cursor-pointer shrink-0 border ${
+                      isSelected
+                        ? isDarkMode || currentThemeColor === 'black'
+                          ? 'border-white ring-2 ring-offset-2 ring-offset-slate-900 ring-white scale-110 shadow-md'
+                          : 'border-slate-900 ring-2 ring-offset-2 ring-offset-white ring-slate-900 scale-110 shadow-md'
+                        : 'border-white/40 opacity-85 hover:opacity-100 hover:scale-105'
+                    }`}
+                  >
+                    {isSelected && (
+                      <Check className="w-3 h-3 text-white stroke-[3] drop-shadow-sm" />
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* اختيار لون مخصص حر للخلفية */}
+              <label
+                title="تحديد لون مخصص للخلفية من اختيارك"
+                aria-label="تحديد لون مخصص للخلفية"
+                data-theme-swatch="true"
+                data-keep-circle="true"
+                style={
+                  bgSurface
+                    ? {
+                        backgroundColor:
+                          activeBackgroundTheme === 'custom'
+                            ? bgSurface.menuElevatedBg
+                            : bgSurface.menuItemBg,
+                        borderColor:
+                          activeBackgroundTheme === 'custom'
+                            ? bgSurface.tone === 'dark'
+                              ? '#ffffff'
+                              : '#0f172a'
+                            : bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                      }
+                    : undefined
+                }
+                className={`relative h-6 sm:h-7 px-2 rounded-full flex items-center gap-1.5 text-[11px] font-black transition cursor-pointer shrink-0 border whitespace-nowrap ${
+                  bgSurface
+                    ? activeBackgroundTheme === 'custom'
+                      ? bgSurface.tone === 'dark'
+                        ? 'ring-2 ring-white/40 shadow-sm'
+                        : 'ring-2 ring-slate-900/20 shadow-xs'
+                      : 'hover:opacity-90'
+                    : activeBackgroundTheme === 'custom'
+                    ? isDarkMode || currentThemeColor === 'black'
+                      ? 'bg-slate-800 border-white text-white ring-2 ring-white/40 shadow-sm'
+                      : 'bg-slate-100 border-slate-900 text-slate-900 ring-2 ring-slate-900/20 shadow-xs'
+                    : isDarkMode || currentThemeColor === 'black'
+                    ? 'bg-slate-800/60 border-slate-600/80 text-slate-300 hover:bg-slate-800'
+                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <input
+                  type="color"
+                  value={activeCustomBackgroundHex}
+                  onChange={(e) => handleCustomBackgroundHexPick(e.target.value)}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  aria-label="اختر لون الخلفية بحرية"
+                />
+                <span
+                  data-theme-swatch="true"
+                  data-keep-circle="true"
+                  className="w-3.5 h-3.5 rounded-full border border-white/50 shrink-0 flex items-center justify-center"
+                  style={{
+                    background:
+                      activeBackgroundTheme === 'custom'
+                        ? activeCustomBackgroundHex
+                        : 'conic-gradient(from 0deg, #38bdf8, #34d399, #fbbf24, #a78bfa, #fb7185, #38bdf8)',
+                  }}
+                >
+                  {activeBackgroundTheme === 'custom' && (
+                    <Check
+                      className="w-2.5 h-2.5 stroke-[3]"
+                      style={{ color: getThemeContrastTextColor(activeCustomBackgroundHex) }}
+                    />
+                  )}
+                </span>
+                <Palette className="w-3 h-3 shrink-0 opacity-85" />
+                <span>اختر لون</span>
+              </label>
+            </div>
+
+            <span className="text-[11px] sm:text-xs font-bold text-sky-500">
+              ({activeBackgroundOption.label})
             </span>
           </div>
 
           {/* فاصل */}
           <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
             className={`border-t ${
-              currentThemeColor === 'black'
+              bgSurface
+                ? ''
+                : currentThemeColor === 'black'
                 ? 'border-white/15'
                 : isDarkMode
                 ? 'border-slate-800'
@@ -761,11 +1184,22 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 type="button"
                 onClick={() => handleRadiusSelect('rounded')}
                 aria-pressed={activeRadiusStyle === 'rounded'}
+                style={
+                  bgSurface && activeRadiusStyle !== 'rounded'
+                    ? {
+                        backgroundColor: bgSurface.menuItemBg,
+                        borderColor: bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                      }
+                    : undefined
+                }
                 className={`px-2.5 sm:px-3.5 py-2 rounded-lg border flex items-center justify-center gap-1.5 sm:gap-2 text-[11px] sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                   activeRadiusStyle === 'rounded'
-                    ? isDarkMode || currentThemeColor === 'black'
+                    ? (bgSurface ? bgSurface.tone === 'dark' : isDarkMode || currentThemeColor === 'black')
                       ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/40 shadow-sm'
                       : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/30 shadow-xs'
+                    : bgSurface
+                    ? 'hover:opacity-90'
                     : isDarkMode || currentThemeColor === 'black'
                     ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
                     : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
@@ -789,11 +1223,22 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 type="button"
                 onClick={() => handleRadiusSelect('sharp')}
                 aria-pressed={activeRadiusStyle === 'sharp'}
+                style={
+                  bgSurface && activeRadiusStyle !== 'sharp'
+                    ? {
+                        backgroundColor: bgSurface.menuItemBg,
+                        borderColor: bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                      }
+                    : undefined
+                }
                 className={`px-2.5 sm:px-3.5 py-2 rounded-lg border flex items-center justify-center gap-1.5 sm:gap-2 text-[11px] sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                   activeRadiusStyle === 'sharp'
-                    ? isDarkMode || currentThemeColor === 'black'
+                    ? (bgSurface ? bgSurface.tone === 'dark' : isDarkMode || currentThemeColor === 'black')
                       ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/40 shadow-sm'
                       : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/30 shadow-xs'
+                    : bgSurface
+                    ? 'hover:opacity-90'
                     : isDarkMode || currentThemeColor === 'black'
                     ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
                     : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
@@ -817,8 +1262,11 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
           {/* فاصل */}
           <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
             className={`border-t ${
-              currentThemeColor === 'black'
+              bgSurface
+                ? ''
+                : currentThemeColor === 'black'
                 ? 'border-white/15'
                 : isDarkMode
                 ? 'border-slate-800'
@@ -845,11 +1293,22 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                     type="button"
                     onClick={() => setDialect(option.id)}
                     aria-pressed={isSelected}
+                    style={
+                      bgSurface && !isSelected
+                        ? {
+                            backgroundColor: bgSurface.menuItemBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                          }
+                        : undefined
+                    }
                     className={`px-2 sm:px-3.5 py-2 rounded-lg border flex items-center justify-center gap-1 sm:gap-2 text-[11px] sm:text-sm font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
                       isSelected
-                        ? isDarkMode || currentThemeColor === 'black'
+                        ? (bgSurface ? bgSurface.tone === 'dark' : isDarkMode || currentThemeColor === 'black')
                           ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 ring-2 ring-emerald-400/40 shadow-sm'
                           : 'bg-emerald-50 border-emerald-600 text-emerald-700 ring-2 ring-emerald-500/30 shadow-xs'
+                        : bgSurface
+                        ? 'hover:opacity-90'
                         : isDarkMode || currentThemeColor === 'black'
                         ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
                         : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
@@ -872,11 +1331,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
         */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 flex-1 items-start">
           {/* ================= RIGHT COLUMN (in RTL): قائمة الخانات الـ 4 تحت بعض في مستطيل فخم بملء الشاشة بالعرض المريح ================= */}
-          <div className={`lg:col-span-5 xl:col-span-4 order-1 lg:order-1 border-2 rounded-3xl p-3.5 sm:p-4.5 flex flex-col justify-start gap-3.5 shadow-2xl transition-colors ${
-            isDarkMode
-              ? 'bg-slate-900 border-slate-800/90 text-white'
-              : 'bg-white border-slate-200 text-slate-900 shadow-xl'
-          }`}>
+          <div
+            data-bg-surface={bgSurface?.tone}
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.menuBg,
+                    borderColor: bgSurface.menuBorder,
+                    color: bgSurface.textPrimary,
+                    backdropFilter: 'blur(12px)',
+                  }
+                : undefined
+            }
+            className={`lg:col-span-5 xl:col-span-4 order-1 lg:order-1 border-2 rounded-3xl p-3.5 sm:p-4.5 flex flex-col justify-start gap-3.5 shadow-2xl transition-colors ${
+              bgSurface
+                ? ''
+                : isDarkMode
+                ? 'bg-slate-900 border-slate-800/90 text-white'
+                : 'bg-white border-slate-200 text-slate-900 shadow-xl'
+            }`}
+          >
             <div className="space-y-2.5">
               {/* الشعار مرفوع للأعلى وظاهر بحجم كبير وواضح وبلا أي مربع أزرق ("ارفع الشعار فوق شوية كمان وارفع قائمة المنصة الرئيسية فوق شوية كمان خليها ظاهرة للطلاب") */}
               <div className="flex flex-col items-center justify-center text-center -mt-1 sm:-mt-1.5 pb-0.5">
@@ -905,18 +1379,37 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               </div>
 
               {/* Header: عنوان القائمة اليمينية */}
-              <div className={`pb-2 border-b flex items-center justify-between ${
-                isDarkMode ? 'border-slate-800/80 text-slate-300' : 'border-slate-200 text-slate-700'
-              }`}>
+              <div
+                style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+                className={`pb-2 border-b flex items-center justify-between ${
+                  bgSurface
+                    ? ''
+                    : isDarkMode
+                    ? 'border-slate-800/80 text-slate-300'
+                    : 'border-slate-200 text-slate-700'
+                }`}
+              >
                 <span className="text-xs font-black flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
                   <span>{t.portalMainMenuTitle}</span>
                 </span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                  isDarkMode
-                    ? 'text-slate-400 bg-slate-900 border-slate-800'
-                    : 'text-slate-600 bg-slate-100 border-slate-200'
-                }`}>
+                <span
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuItemBg,
+                          borderColor: bgSurface.menuBorder,
+                        }
+                      : undefined
+                  }
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                    bgSurface
+                      ? ''
+                      : isDarkMode
+                      ? 'text-slate-400 bg-slate-900 border-slate-800'
+                      : 'text-slate-600 bg-slate-100 border-slate-200'
+                  }`}
+                >
                   أقسام رعد
                 </span>
               </div>
@@ -927,9 +1420,20 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveListView('paid')}
+                  data-active-menu-item={activeListView === 'paid' ? 'true' : undefined}
+                  style={
+                    activeListView !== 'paid' && bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuItemBg,
+                          borderColor: bgSurface.menuBorder,
+                        }
+                      : undefined
+                  }
                   className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'paid'
                       ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 text-white border-emerald-400 shadow-xl shadow-emerald-600/30 ring-2 ring-emerald-500/30'
+                      : bgSurface
+                      ? 'hover:brightness-105'
                       : isDarkMode
                       ? 'bg-slate-900/95 hover:bg-slate-800/90 text-slate-200 border-slate-800 hover:border-slate-700'
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
@@ -981,9 +1485,20 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveListView('available')}
+                  data-active-menu-item={activeListView === 'available' ? 'true' : undefined}
+                  style={
+                    activeListView !== 'available' && bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuItemBg,
+                          borderColor: bgSurface.menuBorder,
+                        }
+                      : undefined
+                  }
                   className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'available'
                       ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-600 text-white border-blue-400 shadow-xl shadow-blue-600/30 ring-2 ring-blue-500/30'
+                      : bgSurface
+                      ? 'hover:brightness-105'
                       : isDarkMode
                       ? 'bg-slate-900/95 hover:bg-slate-800/90 text-slate-200 border-slate-800 hover:border-slate-700'
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
@@ -1035,9 +1550,20 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveListView('steps')}
+                  data-active-menu-item={activeListView === 'steps' ? 'true' : undefined}
+                  style={
+                    activeListView !== 'steps' && bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuItemBg,
+                          borderColor: bgSurface.menuBorder,
+                        }
+                      : undefined
+                  }
                   className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'steps'
                       ? 'bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-600 text-white border-purple-400 shadow-xl shadow-purple-600/30 ring-2 ring-purple-500/30'
+                      : bgSurface
+                      ? 'hover:brightness-105'
                       : isDarkMode
                       ? 'bg-slate-900/95 hover:bg-slate-800/90 text-slate-200 border-slate-800 hover:border-slate-700'
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
@@ -1087,9 +1613,20 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveListView('contact')}
+                  data-active-menu-item={activeListView === 'contact' ? 'true' : undefined}
+                  style={
+                    activeListView !== 'contact' && bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuItemBg,
+                          borderColor: bgSurface.menuBorder,
+                        }
+                      : undefined
+                  }
                   className={`w-full p-2.5 sm:p-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-between transition-all cursor-pointer border-2 ${
                     activeListView === 'contact'
                       ? 'bg-gradient-to-r from-amber-600 via-orange-600 to-amber-600 text-white border-amber-400 shadow-xl shadow-amber-600/30 ring-2 ring-amber-500/30'
+                      : bgSurface
+                      ? 'hover:brightness-105'
                       : isDarkMode
                       ? 'bg-slate-900/95 hover:bg-slate-800/90 text-slate-200 border-slate-800 hover:border-slate-700'
                       : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200 hover:border-slate-300 shadow-xs'
@@ -1138,11 +1675,23 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             </div>
 
             {/* Bottom info callout inside right container */}
-            <div className={`p-2.5 rounded-xl border text-center space-y-0.5 ${
-              isDarkMode
-                ? 'bg-slate-900/90 border-slate-800 text-slate-300'
-                : 'bg-slate-50 border-slate-200 text-slate-700 shadow-xs'
-            }`}>
+            <div
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.menuItemBg,
+                      borderColor: bgSurface.menuBorder,
+                    }
+                  : undefined
+              }
+              className={`p-2.5 rounded-xl border text-center space-y-0.5 ${
+                bgSurface
+                  ? ''
+                  : isDarkMode
+                  ? 'bg-slate-900/90 border-slate-800 text-slate-300'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 shadow-xs'
+              }`}
+            >
               <span className={`text-[11px] font-bold block ${
                 isDarkMode ? 'text-slate-300' : 'text-slate-800'
               }`}>
@@ -1162,9 +1711,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'paid' && (
               <div className="space-y-4">
                 {/* Title Bar */}
-                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
-                  isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-                }`}>
+                <div
+                  data-bg-surface={bgSurface?.tone}
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuBg,
+                          borderColor: bgSurface.menuBorder,
+                          color: bgSurface.textPrimary,
+                          backdropFilter: 'blur(12px)',
+                        }
+                      : undefined
+                  }
+                  className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                    bgSurface
+                      ? ''
+                      : isDarkMode
+                      ? 'bg-slate-900/90 border-slate-800'
+                      : 'bg-white border-slate-200 shadow-sm'
+                  }`}
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
                       <Award className="w-5 h-5" />
@@ -1185,8 +1751,21 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
                 {paidCourses.length === 0 ? (
                   <div
+                    data-bg-surface={bgSurface?.tone}
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                            backdropFilter: 'blur(12px)',
+                          }
+                        : undefined
+                    }
                     className={`p-8 sm:p-12 rounded-3xl border-2 text-center space-y-5 animate-in fade-in duration-300 ${
-                      isDarkMode
+                      bgSurface
+                        ? 'shadow-2xl'
+                        : isDarkMode
                         ? 'bg-gradient-to-b from-slate-900/90 to-slate-950 border-blue-500/30 text-slate-300 shadow-2xl'
                         : 'bg-gradient-to-b from-blue-50/50 to-white border-blue-200 text-slate-700 shadow-xl'
                     }`}
@@ -1230,7 +1809,9 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                         key={course.id}
                         course={course}
                         isDarkMode={isDarkMode}
+                        bgSurface={bgSurface}
                         enterBtnClass={enterBtnClass}
+                        enterBtnStyle={enterBtnStyle}
                         enterCourseLabel={t.enterCourseBtn}
                         onSelectCourse={onSelectCourse}
                       />
@@ -1244,9 +1825,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'available' && (
               <div className="space-y-4">
                 {/* Title Bar */}
-                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
-                  isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-                }`}>
+                <div
+                  data-bg-surface={bgSurface?.tone}
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuBg,
+                          borderColor: bgSurface.menuBorder,
+                          color: bgSurface.textPrimary,
+                          backdropFilter: 'blur(12px)',
+                        }
+                      : undefined
+                  }
+                  className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                    bgSurface
+                      ? ''
+                      : isDarkMode
+                      ? 'bg-slate-900/90 border-slate-800'
+                      : 'bg-white border-slate-200 shadow-sm'
+                  }`}
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="p-2 rounded-xl bg-blue-500/20 text-blue-400 shrink-0">
                       <BookOpen className="w-5 h-5" />
@@ -1267,8 +1865,22 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
                 {sortedCourses.length === 0 ? (
                   <div
+                    data-bg-surface={bgSurface?.tone}
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                          }
+                        : undefined
+                    }
                     className={`p-10 rounded-3xl border text-center space-y-2 ${
-                      isDarkMode ? 'bg-slate-900/60 border-slate-800 text-slate-400' : 'bg-white border-slate-200 text-slate-600'
+                      bgSurface
+                        ? ''
+                        : isDarkMode
+                        ? 'bg-slate-900/60 border-slate-800 text-slate-400'
+                        : 'bg-white border-slate-200 text-slate-600'
                     }`}
                   >
                     <BookOpen className="w-12 h-12 mx-auto text-slate-500 mb-2 opacity-50" />
@@ -1285,7 +1897,9 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                         idx={idx}
                         isEnrolled={enrolledCourseIdSet.has(course.id)}
                         isDarkMode={isDarkMode}
+                        bgSurface={bgSurface}
                         enterBtnClass={enterBtnClass}
+                        enterBtnStyle={enterBtnStyle}
                         courseCardTag={t.courseCardTag}
                         enterCourseBtn={t.enterCourseBtn}
                         activatePaidBtn={t.activatePaidBtn}
@@ -1303,9 +1917,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'steps' && (
               <div className="space-y-5">
                 {/* Title Bar */}
-                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
-                  isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-                }`}>
+                <div
+                  data-bg-surface={bgSurface?.tone}
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuBg,
+                          borderColor: bgSurface.menuBorder,
+                          color: bgSurface.textPrimary,
+                          backdropFilter: 'blur(12px)',
+                        }
+                      : undefined
+                  }
+                  className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                    bgSurface
+                      ? ''
+                      : isDarkMode
+                      ? 'bg-slate-900/90 border-slate-800'
+                      : 'bg-white border-slate-200 shadow-sm'
+                  }`}
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="p-2 rounded-xl bg-purple-500/20 text-purple-400 shrink-0">
                       <Sparkles className="w-5 h-5" />
@@ -1326,9 +1957,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   {/* طريقة تفعيل الكورس المجاني */}
-                  <div className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl ${
-                    isDarkMode ? 'bg-slate-900/95 border-emerald-500/40 text-slate-100' : 'bg-white border-emerald-400 shadow-sm text-slate-900'
-                  }`}>
+                  <div
+                    data-bg-surface={bgSurface?.tone}
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                            backdropFilter: 'blur(12px)',
+                          }
+                        : undefined
+                    }
+                    className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl ${
+                      bgSurface
+                        ? ''
+                        : isDarkMode
+                        ? 'bg-slate-900/95 border-emerald-500/40 text-slate-100'
+                        : 'bg-white border-emerald-400 shadow-sm text-slate-900'
+                    }`}
+                  >
                     <div className="flex items-center gap-3 pb-3 border-b border-emerald-500/20">
                       <div className="p-3 rounded-2xl bg-emerald-500/20 text-emerald-400">
                         <Sparkles className="w-6 h-6" />
@@ -1391,9 +2039,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   </div>
 
                   {/* طريقة تفعيل الكورس المدفوع */}
-                  <div className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl ${
-                    isDarkMode ? 'bg-slate-900/95 border-amber-500/40 text-slate-100' : 'bg-white border-amber-400 shadow-sm text-slate-900'
-                  }`}>
+                  <div
+                    data-bg-surface={bgSurface?.tone}
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                            backdropFilter: 'blur(12px)',
+                          }
+                        : undefined
+                    }
+                    className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl ${
+                      bgSurface
+                        ? ''
+                        : isDarkMode
+                        ? 'bg-slate-900/95 border-amber-500/40 text-slate-100'
+                        : 'bg-white border-amber-400 shadow-sm text-slate-900'
+                    }`}
+                  >
                     <div className="flex items-center gap-3 pb-3 border-b border-amber-500/20">
                       <div className="p-3 rounded-2xl bg-amber-500/20 text-amber-400">
                         <CreditCard className="w-6 h-6" />
@@ -1471,9 +2136,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             {activeListView === 'contact' && (
               <div className="space-y-5">
                 {/* Title Bar */}
-                <div className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
-                  isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
-                }`}>
+                <div
+                  data-bg-surface={bgSurface?.tone}
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuBg,
+                          borderColor: bgSurface.menuBorder,
+                          color: bgSurface.textPrimary,
+                          backdropFilter: 'blur(12px)',
+                        }
+                      : undefined
+                  }
+                  className={`p-3.5 sm:p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                    bgSurface
+                      ? ''
+                      : isDarkMode
+                      ? 'bg-slate-900/90 border-slate-800'
+                      : 'bg-white border-slate-200 shadow-sm'
+                  }`}
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400 shrink-0">
                       <Phone className="w-5 h-5" />
@@ -1494,9 +2176,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   {/* مستطيل الواتساب */}
-                  <div className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl flex flex-col justify-between ${
-                    isDarkMode ? 'bg-slate-900/95 border-emerald-500/40 text-slate-100' : 'bg-white border-emerald-400 shadow-sm text-slate-900'
-                  }`}>
+                  <div
+                    data-bg-surface={bgSurface?.tone}
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                            backdropFilter: 'blur(12px)',
+                          }
+                        : undefined
+                    }
+                    className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl flex flex-col justify-between ${
+                      bgSurface
+                        ? ''
+                        : isDarkMode
+                        ? 'bg-slate-900/95 border-emerald-500/40 text-slate-100'
+                        : 'bg-white border-emerald-400 shadow-sm text-slate-900'
+                    }`}
+                  >
                     <div className="space-y-3">
                       <div className="flex items-center gap-3">
                         <div className="p-3.5 rounded-2xl bg-emerald-500/20 text-emerald-400 shrink-0">
@@ -1548,9 +2247,26 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   </div>
 
                   {/* مستطيل التليجرام */}
-                  <div className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl flex flex-col justify-between ${
-                    isDarkMode ? 'bg-slate-900/95 border-sky-500/40 text-slate-100' : 'bg-white border-sky-400 shadow-sm text-slate-900'
-                  }`}>
+                  <div
+                    data-bg-surface={bgSurface?.tone}
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                            backdropFilter: 'blur(12px)',
+                          }
+                        : undefined
+                    }
+                    className={`p-5 sm:p-6 rounded-3xl border-2 space-y-4 shadow-xl flex flex-col justify-between ${
+                      bgSurface
+                        ? ''
+                        : isDarkMode
+                        ? 'bg-slate-900/95 border-sky-500/40 text-slate-100'
+                        : 'bg-white border-sky-400 shadow-sm text-slate-900'
+                    }`}
+                  >
                     <div className="space-y-3">
                       <div className="flex items-center gap-3">
                         <div className="p-3.5 rounded-2xl bg-sky-500/20 text-sky-400 shrink-0">
@@ -1608,27 +2324,31 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
       </main>
 
       {/* ================= PLATFORM FOOTER AT THE VERY BOTTOM ================= */}
-      <PlatformFooter
-        isDarkMode={isDarkMode}
-        systemSettings={systemSettings}
-        onSecretTriggerAdmin={onSecretTriggerAdmin}
-        onNavigateHome={() => {
-          setActiveListView('paid');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onNavigateCourses={() => {
-          setActiveListView('available');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onNavigateHowToUse={() => {
-          setActiveListView('steps');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onNavigateSupport={() => {
-          setActiveListView('contact');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-      />
+      <div data-transparent-overlay="true" className="relative z-10">
+        <PlatformFooter
+          isDarkMode={isDarkMode}
+          systemSettings={systemSettings}
+          backgroundTheme={activeBackgroundTheme}
+          customBackgroundHex={activeCustomBackgroundHex}
+          onSecretTriggerAdmin={onSecretTriggerAdmin}
+          onNavigateHome={() => {
+            setActiveListView('paid');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onNavigateCourses={() => {
+            setActiveListView('available');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onNavigateHowToUse={() => {
+            setActiveListView('steps');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onNavigateSupport={() => {
+            setActiveListView('contact');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
+      </div>
 
       {/* ================= MODAL: تفاصيل سعر الكورس (STEP 1) & الدفع الآن (STEP 2) ================= */}
       {isPriceModalOpen && selectedCourse && (
@@ -1640,17 +2360,41 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/90 animate-in fade-in duration-200"
         >
           <div
+            data-bg-surface={bgSurface?.tone}
             onClick={(e) => e.stopPropagation()}
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.menuElevatedBg,
+                    borderColor: bgSurface.menuBorder,
+                    color: bgSurface.textPrimary,
+                  }
+                : undefined
+            }
             className={`w-full max-w-2xl max-h-[92vh] rounded-3xl border-2 shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150 ${
-              isDarkMode
+              bgSurface
+                ? ''
+                : isDarkMode
                 ? 'bg-slate-900 border-amber-500/40 text-white'
                 : 'bg-white border-amber-500/50 text-slate-900'
             }`}
           >
             {/* Modal Header */}
             <div
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.barBg,
+                      borderColor: bgSurface.dividerColor,
+                    }
+                  : undefined
+              }
               className={`p-4 sm:p-6 border-b flex items-center justify-between gap-3 ${
-                isDarkMode ? 'border-slate-800 bg-slate-900/90' : 'border-slate-200 bg-amber-50/50'
+                bgSurface
+                  ? ''
+                  : isDarkMode
+                  ? 'border-slate-800 bg-slate-900/90'
+                  : 'border-slate-200 bg-amber-50/50'
               }`}
             >
               <div className="flex items-center gap-3">

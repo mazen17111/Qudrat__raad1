@@ -228,6 +228,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const [isUploadingBank1, setIsUploadingBank1] = useState(false);
   const [isUploadingBank2, setIsUploadingBank2] = useState(false);
   const [isSavingCourse, setIsSavingCourse] = useState(false);
+  const [showCourseImageConfirmModal, setShowCourseImageConfirmModal] = useState(false);
   const [isRestoringCourses, setIsRestoringCourses] = useState(false);
 
   // Students list from Firestore with instant cached rendering
@@ -1521,6 +1522,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     setCourseFormBank2('');
     setCourseFormPaymentMessage('الرجاء تحويل المبلغ على أحد الحسابين أعلاه ثم إرسال الإشعار لتفعيل الكورس فوراً.');
     setCourseFormOrder(courses.length + 1);
+    setShowCourseImageConfirmModal(false);
     setIsAddingCourse(true);
   };
 
@@ -1535,11 +1537,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     setCourseFormBank2(course.bankAccountImage2 || '');
     setCourseFormPaymentMessage(course.paymentMessage || 'الرجاء تحويل المبلغ على أحد الحسابين أعلاه ثم إرسال الإشعار لتفعيل الكورس فوراً.');
     setCourseFormOrder(course.order || 1);
+    setShowCourseImageConfirmModal(false);
     setIsAddingCourse(true);
   };
 
   const handleCourseFileUpload = (e: React.ChangeEvent<HTMLInputElement>, target: 'cover' | 'bank1' | 'bank2') => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (target === 'cover') setIsUploadingCourseCover(true);
     if (target === 'bank1') setIsUploadingBank1(true);
@@ -1553,7 +1557,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         const canvas = document.createElement('canvas');
         let width = img.width;
         let height = img.height;
-        const maxDim = 800;
+        const maxDim = target === 'cover' ? 760 : 720;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
             height = Math.round((height * maxDim) / width);
@@ -1567,8 +1571,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.75);
+          let compressed = canvas.toDataURL('image/jpeg', target === 'cover' ? 0.72 : 0.68);
+          if (compressed.length > 220_000) {
+            compressed = canvas.toDataURL('image/jpeg', 0.56);
+          }
           if (target === 'cover') {
             setCourseFormImage(compressed);
             setIsUploadingCourseCover(false);
@@ -1584,7 +1593,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           else if (target === 'bank1') { setCourseFormBank1(rawData); setIsUploadingBank1(false); }
           else if (target === 'bank2') { setCourseFormBank2(rawData); setIsUploadingBank2(false); }
         }
-        notifySave(`تم تحميل وضغط الصورة "${file.name}" بنجاح 🖼️`);
+        notifySave(`تم تجهيز وضغط الصورة "${file.name}" بنجاح 🖼️`);
       };
       img.onerror = () => {
         if (target === 'cover') setIsUploadingCourseCover(false);
@@ -1622,8 +1631,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     }
   };
 
-  const handleSaveCourse = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const hasCourseImageChanged = Boolean(
+    editingCourse &&
+      courseFormImage.trim() !== (editingCourse.imageUrl || '').trim()
+  );
+
+  const performSaveCourse = async () => {
     if (!courseFormTitle.trim()) {
       notifySave('يرجى كتابة اسم الكورس أولاً');
       return;
@@ -1632,13 +1645,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     try {
       const courseId = editingCourse ? editingCourse.id : `course_${Date.now()}`;
       const courseRef = doc(db, 'courses', courseId);
-      
+      const finalImageUrl =
+        courseFormImage.trim() ||
+        'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80';
+
       // CRITICAL: NEVER pass undefined values to setDoc in Firestore
       const cleanData: Record<string, any> = {
         id: courseId,
         title: courseFormTitle.trim(),
         description: courseFormDesc.trim(),
-        imageUrl: courseFormImage.trim() || 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80',
+        imageUrl: finalImageUrl,
         isLocked: Boolean(courseFormIsLocked),
         price: courseFormPrice.trim() || '199 ريال',
         order: Number(courseFormOrder) || (courses.length + 1),
@@ -1652,24 +1668,51 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       await setDoc(courseRef, cleanData, { merge: true });
       trackLocalWrite(1, 'حفظ كورس');
 
-      // Immediate local state + shared cache update
+      // Pre-warm image in browser and broadcast immediately to local state + remote students
+      try {
+        const prewarmImg = new Image();
+        prewarmImg.referrerPolicy = 'no-referrer';
+        prewarmImg.src = finalImageUrl;
+      } catch {}
+
       const exists = courses.some((c) => c.id === courseId);
       const updatedCourses = exists
         ? courses.map((c) => (c.id === courseId ? ({ ...c, ...cleanData } as CourseItem) : c))
         : [...courses, cleanData as CourseItem].sort((a, b) => (a.order || 0) - (b.order || 0));
-      setCourses(updatedCourses);
-      void bumpCatalogVersion({ courses: updatedCourses });
-      setSelectedCourseId(courseId);
 
+      setCourses(updatedCourses);
+      setSelectedCourseId(courseId);
+      await bumpCatalogVersion({ courses: updatedCourses });
+
+      setShowCourseImageConfirmModal(false);
       setIsAddingCourse(false);
       setEditingCourse(null);
-      notifySave(editingCourse ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚' : 'تم إضافة الكورس الجديد بنجاح 📚');
+      notifySave(
+        hasCourseImageChanged
+          ? 'تم تغيير صورة الكورس وتحديثها للجميع فوراً بنجاح 🖼️⚡'
+          : editingCourse
+          ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚'
+          : 'تم إضافة الكورس الجديد بنجاح 📚'
+      );
     } catch (err) {
       console.error('Error saving course:', err);
-      notifySave('حدث خطأ أثناء حفظ الكورس');
+      notifySave('حدث خطأ أثناء حفظ الكورس — تأكد من حجم الصورة أو الاتصال بالإنترنت');
     } finally {
       setIsSavingCourse(false);
     }
+  };
+
+  const handleSaveCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!courseFormTitle.trim()) {
+      notifySave('يرجى كتابة اسم الكورس أولاً');
+      return;
+    }
+    if (editingCourse && hasCourseImageChanged) {
+      setShowCourseImageConfirmModal(true);
+      return;
+    }
+    await performSaveCourse();
   };
 
   const handleDeleteCourse = async (courseId: string) => {
@@ -8970,6 +9013,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
               <button
                 type="button"
                 onClick={() => {
+                  setShowCourseImageConfirmModal(false);
                   setIsAddingCourse(false);
                   setEditingCourse(null);
                 }}
@@ -9029,7 +9073,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 </div>
                 {courseFormImage && (
                   <div className="relative w-full h-32 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 mt-2">
-                    <img src={courseFormImage} alt="معاينة الغلاف" className="w-full h-full object-cover" />
+                    <img src={courseFormImage} referrerPolicy="no-referrer" alt="معاينة الغلاف" className="w-full h-full object-cover" />
                   </div>
                 )}
               </div>
@@ -9174,6 +9218,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 <button
                   type="button"
                   onClick={() => {
+                    setShowCourseImageConfirmModal(false);
                     setIsAddingCourse(false);
                     setEditingCourse(null);
                   }}
@@ -9183,7 +9228,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingCourse}
+                  disabled={isSavingCourse || isUploadingCourseCover || isUploadingBank1 || isUploadingBank2}
                   className="px-6 py-2.5 text-xs md:text-sm bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold rounded-xl shadow-lg shadow-purple-600/30 transition flex items-center gap-2 cursor-pointer"
                 >
                   {isSavingCourse ? (
@@ -9194,12 +9239,85 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                   ) : (
                     <>
                       <Save className="w-4 h-4" />
-                      <span>{editingCourse ? 'حفظ تعديلات الكورس' : 'إضافة الكورس الآن 📚'}</span>
+                      <span>
+                        {editingCourse
+                          ? hasCourseImageChanged
+                            ? 'تأكيد وحفظ تعديلات الكورس'
+                            : 'حفظ تعديلات الكورس'
+                          : 'إضافة الكورس الآن 📚'}
+                      </span>
                     </>
                   )}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL: CONFIRM COURSE IMAGE CHANGE ================= */}
+      {showCourseImageConfirmModal && editingCourse && (
+        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-150">
+          <div className="bg-slate-900 border border-purple-500/40 rounded-3xl p-6 md:p-7 max-w-md w-full shadow-2xl text-right space-y-5">
+            <div className="flex items-center gap-3">
+              <div className="p-3 rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-400 shrink-0">
+                <ImageIcon className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base md:text-lg font-black text-white">
+                  هل تود التغيير فعلاً؟
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  سيتم تغيير صورة غلاف كورس «{courseFormTitle || editingCourse.title}» وتحديثها لتظهر لجميع الطلاب فوراً.
+                </p>
+              </div>
+            </div>
+
+            {/* Preview New Image */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold text-slate-300">معاينة الصورة الجديدة:</div>
+              <div className="w-full h-36 rounded-2xl overflow-hidden border border-purple-500/40 bg-slate-950">
+                <img
+                  src={
+                    courseFormImage.trim() ||
+                    'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80'
+                  }
+                  referrerPolicy="no-referrer"
+                  alt="معاينة الصورة الجديدة للكورس"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row-reverse items-center gap-2.5 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={isSavingCourse}
+                onClick={() => void performSaveCourse()}
+                className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-black text-xs md:text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 cursor-pointer"
+              >
+                {isSavingCourse ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جاري التحديث للجميع...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>نعم، تأكيد التغيير والتحديث للجميع</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={isSavingCourse}
+                onClick={() => setShowCourseImageConfirmModal(false)}
+                className="w-full sm:w-auto px-5 py-3 rounded-2xl text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 transition cursor-pointer"
+              >
+                تراجع
+              </button>
+            </div>
           </div>
         </div>
       )}

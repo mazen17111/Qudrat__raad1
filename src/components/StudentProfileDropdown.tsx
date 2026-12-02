@@ -1,13 +1,19 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { LogOut, Check, ChevronDown, Sparkles, BookOpen } from 'lucide-react';
+import { LogOut, Check, ChevronDown, Sparkles, BookOpen, Palette } from 'lucide-react';
 import { StudentUser, CourseThemeColor } from '../types';
-import { COURSE_COLOR_OPTIONS } from '../utils/courseThemes';
+import {
+  COURSE_COLOR_OPTIONS,
+  DEFAULT_CUSTOM_THEME_HEX,
+  getThemeContrastTextColor,
+  normalizeThemeHex,
+} from '../utils/courseThemes';
 import {
   BorderRadiusStyle,
   loadSavedBorderRadiusStyle,
   saveAndApplyBorderRadiusStyle,
 } from '../utils/borderRadiusTheme';
 import { useDialect } from '../utils/dialect';
+import { PortalBackgroundTheme, getBackgroundSurfacePalette } from '../utils/backgroundTheme';
 
 interface StudentProfileDropdownProps {
   currentUser: StudentUser;
@@ -15,8 +21,12 @@ interface StudentProfileDropdownProps {
   onNavigateToCourses?: () => void;
   currentThemeColor: CourseThemeColor;
   onSelectThemeColor: (color: CourseThemeColor) => void;
+  customThemeHex?: string;
+  onSelectCustomThemeHex?: (hex: string) => void;
   borderRadiusStyle?: BorderRadiusStyle;
   onSelectBorderRadiusStyle?: (style: BorderRadiusStyle) => void;
+  backgroundTheme?: PortalBackgroundTheme;
+  customBackgroundHex?: string;
   isDarkMode: boolean;
 }
 
@@ -26,12 +36,20 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   onNavigateToCourses,
   currentThemeColor,
   onSelectThemeColor,
+  customThemeHex,
+  onSelectCustomThemeHex,
   borderRadiusStyle,
   onSelectBorderRadiusStyle,
+  backgroundTheme,
+  customBackgroundHex,
   isDarkMode,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const { t } = useDialect();
+  const bgSurface = React.useMemo(
+    () => getBackgroundSurfacePalette(backgroundTheme, isDarkMode, customBackgroundHex),
+    [backgroundTheme, isDarkMode, customBackgroundHex]
+  );
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
     loadSavedBorderRadiusStyle()
   );
@@ -92,8 +110,22 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
         onClick={() => setIsOpen((prev) => !prev)}
         aria-haspopup="true"
         aria-expanded={isOpen}
+        data-bg-surface={bgSurface?.tone}
+        style={
+          bgSurface
+            ? {
+                backgroundColor: bgSurface.menuItemBg,
+                borderColor: bgSurface.menuBorder,
+                color: bgSurface.textPrimary,
+              }
+            : undefined
+        }
         className={`flex items-center gap-2 p-1 sm:pr-2.5 sm:pl-2 rounded-lg border transition shadow-xs cursor-pointer select-none group ${
-          isOpen
+          bgSurface
+            ? isOpen
+              ? 'ring-2 ring-sky-400/40 shadow-md'
+              : ''
+            : isOpen
             ? isDarkMode
               ? 'bg-slate-700/90 border-sky-500/70 ring-2 ring-sky-500/30'
               : 'bg-white border-sky-400 ring-2 ring-sky-400/30 shadow-md'
@@ -144,14 +176,30 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
       {isOpen && (
         <div
           data-no-hover-scale="true"
+          data-bg-surface={bgSurface?.tone}
+          style={
+            bgSurface
+              ? {
+                  backgroundColor: bgSurface.menuElevatedBg,
+                  borderColor: bgSurface.menuBorder,
+                  color: bgSurface.textPrimary,
+                  backdropFilter: 'blur(16px)',
+                }
+              : undefined
+          }
           className={`absolute left-0 sm:right-auto sm:left-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-lg border shadow-2xl p-3 z-50 animate-in fade-in zoom-in-95 duration-150 ${
-            isDarkMode
+            bgSurface
+              ? ''
+              : isDarkMode
               ? 'bg-slate-900 border-slate-700/90 text-white shadow-slate-950/80'
               : 'bg-white border-slate-200 text-slate-900 shadow-slate-300/60'
           }`}
         >
           {/* 1. ترويسة بيانات الطالب */}
-          <div className="p-2 pb-3 mb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3">
+          <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+            className="p-2 pb-3 mb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3"
+          >
             {currentUser?.photoUrl ? (
               <img
                 src={currentUser.photoUrl}
@@ -213,7 +261,10 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
           </div>
 
           {/* فاصل */}
-          <div className="my-2.5 border-t border-slate-200 dark:border-slate-800" />
+          <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+            className="my-2.5 border-t border-slate-200 dark:border-slate-800"
+          />
 
           {/* 3. دوائر الألوان لتخصيص الكورس من الداخل */}
           <div className="p-1 text-right">
@@ -223,7 +274,9 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                 <span>تخصيص لون الكورس 🎨:</span>
               </span>
               <span className="text-[10px] font-bold text-sky-500">
-                {COURSE_COLOR_OPTIONS.find((c) => c.id === currentThemeColor)?.label || 'الافتراضي'}
+                {currentThemeColor === 'custom'
+                  ? 'لون مخصص'
+                  : COURSE_COLOR_OPTIONS.find((c) => c.id === currentThemeColor)?.label || 'الافتراضي'}
               </span>
             </div>
 
@@ -261,13 +314,66 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
               })}
             </div>
 
+            {/* اختيار لون مخصص حر للمنصة */}
+            {onSelectCustomThemeHex && (
+              <label
+                data-theme-swatch="true"
+                className={`relative mt-2.5 w-full px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-[11px] font-black transition cursor-pointer ${
+                  currentThemeColor === 'custom'
+                    ? isDarkMode
+                      ? 'bg-slate-800 border-white text-white ring-1 ring-white/40'
+                      : 'bg-slate-100 border-slate-900 text-slate-900'
+                    : isDarkMode
+                    ? 'bg-slate-800/70 border-slate-700 text-slate-200 hover:bg-slate-800'
+                    : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <input
+                  type="color"
+                  value={normalizeThemeHex(customThemeHex, DEFAULT_CUSTOM_THEME_HEX)}
+                  onChange={(e) => onSelectCustomThemeHex(e.target.value)}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  aria-label="تحديد لون مخصص للمنصة"
+                />
+                <span className="flex items-center gap-1.5">
+                  <Palette className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>اختر لون مخصص براحتك</span>
+                </span>
+                <span
+                  data-theme-swatch="true"
+                  data-keep-circle="true"
+                  className="w-5 h-5 rounded-full border border-white/50 flex items-center justify-center shrink-0"
+                  style={{
+                    background:
+                      currentThemeColor === 'custom'
+                        ? normalizeThemeHex(customThemeHex, DEFAULT_CUSTOM_THEME_HEX)
+                        : 'conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
+                  }}
+                >
+                  {currentThemeColor === 'custom' && (
+                    <Check
+                      className="w-3 h-3 stroke-[3]"
+                      style={{
+                        color: getThemeContrastTextColor(
+                          normalizeThemeHex(customThemeHex, DEFAULT_CUSTOM_THEME_HEX)
+                        ),
+                      }}
+                    />
+                  )}
+                </span>
+              </label>
+            )}
+
             <p className="text-[10px] text-slate-400 dark:text-slate-500 text-center mt-2 font-medium">
               يتحول شكل الكورس من الداخل فوراً للون المختار
             </p>
           </div>
 
           {/* فاصل */}
-          <div className="my-2.5 border-t border-slate-200 dark:border-slate-800" />
+          <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+            className="my-2.5 border-t border-slate-200 dark:border-slate-800"
+          />
 
           {/* 4. شكل الحواف (حواف منحنية / حواف عادية حادة) - حفظ محلي 100% بدون فايربيس */}
           <div className="p-1 text-right">

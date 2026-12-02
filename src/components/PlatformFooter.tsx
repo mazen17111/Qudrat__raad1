@@ -14,11 +14,14 @@ import {
 import { SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { DIALECT_OPTIONS, useDialect } from '../utils/dialect';
+import { PortalBackgroundTheme, getBackgroundSurfacePalette } from '../utils/backgroundTheme';
 
 interface PlatformFooterProps {
   isDarkMode: boolean;
   onSecretTriggerAdmin: () => void;
   systemSettings?: SystemSettings;
+  backgroundTheme?: PortalBackgroundTheme;
+  customBackgroundHex?: string;
   onNavigateHome?: () => void;
   onNavigateCourses?: () => void;
   onNavigateHowToUse?: () => void;
@@ -56,12 +59,18 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
   isDarkMode,
   onSecretTriggerAdmin,
   systemSettings,
+  backgroundTheme,
+  customBackgroundHex,
   onNavigateHome,
   onNavigateCourses,
   onNavigateHowToUse,
   onNavigateSupport,
 }) => {
   const { dialect, setDialect, t } = useDialect();
+  const bgSurface = useMemo(
+    () => getBackgroundSurfacePalette(backgroundTheme, isDarkMode, customBackgroundHex),
+    [backgroundTheme, isDarkMode, customBackgroundHex]
+  );
 
   // Secret Admin 20-clicks trigger strictly on the word "محفوظة"
   const [secretClicks, setSecretClicks] = useState(0);
@@ -180,8 +189,21 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
     <>
       <footer
         dir="rtl"
+        data-bg-surface={bgSurface?.tone}
+        style={
+          bgSurface
+            ? {
+                backgroundColor: bgSurface.barBg,
+                borderColor: bgSurface.barBorder,
+                color: bgSurface.textPrimary,
+                backdropFilter: 'blur(14px)',
+              }
+            : undefined
+        }
         className={`mt-auto border-t transition-colors ${
-          isDarkMode
+          bgSurface
+            ? ''
+            : isDarkMode
             ? 'bg-slate-950 border-slate-800/90 text-slate-300'
             : 'bg-white border-slate-200 text-slate-700'
         }`}
@@ -369,8 +391,9 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
 
           {/* ================= CENTER DIALECT SWITCHER BAR (0 Firebase Reads/Writes) ================= */}
           <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
             className={`pt-6 border-t flex flex-col sm:flex-row items-center justify-center gap-3 ${
-              isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90'
+              bgSurface ? '' : isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90'
             }`}
           >
             <div className="flex items-center gap-2 text-xs sm:text-sm font-black">
@@ -387,32 +410,47 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
             <div
               role="group"
               aria-label="اختيار اللهجة"
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.menuItemBg,
+                      borderColor: bgSurface.menuBorder,
+                    }
+                  : undefined
+              }
               className={`grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl border w-full sm:w-auto max-w-sm sm:max-w-none ${
-                isDarkMode
+                bgSurface
+                  ? ''
+                  : isDarkMode
                   ? 'bg-slate-900 border-slate-800'
                   : 'bg-slate-100 border-slate-200'
               }`}
             >
               {DIALECT_OPTIONS.map((option) => {
                 const isActive = dialect === option.id;
+                const useDarkSurface = bgSurface ? bgSurface.tone === 'dark' : isDarkMode;
                 return (
                   <button
                     key={option.id}
                     type="button"
                     onClick={() => setDialect(option.id)}
                     aria-pressed={isActive}
+                    data-preserve-colors={isActive ? 'true' : undefined}
                     className={`px-2 sm:px-4 py-1.5 rounded-lg text-[11px] sm:text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 sm:gap-1.5 ${
                       isActive
-                        ? isDarkMode
-                          ? 'bg-emerald-600 text-white shadow-sm'
-                          : 'bg-emerald-600 text-white shadow-xs'
-                        : isDarkMode
-                        ? 'text-slate-300 hover:text-white hover:bg-slate-800'
-                        : 'text-slate-700 hover:text-slate-950 hover:bg-white'
+                        ? 'bg-emerald-600 text-white shadow-sm'
+                        : useDarkSurface
+                        ? 'text-slate-300 hover:text-white hover:bg-white/10'
+                        : 'text-slate-700 hover:text-slate-950 hover:bg-black/5'
                     }`}
                   >
-                    {isActive && <Check className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 stroke-[3]" />}
-                    <span>{option.label}</span>
+                    {isActive && (
+                      <Check
+                        data-preserve-colors="true"
+                        className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0 stroke-[3] text-white"
+                      />
+                    )}
+                    <span data-preserve-colors={isActive ? 'true' : undefined}>{option.label}</span>
                   </button>
                 );
               })}
@@ -421,8 +459,9 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
 
           {/* ================= BOTTOM CLOSING BAR + SECRET 20-CLICK ADMIN DOOR ================= */}
           <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
             className={`pt-5 border-t text-center space-y-3 select-none ${
-              isDarkMode ? 'border-slate-800/80' : 'border-slate-200'
+              bgSurface ? '' : isDarkMode ? 'border-slate-800/80' : 'border-slate-200'
             }`}
           >
             {/* Exact required bottom sentence with stealth 20-clicks on "محفوظة" */}
@@ -448,8 +487,18 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
               }`}
             >
               <span
+                data-preserve-colors="true"
+                style={
+                  bgSurface
+                    ? { backgroundColor: bgSurface.menuItemBg, borderColor: bgSurface.menuBorder }
+                    : undefined
+                }
                 className={`px-2.5 py-1 rounded-md border whitespace-nowrap ${
-                  isDarkMode
+                  bgSurface
+                    ? bgSurface.tone === 'dark'
+                      ? 'text-amber-300'
+                      : 'text-amber-800'
+                    : isDarkMode
                     ? 'bg-slate-900/90 border-slate-800 text-amber-300'
                     : 'bg-amber-50 border-amber-200 text-amber-800'
                 }`}
@@ -457,8 +506,18 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
                 تأسست: 2026م
               </span>
               <span
+                data-preserve-colors="true"
+                style={
+                  bgSurface
+                    ? { backgroundColor: bgSurface.menuItemBg, borderColor: bgSurface.menuBorder }
+                    : undefined
+                }
                 className={`px-2.5 py-1 rounded-md border whitespace-nowrap ${
-                  isDarkMode
+                  bgSurface
+                    ? bgSurface.tone === 'dark'
+                      ? 'text-emerald-300'
+                      : 'text-emerald-800'
+                    : isDarkMode
                     ? 'bg-slate-900/90 border-slate-800 text-emerald-300'
                     : 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 }`}
@@ -466,8 +525,18 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
                 شهادات معتمدة
               </span>
               <span
+                data-preserve-colors="true"
+                style={
+                  bgSurface
+                    ? { backgroundColor: bgSurface.menuItemBg, borderColor: bgSurface.menuBorder }
+                    : undefined
+                }
                 className={`px-2.5 py-1 rounded-md border whitespace-nowrap ${
-                  isDarkMode
+                  bgSurface
+                    ? bgSurface.tone === 'dark'
+                      ? 'text-purple-300'
+                      : 'text-purple-800'
+                    : isDarkMode
                     ? 'bg-slate-900/90 border-slate-800 text-purple-300'
                     : 'bg-purple-50 border-purple-200 text-purple-800'
                 }`}
@@ -475,8 +544,20 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
                 المملكة العربية السعودية
               </span>
               <span
+                data-preserve-colors="true"
+                style={
+                  bgSurface
+                    ? {
+                        backgroundColor: bgSurface.menuItemBg,
+                        borderColor: bgSurface.menuBorder,
+                        color: bgSurface.textSecondary,
+                      }
+                    : undefined
+                }
                 className={`px-2.5 py-1 rounded-md border text-center ${
-                  isDarkMode
+                  bgSurface
+                    ? ''
+                    : isDarkMode
                     ? 'bg-slate-900/90 border-slate-800 text-slate-300'
                     : 'bg-slate-100 border-slate-200 text-slate-700'
                 }`}
@@ -498,17 +579,41 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
         >
           <div
             dir="rtl"
+            data-bg-surface={bgSurface?.tone}
             onClick={(e) => e.stopPropagation()}
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.menuElevatedBg,
+                    borderColor: bgSurface.menuBorder,
+                    color: bgSurface.textPrimary,
+                  }
+                : undefined
+            }
             className={`w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden text-right ${
-              isDarkMode
+              bgSurface
+                ? ''
+                : isDarkMode
                 ? 'bg-slate-900 border-slate-700/90 text-slate-100'
                 : 'bg-white border-slate-200 text-slate-900'
             }`}
           >
             {/* Header */}
             <div
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.barBg,
+                      borderColor: bgSurface.dividerColor,
+                    }
+                  : undefined
+              }
               className={`px-5 py-4 border-b flex items-center justify-between gap-3 ${
-                isDarkMode ? 'border-slate-800 bg-slate-900/90' : 'border-slate-200 bg-slate-50'
+                bgSurface
+                  ? ''
+                  : isDarkMode
+                  ? 'border-slate-800 bg-slate-900/90'
+                  : 'border-slate-200 bg-slate-50'
               }`}
             >
               <div className="flex items-center gap-2.5">

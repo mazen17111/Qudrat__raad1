@@ -499,48 +499,54 @@ html.light .light-card {
 html.theme-black:not(.in-exam):not(.qiyas-results-open),
 html.theme-black:not(.in-exam):not(.qiyas-results-open) body,
 html.theme-black:not(.in-exam):not(.qiyas-results-open) #root,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) #root > div {
+html.theme-black:not(.in-exam):not(.qiyas-results-open) #root > div:not(:has([data-portal-bg-canvas="true"])) {
   background-color: #1a1d23 !important;
   background-image: none !important;
   color: #f1f5f9 !important;
 }
 
-/* Keep plain wrapper containers transparent so elevated cards pop cleanly over the #1a1d23 canvas */
-html.theme-black:not(.in-exam):not(.qiyas-results-open) div:not([class*="bg-"]):not([class*="border"]):not([class*="rounded-xl"]):not([class*="rounded-2xl"]):not([class*="rounded-3xl"]):not([data-theme-swatch]):not([data-transparent-overlay]):not([data-video-controls-bar]):not([data-progress-track]):not([data-progress-fill]):not([data-seek-fill]) {
+html.theme-black:not(.in-exam):not(.qiyas-results-open) #root > div:has([data-portal-bg-canvas="true"]) {
   background-color: transparent !important;
   background-image: none !important;
   color: #f1f5f9 !important;
 }
 
-/* Elevated Charcoal surface for cards, headers, footers, nav, panels, tables */
-html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="bg-"]:not([data-theme-swatch]):not([data-transparent-overlay]):not([data-video-controls-bar]):not([data-progress-track]):not([data-progress-fill]):not([data-seek-fill]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="border"]:not([data-theme-swatch]):not([data-transparent-overlay]):not([data-video-controls-bar]):not([data-progress-track]):not([data-progress-fill]):not([data-seek-fill]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="rounded-2xl"]:not([data-theme-swatch]):not([data-transparent-overlay]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="rounded-3xl"]:not([data-theme-swatch]):not([data-transparent-overlay]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) header,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) footer,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) main,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) nav,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) section,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) article,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) aside,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) ul,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) li,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) form,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) table,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) thead,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) tbody,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) tr,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) th,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) td {
+/* Keep plain wrapper containers transparent so elevated cards pop cleanly over the #1a1d23 canvas */
+html.theme-black:not(.in-exam):not(.qiyas-results-open) div:not([class*="bg-"]):not([class*="border"]):not([class*="rounded-xl"]):not([class*="rounded-2xl"]):not([class*="rounded-3xl"]):not([data-theme-swatch]):not([data-transparent-overlay]):not([data-portal-bg-canvas]):not([data-portal-bg-artwork]):not([data-video-controls-bar]):not([data-progress-track]):not([data-progress-fill]):not([data-seek-fill]):not([data-bg-surface]) {
+  background-color: transparent !important;
+  background-image: none !important;
+  color: #f1f5f9 !important;
+}
+
+/* Elevated Charcoal surface for cards, headers, footers, nav, panels, tables (skipped when custom background surface is active) */
+html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="bg-"]:not([data-theme-swatch]):not([data-transparent-overlay]):not([data-portal-bg-canvas]):not([data-portal-bg-artwork]):not([data-video-controls-bar]):not([data-progress-track]):not([data-progress-fill]):not([data-seek-fill]):not([data-bg-surface]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="border"]:not([data-theme-swatch]):not([data-transparent-overlay]):not([data-portal-bg-canvas]):not([data-portal-bg-artwork]):not([data-video-controls-bar]):not([data-progress-track]):not([data-progress-fill]):not([data-seek-fill]):not([data-bg-surface]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="rounded-2xl"]:not([data-theme-swatch]):not([data-transparent-overlay]):not([data-portal-bg-canvas]):not([data-portal-bg-artwork]):not([data-bg-surface]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) div[class*="rounded-3xl"]:not([data-theme-swatch]):not([data-transparent-overlay]):not([data-portal-bg-canvas]):not([data-portal-bg-artwork]):not([data-bg-surface]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) header:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) footer:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) main:not([data-portal-main="true"]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) nav:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) section:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) article:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) aside:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) ul:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) li:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) form:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) table:not([data-bg-surface]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) thead:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) tbody:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) tr:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) th:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) td:not([data-bg-surface] *) {
   background-color: #232730 !important;
   background-image: none !important;
   color: #f1f5f9 !important;
 }
 
 /* Interactive controls (buttons, CTA links, inputs) get a slightly lighter Graphite tint for clear affordance */
-html.theme-black:not(.in-exam):not(.qiyas-results-open) button:not([data-theme-swatch]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) a[class*="bg-"],
+html.theme-black:not(.in-exam):not(.qiyas-results-open) button:not([data-theme-swatch]):not([data-bg-surface]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) a[class*="bg-"]:not([data-bg-surface]):not([data-bg-surface] *),
 html.theme-black:not(.in-exam):not(.qiyas-results-open) input,
 html.theme-black:not(.in-exam):not(.qiyas-results-open) textarea,
 html.theme-black:not(.in-exam):not(.qiyas-results-open) select {
@@ -549,18 +555,19 @@ html.theme-black:not(.in-exam):not(.qiyas-results-open) select {
   color: #ffffff !important;
 }
 
-html.theme-black:not(.in-exam):not(.qiyas-results-open) button:not([data-theme-swatch]):hover,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) a[class*="bg-"]:hover {
+html.theme-black:not(.in-exam):not(.qiyas-results-open) button:not([data-theme-swatch]):not([data-bg-surface]):not([data-bg-surface] *):hover,
+html.theme-black:not(.in-exam):not(.qiyas-results-open) a[class*="bg-"]:not([data-bg-surface]):not([data-bg-surface] *):hover {
   background-color: #343a47 !important;
 }
 
-html.theme-black:not(.in-exam):not(.qiyas-results-open) a:not([class*="bg-"]) {
+html.theme-black:not(.in-exam):not(.qiyas-results-open) a:not([class*="bg-"]):not([data-bg-surface] *) {
   background-color: transparent !important;
   color: #f1f5f9 !important;
 }
 
 /* Preserve transparent overlays (video click shields, iframe wrappers) & control bar bottom fade */
-html.theme-black:not(.in-exam):not(.qiyas-results-open) [data-transparent-overlay="true"] {
+html.theme-black:not(.in-exam):not(.qiyas-results-open) [data-transparent-overlay="true"],
+html.theme-black:not(.in-exam):not(.qiyas-results-open) main[data-portal-main="true"] {
   background-color: transparent !important;
   background-image: none !important;
 }
@@ -590,30 +597,30 @@ html.theme-black:not(.in-exam):not(.qiyas-results-open) [data-seek-fill="true"] 
 }
 
 /* Keep typography crisp and legible on Charcoal */
-html.theme-black:not(.in-exam):not(.qiyas-results-open) span:not([data-theme-swatch]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) p,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) h1,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) h2,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) h3,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) h4,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) h5,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) h6,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) label,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) strong,
-html.theme-black:not(.in-exam):not(.qiyas-results-open) small {
+html.theme-black:not(.in-exam):not(.qiyas-results-open) span:not([data-theme-swatch]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) p:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) h1:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) h2:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) h3:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) h4:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) h5:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) h6:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) label:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) strong:not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) small:not([data-bg-surface] *) {
   color: #f1f5f9 !important;
 }
 
-html.theme-black:not(.in-exam):not(.qiyas-results-open) span[class*="bg-"]:not([data-theme-swatch]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) span[class*="border"]:not([data-theme-swatch]) {
+html.theme-black:not(.in-exam):not(.qiyas-results-open) span[class*="bg-"]:not([data-theme-swatch]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) span[class*="border"]:not([data-theme-swatch]):not([data-bg-surface] *) {
   background-color: #2b303b !important;
   background-image: none !important;
   color: #ffffff !important;
 }
 
 /* Subtle refined borders so cards, tabs, buttons, and inputs stay crisp on Charcoal */
-html.theme-black:not(.in-exam):not(.qiyas-results-open) *[class*="border"]:not([data-theme-swatch]),
-html.theme-black:not(.in-exam):not(.qiyas-results-open) button:not([data-theme-swatch]),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) *[class*="border"]:not([data-theme-swatch]):not([data-bg-surface]):not([data-bg-surface] *),
+html.theme-black:not(.in-exam):not(.qiyas-results-open) button:not([data-theme-swatch]):not([data-bg-surface]):not([data-bg-surface] *),
 html.theme-black:not(.in-exam):not(.qiyas-results-open) input,
 html.theme-black:not(.in-exam):not(.qiyas-results-open) textarea,
 html.theme-black:not(.in-exam):not(.qiyas-results-open) select {
@@ -621,8 +628,8 @@ html.theme-black:not(.in-exam):not(.qiyas-results-open) select {
   box-shadow: none !important;
 }
 
-/* Icons remain crisp light with transparent background */
-html.theme-black:not(.in-exam):not(.qiyas-results-open) svg {
+/* Icons remain crisp light with transparent background (keep subtle portal background SVG color intact) */
+html.theme-black:not(.in-exam):not(.qiyas-results-open) svg:not([data-portal-bg-svg="true"]):not([data-bg-surface] *) {
   color: #f1f5f9 !important;
   background-color: transparent !important;
 }
@@ -631,6 +638,51 @@ html.theme-black:not(.in-exam):not(.qiyas-results-open) svg {
 html.theme-black:not(.in-exam):not(.qiyas-results-open) input::placeholder,
 html.theme-black:not(.in-exam):not(.qiyas-results-open) textarea::placeholder {
   color: rgba(241, 245, 249, 0.58) !important;
+}
+
+/* ========================================================
+   تباين ذكي للنصوص فوق القوائم والأشرطة الملونة بلون الخلفية
+   ======================================================== */
+html.light [data-bg-surface="dark"],
+html.light [data-bg-surface="dark"] h1,
+html.light [data-bg-surface="dark"] h2,
+html.light [data-bg-surface="dark"] h3,
+html.light [data-bg-surface="dark"] h4,
+html.light [data-bg-surface="dark"] h5,
+html.light [data-bg-surface="dark"] h6,
+html.light [data-bg-surface="dark"] p,
+html.light [data-bg-surface="dark"] strong,
+html.light [data-bg-surface="dark"] label:not([data-bg-surface="light"]),
+html.light [data-bg-surface="dark"] button:not([data-preserve-colors="true"]):not([class*="bg-gradient"]):not([class*="bg-emerald"]):not([class*="bg-amber"]):not([class*="bg-blue"]):not([class*="bg-sky"]):not([class*="bg-rose"]):not([class*="bg-slate-100"]),
+html.light [data-bg-surface="dark"] span:not([data-preserve-colors="true"]):not([data-theme-swatch="true"]):not([class*="text-emerald"]):not([class*="text-amber"]):not([class*="text-sky"]):not([class*="text-blue"]):not([class*="text-rose"]):not([class*="text-purple"]):not([class*="bg-white"]) {
+  color: #f8fafc !important;
+}
+
+html.light [data-bg-surface="dark"] .text-slate-400,
+html.light [data-bg-surface="dark"] .text-slate-500,
+html.light [data-bg-surface="dark"] .text-slate-600 {
+  color: rgba(226, 232, 240, 0.82) !important;
+}
+
+html.dark [data-bg-surface="light"]:not([data-active-menu-item="true"]),
+html.dark [data-bg-surface="light"] h1,
+html.dark [data-bg-surface="light"] h2,
+html.dark [data-bg-surface="light"] h3,
+html.dark [data-bg-surface="light"] h4,
+html.dark [data-bg-surface="light"] h5,
+html.dark [data-bg-surface="light"] h6,
+html.dark [data-bg-surface="light"] p,
+html.dark [data-bg-surface="light"] strong,
+html.dark [data-bg-surface="light"] label,
+html.dark [data-bg-surface="light"] button:not([data-active-menu-item="true"]):not([data-preserve-colors="true"]):not([class*="bg-gradient"]):not([class*="bg-emerald"]):not([class*="bg-amber"]):not([class*="bg-blue"]):not([class*="bg-sky"]):not([class*="bg-rose"]):not([class*="bg-slate-900"]),
+html.dark [data-bg-surface="light"] span:not([data-active-menu-item="true"] *):not([data-preserve-colors="true"]):not([data-theme-swatch="true"]):not([class*="bg-emerald"]):not([class*="bg-amber"]):not([class*="bg-blue"]):not([class*="bg-sky"]):not([class*="bg-rose"]):not([class*="bg-gradient"]) {
+  color: #0f172a !important;
+}
+
+html.dark [data-bg-surface="light"] .text-slate-400,
+html.dark [data-bg-surface="light"] .text-slate-300,
+html.dark [data-bg-surface="light"] .text-slate-500 {
+  color: rgba(30, 41, 59, 0.78) !important;
 }
 
 @media print {

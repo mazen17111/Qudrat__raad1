@@ -49,6 +49,12 @@ import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
 import { ExamCountdownCard } from './ExamCountdownCard';
 import { LessonStudyTimer } from './LessonStudyTimer';
+import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
+import {
+  PortalBackgroundTheme,
+  BackgroundSurfacePalette,
+  getBackgroundSurfacePalette,
+} from '../utils/backgroundTheme';
 import { useDialect } from '../utils/dialect';
 import {
   StudentUser,
@@ -113,8 +119,12 @@ interface StudentHomeProps {
   onBackToCourses?: () => void;
   currentThemeColor?: CourseThemeColor;
   onSelectThemeColor?: (color: CourseThemeColor) => void;
+  customThemeHex?: string;
+  onSelectCustomThemeHex?: (hex: string) => void;
   borderRadiusStyle?: 'rounded' | 'sharp';
   onSelectBorderRadiusStyle?: (style: 'rounded' | 'sharp') => void;
+  backgroundTheme?: PortalBackgroundTheme;
+  customBackgroundHex?: string;
   preloadedSections?: SectionItem[];
   preloadedResources?: ResourceItem[];
   preloadedContentItems?: ContentItem[];
@@ -172,15 +182,19 @@ const MemoSectionButton = React.memo<{
   idx: number;
   isSecActive: boolean;
   isDarkMode: boolean;
+  bgSurface?: BackgroundSurfacePalette | null;
   primaryColor?: string;
   accentColor?: string;
   onSelect: (id: string) => void;
-}>(({ sec, idx, isSecActive, isDarkMode, primaryColor = '#2563eb', accentColor = '#38bdf8', onSelect }) => (
+}>(({ sec, idx, isSecActive, isDarkMode, bgSurface, primaryColor = '#2563eb', accentColor = '#38bdf8', onSelect }) => (
   <button
     onClick={() => onSelect(sec.id)}
+    data-active-menu-item={isSecActive ? 'true' : undefined}
     className={`px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs md:text-sm font-black transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
       isSecActive
         ? 'text-white shadow-lg'
+        : bgSurface
+        ? 'border hover:brightness-105'
         : isDarkMode
         ? 'bg-slate-800/40 text-slate-400 hover:text-white hover:bg-slate-800/80'
         : 'bg-white text-slate-800 hover:text-black hover:bg-slate-50 border border-slate-200 shadow-sm'
@@ -191,6 +205,12 @@ const MemoSectionButton = React.memo<{
             backgroundColor: primaryColor,
             borderColor: accentColor,
             boxShadow: `0 4px 14px ${primaryColor}40`,
+          }
+        : bgSurface
+        ? {
+            backgroundColor: bgSurface.menuItemBg,
+            borderColor: bgSurface.menuBorder,
+            color: bgSurface.textPrimary,
           }
         : undefined
     }
@@ -215,9 +235,10 @@ const MemoResourceRow = React.memo<{
   idx: number;
   isSelected: boolean;
   isDarkMode: boolean;
+  bgSurface?: BackgroundSurfacePalette | null;
   primaryColor?: string;
   onSelect: (id: string) => void;
-}>(({ res, idx, isSelected, isDarkMode, primaryColor = '#2563eb', onSelect }) => (
+}>(({ res, idx, isSelected, isDarkMode, bgSurface, primaryColor = '#2563eb', onSelect }) => (
   <button
     type="button"
     onClick={() => onSelect(res.id)}
@@ -227,6 +248,8 @@ const MemoResourceRow = React.memo<{
         ? isDarkMode
           ? 'text-white shadow-md'
           : 'text-slate-950 font-black shadow-md bg-blue-50/70 border-blue-400'
+        : bgSurface
+        ? 'hover:brightness-105'
         : isDarkMode
         ? 'bg-slate-800/40 border-slate-700/60 text-slate-300 hover:bg-slate-800'
         : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50 shadow-sm'
@@ -237,6 +260,12 @@ const MemoResourceRow = React.memo<{
             backgroundColor: isDarkMode ? `${primaryColor}25` : undefined,
             borderColor: primaryColor,
             boxShadow: `0 4px 14px ${primaryColor}25`,
+          }
+        : bgSurface
+        ? {
+            backgroundColor: bgSurface.menuItemBg,
+            borderColor: bgSurface.menuBorder,
+            color: bgSurface.textPrimary,
           }
         : undefined
     }
@@ -279,10 +308,11 @@ const MemoVideoRow = React.memo<{
   isWatched: boolean;
   isCurrent: boolean;
   isDarkMode: boolean;
+  bgSurface?: BackgroundSurfacePalette | null;
   primaryColor?: string;
   accentColor?: string;
   onSelect: (video: ContentItem) => void;
-}>(({ video, idx, isWatched, isCurrent, isDarkMode, primaryColor = '#2563eb', accentColor = '#2563eb', onSelect }) => (
+}>(({ video, idx, isWatched, isCurrent, isDarkMode, bgSurface, primaryColor = '#2563eb', accentColor = '#2563eb', onSelect }) => (
   <div
     onClick={() => onSelect(video)}
     className={`raad-card-interactive raad-list-row p-3 rounded-2xl border cursor-pointer flex items-center justify-between ${
@@ -290,6 +320,8 @@ const MemoVideoRow = React.memo<{
         ? isDarkMode
           ? 'text-white shadow-md'
           : 'text-slate-950 font-black shadow-md bg-blue-50/70 border-blue-400'
+        : bgSurface
+        ? 'hover:brightness-105'
         : isDarkMode
         ? 'bg-slate-800/40 border-slate-700/60 hover:bg-slate-800 text-slate-300'
         : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-900 shadow-sm'
@@ -300,6 +332,12 @@ const MemoVideoRow = React.memo<{
             backgroundColor: isDarkMode ? `${primaryColor}25` : undefined,
             borderColor: primaryColor,
             boxShadow: `0 4px 14px ${primaryColor}25`,
+          }
+        : bgSurface
+        ? {
+            backgroundColor: bgSurface.menuItemBg,
+            borderColor: bgSurface.menuBorder,
+            color: bgSurface.textPrimary,
           }
         : undefined
     }
@@ -356,13 +394,27 @@ const MemoExamRow = React.memo<{
   exam: ContentItem;
   idx: number;
   isDarkMode: boolean;
+  bgSurface?: BackgroundSurfacePalette | null;
   readyBadgeText: string;
   startBtnText: string;
   onStart: (exam: ContentItem) => void;
-}>(({ exam, idx, isDarkMode, readyBadgeText, startBtnText, onStart }) => (
+}>(({ exam, idx, isDarkMode, bgSurface, readyBadgeText, startBtnText, onStart }) => (
   <div
+    style={
+      bgSurface
+        ? {
+            backgroundColor: bgSurface.menuItemBg,
+            borderColor: bgSurface.menuBorder,
+            color: bgSurface.textPrimary,
+          }
+        : undefined
+    }
     className={`raad-card-interactive raad-attachment-card raad-list-row p-3.5 rounded-2xl border space-y-2.5 ${
-      isDarkMode ? 'bg-slate-800/50 border-slate-700/60' : 'bg-white border-slate-200 shadow-sm'
+      bgSurface
+        ? ''
+        : isDarkMode
+        ? 'bg-slate-800/50 border-slate-700/60'
+        : 'bg-white border-slate-200 shadow-sm'
     }`}
   >
     <div className="flex items-start justify-between gap-2">
@@ -409,12 +461,26 @@ const MemoFileRow = React.memo<{
   file: ContentItem;
   idx: number;
   isDarkMode: boolean;
-}>(({ file, idx, isDarkMode }) => {
+  bgSurface?: BackgroundSurfacePalette | null;
+}>(({ file, idx, isDarkMode, bgSurface }) => {
   const fileLink = file.url || file.fileData;
   return (
     <div
+      style={
+        bgSurface
+          ? {
+              backgroundColor: bgSurface.menuItemBg,
+              borderColor: bgSurface.menuBorder,
+              color: bgSurface.textPrimary,
+            }
+          : undefined
+      }
       className={`raad-card-interactive raad-attachment-card raad-list-row p-3 rounded-2xl border flex items-center justify-between text-xs ${
-        isDarkMode ? 'bg-slate-800/40 border-slate-700/60' : 'bg-white border-slate-200 shadow-sm'
+        bgSurface
+          ? ''
+          : isDarkMode
+          ? 'bg-slate-800/40 border-slate-700/60'
+          : 'bg-white border-slate-200 shadow-sm'
       }`}
     >
       <div className="flex items-center gap-2.5">
@@ -465,13 +531,26 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   onBackToCourses,
   currentThemeColor = 'default',
   onSelectThemeColor,
+  customThemeHex,
+  onSelectCustomThemeHex,
   borderRadiusStyle,
   onSelectBorderRadiusStyle,
+  backgroundTheme = 'natural',
+  customBackgroundHex,
   preloadedSections,
   preloadedResources,
   preloadedContentItems,
 }) => {
   const { t } = useDialect();
+  const bgSurface = useMemo(
+    () =>
+      getBackgroundSurfacePalette(
+        backgroundTheme,
+        isDarkMode || currentThemeColor === 'black',
+        customBackgroundHex
+      ),
+    [backgroundTheme, isDarkMode, currentThemeColor, customBackgroundHex]
+  );
   // Navigation & Modals
   const [showStatsModal, setShowStatsModal] = useState(false);
   const [showFoldersModal, setShowFoldersModal] = useState(false);
@@ -1151,18 +1230,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   };
 
   const effectiveTheme = useMemo(() => {
-    return getEffectiveCourseTheme(currentThemeColor, systemSettings.activeTheme);
-  }, [currentThemeColor, systemSettings.activeTheme]);
+    return getEffectiveCourseTheme(currentThemeColor, systemSettings.activeTheme, customThemeHex);
+  }, [currentThemeColor, systemSettings.activeTheme, customThemeHex]);
 
   const activeTheme = effectiveTheme;
 
   const linkedExamTheme = useMemo(
-    () => getLinkedExamCardTheme(currentThemeColor, isDarkMode),
-    [currentThemeColor, isDarkMode]
+    () => getLinkedExamCardTheme(currentThemeColor, isDarkMode, customThemeHex),
+    [currentThemeColor, isDarkMode, customThemeHex]
   );
   const linkedFileTheme = useMemo(
-    () => getLinkedFileCardTheme(currentThemeColor, isDarkMode),
-    [currentThemeColor, isDarkMode]
+    () => getLinkedFileCardTheme(currentThemeColor, isDarkMode, customThemeHex),
+    [currentThemeColor, isDarkMode, customThemeHex]
   );
 
   // Performance Optimization: Memoize filtered and sorted lists strictly for active course
@@ -1599,30 +1678,42 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
   return (
     <div
-      className={`min-h-screen flex flex-col transition-all duration-300 ${
-        currentThemeColor === 'black'
-          ? 'bg-[#1a1d23] text-slate-100'
-          : isDarkMode
-          ? currentThemeColor && currentThemeColor !== 'default'
-            ? `bg-gradient-to-b ${activeTheme.bgGradient} text-slate-100`
-            : 'bg-slate-950 text-slate-100'
-          : currentThemeColor && currentThemeColor !== 'default'
-          ? 'bg-slate-50 text-slate-900'
-          : 'bg-white text-slate-900'
+      className={`relative isolate min-h-screen flex flex-col transition-all duration-300 bg-transparent ${
+        currentThemeColor === 'black' || isDarkMode ? 'text-slate-100' : 'text-slate-900'
       }`}
     >
+      <PortalBackgroundCanvas
+        theme={backgroundTheme}
+        customHex={customBackgroundHex}
+        isDarkMode={isDarkMode}
+        isBlackTheme={currentThemeColor === 'black'}
+      />
       {/* Top Header: Neat 2-row layout on mobile, single row on desktop */}
       <header
+        data-bg-surface={bgSurface?.tone}
         className={`sticky top-0 z-30 px-2.5 sm:px-4 md:px-8 py-2 sm:py-3 border-b flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 transition shadow-sm ${
-          currentThemeColor === 'black'
+          bgSurface
+            ? ''
+            : currentThemeColor === 'black'
             ? 'bg-[#232730] border-white/15'
             : isDarkMode
             ? 'bg-gradient-to-r from-slate-900 via-slate-900 to-slate-950 border-slate-800'
             : 'bg-white border-slate-200'
         }`}
-        style={currentThemeColor && currentThemeColor !== 'default' && currentThemeColor !== 'black' ? {
-          borderBottomColor: `${activeTheme?.primary || '#2563eb'}30`,
-        } : {}}
+        style={
+          bgSurface
+            ? {
+                backgroundColor: bgSurface.barBg,
+                borderBottomColor: bgSurface.barBorder,
+                color: bgSurface.textPrimary,
+                backdropFilter: 'blur(14px)',
+              }
+            : currentThemeColor && currentThemeColor !== 'default' && currentThemeColor !== 'black'
+            ? {
+                borderBottomColor: `${activeTheme?.primary || '#2563eb'}30`,
+              }
+            : {}
+        }
       >
         {/* Brand & Student Welcome - Platform Logo on any browser */}
         <div className="order-1 flex items-center gap-2 sm:gap-3 min-w-0 flex-1 lg:flex-initial">
@@ -1740,8 +1831,20 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         <div className="order-2 lg:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             onClick={toggleDarkMode}
-            className={`p-1.5 sm:p-2 rounded-xl border transition ${
-              isDarkMode
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.menuItemBg,
+                    borderColor: bgSurface.menuBorder,
+                  }
+                : undefined
+            }
+            className={`p-1.5 sm:p-2 rounded-xl border transition cursor-pointer ${
+              bgSurface
+                ? isDarkMode
+                  ? 'text-amber-300'
+                  : 'text-slate-800 shadow-sm'
+                : isDarkMode
                 ? 'bg-slate-800 border-slate-700 text-amber-300'
                 : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 shadow-sm'
             }`}
@@ -1757,8 +1860,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             onNavigateToCourses={onBackToCourses}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
+            customThemeHex={customThemeHex}
+            onSelectCustomThemeHex={onSelectCustomThemeHex}
             borderRadiusStyle={borderRadiusStyle}
             onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
+            backgroundTheme={backgroundTheme}
+            customBackgroundHex={customBackgroundHex}
             isDarkMode={isDarkMode}
           />
         </div>
@@ -1894,6 +2001,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {(isVipActive || currentUser.isUnlimited || isCounterPaused || (totalDays > 0 && currentUser.subscriptionEndDate)) && (
         <div className="px-2.5 sm:px-4 md:px-8 py-2 sm:py-3 max-w-[1700px] mx-auto w-full">
           <div
+            data-bg-surface={bgSurface?.tone}
+            style={
+              bgSurface && !isVipActive && !isCounterPaused
+                ? {
+                    backgroundColor: bgSurface.menuBg,
+                    borderColor: bgSurface.menuBorder,
+                    color: bgSurface.textPrimary,
+                    backdropFilter: 'blur(12px)',
+                  }
+                : undefined
+            }
             className={`p-3.5 sm:p-5 md:p-6 rounded-2xl sm:rounded-3xl border shadow-xl transition-all ${
               isVipActive
                 ? isDarkMode
@@ -1903,6 +2021,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 ? isDarkMode
                   ? 'bg-gradient-to-r from-purple-950/50 via-slate-900 to-indigo-950/30 border-purple-500/40'
                   : 'bg-gradient-to-r from-purple-50 via-white to-indigo-50 border-purple-300 shadow-sm'
+                : bgSurface
+                ? ''
                 : isDarkMode
                 ? 'bg-slate-900/90 border-slate-800'
                 : 'bg-white border-slate-200 shadow-sm'
@@ -2046,10 +2166,26 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
       {/* If Course has no sections/content yet */}
       {courseSections.length === 0 ? (
-        <main className="flex-1 px-4 py-16 flex items-center justify-center max-w-2xl mx-auto w-full text-center">
-          <div className={`w-full p-8 sm:p-12 rounded-3xl border shadow-xl ${
-            isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'
-          }`}>
+        <main
+          data-portal-main="true"
+          className="relative z-10 flex-1 px-4 py-16 flex items-center justify-center max-w-2xl mx-auto w-full text-center"
+        >
+          <div
+            data-bg-surface={bgSurface?.tone}
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.menuBg,
+                    borderColor: bgSurface.menuBorder,
+                    color: bgSurface.textPrimary,
+                    backdropFilter: 'blur(12px)',
+                  }
+                : undefined
+            }
+            className={`w-full p-8 sm:p-12 rounded-3xl border shadow-xl ${
+              bgSurface ? '' : isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200'
+            }`}
+          >
             <div className="w-20 h-20 rounded-3xl bg-blue-500/10 border border-blue-500/20 text-blue-400 mx-auto flex items-center justify-center mb-6 text-3xl">
               📚
             </div>
@@ -2073,9 +2209,26 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       ) : (
         <>
           {/* Section Switcher Tabs */}
-          <div className={`px-2.5 sm:px-4 md:px-8 py-2 sm:py-2.5 border-b overflow-x-auto ${
-            isDarkMode ? 'border-slate-800/60 bg-slate-900/30' : 'border-slate-200 bg-white'
-          }`}>
+          <div
+            data-bg-surface={bgSurface?.tone}
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.barBg,
+                    borderColor: bgSurface.barBorder,
+                    color: bgSurface.textPrimary,
+                    backdropFilter: 'blur(12px)',
+                  }
+                : undefined
+            }
+            className={`relative z-10 px-2.5 sm:px-4 md:px-8 py-2 sm:py-2.5 border-b overflow-x-auto ${
+              bgSurface
+                ? ''
+                : isDarkMode
+                ? 'border-slate-800/60 bg-slate-900/50 backdrop-blur-sm'
+                : 'border-slate-200 bg-white/90 backdrop-blur-sm'
+            }`}
+          >
             <div className="flex items-center gap-2 sm:gap-3 min-w-max max-w-[1700px] mx-auto">
               <span className={`text-[11px] sm:text-xs font-black ml-1 sm:ml-2 ${isDarkMode ? 'text-slate-400' : 'text-slate-700'}`}>
                 {t.sectionsHeader}
@@ -2087,6 +2240,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   idx={sIdx}
                   isSecActive={effectiveSectionId === sec.id}
                   isDarkMode={isDarkMode}
+                  bgSurface={bgSurface}
                   primaryColor={activeTheme?.primary}
                   accentColor={activeTheme?.accent}
                   onSelect={handleSelectSection}
@@ -2098,19 +2252,36 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           {/* ================= MAIN LEARNING VIEW ================= */}
           {/* "اولا خلي الفيديو عاليسار والمصادر والاقسام عاليمين" */}
           {/* In RTL: Column 1 is displayed on the RIGHT, Column 2 is displayed on the LEFT! */}
-          <main className="flex-1 px-2.5 sm:px-4 md:px-8 py-3 md:py-6 max-w-[1700px] mx-auto w-full">
+          <main
+            data-portal-main="true"
+            className="relative z-10 flex-1 px-2.5 sm:px-4 md:px-8 py-3 md:py-6 max-w-[1700px] mx-auto w-full"
+          >
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 md:gap-6 items-start">
               {/* ================= RIGHT SIDE (اليمين): SECTIONS, RESOURCES, CONTENT TABS ================= */}
               <div className="lg:col-span-5 xl:col-span-4 space-y-3 sm:space-y-4">
                 {/* Resources list for active section */}
                 <div
+                  data-bg-surface={bgSurface?.tone}
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuBg,
+                          borderColor: bgSurface.menuBorder,
+                          color: bgSurface.textPrimary,
+                          backdropFilter: 'blur(12px)',
+                        }
+                      : undefined
+                  }
                   className={`p-4 rounded-3xl border shadow-xl ${
-                    isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+                    bgSurface ? '' : isDarkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                   }`}
                 >
-                  <div className={`flex items-center justify-between pb-3 border-b mb-3 ${
-                    isDarkMode ? 'border-slate-800/60' : 'border-slate-200'
-                  }`}>
+                  <div
+                    style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+                    className={`flex items-center justify-between pb-3 border-b mb-3 ${
+                      bgSurface ? '' : isDarkMode ? 'border-slate-800/60' : 'border-slate-200'
+                    }`}
+                  >
                     <div className="flex items-center gap-2">
                       <span className={`text-xs font-black ${isDarkMode ? 'text-slate-400' : 'text-slate-700'}`}>
                         {t.resourcesHeader} ({currentSectionResources.length})
@@ -2137,6 +2308,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           idx={rIdx}
                           isSelected={effectiveResourceId === res.id}
                           isDarkMode={isDarkMode}
+                          bgSurface={bgSurface}
                           primaryColor={activeTheme?.primary}
                           onSelect={handleSelectResource}
                         />
@@ -2210,19 +2382,45 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             {/* When unlocked resource is selected: 3 TABS (فيديوهات، اختبارات، ملفات) */}
             {effectiveResourceId && (
               <div
+                data-bg-surface={bgSurface?.tone}
+                style={
+                  bgSurface
+                    ? {
+                        backgroundColor: bgSurface.menuBg,
+                        borderColor: bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                        backdropFilter: 'blur(12px)',
+                      }
+                    : undefined
+                }
                 className={`p-3 sm:p-4 md:p-5 rounded-3xl border shadow-xl space-y-3.5 sm:space-y-4 ${
-                  isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+                  bgSurface ? '' : isDarkMode ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
                 }`}
               >
                 {/* The 3 Tabs */}
-                <div className={`grid grid-cols-3 gap-1 sm:gap-1.5 p-1 rounded-2xl border ${
-                  isDarkMode ? 'bg-slate-800/60 border-slate-700/60' : 'bg-slate-100 border-slate-200'
-                }`}>
+                <div
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuItemBg,
+                          borderColor: bgSurface.menuBorder,
+                        }
+                      : undefined
+                  }
+                  className={`grid grid-cols-3 gap-1 sm:gap-1.5 p-1 rounded-2xl border ${
+                    bgSurface
+                      ? ''
+                      : isDarkMode
+                      ? 'bg-slate-800/60 border-slate-700/60'
+                      : 'bg-slate-100 border-slate-200'
+                  }`}
+                >
                   <button
                     onClick={() => {
                       pauseAllVideos();
                       setActiveTab('videos');
                     }}
+                    data-active-menu-item={activeTab === 'videos' ? 'true' : undefined}
                     className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition ${
                       activeTab === 'videos'
                         ? 'text-white shadow-md'
@@ -2247,6 +2445,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       pauseAllVideos();
                       setActiveTab('exams');
                     }}
+                    data-active-menu-item={activeTab === 'exams' ? 'true' : undefined}
                     className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition ${
                       activeTab === 'exams'
                         ? 'bg-amber-600 text-white shadow-md'
@@ -2264,6 +2463,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       pauseAllVideos();
                       setActiveTab('files');
                     }}
+                    data-active-menu-item={activeTab === 'files' ? 'true' : undefined}
                     className={`py-2 px-1 sm:px-2 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition ${
                       activeTab === 'files'
                         ? 'bg-emerald-600 text-white shadow-md'
@@ -2291,6 +2491,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           isWatched={optimisticWatchedVideoSet.has(v.id)}
                           isCurrent={activeVideo?.id === v.id}
                           isDarkMode={isDarkMode}
+                          bgSurface={bgSurface}
                           primaryColor={activeTheme?.primary}
                           accentColor={activeTheme?.accent}
                           onSelect={handleSelectVideo}
@@ -2312,6 +2513,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           exam={ex}
                           idx={exIdx}
                           isDarkMode={isDarkMode}
+                          bgSurface={bgSurface}
                           readyBadgeText={t.readyForFullMarkBadge}
                           startBtnText={t.startExamBtn}
                           onStart={handleOpenExamPrompt}
@@ -2328,7 +2530,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noFilesMsg}</div>
                     ) : (
                       resourceFiles.map((file, fIdx) => (
-                        <MemoFileRow key={file.id} file={file} idx={fIdx} isDarkMode={isDarkMode} />
+                        <MemoFileRow key={file.id} file={file} idx={fIdx} isDarkMode={isDarkMode} bgSurface={bgSurface} />
                       ))
                     )}
                   </div>
@@ -2341,8 +2543,23 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           <div id="left-video-player-container" className="lg:col-span-7 xl:col-span-8 space-y-4">
             {isShowingIntroOnLeft ? (
               <div
+                data-bg-surface={bgSurface?.tone}
+                style={
+                  bgSurface
+                    ? {
+                        backgroundColor: bgSurface.menuBg,
+                        borderColor: bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                        backdropFilter: 'blur(12px)',
+                      }
+                    : undefined
+                }
                 className={`rounded-3xl border-2 overflow-hidden shadow-2xl p-4 md:p-6 transition-all ${
-                  isDarkMode ? 'bg-gradient-to-b from-slate-900 to-slate-950 border-amber-500/40' : 'bg-white border-amber-300 shadow-md'
+                  bgSurface
+                    ? ''
+                    : isDarkMode
+                    ? 'bg-gradient-to-b from-slate-900 to-slate-950 border-amber-500/40'
+                    : 'bg-white border-amber-300 shadow-md'
                 }`}
               >
                 {/* Intro Video Top Bar */}
@@ -2420,8 +2637,23 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               if (!activeVideoItem) {
                 return (
                   <div
+                    data-bg-surface={bgSurface?.tone}
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuBg,
+                            borderColor: bgSurface.menuBorder,
+                            color: bgSurface.textPrimary,
+                            backdropFilter: 'blur(12px)',
+                          }
+                        : undefined
+                    }
                     className={`h-96 rounded-3xl border flex flex-col items-center justify-center p-8 text-center space-y-3 ${
-                      isDarkMode ? 'bg-slate-900/40 border-slate-800 text-slate-500' : 'bg-white border-slate-200 text-slate-400'
+                      bgSurface
+                        ? ''
+                        : isDarkMode
+                        ? 'bg-slate-900/40 border-slate-800 text-slate-500'
+                        : 'bg-white border-slate-200 text-slate-400'
                     }`}
                   >
                     <Video className="w-12 h-12 stroke-[1.5] opacity-50" />
@@ -2437,14 +2669,43 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
               return (
                 <div
+                  data-bg-surface={bgSurface?.tone}
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuBg,
+                          borderColor: bgSurface.menuBorder,
+                          color: bgSurface.textPrimary,
+                          backdropFilter: 'blur(12px)',
+                        }
+                      : undefined
+                  }
                   className={`rounded-3xl border overflow-hidden shadow-2xl p-3 sm:p-4 md:p-6 transition-all ${
-                    isDarkMode ? 'bg-gradient-to-b from-slate-900 to-slate-950 border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+                    bgSurface
+                      ? ''
+                      : isDarkMode
+                      ? 'bg-gradient-to-b from-slate-900 to-slate-950 border-slate-800'
+                      : 'bg-white border-slate-200 shadow-sm'
                   }`}
                 >
                   {/* Watch Confirmation Bar ABOVE the video ("واجعل فوق كل فيديو زر تم تاكيد المشاهدة") */}
-                  <div className={`flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 p-2.5 sm:p-3 mb-3.5 sm:mb-4 rounded-2xl border ${
-                    isDarkMode ? 'bg-slate-800/90 border-slate-700/80' : 'bg-slate-50 border-slate-200 shadow-sm'
-                  }`}>
+                  <div
+                    style={
+                      bgSurface
+                        ? {
+                            backgroundColor: bgSurface.menuItemBg,
+                            borderColor: bgSurface.menuBorder,
+                          }
+                        : undefined
+                    }
+                    className={`flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 p-2.5 sm:p-3 mb-3.5 sm:mb-4 rounded-2xl border ${
+                      bgSurface
+                        ? ''
+                        : isDarkMode
+                        ? 'bg-slate-800/90 border-slate-700/80'
+                        : 'bg-slate-50 border-slate-200 shadow-sm'
+                    }`}
+                  >
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className={`text-xs font-black ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
                         حالة مشاهدة هذا الفيديو:
@@ -2637,6 +2898,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           return (
                             <div
                               key={linkedEx.id}
+                              style={linkedExamTheme.cardStyle}
                               className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 border-2 shadow-lg flex flex-col justify-between gap-3.5 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
                             >
                               {/* Layered transparent geometric, trophy & quiz vector drawings */}
@@ -2649,6 +2911,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   viewBox="0 0 360 240"
                                   fill="none"
                                   preserveAspectRatio="xMidYMid slice"
+                                  style={linkedExamTheme.iconStyle}
                                   className={`w-full h-full ${linkedExamTheme.iconColor}`}
                                 >
                                   <defs>
@@ -2712,11 +2975,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               {/* Top Header Row */}
                               <div className="relative z-10 flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <div className={`raad-attachment-icon w-9 h-9 rounded-2xl ${linkedExamTheme.badgeBg} border ${linkedExamTheme.badgeBorder} flex items-center justify-center shrink-0 shadow-xs`}>
-                                    <Award className={`w-4 h-4 ${linkedExamTheme.iconColor}`} />
+                                  <div
+                                    style={linkedExamTheme.badgeStyle}
+                                    className={`raad-attachment-icon w-9 h-9 rounded-2xl ${linkedExamTheme.badgeBg} border ${linkedExamTheme.badgeBorder} flex items-center justify-center shrink-0 shadow-xs`}
+                                  >
+                                    <Award style={linkedExamTheme.iconStyle} className={`w-4 h-4 ${linkedExamTheme.iconColor}`} />
                                   </div>
                                   <div className="min-w-0">
-                                    <span className={`block text-[11px] font-black truncate ${linkedExamTheme.badgeText}`}>
+                                    <span style={linkedExamTheme.accentStyle} className={`block text-[11px] font-black truncate ${linkedExamTheme.badgeText}`}>
                                       اختبار تفاعلي مربوط
                                     </span>
                                     <span className={`block text-[10px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
@@ -2725,7 +2991,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   </div>
                                 </div>
 
-                                <span className={`text-[11px] font-mono tabular-nums font-black px-2.5 py-1 rounded-xl border shrink-0 ${linkedExamTheme.targetBadge}`}>
+                                <span style={linkedExamTheme.badgeStyle} className={`text-[11px] font-mono tabular-nums font-black px-2.5 py-1 rounded-xl border shrink-0 ${linkedExamTheme.targetBadge}`}>
                                   الهدف {linkedEx.targetPercentage || 90}%
                                 </span>
                               </div>
@@ -2748,11 +3014,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                 <div className={`grid grid-cols-2 gap-2 pt-1.5 border-t ${
                                   isDarkMode ? 'border-white/10' : 'border-slate-900/10'
                                 }`}>
-                                  <div className={`flex items-center gap-1.5 text-xs font-bold tabular-nums ${linkedExamTheme.info}`}>
+                                  <div style={linkedExamTheme.accentStyle} className={`flex items-center gap-1.5 text-xs font-bold tabular-nums ${linkedExamTheme.info}`}>
                                     <HelpCircle className="w-3.5 h-3.5 shrink-0" />
                                     <span>{linkedEx.questions?.length || 0} سؤال</span>
                                   </div>
-                                  <div className={`flex items-center gap-1.5 text-xs font-bold tabular-nums ${linkedExamTheme.info}`}>
+                                  <div style={linkedExamTheme.accentStyle} className={`flex items-center gap-1.5 text-xs font-bold tabular-nums ${linkedExamTheme.info}`}>
                                     <Clock className="w-3.5 h-3.5 shrink-0" />
                                     <span>{linkedEx.durationMinutes || 15} دقيقة</span>
                                   </div>
@@ -2764,6 +3030,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                 type="button"
                                 onClick={() => handleOpenExamPrompt(linkedEx)}
                                 data-preserve-colors={needsLightCtaText ? 'true' : undefined}
+                                style={linkedExamTheme.buttonStyle}
                                 className={`relative z-10 w-full py-3 px-4 rounded-2xl ${linkedExamTheme.button} font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap`}
                               >
                                 <Zap className="w-4 h-4 shrink-0" />
@@ -2781,6 +3048,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           return (
                             <div
                               key={linkedFl.id}
+                              style={linkedFileTheme.cardStyle}
                               className={`raad-card-interactive raad-attachment-card rounded-3xl p-4 sm:p-5 border-2 shadow-lg flex flex-col justify-between gap-3.5 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
                             >
                               {/* Layered transparent open-book, layered notes, pen nib & orbital vector drawings */}
@@ -2793,6 +3061,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   viewBox="0 0 360 240"
                                   fill="none"
                                   preserveAspectRatio="xMidYMid slice"
+                                  style={linkedFileTheme.iconStyle}
                                   className={`w-full h-full ${linkedFileTheme.iconColor}`}
                                 >
                                   <defs>
@@ -2867,11 +3136,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               {/* Top Header Row */}
                               <div className="relative z-10 flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <div className={`raad-attachment-icon w-9 h-9 rounded-2xl ${linkedFileTheme.badgeBg} border ${linkedFileTheme.badgeBorder} flex items-center justify-center shrink-0 shadow-xs`}>
-                                    <FileText className={`w-4 h-4 ${linkedFileTheme.iconColor}`} />
+                                  <div
+                                    style={linkedFileTheme.badgeStyle}
+                                    className={`raad-attachment-icon w-9 h-9 rounded-2xl ${linkedFileTheme.badgeBg} border ${linkedFileTheme.badgeBorder} flex items-center justify-center shrink-0 shadow-xs`}
+                                  >
+                                    <FileText style={linkedFileTheme.iconStyle} className={`w-4 h-4 ${linkedFileTheme.iconColor}`} />
                                   </div>
                                   <div className="min-w-0">
-                                    <span className={`block text-[11px] font-black truncate ${linkedFileTheme.badgeText}`}>
+                                    <span style={linkedFileTheme.accentStyle} className={`block text-[11px] font-black truncate ${linkedFileTheme.badgeText}`}>
                                       ملف ملخص ومذكرة
                                     </span>
                                     <span className={`block text-[10px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
@@ -2880,7 +3152,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   </div>
                                 </div>
 
-                                <span className={`text-[11px] font-mono tabular-nums font-black px-2.5 py-1 rounded-xl border shrink-0 ${linkedFileTheme.targetBadge}`}>
+                                <span style={linkedFileTheme.badgeStyle} className={`text-[11px] font-mono tabular-nums font-black px-2.5 py-1 rounded-xl border shrink-0 ${linkedFileTheme.targetBadge}`}>
                                   {linkedFl.fileSize || 'PDF'}
                                 </span>
                               </div>
@@ -2903,7 +3175,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   </p>
                                 )}
 
-                                <div className={`flex items-center gap-2 pt-1.5 border-t text-xs font-bold ${
+                                <div style={linkedFileTheme.accentStyle} className={`flex items-center gap-2 pt-1.5 border-t text-xs font-bold ${
                                   isDarkMode ? 'border-white/10' : 'border-slate-900/10'
                                 } ${linkedFileTheme.info}`}>
                                   <CheckCircle className="w-3.5 h-3.5 shrink-0" />
@@ -2919,6 +3191,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     data-preserve-colors={needsLightFileCtaText ? 'true' : undefined}
+                                    style={linkedFileTheme.buttonStyle}
                                     className={`flex-1 py-3 px-4 rounded-2xl ${linkedFileTheme.button} font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap`}
                                   >
                                     <ExternalLink className="w-4 h-4 shrink-0" />
@@ -2936,6 +3209,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   <a
                                     href={fileLink}
                                     download={linkedFl.fileName || 'document.pdf'}
+                                    style={linkedFileTheme.badgeStyle}
                                     className={`p-3 rounded-2xl border transition shrink-0 cursor-pointer shadow-sm ${
                                       isDarkMode
                                         ? `bg-slate-800 hover:bg-slate-700 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
@@ -2964,27 +3238,31 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   )}
 
       {/* ================= PLATFORM FOOTER AT THE VERY BOTTOM ================= */}
-      <PlatformFooter
-        isDarkMode={isDarkMode}
-        systemSettings={systemSettings}
-        onSecretTriggerAdmin={onSecretTriggerAdmin}
-        onNavigateHome={() => {
-          if (onBackToCourses) {
-            onBackToCourses();
-          } else {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }
-        }}
-        onNavigateCourses={onBackToCourses}
-        onNavigateHowToUse={() => {
-          pauseAllVideos();
-          setIsShowingIntroOnLeft(true);
-          const leftEl = document.getElementById('left-video-player-container');
-          if (leftEl) {
-            leftEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }
-        }}
-      />
+      <div data-transparent-overlay="true" className="relative z-10">
+        <PlatformFooter
+          isDarkMode={isDarkMode}
+          systemSettings={systemSettings}
+          backgroundTheme={backgroundTheme}
+          customBackgroundHex={customBackgroundHex}
+          onSecretTriggerAdmin={onSecretTriggerAdmin}
+          onNavigateHome={() => {
+            if (onBackToCourses) {
+              onBackToCourses();
+            } else {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }}
+          onNavigateCourses={onBackToCourses}
+          onNavigateHowToUse={() => {
+            pauseAllVideos();
+            setIsShowingIntroOnLeft(true);
+            const leftEl = document.getElementById('left-video-player-container');
+            if (leftEl) {
+              leftEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }}
+        />
+      </div>
 
       {/* Full-Screen Modern Exam System Selector + Dark/Light Theme Switch */}
       {examToStart && (

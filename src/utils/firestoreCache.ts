@@ -265,6 +265,7 @@ export function subscribeCatalogUpdated(listener: (snapshot: CatalogSnapshot) =>
 
 let inFlightSync: Promise<CatalogSnapshot> | null = null;
 let lastSyncedVersionInMemory = 0;
+let activeSyncSequence = 0;
 
 async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<CatalogSnapshot | null> {
   try {
@@ -365,10 +366,21 @@ export async function syncCatalogFromFirestore({
   }
 
   lastSyncedVersionInMemory = remoteVersion || 0;
+  const syncSeq = ++activeSyncSequence;
 
   inFlightSync = (async () => {
     try {
-      const coursesSnapPromise = getDocs(collection(db, 'courses'));
+      const coursesSnapPromise = getDocs(collection(db, 'courses')).then((coursesSnap) => {
+        // Push fresh course images & metadata to UI immediately without waiting for heavy content_items
+        if (syncSeq === activeSyncSequence && !coursesSnap.empty) {
+          const fastCourses: CourseItem[] = [];
+          coursesSnap.forEach((d) => fastCourses.push({ id: d.id, ...d.data() } as CourseItem));
+          fastCourses.sort((a, b) => (a.order || 0) - (b.order || 0));
+          saveCatalogToCache({ courses: fastCourses }, { emit: true, markSynced: false });
+        }
+        return coursesSnap;
+      });
+
       const [coursesSnap, sectionsSnap, resourcesSnap, itemsSnap] = await Promise.all([
         coursesSnapPromise,
         includeContent ? getDocs(collection(db, 'sections')) : Promise.resolve(null),
@@ -426,23 +438,25 @@ export async function syncCatalogFromFirestore({
         itemsList = list;
       }
 
-      saveCatalogToCache(
-        {
-          courses: coursesList,
-          ...(sectionsSnap ? { sections: sectionsList } : {}),
-          ...(resourcesSnap ? { resources: resourcesList } : {}),
-          ...(itemsSnap ? { contentItems: itemsList } : {}),
-        },
-        { version: remoteVersion, emit: false, markSynced: false }
-      );
+      if (syncSeq === activeSyncSequence) {
+        saveCatalogToCache(
+          {
+            courses: coursesList,
+            ...(sectionsSnap ? { sections: sectionsList } : {}),
+            ...(resourcesSnap ? { resources: resourcesList } : {}),
+            ...(itemsSnap ? { contentItems: itemsList } : {}),
+          },
+          { version: remoteVersion, emit: false, markSynced: false }
+        );
 
-      catalogSyncedThisSession = true;
-      const now = Date.now();
-      writeMeta({
-        coursesFetchedAt: now,
-        ...(includeContent ? { contentFetchedAt: now } : {}),
-        ...(remoteVersion ? { version: remoteVersion } : {}),
-      });
+        catalogSyncedThisSession = true;
+        const now = Date.now();
+        writeMeta({
+          coursesFetchedAt: now,
+          ...(includeContent ? { contentFetchedAt: now } : {}),
+          ...(remoteVersion ? { version: remoteVersion } : {}),
+        });
+      }
 
       return {
         courses: coursesList,
@@ -463,7 +477,9 @@ export async function syncCatalogFromFirestore({
       }
       return getCachedCatalogSnapshot();
     } finally {
-      inFlightSync = null;
+      if (syncSeq === activeSyncSequence) {
+        inFlightSync = null;
+      }
     }
   })();
 
