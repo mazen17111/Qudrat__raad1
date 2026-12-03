@@ -18,153 +18,36 @@ import {
   deleteDoc,
   updateDoc,
   enableNetwork,
-  disableNetwork,
-  setLogLevel
+  disableNetwork
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { SystemSettings, ThemeConfig, SectionItem, ResourceItem, ContentItem, CourseItem } from './types';
 
 const isBrowserEnv = typeof window !== 'undefined';
-const QUOTA_SESSION_STORAGE_KEY = 'raad_firestore_quota_exceeded_v1';
 
-function getTodayUtcDateKey(): string {
-  try {
-    return new Date().toISOString().slice(0, 10);
-  } catch {
-    return '';
-  }
-}
-
-function readStoredQuotaStateForToday(): boolean {
-  if (!isBrowserEnv) return false;
-  try {
-    const saved = sessionStorage.getItem(QUOTA_SESSION_STORAGE_KEY);
-    if (!saved) return false;
-    const today = getTodayUtcDateKey();
-    if (today && saved !== today) {
-      sessionStorage.removeItem(QUOTA_SESSION_STORAGE_KEY);
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-type QuotaListener = (exceeded: boolean, message?: string) => void;
-const quotaListeners = new Set<QuotaListener>();
-let quotaExceededState = readStoredQuotaStateForToday();
-let quotaErrorMessage = quotaExceededState ? 'Firestore free daily quota reached' : '';
-let quotaWarningLogged = false;
-
-if (quotaExceededState) {
-  try {
-    setLogLevel('silent');
-  } catch {}
-}
-
-let firestoreDbRef: Firestore | null = null;
-
-function markFirestoreQuotaExceeded(errorMessage: string): void {
-  quotaExceededState = true;
-  if (errorMessage) {
-    quotaErrorMessage = errorMessage;
-  }
-  try {
-    setLogLevel('silent');
-  } catch {}
-  if (firestoreDbRef) {
-    void disableNetwork(firestoreDbRef).catch(() => {});
-  }
-  if (isBrowserEnv) {
-    try {
-      sessionStorage.setItem(QUOTA_SESSION_STORAGE_KEY, getTodayUtcDateKey() || '1');
-    } catch {}
-  }
-  if (!quotaWarningLogged) {
-    quotaWarningLogged = true;
-    console.warn('Firestore free daily quota reached; continuing with local cache fallback.');
-  }
-  quotaListeners.forEach((fn) => fn(true, quotaErrorMessage));
-}
-
-function formatConsoleArgForMatch(arg: unknown): string {
-  if (typeof arg === 'string') return arg;
-  if (arg instanceof Error) {
-    const code = typeof (arg as any).code === 'string' ? (arg as any).code : '';
-    return `${arg.name} ${code} ${arg.message}`;
-  }
-  if (typeof arg === 'object' && arg !== null) {
-    try {
-      const code = typeof (arg as any).code === 'string' ? (arg as any).code : '';
-      const message = typeof (arg as any).message === 'string' ? (arg as any).message : '';
-      return `${code} ${message} ${JSON.stringify(arg)}`;
-    } catch {
-      return String(arg);
-    }
-  }
-  return String(arg ?? '');
-}
-
-// Downgrade Firestore's transient offline-mode & quota-backoff SDK logs
-// so expected cache-fallback / quota-backoff behavior does not spam runtime errors.
+// Downgrade Firestore's transient 10s offline-mode fallback log to console.warn
+// so expected offline/cache-fallback behavior does not surface as a fatal runtime error.
 if (isBrowserEnv) {
   const g = window as any;
   if (!g.__raadFirestoreConsolePatched) {
     g.__raadFirestoreConsolePatched = true;
     const origConsoleError = console.error.bind(console);
-    const origConsoleWarn = console.warn.bind(console);
-
-    const handleFirestoreConsoleArgs = (args: any[]): 'drop' | 'warn' | 'pass' => {
+    console.error = (...args: any[]) => {
       try {
-        const joined = args.map(formatConsoleArgForMatch).join(' ');
-        const lower = joined.toLowerCase();
+        const joined = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.message : '')).join(' ');
         if (
-          lower.includes('@firebase/firestore') ||
-          lower.includes('grpcconnection') ||
-          lower.includes('free daily write units per project') ||
-          lower.includes('free daily read units per project')
+          joined.includes('@firebase/firestore') &&
+          (joined.includes('Could not reach Cloud Firestore backend') ||
+            joined.includes('will operate in offline mode until it is able to successfully connect') ||
+            joined.includes('Disconnecting idle stream') ||
+            joined.includes('Timed out waiting for new targets') ||
+            (joined.includes("GrpcConnection RPC 'Listen' stream") && joined.includes('CANCELLED')))
         ) {
-          if (
-            lower.includes('quota limit exceeded') ||
-            lower.includes('quota exceeded') ||
-            lower.includes('resource-exhausted') ||
-            lower.includes('resource_exhausted') ||
-            lower.includes('free daily write units per project') ||
-            lower.includes('free daily read units per project') ||
-            lower.includes('using maximum backoff delay')
-          ) {
-            markFirestoreQuotaExceeded(joined);
-            return 'drop';
-          }
-          if (
-            lower.includes('could not reach cloud firestore backend') ||
-            lower.includes('will operate in offline mode until it is able to successfully connect') ||
-            lower.includes('disconnecting idle stream') ||
-            lower.includes('timed out waiting for new targets') ||
-            (joined.includes("GrpcConnection RPC 'Listen' stream") && joined.includes('CANCELLED'))
-          ) {
-            return 'warn';
-          }
+          console.warn(...args);
+          return;
         }
       } catch {}
-      return 'pass';
-    };
-
-    console.error = (...args: any[]) => {
-      const action = handleFirestoreConsoleArgs(args);
-      if (action === 'drop') return;
-      if (action === 'warn') {
-        origConsoleWarn(...args);
-        return;
-      }
       origConsoleError(...args);
-    };
-
-    console.warn = (...args: any[]) => {
-      const action = handleFirestoreConsoleArgs(args);
-      if (action === 'drop') return;
-      origConsoleWarn(...args);
     };
   }
 }
@@ -195,12 +78,6 @@ try {
   }
 }
 
-firestoreDbRef = firestoreDb;
-
-if (quotaExceededState) {
-  void disableNetwork(firestoreDb).catch(() => {});
-}
-
 if (isBrowserEnv) {
   const g = window as any;
   if (!g.__raadFirestoreNetworkListenersAttached) {
@@ -212,7 +89,6 @@ if (isBrowserEnv) {
       void disableNetwork(firestoreDb).catch(() => {});
     });
     window.addEventListener('online', () => {
-      if (isQuotaExceededActive()) return;
       void enableNetwork(firestoreDb).catch(() => {});
     });
   }
@@ -243,41 +119,25 @@ export interface FirestoreErrorInfo {
   };
 }
 
+type QuotaListener = (exceeded: boolean, message?: string) => void;
+const quotaListeners = new Set<QuotaListener>();
+let quotaExceededState = false;
+let quotaErrorMessage = '';
+
 export function isQuotaExceededError(error: unknown): boolean {
   if (!error) return false;
-  const code = typeof error === 'object' && error !== null ? String((error as any).code || '').toLowerCase() : '';
+  const code = typeof error === 'object' && error !== null ? String((error as any).code || '') : '';
   const msg = error instanceof Error ? error.message : String(error);
-  const lower = msg.toLowerCase();
   return (
     code === 'resource-exhausted' ||
-    code === '8' ||
-    lower.includes('resource-exhausted') ||
-    lower.includes('resource_exhausted') ||
-    lower.includes('quota exceeded') ||
-    lower.includes('quota limit exceeded') ||
-    lower.includes('free daily read units per project') ||
-    lower.includes('free daily write units per project')
+    msg.includes('resource-exhausted') ||
+    msg.includes('Quota exceeded') ||
+    msg.includes('Quota limit exceeded') ||
+    msg.includes('Free daily read units per project')
   );
 }
 
 export function isQuotaExceededActive(): boolean {
-  if (quotaExceededState && isBrowserEnv) {
-    try {
-      const saved = sessionStorage.getItem(QUOTA_SESSION_STORAGE_KEY);
-      const today = getTodayUtcDateKey();
-      if (saved && today && saved !== today) {
-        quotaExceededState = false;
-        quotaWarningLogged = false;
-        sessionStorage.removeItem(QUOTA_SESSION_STORAGE_KEY);
-        try {
-          setLogLevel('error');
-        } catch {}
-        if (firestoreDbRef) {
-          void enableNetwork(firestoreDbRef).catch(() => {});
-        }
-      }
-    } catch {}
-  }
   return quotaExceededState;
 }
 
@@ -307,6 +167,8 @@ export function subscribeQuotaExceeded(listener: QuotaListener): () => void {
   };
 }
 
+let quotaWarningLogged = false;
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errorMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
@@ -320,7 +182,13 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   };
 
   if (isQuotaExceededError(error)) {
-    markFirestoreQuotaExceeded(errorMessage);
+    quotaExceededState = true;
+    quotaErrorMessage = errorMessage;
+    quotaListeners.forEach((fn) => fn(true, errorMessage));
+    if (!quotaWarningLogged) {
+      quotaWarningLogged = true;
+      console.warn('Firestore free daily read quota reached; falling back to local cache:', path);
+    }
     return errInfo;
   }
 
@@ -886,9 +754,6 @@ export async function seedInitialPlatformData() {
 
 // Dedicated function to restore both courses and full contents (especially course_default_2 if deleted by mistake)
 export async function restoreDefaultCoursesAndContent(): Promise<{ restored: boolean; message: string }> {
-  if (quotaExceededState) {
-    return { restored: false, message: 'تم تجاوز الحصة اليومية لقاعدة البيانات حالياً، يرجى المحاولة لاحقاً' };
-  }
   try {
     // 1. Check Course 1
     const c1Ref = doc(db, 'courses', 'course_default_1');
@@ -1088,10 +953,6 @@ export async function restoreDefaultCoursesAndContent(): Promise<{ restored: boo
 
     return { restored: true, message: 'تم استرجاع الكورس المحذوف ومحتوياته بالكامل بنجاح ⚡' };
   } catch (err) {
-    if (isQuotaExceededError(err)) {
-      handleFirestoreError(err, OperationType.WRITE, 'courses');
-      return { restored: false, message: 'تم تجاوز الحصة اليومية لقاعدة البيانات حالياً، يرجى المحاولة لاحقاً' };
-    }
     console.error('Error in restoreDefaultCoursesAndContent:', err);
     return { restored: false, message: 'حدث خطأ أثناء استرجاع الكورس' };
   }

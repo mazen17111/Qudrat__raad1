@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { LogOut, Check, ChevronDown, Sparkles, BookOpen, Palette, Edit3 } from 'lucide-react';
+import { LogOut, Check, ChevronDown, Sparkles, BookOpen, Palette } from 'lucide-react';
 import { StudentUser, CourseThemeColor } from '../types';
 import {
   COURSE_COLOR_OPTIONS,
@@ -14,13 +14,11 @@ import {
 } from '../utils/borderRadiusTheme';
 import { useDialect } from '../utils/dialect';
 import { PortalBackgroundTheme, getBackgroundSurfacePalette } from '../utils/backgroundTheme';
-import { StudentAvatar } from './StudentAvatar';
 
 interface StudentProfileDropdownProps {
   currentUser: StudentUser;
   onLogout: () => void;
   onNavigateToCourses?: () => void;
-  onEditDisplayName?: () => void;
   currentThemeColor: CourseThemeColor;
   onSelectThemeColor: (color: CourseThemeColor) => void;
   customThemeHex?: string;
@@ -36,7 +34,6 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   currentUser,
   onLogout,
   onNavigateToCourses,
-  onEditDisplayName,
   currentThemeColor,
   onSelectThemeColor,
   customThemeHex,
@@ -139,33 +136,32 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
         title="اضغط لفتح القائمة وتخصيص الألوان"
       >
         {/* الصورة الدائرية */}
-        <StudentAvatar
-          photoUrl={currentUser?.photoUrl}
-          avatarUrl={currentUser?.avatarUrl}
-          name={currentUser?.name}
-          sizeClass="w-8 h-8"
-          ringClass="ring-2 ring-emerald-500/70"
-          textClass="text-xs"
-        />
+        {currentUser?.photoUrl ? (
+          <img
+            src={currentUser.photoUrl}
+            alt={currentUser?.name || 'طالب'}
+            loading="lazy"
+            decoding="async"
+            className="w-8 h-8 rounded-full object-cover ring-2 ring-emerald-500/70 shadow-sm shrink-0"
+          />
+        ) : (
+          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black text-xs flex items-center justify-center ring-2 ring-sky-400/50 shadow-sm shrink-0">
+            {currentUser?.name ? currentUser.name.trim().charAt(0) : 'ط'}
+          </div>
+        )}
 
         {/* الاسم والمعرف */}
         <div className="hidden sm:flex flex-col text-right min-w-0 pr-0.5">
-          <span className={`text-xs font-black truncate max-w-[140px] group-hover:text-sky-400 transition-colors ${
+          <span className={`text-xs font-black truncate max-w-[130px] group-hover:text-sky-400 transition-colors ${
             isDarkMode ? 'text-white' : 'text-slate-900'
           }`}>
             {currentUser?.name || 'طالب رعد'}
           </span>
-          {currentUser?.telegramUsername ? (
-            <span className="text-[10px] text-sky-400 font-bold truncate max-w-[140px]" dir="ltr">
+          {currentUser?.telegramUsername && (
+            <span className="text-[10px] text-sky-400 font-bold truncate" dir="ltr">
               @{currentUser.telegramUsername}
             </span>
-          ) : currentUser?.email ? (
-            <span className={`text-[10px] font-medium truncate max-w-[140px] ${
-              isDarkMode ? 'text-slate-400' : 'text-slate-600'
-            }`} dir="ltr">
-              {currentUser.email}
-            </span>
-          ) : null}
+          )}
         </div>
 
         {/* سهم مؤشر القائمة */}
@@ -204,19 +200,24 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
             style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
             className="p-2 pb-3 mb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3"
           >
-            <StudentAvatar
-              photoUrl={currentUser?.photoUrl}
-              avatarUrl={currentUser?.avatarUrl}
-              name={currentUser?.name}
-              sizeClass="w-10 h-10"
-              ringClass="ring-2 ring-emerald-500/70"
-              textClass="text-sm"
-            />
+            {currentUser?.photoUrl ? (
+              <img
+                src={currentUser.photoUrl}
+                alt={currentUser?.name || 'طالب'}
+                loading="lazy"
+                decoding="async"
+                className="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-500/70 shrink-0"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black text-sm flex items-center justify-center ring-2 ring-sky-400/50 shrink-0">
+                {currentUser?.name ? currentUser.name.trim().charAt(0) : 'ط'}
+              </div>
+            )}
             <div className="min-w-0 flex-1 text-right">
               <div className="text-sm font-black truncate text-slate-900 dark:text-white">
                 {currentUser?.name || 'طالب رعد'}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {currentUser?.telegramUsername ? `@${currentUser.telegramUsername}` : (currentUser?.email || '')}
               </div>
             </div>
@@ -242,29 +243,6 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                 <div className="text-[10px] text-slate-400 font-normal">{t.goToCoursesSub}</div>
               </div>
             </button>
-
-            {onEditDisplayName && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  onEditDisplayName();
-                }}
-                className={`w-full flex items-center gap-2.5 p-2.5 rounded-lg text-xs font-black transition cursor-pointer ${
-                  isDarkMode
-                    ? 'hover:bg-slate-800 text-slate-200 hover:text-white'
-                    : 'hover:bg-slate-100 text-slate-800 hover:text-black'
-                }`}
-              >
-                <div className="w-8 h-8 rounded-md bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                  <Edit3 className="w-4 h-4" />
-                </div>
-                <div className="text-right flex-1">
-                  <div className="font-black text-xs">تعديل الاسم الظاهر</div>
-                  <div className="text-[10px] text-slate-400 font-normal">تغيير اسمك في المنصة</div>
-                </div>
-              </button>
-            )}
 
             {/* ثانياً: كلمة تسجيل خروج */}
             <button

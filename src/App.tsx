@@ -20,8 +20,6 @@ import {
   reportFirestoreListenerError,
   subscribeQuotaExceeded,
   isQuotaExceededActive,
-  isQuotaExceededError,
-  handleFirestoreError,
   FIRESTORE_PRICING_URL,
   FIRESTORE_UPGRADE_URL,
 } from './firebase';
@@ -47,20 +45,12 @@ import {
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
 } from './utils/telegramUserCache';
-import {
-  PERSISTENT_STORAGE_PREFIX,
-  addAccountEnrolledCourse,
-  mergeUserWithPersistentEnrollments,
-  savePersistentStudentProfile,
-  purgePersistentAccountData,
-} from './utils/studentPersistenceFallback';
-import { doc, getDoc, getDocFromServer, onSnapshot, setDoc, arrayUnion } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { CoursesPortal } from './components/CoursesPortal';
 import { StudentHome } from './components/StudentHome';
-import { AdminPanel, invalidateAdminStudentsCache } from './components/AdminPanel';
+import { AdminPanel } from './components/AdminPanel';
 import { AdminPasswordModal } from './components/AdminPasswordModal';
-import { EditDisplayNameModal } from './components/EditDisplayNameModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
 import {
@@ -192,7 +182,7 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as StudentUser;
         if (parsed && parsed.id) {
-          return mergeUserWithPersistentEnrollments(parsed);
+          return parsed;
         }
       }
     } catch (e) {
@@ -274,13 +264,13 @@ export default function App() {
 
   const activeCourse = useMemo<CourseItem | null>(() => {
     if (!currentUser) return null;
-    const enrolledIds = currentUser.enrolledCourseIds || [];
     if (route.kind === 'course') {
-      const target = courses.find((c) => c.id === route.courseId);
-      if (target && enrolledIds.includes(target.id)) {
-        return target;
-      }
-      return null;
+      return (
+        courses.find((c) => c.id === route.courseId) ||
+        courses.find((c) => c.id === activeCourseId) ||
+        courses[0] ||
+        null
+      );
     }
     const isCourseSubRoute =
       route.kind === 'features' ||
@@ -298,18 +288,17 @@ export default function App() {
         }
       })();
     if (isCourseSubRoute || isCourseCertRoute) {
-      if (activeCourseId && enrolledIds.includes(activeCourseId)) {
+      if (activeCourseId) {
         const matched = courses.find((c) => c.id === activeCourseId);
         if (matched) return matched;
       }
-      const enrolledMatch = courses.find((c) => enrolledIds.includes(c.id));
-      return enrolledMatch || null;
+      const enrolledMatch = courses.find((c) => (currentUser.enrolledCourseIds || []).includes(c.id));
+      return enrolledMatch || courses[0] || null;
     }
     return null;
   }, [currentUser, route, courses, activeCourseId]);
-  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(() => isQuotaExceededActive());
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(false);
   const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
-  const [isEditDisplayNameOpen, setIsEditDisplayNameOpen] = useState<boolean>(false);
   const [showSplashScreen, setShowSplashScreen] = useState<boolean>(true);
   const [isSplashFading, setIsSplashFading] = useState<boolean>(false);
   const [splashProgress, setSplashProgress] = useState<number>(15);
@@ -660,35 +649,17 @@ export default function App() {
           const createdMs = currentUser.createdAt ? Date.parse(currentUser.createdAt) : 0;
           const isJustCreated = Number.isFinite(createdMs) && Date.now() - createdMs < 30_000;
           if (isJustCreated) {
-            if (!isQuotaExceededActive()) {
-              setDoc(doc(db, 'users', uid), currentUser, { merge: true }).catch((err) => {
-                if (isQuotaExceededError(err)) {
-                  handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
-                }
-              });
-            }
+            setDoc(doc(db, 'users', uid), currentUser, { merge: true }).catch(() => {});
             return;
           }
           // Account was deleted by admin -> perform full browser session wipe immediately (0 extra Firestore writes)
           removeCachedTelegramUser(currentUser?.telegramId, uid);
-          purgePersistentAccountData({
-            id: uid,
-            email: currentUser?.email,
-            googleUid: currentUser?.googleUid,
-            telegramId: currentUser?.telegramId,
-          });
           void performFullBrowserLogoutCleanup();
           return;
         }
         if ((docSnap.data() as any)?.isDeleted) {
           // Account was deleted by admin -> perform full browser session wipe immediately (0 extra Firestore writes)
           removeCachedTelegramUser(currentUser?.telegramId, uid);
-          purgePersistentAccountData({
-            id: uid,
-            email: currentUser?.email,
-            googleUid: currentUser?.googleUid,
-            telegramId: currentUser?.telegramId,
-          });
           void performFullBrowserLogoutCleanup();
           return;
         }
@@ -714,34 +685,19 @@ export default function App() {
           resolvedColor = 'default';
         }
 
-        const mergedUser = mergeUserWithPersistentEnrollments({
+        const mergedUser: StudentUser = {
           ...updated,
           preferredThemeColor: resolvedColor,
-        });
+        };
 
         setCurrentUser(mergedUser);
         setCourseThemeColor(resolvedColor);
         try {
           localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(mergedUser));
-          localStorage.setItem('raad_student_session', JSON.stringify(mergedUser));
         } catch (e) {}
-        savePersistentStudentProfile(mergedUser);
         if (mergedUser.telegramId) {
           saveCachedTelegramUser(mergedUser);
           clearTelegramUserPendingSync(mergedUser.telegramId);
-        }
-        const remoteCourses = Array.isArray(updated.enrolledCourseIds) ? updated.enrolledCourseIds : [];
-        const finalCourses = mergedUser.enrolledCourseIds || [];
-        if (
-          finalCourses.length > remoteCourses.length &&
-          !isQuotaExceededActive() &&
-          !uid.startsWith('tg_')
-        ) {
-          setDoc(
-            doc(db, 'users', uid),
-            { enrolledCourseIds: finalCourses },
-            { merge: true }
-          ).catch(() => {});
         }
       },
       (error) => {
@@ -820,14 +776,8 @@ export default function App() {
       const target = pendingAuthRedirectRef.current || '/';
       pendingAuthRedirectRef.current = null;
       navigateTo(target, { replace: true });
-    } else if (
-      route.kind === 'course' &&
-      courses.length > 0 &&
-      !(currentUser.enrolledCourseIds || []).includes(route.courseId)
-    ) {
-      navigateTo('/courses/available', { replace: true });
     }
-  }, [currentUser, route, courses.length, isAdminUnlocked, isAdminPasswordModalOpen]);
+  }, [currentUser, route, isAdminUnlocked, isAdminPasswordModalOpen]);
 
   const handleSecretTriggerAdmin = () => {
     if (isAdminUnlocked) {
@@ -882,11 +832,6 @@ export default function App() {
     authEpochRef.current += 1;
     isLoggingOutRef.current = true;
     pendingThemeRef.current = null;
-    try {
-      if (typeof window !== 'undefined') {
-        (window as any).__raadGoogleAuthInProgress = false;
-      }
-    } catch {}
 
     // 1. Immediately transition React state back to Landing / Auth screen
     splashSequenceIdRef.current += 1;
@@ -911,13 +856,6 @@ export default function App() {
       'raad_folders_meta_',
       'raad_mistakes_folder_map_',
       'raad_exam_date_',
-      PERSISTENT_STORAGE_PREFIX,
-      'raad_cached_tg_profiles',
-      'raad_saved_telegram_accounts',
-      'raad_pending_tg_sync_profiles',
-      'raad_cached_admin_students',
-      'raad_cached_admin_students_at',
-      'raad_student_course_theme_',
     ];
     try {
       preservedDarkTheme = localStorage.getItem(THEME_STORAGE_KEY);
@@ -981,10 +919,6 @@ export default function App() {
         // No active Firebase Auth user -> do NOT auto-login
         return;
       }
-      // Allow active Google Sign-In handshake to finish persisting student session before checking
-      if (typeof window !== 'undefined' && (window as any).__raadGoogleAuthInProgress) {
-        return;
-      }
       // If a stale Firebase Auth token lingers while the local session was cleared/logged out, revoke it silently (0 Firestore reads)
       if (isLoggingOutRef.current || !hasValidStoredStudentSession()) {
         setCurrentUser(null);
@@ -1008,13 +942,12 @@ export default function App() {
   const handleStudentLoginSuccess = (user: StudentUser) => {
     isLoggingOutRef.current = false;
     authEpochRef.current += 1;
-    const userWithEnrollments = mergeUserWithPersistentEnrollments(user);
-    const savedLocal = getSavedThemeForUser(userWithEnrollments.id);
-    const remoteColor = normalizeThemeColor(userWithEnrollments.preferredThemeColor);
+    const savedLocal = getSavedThemeForUser(user.id);
+    const remoteColor = normalizeThemeColor(user.preferredThemeColor);
     const resolvedColor: CourseThemeColor = savedLocal || remoteColor || 'default';
 
     const syncedUser: StudentUser = {
-      ...userWithEnrollments,
+      ...user,
       preferredThemeColor: resolvedColor,
     };
 
@@ -1022,11 +955,10 @@ export default function App() {
       localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(syncedUser));
       localStorage.setItem('raad_student_session', JSON.stringify(syncedUser));
     } catch (e) {}
-    savePersistentStudentProfile(syncedUser);
     if (syncedUser.telegramId) {
       saveCachedTelegramUser(syncedUser);
     }
-    saveThemeForUser(syncedUser.id, resolvedColor);
+    saveThemeForUser(user.id, resolvedColor);
 
     if (resolvedColor === 'black') {
       setIsDarkMode(true);
@@ -1078,72 +1010,34 @@ export default function App() {
       } catch {}
     })();
 
-    if (
-      (syncedUser.enrolledCourseIds?.length || 0) > (user.enrolledCourseIds?.length || 0) &&
-      !isQuotaExceededActive() &&
-      !syncedUser.id.startsWith('tg_')
-    ) {
-      setDoc(
-        doc(db, 'users', syncedUser.id),
-        { enrolledCourseIds: syncedUser.enrolledCourseIds },
-        { merge: true }
-      ).catch((err) => {
-        if (isQuotaExceededError(err)) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${syncedUser.id}`);
-        }
-      });
-    }
-
-    if (savedLocal && remoteColor !== savedLocal && !isQuotaExceededActive()) {
-      setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true }).catch(
-        (err) => {
-          if (isQuotaExceededError(err)) {
-            handleFirestoreError(err, OperationType.WRITE, `users/${user.id}`);
-          }
-        }
-      );
+    if (savedLocal && remoteColor !== savedLocal) {
+      setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true })
+        .catch(() => {});
     }
   };
 
-  // Course activation handler (persists immediately per account across logout & re-login + non-blocking Firestore sync)
+  // Course activation handler
   const handleActivateCourse = async (courseId: string) => {
     if (!currentUser) return;
-    const nextEnrolled = addAccountEnrolledCourse(currentUser, courseId);
-    const updatedUser: StudentUser = {
-      ...currentUser,
-      enrolledCourseIds: nextEnrolled,
-    };
-
-    setCurrentUser(updatedUser);
-    try {
-      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-    } catch (e) {}
-    savePersistentStudentProfile(updatedUser);
-    if (updatedUser.telegramId) {
-      saveCachedTelegramUser(updatedUser);
-    }
-
-    if (!isQuotaExceededActive() && !currentUser.id.startsWith('tg_')) {
+    const currentEnrolled = currentUser.enrolledCourseIds || [];
+    if (!currentEnrolled.includes(courseId)) {
       try {
         const userRef = doc(db, 'users', currentUser.id);
-        await Promise.race([
-          setDoc(
-            userRef,
-            {
-              enrolledCourseIds: arrayUnion(courseId),
-            },
-            { merge: true }
-          ),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
-        ]);
+        await updateDoc(userRef, {
+          enrolledCourseIds: arrayUnion(courseId)
+        });
       } catch (err) {
-        if (isQuotaExceededError(err)) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${currentUser.id}`);
-        } else {
-          console.warn('Could not sync enrolled course to Firestore (saved locally):', err);
-        }
+        console.error('Error updating enrolled courses in Firestore:', err);
       }
+
+      const updatedUser: StudentUser = {
+        ...currentUser,
+        enrolledCourseIds: [...currentEnrolled, courseId]
+      };
+      setCurrentUser(updatedUser);
+      try {
+        localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
+      } catch (e) {}
     }
 
     const targetCourse = courses.find((c) => c.id === courseId);
@@ -1244,17 +1138,11 @@ export default function App() {
         } catch (e) {}
         return updated;
       });
-      if (!isQuotaExceededActive()) {
-        try {
-          const userRef = doc(db, 'users', currentUser.id);
-          await setDoc(userRef, { preferredThemeColor: color }, { merge: true });
-        } catch (err) {
-          if (isQuotaExceededError(err)) {
-            handleFirestoreError(err, OperationType.WRITE, `users/${currentUser.id}`);
-          } else {
-            console.warn('Failed to update preferredThemeColor in Firestore:', err);
-          }
-        }
+      try {
+        const userRef = doc(db, 'users', currentUser.id);
+        await setDoc(userRef, { preferredThemeColor: color }, { merge: true });
+      } catch (err) {
+        console.warn('Failed to update preferredThemeColor in Firestore:', err);
       }
     }
   };
@@ -1285,73 +1173,22 @@ export default function App() {
         window.clearTimeout(customThemeSyncTimerRef.current);
       }
       customThemeSyncTimerRef.current = window.setTimeout(() => {
-        if (isQuotaExceededActive()) return;
         setDoc(
           doc(db, 'users', targetUserId),
           { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
           { merge: true }
-        ).catch((err) => {
-          if (isQuotaExceededError(err)) {
-            handleFirestoreError(err, OperationType.WRITE, `users/${targetUserId}`);
-          }
-        });
+        )
+          .catch(() => {});
       }, 750);
     }
   };
 
   const handleSelectCourse = (course: CourseItem) => {
-    const enrolledIds = currentUser?.enrolledCourseIds || [];
-    if (!enrolledIds.includes(course.id)) {
-      navigateTo('/courses/available');
-      return;
-    }
     setActiveCourseId(course.id);
     try {
       sessionStorage.setItem(ACTIVE_COURSE_STORAGE_KEY, course.id);
     } catch {}
     navigateTo(getCourseRoutePath(course.id));
-  };
-
-  const handleUpdateDisplayName = async (newName: string) => {
-    if (!currentUser) return;
-    const cleanedName = newName.replace(/\s+/g, ' ').trim();
-    if (cleanedName.length < 2) return;
-
-    const updatedUser: StudentUser = {
-      ...currentUser,
-      name: cleanedName,
-      hasCustomDisplayName: true,
-    };
-
-    setCurrentUser(updatedUser);
-    try {
-      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-    } catch {}
-    savePersistentStudentProfile(updatedUser);
-    if (updatedUser.telegramId) {
-      saveCachedTelegramUser(updatedUser);
-    }
-
-    if (!isQuotaExceededActive() && !updatedUser.id.startsWith('tg_')) {
-      try {
-        await Promise.race([
-          setDoc(
-            doc(db, 'users', updatedUser.id),
-            { name: cleanedName, hasCustomDisplayName: true },
-            { merge: true }
-          ),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
-        ]);
-      } catch (err) {
-        if (isQuotaExceededError(err)) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${updatedUser.id}`);
-        }
-      }
-    }
-
-    invalidateAdminStudentsCache();
-    setIsEditDisplayNameOpen(false);
   };
 
   // Verify Telegram Login Widget redirect callback or global callback, falling back to localStorage if Firestore fails
@@ -1453,7 +1290,7 @@ export default function App() {
             <div className="flex items-start sm:items-center gap-2.5 flex-wrap">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-slate-950" />
               <span>
-                تم تجاوز الحد اليومي المجاني لعمليات قاعدة البيانات (Firestore Free Daily Read/Write Quota) — يتم العمل الآن من النسخة المحفوظة محلياً، وسيتم إعادة تعيين الحصة تلقائياً في اليوم التالي.
+                تم تجاوز الحد اليومي المجاني لقراءات قاعدة البيانات (Firestore Free Daily Read Quota) — يتم العمل الآن من النسخة المحفوظة مؤقتاً، وسيتم إعادة تعيين الحصة تلقائياً في اليوم التالي.
               </span>
               <div className="flex items-center gap-3 underline font-black">
                 <a href={FIRESTORE_UPGRADE_URL} target="_blank" rel="noopener noreferrer" className="hover:opacity-80">
@@ -1498,7 +1335,6 @@ export default function App() {
               isDarkMode={isDarkMode}
               toggleDarkMode={toggleDarkMode}
               onLogout={handleStudentLogout}
-              onEditDisplayName={() => setIsEditDisplayNameOpen(true)}
               onSecretTriggerAdmin={handleSecretTriggerAdmin}
               onActivateCourse={handleActivateCourse}
               onSelectCourse={handleSelectCourse}
@@ -1520,7 +1356,6 @@ export default function App() {
             <StudentHome
               currentUser={currentUser}
               onLogout={handleStudentLogout}
-              onEditDisplayName={() => setIsEditDisplayNameOpen(true)}
               systemSettings={systemSettings}
               isDarkMode={isDarkMode}
               toggleDarkMode={toggleDarkMode}
@@ -1555,29 +1390,6 @@ export default function App() {
           toggleDarkMode={toggleDarkMode}
           systemSettings={systemSettings}
           onSecretTriggerAdmin={handleSecretTriggerAdmin}
-        />
-      )}
-
-      {/* Student Display Name Setup / Edit Modal */}
-      {currentUser && !isAdminOpen && (
-        <EditDisplayNameModal
-          isOpen={
-            isEditDisplayNameOpen ||
-            (currentUser.authProvider === 'google' &&
-              (currentUser.hasCustomDisplayName === false ||
-                !currentUser.name?.trim() ||
-                currentUser.name.trim().includes('@')))
-          }
-          currentUser={currentUser}
-          isRequired={
-            currentUser.authProvider === 'google' &&
-            (currentUser.hasCustomDisplayName === false ||
-              !currentUser.name?.trim() ||
-              currentUser.name.trim().includes('@'))
-          }
-          isDarkMode={isDarkMode}
-          onSave={handleUpdateDisplayName}
-          onClose={() => setIsEditDisplayNameOpen(false)}
         />
       )}
 

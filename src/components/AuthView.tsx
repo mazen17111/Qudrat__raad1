@@ -17,18 +17,12 @@ import {
   Wrench,
   X,
   Info,
-  Copy,
-  Check,
-  ExternalLink,
 } from 'lucide-react';
 import { StudentUser, SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
-import { StudentAvatar } from './StudentAvatar';
 import { TelegramLoginCard, TelegramAccount } from './TelegramLoginCard';
 import { LandingPage } from './LandingPage';
-import { invalidateAdminStudentsCache } from './AdminPanel';
 import {
-  auth,
   db,
   OperationType,
   isQuotaExceededError,
@@ -36,7 +30,6 @@ import {
   isTransientFirestoreError,
   handleFirestoreError,
 } from '../firebase';
-import { GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
   query,
@@ -54,11 +47,6 @@ import {
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
 } from '../utils/telegramUserCache';
-import {
-  findPersistentStudentProfile,
-  mergeUserWithPersistentEnrollments,
-  savePersistentStudentProfile,
-} from '../utils/studentPersistenceFallback';
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
@@ -75,19 +63,6 @@ interface AuthViewProps {
 const AUTH_QUERY_TIMEOUT_MS = 5500;
 const AUTH_WRITE_FAST_WAIT_MS = 1200;
 const AUTH_FETCH_TIMEOUT_MS = 5000;
-const GOOGLE_POPUP_TIMEOUT_MS = 90000;
-
-function detectInAppBrowser(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  const inAppRegex =
-    /FBAN|FBAV|FB_IAB|Instagram|Telegram|Line\/|MicroMessenger|Snapchat|TikTok|BytedanceWebview|Twitter|WhatsApp|WebView|; wv\)/i;
-  if (inAppRegex.test(ua)) return true;
-  const isIos = /iP(hone|ad|od)/i.test(ua);
-  const hasSafari = /Safari/i.test(ua);
-  const hasKnownIosBrowser = /CriOS|FxiOS|EdgiOS|OPiOS|Brave/i.test(ua);
-  return isIos && !hasSafari && !hasKnownIosBrowser;
-}
 
 class AuthTimeoutError extends Error {
   constructor(operation = 'auth-operation') {
@@ -210,34 +185,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [telegramLoading, setTelegramLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
-  const [googleError, setGoogleError] = useState('');
-  const [isInAppBrowserError, setIsInAppBrowserError] = useState(false);
-  const [copiedPlatformLink, setCopiedPlatformLink] = useState(false);
   const [showUnderDevModal, setShowUnderDevModal] = useState(false);
-  const [pendingGoogleSetup, setPendingGoogleSetup] = useState<{
-    draftUser: StudentUser;
-    isNewUser: boolean;
-    suggestedGoogleName: string;
-  } | null>(null);
-  const [googleCustomName, setGoogleCustomName] = useState('');
-  const [googleCustomNameError, setGoogleCustomNameError] = useState('');
-  const [savingGoogleName, setSavingGoogleName] = useState(false);
   const telegramContainerRef = useRef<HTMLDivElement>(null);
   const isMountedRef = useRef(true);
   const authSubmitAttemptRef = useRef(0);
-  const googleSubmitAttemptRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      try {
-        if (typeof window !== 'undefined') {
-          (window as any).__raadGoogleAuthInProgress = false;
-        }
-      } catch {}
     };
   }, []);
 
@@ -315,18 +272,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   // Helper to complete Telegram login and update all local + server caches cleanly
-  const finalizeTelegramLogin = (rawAuthenticatedUser: StudentUser) => {
-    const authenticatedUser = mergeUserWithPersistentEnrollments({
-      ...rawAuthenticatedUser,
-      authProvider: 'telegram',
-    });
-
+  const finalizeTelegramLogin = (authenticatedUser: StudentUser) => {
     try {
       localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
       localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
     } catch (e) {}
 
-    savePersistentStudentProfile(authenticatedUser);
     const updatedAccounts = saveCachedTelegramUser(authenticatedUser);
     if (updatedAccounts.length > 0) {
       setSavedTelegramAccounts(updatedAccounts);
@@ -425,33 +376,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 photoUrl: photoUrl || existingData.photoUrl || '',
                 lastLoginAt: nowIso,
               };
-              // Non-blocking profile update in background only when fields changed or >6h since last sync
-              const lastTgSyncMs = existingData.lastLoginAt ? Date.parse(existingData.lastLoginAt) : 0;
-              const needsTgWrite =
-                !isQuotaExceededActive() &&
-                (mergedUser.name !== (existingData.name || '') ||
-                  mergedUser.telegramUsername !== (existingData.telegramUsername || '') ||
-                  mergedUser.photoUrl !== (existingData.photoUrl || '') ||
-                  !Number.isFinite(lastTgSyncMs) ||
-                  Date.now() - lastTgSyncMs > 6 * 3600_000);
-              if (needsTgWrite) {
-                setDoc(
-                  doc(db, 'users', userDoc.id),
-                  {
-                    name: mergedUser.name,
-                    telegramUsername: mergedUser.telegramUsername,
-                    photoUrl: mergedUser.photoUrl,
-                    lastLoginAt: nowIso,
-                  },
-                  { merge: true }
-                ).catch((err) => {
-                  if (isQuotaExceededError(err)) {
-                    handleFirestoreError(err, OperationType.WRITE, `users/${userDoc.id}`);
-                  } else {
-                    console.warn('Background Telegram profile update skipped:', err);
-                  }
-                });
-              }
+              // Non-blocking profile update in background so login finishes immediately
+              setDoc(
+                doc(db, 'users', userDoc.id),
+                {
+                  name: mergedUser.name,
+                  telegramUsername: mergedUser.telegramUsername,
+                  photoUrl: mergedUser.photoUrl,
+                  lastLoginAt: nowIso,
+                },
+                { merge: true }
+              ).catch((err) => {
+                console.warn('Background Telegram profile update skipped:', err);
+              });
               firestoreResolvedUser = mergedUser;
             }
           } else {
@@ -476,26 +413,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
               averageScore: 0,
               enrolledCourseIds: [],
               preferredThemeColor: 'default',
-              authProvider: 'telegram',
               telegramId: tgIdStr,
               telegramUsername: username,
               photoUrl,
               createdAt: nowIso,
               lastLoginAt: nowIso,
             };
-            if (!isQuotaExceededActive()) {
-              const writePromise = setDoc(newDocRef, newUser).catch((err) => {
-                if (isQuotaExceededError(err)) {
-                  handleFirestoreError(err, OperationType.CREATE, `users/${newDocRef.id}`);
-                } else {
-                  console.warn('Background Telegram signup write skipped:', err);
-                }
-              });
-              await Promise.race([
-                writePromise,
-                new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
-              ]);
-            }
+            const writePromise = setDoc(newDocRef, newUser).catch((err) => {
+              console.warn('Background Telegram signup write skipped:', err);
+            });
+            await Promise.race([
+              writePromise,
+              new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
+            ]);
             createLocalFolder(newDocRef.id, {
               courseId: 'course_default_1',
               title: 'مجلد الأخطاء',
@@ -645,12 +575,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           return;
         }
 
-        const localExistingSignup =
-          userResult.snap.empty && (userResult.fromCache || userResult.timedOut || isQuotaExceededActive())
-            ? findPersistentStudentProfile({ email: cleanEmail })
-            : null;
-
-        if (!userResult.snap.empty || localExistingSignup) {
+        if (!userResult.snap.empty) {
           setError('هذا البريد الإلكتروني مسجل بالفعل، يرجى تسجيل الدخول');
           return;
         }
@@ -658,7 +583,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         // 2. Prepare student document locally and queue Firestore write without blocking navigation
         const newUserRef = doc(collection(db, 'users'));
         const nowIso = new Date().toISOString();
-        const newUser = mergeUserWithPersistentEnrollments({
+        const newUser: StudentUser = {
           id: newUserRef.id,
           name: name.trim(),
           email: cleanEmail,
@@ -678,13 +603,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
           averageScore: 0,
           enrolledCourseIds: [],
           preferredThemeColor: 'default',
-          authProvider: 'email',
-          hasCustomDisplayName: true,
           createdAt: nowIso,
           lastLoginAt: nowIso,
-        });
+        };
 
-        // Provision default immutable "مجلد الأخطاء" & local session + persistent backup immediately (0ms)
+        // Provision default immutable "مجلد الأخطاء" & local session immediately (0ms)
         createLocalFolder(newUser.id, {
           courseId: 'course_default_1',
           title: 'مجلد الأخطاء',
@@ -694,29 +617,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
           localStorage.setItem('raad_student_auth_session', JSON.stringify(newUser));
           localStorage.setItem('raad_student_session', JSON.stringify(newUser));
         } catch {}
-        savePersistentStudentProfile(newUser);
 
-        // Initiate Firestore write only when quota allows so slow networks or exhausted quotas never queue retries
-        if (!isQuotaExceededActive()) {
-          const writeTask = setDoc(newUserRef, newUser).catch((writeErr) => {
-            if (isQuotaExceededError(writeErr)) {
-              handleFirestoreError(writeErr, OperationType.CREATE, `users/${newUser.id}`);
-            } else {
-              console.warn('Background student profile sync queued/deferred:', writeErr);
-            }
-          });
+        // Initiate Firestore write immediately (persistentLocalCache persists locally at once)
+        // Race up to AUTH_WRITE_FAST_WAIT_MS so fast connections confirm immediately while slow networks never hang
+        const writeTask = setDoc(newUserRef, newUser).catch((writeErr) => {
+          if (isQuotaExceededError(writeErr)) {
+            handleFirestoreError(writeErr, OperationType.CREATE, `users/${newUser.id}`);
+          } else {
+            console.warn('Background student profile sync queued/deferred:', writeErr);
+          }
+        });
 
-          await Promise.race([
-            writeTask,
-            new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
-          ]);
-        }
+        await Promise.race([
+          writeTask,
+          new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
+        ]);
 
-        invalidateAdminStudentsCache();
         if (attemptId !== authSubmitAttemptRef.current) return;
         onSuccessAuth(newUser);
       } else {
-        // Sign In Flow: query `users` with strict timeout and automatic local cache + persistent fallback
+        // Sign In Flow: query `users` with strict timeout and automatic local cache fallback
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
         const userResult = await queryWithTimeoutAndCacheFallback(
           userQuery,
@@ -728,61 +648,42 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         const userSnap = userResult.snap;
 
+        if (userSnap.empty) {
+          // Only query banned_emails if server responded and account wasn't found in users
+          if (!userResult.fromCache && !userResult.timedOut) {
+            try {
+              const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
+              const bannedRes = await queryWithTimeoutAndCacheFallback(
+                bannedQuery,
+                3000,
+                'signin-banned-check'
+              );
+              if (!bannedRes.snap.empty) {
+                setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
+                return;
+              }
+            } catch {}
+          }
+
+          if (userResult.timedOut) {
+            setError('استغرقت استجابة الخادم وقتاً طويلاً، يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
+          } else {
+            setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو الحساب غير موجود');
+          }
+          return;
+        }
+
         let foundUser: StudentUser | null = null;
         let foundDeleted = false;
-        let foundGoogleOnlyAccount = false;
-
-        if (!userSnap.empty) {
-          userSnap.forEach((d) => {
-            const rawData = d.data() as Partial<StudentUser> | undefined;
-            const u = { ...(rawData || {}), id: d.id } as StudentUser;
-            if (u.isDeleted) {
-              foundDeleted = true;
-            } else if (u.password === password) {
-              foundUser = u;
-            } else if ((u.authProvider === 'google' || u.googleUid) && !u.password) {
-              foundGoogleOnlyAccount = true;
-            }
-          });
-        } else {
-          // Check persistent local fallback registry when server query returned empty/offline/quota
-          const backupUser = findPersistentStudentProfile({ email: cleanEmail });
-          if (backupUser) {
-            if (backupUser.isDeleted) {
-              foundDeleted = true;
-            } else if (backupUser.password === password) {
-              foundUser = backupUser;
-            } else if ((backupUser.authProvider === 'google' || backupUser.googleUid) && !backupUser.password) {
-              foundGoogleOnlyAccount = true;
-            } else {
-              setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
-              return;
-            }
-          } else {
-            // Only query banned_emails if server responded and account wasn't found anywhere
-            if (!userResult.fromCache && !userResult.timedOut) {
-              try {
-                const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
-                const bannedRes = await queryWithTimeoutAndCacheFallback(
-                  bannedQuery,
-                  3000,
-                  'signin-banned-check'
-                );
-                if (!bannedRes.snap.empty) {
-                  setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
-                  return;
-                }
-              } catch {}
-            }
-
-            if (userResult.timedOut) {
-              setError('استغرقت استجابة الخادم وقتاً طويلاً، يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
-            } else {
-              setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو الحساب غير موجود');
-            }
-            return;
+        userSnap.forEach((d) => {
+          const rawData = d.data() as Partial<StudentUser> | undefined;
+          const u = { ...(rawData || {}), id: d.id } as StudentUser;
+          if (u.isDeleted) {
+            foundDeleted = true;
+          } else if (u.password === password) {
+            foundUser = u;
           }
-        }
+        });
 
         if (foundDeleted) {
           setError('هذا الحساب تم حظره أو حذفه نهائياً من قبل الإدارة.');
@@ -790,45 +691,27 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
 
         if (!foundUser) {
-          setError(
-            foundGoogleOnlyAccount
-              ? 'هذا البريد الإلكتروني مسجل عبر حساب Google، يرجى الضغط على «المتابعة باستخدام Google» للدخول.'
-              : 'كلمة المرور غير مطابقة للتي قمت بإنشائها'
-          );
+          setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
           return;
         }
 
         const nowIso = new Date().toISOString();
-        const authenticatedUser = mergeUserWithPersistentEnrollments({
+        const authenticatedUser: StudentUser = {
           ...(foundUser as StudentUser),
-          authProvider: (foundUser as StudentUser).authProvider || 'email',
           lastLoginAt: nowIso,
-        });
+        };
 
         try {
           localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
           localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
         } catch {}
-        savePersistentStudentProfile(authenticatedUser);
 
-        // Update lastLoginAt asynchronously only if >6h stale and quota allows
-        const prevLoginMs = (foundUser as StudentUser).lastLoginAt
-          ? Date.parse((foundUser as StudentUser).lastLoginAt!)
-          : 0;
-        const shouldSyncLastLogin =
-          !isQuotaExceededActive() &&
-          (!Number.isFinite(prevLoginMs) || Date.now() - prevLoginMs > 6 * 3600_000);
-        if (shouldSyncLastLogin) {
-          setDoc(
-            doc(db, 'users', authenticatedUser.id),
-            { lastLoginAt: nowIso },
-            { merge: true }
-          ).catch((writeErr) => {
-            if (isQuotaExceededError(writeErr)) {
-              handleFirestoreError(writeErr, OperationType.UPDATE, `users/${authenticatedUser.id}`);
-            }
-          });
-        }
+        // Update lastLoginAt asynchronously in background so it never delays entering the platform
+        setDoc(
+          doc(db, 'users', authenticatedUser.id),
+          { lastLoginAt: nowIso },
+          { merge: true }
+        ).catch(() => {});
 
         onSuccessAuth(authenticatedUser);
       }
@@ -850,449 +733,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
     } finally {
       if (isMountedRef.current && attemptId === authSubmitAttemptRef.current) {
         setLoading(false);
-      }
-    }
-  };
-
-  const handleCopyPlatformLink = async () => {
-    const url = typeof window !== 'undefined' ? window.location.href : '';
-    if (!url) return;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(url);
-      } else {
-        const input = document.createElement('input');
-        input.value = url;
-        document.body.appendChild(input);
-        input.select();
-        document.execCommand('copy');
-        document.body.removeChild(input);
-      }
-      setCopiedPlatformLink(true);
-      window.setTimeout(() => {
-        if (isMountedRef.current) setCopiedPlatformLink(false);
-      }, 2500);
-    } catch {}
-  };
-
-  const handleCancelGoogleNameSetup = () => {
-    setPendingGoogleSetup(null);
-    setGoogleCustomName('');
-    setGoogleCustomNameError('');
-    setSavingGoogleName(false);
-    try {
-      if (typeof window !== 'undefined') {
-        (window as any).__raadGoogleAuthInProgress = false;
-      }
-    } catch {}
-    void signOut(auth).catch(() => {});
-  };
-
-  const handleConfirmGoogleNameSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pendingGoogleSetup || savingGoogleName) return;
-
-    const cleanedName = googleCustomName.replace(/\s+/g, ' ').trim();
-    if (!cleanedName || cleanedName.length < 2) {
-      setGoogleCustomNameError('يرجى كتابة الاسم الذي تريد ظهوره على حسابك (حرفان على الأقل).');
-      return;
-    }
-    if (cleanedName.length > 60) {
-      setGoogleCustomNameError('يرجى اختيار اسم أقصر (بحد أقصى 60 حرفاً).');
-      return;
-    }
-
-    setGoogleCustomNameError('');
-    setSavingGoogleName(true);
-
-    const { draftUser, isNewUser } = pendingGoogleSetup;
-    const nowIso = new Date().toISOString();
-    const finalUser = mergeUserWithPersistentEnrollments({
-      ...draftUser,
-      name: cleanedName,
-      hasCustomDisplayName: true,
-      enrolledCourseIds: isNewUser ? [] : (draftUser.enrolledCourseIds || []),
-      lastLoginAt: nowIso,
-    });
-
-    try {
-      if (isNewUser) {
-        createLocalFolder(finalUser.id, {
-          courseId: 'course_default_1',
-          title: 'مجلد الأخطاء',
-          isDefaultMistakesFolder: true,
-        });
-      }
-
-      try {
-        localStorage.setItem('raad_student_auth_session', JSON.stringify(finalUser));
-        localStorage.setItem('raad_student_session', JSON.stringify(finalUser));
-      } catch {}
-      savePersistentStudentProfile(finalUser);
-
-      try {
-        if (typeof window !== 'undefined') {
-          (window as any).__raadGoogleAuthInProgress = false;
-        }
-      } catch {}
-
-      if (!isQuotaExceededActive()) {
-        const writePayload = isNewUser
-          ? finalUser
-          : {
-              googleUid: finalUser.googleUid,
-              authProvider: finalUser.authProvider,
-              name: finalUser.name,
-              hasCustomDisplayName: true,
-              email: finalUser.email,
-              photoUrl: finalUser.photoUrl,
-              avatarUrl: finalUser.avatarUrl,
-              enrolledCourseIds: finalUser.enrolledCourseIds || [],
-              lastLoginAt: finalUser.lastLoginAt,
-            };
-
-        const writePromise = setDoc(doc(db, 'users', finalUser.id), writePayload, {
-          merge: true,
-        }).catch((writeErr) => {
-          if (isQuotaExceededError(writeErr)) {
-            handleFirestoreError(writeErr, OperationType.WRITE, `users/${finalUser.id}`);
-          } else {
-            console.warn('Background Google profile save deferred:', writeErr);
-          }
-        });
-
-        await Promise.race([
-          writePromise,
-          new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
-        ]);
-      }
-
-      invalidateAdminStudentsCache();
-      setPendingGoogleSetup(null);
-      setGoogleCustomName('');
-      onSuccessAuth(finalUser);
-    } finally {
-      if (isMountedRef.current) {
-        setSavingGoogleName(false);
-      }
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    if (googleLoading || loading || telegramLoading) return;
-
-    setError('');
-    setGoogleError('');
-    setIsInAppBrowserError(false);
-    setCopiedPlatformLink(false);
-
-    const attemptId = ++googleSubmitAttemptRef.current;
-    let openedNamePrompt = false;
-    setGoogleLoading(true);
-    try {
-      if (typeof window !== 'undefined') {
-        (window as any).__raadGoogleAuthInProgress = true;
-      }
-    } catch {}
-
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-
-      const credential = await withTimeout(
-        signInWithPopup(auth, provider),
-        GOOGLE_POPUP_TIMEOUT_MS,
-        'google-signin-popup'
-      );
-
-      if (attemptId !== googleSubmitAttemptRef.current || !isMountedRef.current) return;
-
-      const fbUser = credential.user;
-      const rawEmail = (fbUser.email || '').trim();
-      const cleanEmail = rawEmail.toLowerCase();
-      const rawGoogleDisplayName = (fbUser.displayName || '').trim();
-      const googlePhotoUrl = (
-        fbUser.photoURL ||
-        fbUser.providerData?.find((p) => Boolean(p?.photoURL))?.photoURL ||
-        ''
-      ).trim();
-      const nowIso = new Date().toISOString();
-
-      // Lookup existing profile / banned email in parallel with strict timeouts + cache fallback
-      const emptySnap = { empty: true, docs: [], forEach: () => {} } as any;
-      const bannedPromise = cleanEmail
-        ? queryWithTimeoutAndCacheFallback(
-            query(collection(db, 'banned_emails'), where('email', '==', cleanEmail)),
-            AUTH_QUERY_TIMEOUT_MS,
-            'google-banned-check'
-          ).catch(() => ({ snap: emptySnap, fromCache: true, timedOut: false }))
-        : Promise.resolve({ snap: emptySnap, fromCache: true, timedOut: false });
-
-      const uidPromise = queryWithTimeoutAndCacheFallback(
-        query(collection(db, 'users'), where('googleUid', '==', fbUser.uid)),
-        AUTH_QUERY_TIMEOUT_MS,
-        'google-uid-lookup'
-      ).catch(() => ({ snap: emptySnap, fromCache: true, timedOut: false }));
-
-      const emailPromise = cleanEmail
-        ? queryWithTimeoutAndCacheFallback(
-            query(collection(db, 'users'), where('email', '==', cleanEmail)),
-            AUTH_QUERY_TIMEOUT_MS,
-            'google-email-lookup'
-          ).catch(() => ({ snap: emptySnap, fromCache: true, timedOut: false }))
-        : Promise.resolve({ snap: emptySnap, fromCache: true, timedOut: false });
-
-      const rawEmailPromise =
-        rawEmail && rawEmail !== cleanEmail
-          ? queryWithTimeoutAndCacheFallback(
-              query(collection(db, 'users'), where('email', '==', rawEmail)),
-              AUTH_QUERY_TIMEOUT_MS,
-              'google-raw-email-lookup'
-            ).catch(() => ({ snap: emptySnap, fromCache: true, timedOut: false }))
-          : Promise.resolve({ snap: emptySnap, fromCache: true, timedOut: false });
-
-      const [bannedRes, uidRes, emailRes, rawEmailRes] = await Promise.all([
-        bannedPromise,
-        uidPromise,
-        emailPromise,
-        rawEmailPromise,
-      ]);
-
-      if (attemptId !== googleSubmitAttemptRef.current || !isMountedRef.current) return;
-
-      if (!bannedRes.snap.empty) {
-        void signOut(auth).catch(() => {});
-        setGoogleError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
-        return;
-      }
-
-      const candidateMap = new Map<string, StudentUser>();
-      let matchedDeleted = false;
-
-      const collectMatch = (snap: typeof emptySnap) => {
-        snap.forEach((d: any) => {
-          const raw = d.data() as Partial<StudentUser> | undefined;
-          const u = { ...(raw || {}), id: d.id } as StudentUser;
-          if (u.isDeleted) {
-            matchedDeleted = true;
-          } else if (!candidateMap.has(u.id)) {
-            candidateMap.set(u.id, u);
-          }
-        });
-      };
-
-      collectMatch(uidRes.snap);
-      collectMatch(emailRes.snap);
-      collectMatch(rawEmailRes.snap);
-
-      if (matchedDeleted && candidateMap.size === 0) {
-        void signOut(auth).catch(() => {});
-        setGoogleError('هذا الحساب تم حظره أو حذفه نهائياً من قبل الإدارة.');
-        return;
-      }
-
-      const localFallbackCandidate = findPersistentStudentProfile({
-        googleUid: fbUser.uid,
-        email: cleanEmail,
-        id: fbUser.uid,
-      });
-      if (localFallbackCandidate && !candidateMap.has(localFallbackCandidate.id)) {
-        candidateMap.set(localFallbackCandidate.id, localFallbackCandidate);
-      }
-
-      const candidates = Array.from(candidateMap.values()).sort((a, b) => {
-        const aScore =
-          ((a.enrolledCourseIds?.length || 0) > 0 ? 4 : 0) +
-          (a.isVip || a.isUnlimited || (a.daysAllowed || 0) > 0 ? 2 : 0) +
-          (a.googleUid === fbUser.uid ? 1 : 0);
-        const bScore =
-          ((b.enrolledCourseIds?.length || 0) > 0 ? 4 : 0) +
-          (b.isVip || b.isUnlimited || (b.daysAllowed || 0) > 0 ? 2 : 0) +
-          (b.googleUid === fbUser.uid ? 1 : 0);
-        return bScore - aScore;
-      });
-      const matchedExisting = candidates[0] || null;
-
-      const needsDisplayNameSetup =
-        !matchedExisting ||
-        !matchedExisting.name?.trim() ||
-        matchedExisting.name.trim().includes('@') ||
-        (matchedExisting.authProvider === 'google' && matchedExisting.hasCustomDisplayName !== true);
-
-      let draftUser: StudentUser;
-      if (matchedExisting) {
-        const resolvedPhoto = googlePhotoUrl || matchedExisting.photoUrl || matchedExisting.avatarUrl || '';
-        draftUser = mergeUserWithPersistentEnrollments({
-          ...matchedExisting,
-          googleUid: fbUser.uid,
-          authProvider: matchedExisting.authProvider || 'google',
-          name: matchedExisting.name?.trim() || rawGoogleDisplayName || '',
-          email: cleanEmail || matchedExisting.email || '',
-          photoUrl: resolvedPhoto,
-          avatarUrl: resolvedPhoto,
-          lastLoginAt: nowIso,
-        });
-      } else {
-        draftUser = mergeUserWithPersistentEnrollments({
-          id: fbUser.uid,
-          googleUid: fbUser.uid,
-          authProvider: 'google',
-          hasCustomDisplayName: false,
-          name: '',
-          email: cleanEmail,
-          password: '',
-          photoUrl: googlePhotoUrl,
-          avatarUrl: googlePhotoUrl,
-          daysAllowed: 0,
-          isUnlimited: false,
-          isVip: false,
-          subscriptionStatus: 'unspecified',
-          subscriptionStartDate: '',
-          subscriptionEndDate: '',
-          isCounterPaused: false,
-          pausedRemainingDays: 0,
-          isIndividuallyBlocked: false,
-          isIndividuallyWhitelisted: false,
-          watchedVideoIds: [],
-          totalExamsTaken: 0,
-          averageScore: 0,
-          enrolledCourseIds: [],
-          preferredThemeColor: 'default',
-          createdAt: nowIso,
-          lastLoginAt: nowIso,
-        });
-      }
-
-      if (needsDisplayNameSetup) {
-        openedNamePrompt = true;
-        const prefillName =
-          matchedExisting?.name?.trim() && !matchedExisting.name.trim().includes('@')
-            ? matchedExisting.name.trim()
-            : '';
-        setPendingGoogleSetup({
-          draftUser,
-          isNewUser: !matchedExisting,
-          suggestedGoogleName:
-            rawGoogleDisplayName && !rawGoogleDisplayName.includes('@') ? rawGoogleDisplayName : '',
-        });
-        setGoogleCustomName(prefillName);
-        setGoogleCustomNameError('');
-        return;
-      }
-
-      const finalUser = mergeUserWithPersistentEnrollments({
-        ...draftUser,
-        hasCustomDisplayName: true,
-      });
-
-      // Persist session & persistent per-account backup immediately so navigation is instant and never hangs
-      try {
-        localStorage.setItem('raad_student_auth_session', JSON.stringify(finalUser));
-        localStorage.setItem('raad_student_session', JSON.stringify(finalUser));
-      } catch {}
-      savePersistentStudentProfile(finalUser);
-
-      try {
-        if (typeof window !== 'undefined') {
-          (window as any).__raadGoogleAuthInProgress = false;
-        }
-      } catch {}
-
-      const existingGoogleSyncMs = matchedExisting?.lastLoginAt
-        ? Date.parse(matchedExisting.lastLoginAt)
-        : 0;
-      const shouldWriteGoogleProfile =
-        !isQuotaExceededActive() &&
-        (!matchedExisting ||
-          matchedExisting.googleUid !== fbUser.uid ||
-          (googlePhotoUrl && matchedExisting.photoUrl !== googlePhotoUrl) ||
-          !Number.isFinite(existingGoogleSyncMs) ||
-          Date.now() - existingGoogleSyncMs > 6 * 3600_000);
-
-      if (shouldWriteGoogleProfile) {
-        const writePayload = {
-          googleUid: finalUser.googleUid,
-          authProvider: finalUser.authProvider,
-          hasCustomDisplayName: true,
-          name: finalUser.name,
-          email: finalUser.email,
-          photoUrl: finalUser.photoUrl,
-          avatarUrl: finalUser.avatarUrl,
-          enrolledCourseIds: finalUser.enrolledCourseIds || [],
-          lastLoginAt: finalUser.lastLoginAt,
-        };
-
-        const writePromise = setDoc(doc(db, 'users', finalUser.id), writePayload, {
-          merge: true,
-        }).catch((writeErr) => {
-          if (isQuotaExceededError(writeErr)) {
-            handleFirestoreError(writeErr, OperationType.WRITE, `users/${finalUser.id}`);
-          } else {
-            console.warn('Background Google profile sync deferred:', writeErr);
-          }
-        });
-
-        await Promise.race([
-          writePromise,
-          new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
-        ]);
-        invalidateAdminStudentsCache();
-      }
-
-      if (attemptId !== googleSubmitAttemptRef.current || !isMountedRef.current) return;
-      onSuccessAuth(finalUser);
-    } catch (err: any) {
-      if (attemptId !== googleSubmitAttemptRef.current || !isMountedRef.current) return;
-
-      const code = typeof err === 'object' && err !== null ? String(err.code || '') : '';
-      const rawMsg = err instanceof Error ? err.message : String(err || '');
-      const isWebView = detectInAppBrowser();
-      const isPopupOrEnvBlocked =
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/web-storage-unsupported' ||
-        rawMsg.toLowerCase().includes('disallowed_useragent') ||
-        rawMsg.toLowerCase().includes('useragent');
-
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setGoogleError('تم إلغاء تسجيل الدخول عبر حساب Google، يمكنك المحاولة مجدداً في أي وقت.');
-      } else if (code === 'auth/operation-not-allowed') {
-        setGoogleError(
-          'تسجيل الدخول عبر Google غير مفعل حالياً في إعدادات Firebase Authentication.'
-        );
-      } else if (code === 'auth/unauthorized-domain') {
-        setGoogleError(
-          'النطاق الحالي غير مضاف في النطاقات المصرح بها (Authorized Domains) في Firebase Console.'
-        );
-      } else if (code === 'auth/account-exists-with-different-credential') {
-        setGoogleError(
-          'هذا البريد الإلكتروني مسجل مسبقاً بطريقة دخول أخرى، يمكنك تسجيل الدخول بالبريد الإلكتروني أو تليجرام.'
-        );
-      } else if (isPopupOrEnvBlocked || isWebView) {
-        setIsInAppBrowserError(true);
-        setGoogleError(
-          code === 'auth/popup-blocked'
-            ? 'تم حظر النافذة المنبثقة لتسجيل الدخول عبر Google. يرجى السماح بالنوافذ المنبثقة أو فتح المنصة في المتصفح الأساسي (Chrome / Safari / Edge / Brave).'
-            : 'قد يمنع متصفح التطبيق المدمج تسجيل الدخول السريع عبر Google. افتح رابط المنصة في المتصفح الأساسي (Chrome / Safari / Edge / Brave) للمتابعة فوراً.'
-        );
-      } else if (code === 'auth/network-request-failed' || err instanceof AuthTimeoutError) {
-        setGoogleError(
-          'انتهت المهلة أو تعذر الاتصال بخدمة Google، تأكد من اتصال الإنترنت وحاول مجدداً.'
-        );
-      } else {
-        console.error('Google Sign-In Error:', err);
-        setGoogleError('تعذر إتمام تسجيل الدخول عبر Google حالياً، يرجى المحاولة مرة أخرى.');
-      }
-    } finally {
-      if (!openedNamePrompt) {
-        try {
-          if (typeof window !== 'undefined') {
-            (window as any).__raadGoogleAuthInProgress = false;
-          }
-        } catch {}
-      }
-      if (isMountedRef.current && attemptId === googleSubmitAttemptRef.current) {
-        setGoogleLoading(false);
       }
     }
   };
@@ -1371,110 +811,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
         </div>
       </header>
 
-      {/* Main Clean Login Area: Google Quick Login + Telegram + Email */}
+      {/* Main Clean Login Area: ONLY Telegram Login or Email Login */}
       <main className="flex-1 max-w-xl mx-auto w-full px-3.5 sm:px-6 py-4 sm:py-6 md:py-10 flex items-center justify-center">
         <div className="w-full space-y-4">
-          {/* Quick Google Sign-In Section */}
-          <div
-            className={`p-3.5 sm:p-4 rounded-2xl border shadow-lg space-y-3 transition-all ${
-              isDarkMode
-                ? 'bg-slate-900/95 border-slate-800 shadow-slate-950/50'
-                : 'bg-white border-slate-200 shadow-slate-200/50'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={googleLoading || loading || telegramLoading}
-              className={`w-full py-3 px-4 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-2.5 transition transform active:scale-[0.99] disabled:opacity-60 cursor-pointer shadow-sm ${
-                isDarkMode
-                  ? 'bg-white hover:bg-slate-100 text-slate-900 border-slate-200'
-                  : 'bg-white hover:bg-slate-50 text-slate-900 border-slate-300 shadow-slate-200/60'
-              }`}
-            >
-              {googleLoading ? (
-                <span className="w-4 h-4 rounded-full border-2 border-slate-300 border-t-blue-600 animate-spin shrink-0" />
-              ) : (
-                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                  />
-                </svg>
-              )}
-              <span>
-                {googleLoading ? 'جاري المتابعة بحساب Google...' : 'المتابعة باستخدام Google'}
-              </span>
-            </button>
-
-            {googleError && (
-              <div className="space-y-2">
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span className="leading-relaxed">{googleError}</span>
-                </div>
-
-                {isInAppBrowserError && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs space-y-2 ${
-                      isDarkMode
-                        ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-                        : 'bg-amber-50 border-amber-200 text-amber-900'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2 font-bold leading-relaxed">
-                      <ExternalLink className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
-                      <span>
-                        لأفضل تجربة بدون قيود المتصفحات المدمجة: اضغط على قائمة الخيارات (⋮ أو مشاركة) واختر الفتح في المتصفح الأساسي <strong>(Chrome / Safari / Edge / Brave)</strong>.
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCopyPlatformLink}
-                      className={`w-full py-2 px-3 rounded-lg border font-black text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                        isDarkMode
-                          ? 'bg-slate-800 hover:bg-slate-700 border-amber-500/40 text-amber-200'
-                          : 'bg-white hover:bg-amber-100 border-amber-300 text-amber-900'
-                      }`}
-                    >
-                      {copiedPlatformLink ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-500" />
-                          <span>تم نسخ رابط المنصة بنجاح!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>نسخ رابط المنصة لفتحه في المتصفح الأساسي</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-3 px-2">
-            <div className={`h-px flex-1 ${isDarkMode ? 'bg-slate-800' : 'bg-slate-300'}`} />
-            <span className={`text-[11px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-              أو اختر طريقة الدخول الأخرى
-            </span>
-            <div className={`h-px flex-1 ${isDarkMode ? 'bg-slate-800' : 'bg-slate-300'}`} />
-          </div>
-
           {/* Method Switcher Tabs (تسجيل الدخول عبر تليجرام أو البريد الإلكتروني) */}
           <div
             className={`grid grid-cols-2 gap-1.5 sm:gap-2 p-1.5 rounded-2xl border shadow-lg ${
@@ -1655,7 +994,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <button
                       type="submit"
                       data-preserve-colors="true"
-                      disabled={loading || telegramLoading || googleLoading}
+                      disabled={loading || telegramLoading}
                       className="w-full flex items-center justify-center gap-2 py-3 rounded-xl text-white font-black text-sm shadow-xl transition transform active:scale-95 disabled:opacity-50 cursor-pointer"
                       style={{ backgroundColor: activeTheme?.primary || '#2563eb' }}
                     >
@@ -1850,141 +1189,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 حسناً
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Quick Step Modal: Choose Display Name after first-time Google Sign-In */}
-      {pendingGoogleSetup && (
-        <div
-          className="fixed inset-0 z-[170] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
-          dir="rtl"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md rounded-3xl border p-6 sm:p-8 shadow-2xl relative ${
-              isDarkMode
-                ? 'bg-slate-900 border-slate-700/80 text-white shadow-black/70'
-                : 'bg-white border-slate-200 text-slate-900 shadow-slate-300/60'
-            }`}
-          >
-            <div className="flex flex-col items-center text-center space-y-3 mb-5">
-              <StudentAvatar
-                photoUrl={pendingGoogleSetup.draftUser.photoUrl}
-                avatarUrl={pendingGoogleSetup.draftUser.avatarUrl}
-                name={googleCustomName.trim() || pendingGoogleSetup.suggestedGoogleName}
-                sizeClass="w-16 h-16"
-                ringClass="ring-2 ring-emerald-500/70"
-                textClass="text-xl"
-              />
-
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[11px] font-black">
-                <CheckCircle className="w-3.5 h-3.5" />
-                <span>تم التحقق من حساب Google بنجاح</span>
-              </div>
-
-              <h3 className="text-lg sm:text-xl font-black">
-                اكتب الاسم الظاهر لحسابك
-              </h3>
-
-              {pendingGoogleSetup.draftUser.email && (
-                <p
-                  className={`text-xs font-bold ${
-                    isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                  }`}
-                  dir="ltr"
-                >
-                  {pendingGoogleSetup.draftUser.email}
-                </p>
-              )}
-
-              <p
-                className={`text-xs leading-relaxed ${
-                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
-                }`}
-              >
-                اختر الاسم الذي تريد أن يظهر على حسابك داخل المنصة والشهادات (ويمكنك تعديله لاحقاً في أي وقت).
-              </p>
-            </div>
-
-            <form onSubmit={handleConfirmGoogleNameSetup} className="space-y-4">
-              <div>
-                <label
-                  className={`block text-xs font-black mb-1.5 ${
-                    isDarkMode ? 'text-slate-200' : 'text-slate-800'
-                  }`}
-                >
-                  الاسم الظاهر في المنصة:
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute top-3.5 right-3.5" />
-                  <input
-                    type="text"
-                    autoFocus
-                    maxLength={60}
-                    value={googleCustomName}
-                    onChange={(e) => {
-                      setGoogleCustomName(e.target.value);
-                      if (googleCustomNameError) setGoogleCustomNameError('');
-                    }}
-                    placeholder="مثلاً: مازن كينج القدرات"
-                    className={`w-full pr-10 pl-4 py-3 text-sm font-bold rounded-xl border focus:outline-none focus:ring-2 ${
-                      isDarkMode
-                        ? 'bg-slate-800/90 border-slate-700 text-white placeholder-slate-500 focus:border-sky-500 focus:ring-sky-500/25'
-                        : 'bg-slate-50 border-slate-300 text-slate-900 placeholder-slate-400 focus:border-sky-500 focus:ring-sky-500/20'
-                    }`}
-                  />
-                </div>
-
-                {pendingGoogleSetup.suggestedGoogleName && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGoogleCustomName(pendingGoogleSetup.suggestedGoogleName);
-                      setGoogleCustomNameError('');
-                    }}
-                    className={`mt-2 text-[11px] font-bold px-2.5 py-1 rounded-lg border transition cursor-pointer ${
-                      isDarkMode
-                        ? 'bg-slate-800/80 border-slate-700 text-sky-300 hover:bg-slate-800'
-                        : 'bg-slate-100 border-slate-300 text-sky-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    استخدام اسم حساب Google: {pendingGoogleSetup.suggestedGoogleName}
-                  </button>
-                )}
-              </div>
-
-              {googleCustomNameError && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{googleCustomNameError}</span>
-                </div>
-              )}
-
-              <div className="space-y-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={savingGoogleName}
-                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-black text-xs sm:text-sm shadow-lg shadow-sky-600/25 transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-                >
-                  <span>{savingGoogleName ? 'جاري حفظ الاسم والدخول...' : 'حفظ الاسم والدخول للمنصة'}</span>
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleCancelGoogleNameSetup}
-                  disabled={savingGoogleName}
-                  className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                    isDarkMode
-                      ? 'bg-slate-800/60 hover:bg-slate-800 border-slate-700 text-slate-300'
-                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
-                  }`}
-                >
-                  إلغاء وتغيير حساب Google
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}

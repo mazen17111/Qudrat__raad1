@@ -20,10 +20,7 @@ import {
   query,
   where,
   getDocs,
-  addDoc,
-  disableNetwork,
-  enableNetwork,
-  setLogLevel
+  addDoc
 } from 'firebase/firestore';
 
 const app = express();
@@ -193,136 +190,8 @@ function persistLocalMediaEntry(meta: any) {
 
 loadLocalMediaIndex();
 
-// ================= SERVER FIREBASE FIRESTORE INIT & QUOTA GUARD =================
+// ================= SERVER FIREBASE FIRESTORE INIT =================
 let telegramDb: any = null;
-let serverQuotaExhaustedUtcDay: string | null = null;
-let serverQuotaWarningLogged = false;
-let firestoreQuotaBackoffUntil = 0;
-const FIRESTORE_QUOTA_BACKOFF_MS = 60 * 60 * 1000;
-
-function getServerUtcDayKey(): string {
-  try {
-    return new Date().toISOString().slice(0, 10);
-  } catch {
-    return '';
-  }
-}
-
-function isServerQuotaError(err: any): boolean {
-  if (!err) return false;
-  const code = String(err.code || '').toLowerCase();
-  const msg = String(err.message || err || '');
-  const lower = msg.toLowerCase();
-  return (
-    code === 'resource-exhausted' ||
-    code === '8' ||
-    lower.includes('resource-exhausted') ||
-    lower.includes('resource_exhausted') ||
-    lower.includes('quota exceeded') ||
-    lower.includes('quota limit exceeded') ||
-    lower.includes('free daily read units per project') ||
-    lower.includes('free daily write units per project')
-  );
-}
-
-function isServerFirestoreQuotaBackedOff(): boolean {
-  const today = getServerUtcDayKey();
-  if (serverQuotaExhaustedUtcDay) {
-    if (today && serverQuotaExhaustedUtcDay !== today) {
-      serverQuotaExhaustedUtcDay = null;
-      serverQuotaWarningLogged = false;
-      firestoreQuotaBackoffUntil = 0;
-      try {
-        setLogLevel('error');
-      } catch {}
-      if (telegramDb) {
-        void enableNetwork(telegramDb).catch(() => {});
-      }
-      return false;
-    }
-    return true;
-  }
-  return Date.now() < firestoreQuotaBackoffUntil;
-}
-
-function markServerFirestoreQuotaExceeded(): void {
-  const today = getServerUtcDayKey();
-  if (today) {
-    serverQuotaExhaustedUtcDay = today;
-  }
-  firestoreQuotaBackoffUntil = Date.now() + FIRESTORE_QUOTA_BACKOFF_MS;
-  try {
-    setLogLevel('silent');
-  } catch {}
-  if (telegramDb) {
-    void disableNetwork(telegramDb).catch(() => {});
-  }
-  if (!serverQuotaWarningLogged) {
-    serverQuotaWarningLogged = true;
-    console.warn('[Server Firestore] Daily quota limit exceeded; pausing server Firestore network sync until UTC reset and serving from local disk/cache.');
-  }
-}
-
-function noteServerFirestoreError(err: any) {
-  if (isServerQuotaError(err)) {
-    markServerFirestoreQuotaExceeded();
-  }
-}
-
-function formatServerLogArg(arg: unknown): string {
-  if (typeof arg === 'string') return arg;
-  if (arg instanceof Error) {
-    return `${arg.name} ${(arg as any).code || ''} ${arg.message}`;
-  }
-  try {
-    return JSON.stringify(arg);
-  } catch {
-    return String(arg ?? '');
-  }
-}
-
-if (!(globalThis as any).__raadServerFirestoreConsolePatched) {
-  (globalThis as any).__raadServerFirestoreConsolePatched = true;
-  const origConsoleError = console.error.bind(console);
-  const origConsoleWarn = console.warn.bind(console);
-
-  const shouldSuppressFirestoreQuotaLog = (args: any[]): boolean => {
-    try {
-      const joined = args.map(formatServerLogArg).join(' ');
-      const lower = joined.toLowerCase();
-      const isFirestoreLog =
-        lower.includes('@firebase/firestore') ||
-        lower.includes('grpcconnection') ||
-        lower.includes('free daily write units per project') ||
-        lower.includes('free daily read units per project');
-      if (!isFirestoreLog) return false;
-      if (
-        lower.includes('resource_exhausted') ||
-        lower.includes('resource-exhausted') ||
-        lower.includes('quota limit exceeded') ||
-        lower.includes('quota exceeded') ||
-        lower.includes('free daily write units per project') ||
-        lower.includes('free daily read units per project') ||
-        lower.includes('using maximum backoff delay')
-      ) {
-        markServerFirestoreQuotaExceeded();
-        return true;
-      }
-    } catch {}
-    return false;
-  };
-
-  console.error = (...args: any[]) => {
-    if (shouldSuppressFirestoreQuotaLog(args)) return;
-    origConsoleError(...args);
-  };
-
-  console.warn = (...args: any[]) => {
-    if (shouldSuppressFirestoreQuotaLog(args)) return;
-    origConsoleWarn(...args);
-  };
-}
-
 try {
   const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   if (fs.existsSync(cfgPath)) {
@@ -345,7 +214,7 @@ async function saveMediaToFirebase(
   mimeType: string,
   relativeUrl: string
 ): Promise<boolean> {
-  if (!telegramDb || isServerFirestoreQuotaBackedOff()) return false;
+  if (!telegramDb) return false;
   try {
     const stat = fs.statSync(filePath);
     const maxFirestoreBytes = 20 * 1024 * 1024; // 20 MB limit for chunked Firestore storage
@@ -371,7 +240,6 @@ async function saveMediaToFirebase(
     // Upload chunks in parallel batches of 5 for high speed
     const batchSize = 5;
     for (let i = 0; i < totalChunks; i += batchSize) {
-      if (isServerFirestoreQuotaBackedOff()) return false;
       const promises: Promise<any>[] = [];
       for (let j = i; j < Math.min(i + batchSize, totalChunks); j++) {
         const start = j * chunkSize;
@@ -403,10 +271,7 @@ async function saveMediaToFirebase(
     console.log(`[Media Upload] Saved "${fileName}" (${totalChunks} chunks, ${stat.size} bytes) to Firebase Firestore!`);
     return true;
   } catch (err: any) {
-    noteServerFirestoreError(err);
-    if (!isServerQuotaError(err)) {
-      console.warn('[Media Upload] Could not persist chunks to Firebase Firestore:', err.message);
-    }
+    console.warn('[Media Upload] Could not persist chunks to Firebase Firestore:', err.message);
     return false;
   }
 }
@@ -798,7 +663,7 @@ function getCachedMediaDiskPath(meta: any): string {
 }
 
 async function cacheFirestoreMediaToDisk(meta: any): Promise<string | null> {
-  if (!meta?.id || !meta?.totalChunks || !telegramDb || isServerFirestoreQuotaBackedOff()) return null;
+  if (!meta?.id || !meta?.totalChunks || !telegramDb) return null;
   const targetPath = getCachedMediaDiskPath(meta);
   if (fs.existsSync(targetPath)) {
     try {
@@ -818,7 +683,6 @@ async function cacheFirestoreMediaToDisk(meta: any): Promise<string | null> {
       try {
         const batchSize = 6;
         for (let i = 0; i < meta.totalChunks; i += batchSize) {
-          if (isServerFirestoreQuotaBackedOff()) throw new Error('Firestore quota exhausted');
           const indices = [];
           for (let j = i; j < Math.min(i + batchSize, meta.totalChunks); j++) {
             indices.push(j);
@@ -846,11 +710,8 @@ async function cacheFirestoreMediaToDisk(meta: any): Promise<string | null> {
       });
       return targetPath;
     } catch (err: any) {
-      noteServerFirestoreError(err);
       try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
-      if (!isServerQuotaError(err)) {
-        console.warn(`[Media Cache] Could not cache ${meta.id} to disk:`, err.message);
-      }
+      console.warn(`[Media Cache] Could not cache ${meta.id} to disk:`, err.message);
       return null;
     } finally {
       inFlightFirestoreDiskCaches.delete(meta.id);
@@ -977,7 +838,7 @@ app.get('/api/media/:mediaId', async (req: Request, res: Response) => {
     let meta = mediaMetadataCache.get(mediaId);
     const missingTs = missingMediaCache.get(mediaId);
     const isNegativelyCached = Boolean(missingTs && Date.now() - missingTs < MISSING_MEDIA_TTL_MS);
-    if (!meta && !isNegativelyCached && telegramDb && !isServerFirestoreQuotaBackedOff()) {
+    if (!meta && !isNegativelyCached && telegramDb) {
       try {
         const snap = await getDoc(doc(telegramDb, 'media_files', mediaId));
         if (snap.exists()) {
@@ -987,10 +848,7 @@ app.get('/api/media/:mediaId', async (req: Request, res: Response) => {
           missingMediaCache.set(mediaId, Date.now());
         }
       } catch (fsErr: any) {
-        noteServerFirestoreError(fsErr);
-        if (!isServerQuotaError(fsErr)) {
-          console.warn(`[Media Lookup] Firestore lookup warning for ${mediaId}:`, fsErr.message);
-        }
+        console.warn(`[Media Lookup] Firestore lookup warning for ${mediaId}:`, fsErr.message);
       }
     }
 
@@ -1010,7 +868,7 @@ app.get('/api/media/:mediaId', async (req: Request, res: Response) => {
     }
 
     // Read chunks directly from Firebase Firestore
-    if (!meta.storedInFirestore || !telegramDb || isServerFirestoreQuotaBackedOff()) {
+    if (!meta.storedInFirestore || !telegramDb) {
       res.status(404).send('Media file data unavailable');
       return;
     }
@@ -1638,7 +1496,7 @@ app.get('/api/stream', async (req: Request, res: Response) => {
   }
 
   // 2. Check Firebase Firestore chunks if previously mirrored (with negative cache to avoid repeated Range request reads)
-  if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
+  if (telegramDb) {
     try {
       let meta = mediaMetadataCache.get(cacheKey);
       const missingTs = missingMediaCache.get(cacheKey);
@@ -1656,9 +1514,7 @@ app.get('/api/stream', async (req: Request, res: Response) => {
         await streamMediaDocFromFirestore(meta, req, res);
         return;
       }
-    } catch (err) {
-      noteServerFirestoreError(err);
-    }
+    } catch {}
   }
 
   // 3. Kick off background mirror + faststart optimization while streaming live immediately
@@ -1677,6 +1533,31 @@ const BOT_TOKEN_NEGATIVE_TTL_MS = 5 * 60 * 1000;
 // Persistent Local Telegram User Cache (keeps Telegram login seamless without repeated Firestore reads)
 const telegramUsersCachePath = path.join(uploadBaseDir, '.telegram-users-cache.json');
 const telegramUsersCache = new Map<string, any>();
+let firestoreQuotaBackoffUntil = 0;
+const FIRESTORE_QUOTA_BACKOFF_MS = 5 * 60 * 1000;
+
+function isServerQuotaError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || err || '');
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('Quota exceeded') ||
+    msg.includes('Quota limit exceeded') ||
+    msg.includes('Free daily read units per project')
+  );
+}
+
+function isServerFirestoreQuotaBackedOff(): boolean {
+  return Date.now() < firestoreQuotaBackoffUntil;
+}
+
+function noteServerFirestoreError(err: any) {
+  if (isServerQuotaError(err)) {
+    firestoreQuotaBackoffUntil = Date.now() + FIRESTORE_QUOTA_BACKOFF_MS;
+  }
+}
 
 function loadLocalTelegramUsersCache() {
   try {

@@ -26,14 +26,12 @@ import {
   Crown,
   Pause,
   Palette,
-  Edit3,
 } from 'lucide-react';
 import { StudentUser, CourseItem, SystemSettings, CourseThemeColor } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
-import { StudentAvatar } from './StudentAvatar';
 import {
   COURSE_COLOR_OPTIONS,
   getEffectiveCourseTheme,
@@ -78,7 +76,6 @@ interface CoursesPortalProps {
   toggleDarkMode: () => void;
   onSelectCourse: (course: CourseItem) => void;
   onLogout: () => void;
-  onEditDisplayName?: () => void;
   onSecretTriggerAdmin: () => void;
   onActivateCourse: (courseId: string) => Promise<void>;
   currentThemeColor?: CourseThemeColor;
@@ -333,7 +330,6 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   toggleDarkMode,
   onSelectCourse,
   onLogout,
-  onEditDisplayName,
   onSecretTriggerAdmin,
   onActivateCourse,
   currentThemeColor = 'default',
@@ -412,6 +408,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
       navigateBack('/');
     }
   }, []);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
     loadSavedBorderRadiusStyle()
   );
@@ -707,7 +704,6 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             onNavigateToCourses={() => {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onEditDisplayName={onEditDisplayName}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
             customThemeHex={activeCustomThemeHex}
@@ -878,65 +874,38 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
         >
           {/* 1. صورة الطالب + مرحباً واسم الطالب */}
           <div className="flex items-center gap-3.5 sm:gap-4">
-            <StudentAvatar
-              photoUrl={currentUser?.photoUrl}
-              avatarUrl={currentUser?.avatarUrl}
-              name={currentUser?.name}
-              sizeClass="w-14 h-14 sm:w-16 sm:h-16"
-              ringClass="ring-2 ring-sky-500/50"
-              textClass="text-xl sm:text-2xl"
-            />
-
-            <div className="min-w-0 flex-1 text-right flex flex-col gap-0.5">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <h2
-                  className={`text-lg sm:text-xl md:text-2xl font-black tracking-tight leading-snug truncate ${
-                    isDarkMode || currentThemeColor === 'black' ? 'text-white' : 'text-slate-950'
-                  }`}
-                >
-                  {t.welcomeGreeting} {currentUser?.name || 'طالب رعد'}
-                </h2>
-                {onEditDisplayName && (
-                  <button
-                    type="button"
-                    onClick={onEditDisplayName}
-                    style={
-                      bgSurface
-                        ? {
-                            backgroundColor: bgSurface.menuItemBg,
-                            borderColor: bgSurface.menuBorder,
-                            color: bgSurface.textPrimary,
-                          }
-                        : undefined
-                    }
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-black transition cursor-pointer ${
-                      bgSurface
-                        ? 'hover:opacity-90'
-                        : isDarkMode || currentThemeColor === 'black'
-                        ? 'bg-slate-800/80 border-slate-700 text-sky-300 hover:bg-slate-800'
-                        : 'bg-slate-100 border-slate-300 text-sky-700 hover:bg-slate-200'
-                    }`}
-                    title="تعديل الاسم الظاهر على حسابك"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                    <span>تعديل الاسم</span>
-                  </button>
-                )}
-                {currentUser?.telegramUsername && (
-                  <span className="text-xs sm:text-sm font-bold text-sky-500 truncate" dir="ltr">
-                    @{currentUser.telegramUsername}
-                  </span>
-                )}
+            {currentUser?.photoUrl && !avatarLoadFailed ? (
+              <img
+                src={currentUser.photoUrl}
+                alt={currentUser?.name || 'صورة الطالب'}
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                decoding="async"
+                onError={() => setAvatarLoadFailed(true)}
+                data-keep-circle="true"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover ring-2 ring-sky-500/50 shadow-sm shrink-0"
+              />
+            ) : (
+              <div
+                data-keep-circle="true"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black text-xl sm:text-2xl flex items-center justify-center ring-2 ring-sky-400/50 shadow-sm shrink-0"
+              >
+                {currentUser?.name ? currentUser.name.trim().charAt(0) : 'ط'}
               </div>
-              {currentUser?.email && (
-                <p
-                  className={`text-xs sm:text-sm font-bold truncate ${
-                    isDarkMode || currentThemeColor === 'black' ? 'text-slate-400' : 'text-slate-600'
-                  }`}
-                  dir="ltr"
-                >
-                  {currentUser.email}
-                </p>
+            )}
+
+            <div className="min-w-0 flex-1 text-right flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <h2
+                className={`text-lg sm:text-xl md:text-2xl font-black tracking-tight leading-snug truncate ${
+                  isDarkMode || currentThemeColor === 'black' ? 'text-white' : 'text-slate-950'
+                }`}
+              >
+                {t.welcomeGreeting} {currentUser?.name || 'طالب رعد'}
+              </h2>
+              {currentUser?.telegramUsername && (
+                <span className="text-xs sm:text-sm font-bold text-sky-500 truncate" dir="ltr">
+                  @{currentUser.telegramUsername}
+                </span>
               )}
             </div>
           </div>

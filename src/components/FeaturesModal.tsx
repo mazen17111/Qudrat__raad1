@@ -447,11 +447,10 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       setCreatedChallenge(initialDoc);
       setCodeRegeneratedNotice('');
     } catch (e) {
+      console.error('Error creating challenge:', e);
       if (isQuotaExceededError(e) || isTransientFirestoreError(e)) {
-        reportFirestoreListenerError(e, OperationType.WRITE, 'challenges');
         setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
       } else {
-        console.error('Error creating challenge:', e);
         setChallengeActionError('حدث خطأ أثناء إنشاء التحدي، يرجى المحاولة ثانية.');
       }
     }
@@ -485,11 +484,10 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       setCodeRegeneratedNotice(`تم توليد كود جديد بنجاح: ${newCode} وتم نسخه تلقائياً! ⚡`);
       setTimeout(() => setCodeRegeneratedNotice(''), 4000);
     } catch (e) {
+      console.error('Error regenerating code:', e);
       if (isQuotaExceededError(e) || isTransientFirestoreError(e)) {
-        reportFirestoreListenerError(e, OperationType.WRITE, 'challenges');
         setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
       } else {
-        console.error('Error regenerating code:', e);
         setChallengeActionError('حدث خطأ أثناء توليد الكود الجديد، يرجى المحاولة ثانية.');
       }
     } finally {
@@ -566,11 +564,10 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
       setActiveChallengeRoom(updatedRoom);
     } catch (e) {
+      console.error('Error joining challenge:', e);
       if (isQuotaExceededError(e) || isTransientFirestoreError(e)) {
-        reportFirestoreListenerError(e, OperationType.WRITE, 'challenges');
         setJoinError('عذراً، هذه الميزة حالياً تحت التطوير');
       } else {
-        console.error('Error joining challenge:', e);
         setJoinError('حدث خطأ أثناء الانضمام للتحدي.');
       }
     } finally {
@@ -680,11 +677,9 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         }, 500);
       }
     } catch (e) {
+      console.error('Error updating challenge answer:', e);
       if (isQuotaExceededError(e) || isTransientFirestoreError(e)) {
-        reportFirestoreListenerError(e, OperationType.WRITE, 'challenges');
         setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      } else {
-        console.error('Error updating challenge answer:', e);
       }
     } finally {
       setIsSubmittingChallengeAnswer(false);
@@ -722,11 +717,9 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         updatedAt: new Date().toISOString(),
       }));
     } catch (e) {
+      console.error('Error force finishing challenge:', e);
       if (isQuotaExceededError(e) || isTransientFirestoreError(e)) {
-        reportFirestoreListenerError(e, OperationType.WRITE, 'challenges');
         setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      } else {
-        console.error('Error force finishing challenge:', e);
       }
     }
   };
