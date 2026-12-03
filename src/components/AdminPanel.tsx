@@ -107,6 +107,12 @@ import {
   query,
   where
 } from 'firebase/firestore';
+import {
+  AdminViewTab,
+  getAdminRoutePath,
+  navigateTo,
+  useAppRoute,
+} from '../utils/appRouter';
 
 const ADMIN_STUDENTS_SYNCED_AT_KEY = 'raad_cached_admin_students_at';
 const ADMIN_ATTEMPTS_CACHE_KEY = 'raad_cached_admin_exam_attempts';
@@ -120,7 +126,11 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }) => {
-  const [activeTab, setActiveTab] = useState<'courses' | 'students' | 'platform_lock' | 'announcement' | 'live_stream' | 'content' | 'designs' | 'intro_lesson' | 'features' | 'footer'>('courses');
+  const route = useAppRoute();
+  const activeTab: AdminViewTab = route.kind === 'admin' ? route.adminTab : 'courses';
+  const setActiveTab = (tab: AdminViewTab) => {
+    navigateTo(getAdminRoutePath(tab));
+  };
 
   // Courses management state (initialized immediately from shared local cache)
   const [courses, setCourses] = useState<CourseItem[]>(() => {

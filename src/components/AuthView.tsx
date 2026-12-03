@@ -50,6 +50,7 @@ import {
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
+import { navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
 
 interface AuthViewProps {
   onSuccessAuth: (user: StudentUser) => void;
@@ -138,8 +139,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
   onSecretTriggerAdmin,
 }) => {
   const { t } = useDialect();
-  const [viewMode, setViewMode] = useState<'landing' | 'login'>('landing');
-  const [authMode, setAuthMode] = useState<'telegram' | 'email'>('telegram');
+  const route = useAppRoute();
+  const viewMode: 'landing' | 'login' =
+    route.kind === 'login' || route.kind === 'signup' ? 'login' : 'landing';
+  const [authMode, setAuthMode] = useState<'telegram' | 'email'>(() =>
+    route.kind === 'signup' ? 'email' : 'telegram'
+  );
   const [isAddingNewTelegram, setIsAddingNewTelegram] = useState(false);
   const [savedTelegramAccounts, setSavedTelegramAccounts] = useState<TelegramAccount[]>(() => {
     try {
@@ -165,7 +170,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   });
 
-  const [isSignUp, setIsSignUp] = useState(false);
+  const [isSignUp, setIsSignUp] = useState(() => route.kind === 'signup');
+
+  useEffect(() => {
+    if (route.kind === 'signup') {
+      setIsSignUp(true);
+      setAuthMode('email');
+    } else if (route.kind === 'login') {
+      setIsSignUp(false);
+    }
+  }, [route.kind]);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -733,10 +747,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         toggleDarkMode={toggleDarkMode}
         onGoToLogin={() => {
           setError('');
-          setViewMode('login');
-          if (typeof window !== 'undefined') {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }
+          navigateTo('/login', { scrollTop: true });
         }}
         onSecretTriggerAdmin={onSecretTriggerAdmin}
       />
@@ -772,7 +783,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             type="button"
             onClick={() => {
               setError('');
-              setViewMode('landing');
+              navigateBack('/');
             }}
             className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl border text-[11px] sm:text-xs font-black transition cursor-pointer whitespace-nowrap ${
               isDarkMode
@@ -999,8 +1010,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       onClick={() => {
                         authSubmitAttemptRef.current += 1;
                         setLoading(false);
-                        setIsSignUp(!isSignUp);
                         setError('');
+                        navigateTo(isSignUp ? '/login' : '/signup');
                       }}
                       className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-bold transition cursor-pointer"
                     >
@@ -1070,8 +1081,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
               data-preserve-colors="true"
               onClick={() => {
                 setAuthMode('email');
-                setIsSignUp(true);
                 setError('');
+                navigateTo('/signup', { scrollTop: true });
               }}
               className="px-2.5 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-sky-600 hover:from-blue-500 hover:to-sky-500 text-white font-black text-[11px] sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 shadow-md shadow-blue-600/20 transition transform active:scale-95 cursor-pointer whitespace-nowrap"
             >
@@ -1082,8 +1093,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
               type="button"
               onClick={() => {
                 setAuthMode('email');
-                setIsSignUp(false);
                 setError('');
+                navigateTo('/login', { scrollTop: true });
               }}
               className={`px-2.5 sm:px-4 py-2.5 rounded-xl border font-black text-[11px] sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition transform active:scale-95 cursor-pointer whitespace-nowrap ${
                 isDarkMode
@@ -1105,8 +1116,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         onSecretTriggerAdmin={onSecretTriggerAdmin}
         onNavigateHome={() => {
           setError('');
-          setViewMode('landing');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          navigateTo('/', { scrollTop: true });
         }}
         onNavigateCourses={() => {
           window.scrollTo({ top: 0, behavior: 'smooth' });

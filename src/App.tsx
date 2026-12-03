@@ -74,9 +74,19 @@ import {
   saveBackgroundTheme,
   saveCustomBackgroundHex,
 } from './utils/backgroundTheme';
+import {
+  getCourseRoutePath,
+  navigateBack,
+  navigateTo,
+  resetHistoryBoundary,
+  useAppRoute,
+} from './utils/appRouter';
 import { AlertTriangle, X } from 'lucide-react';
 
 const STUDENT_SESSION_KEY = 'raad_student_auth_session';
+const ACTIVE_COURSE_STORAGE_KEY = 'raad_active_course_id';
+const ADMIN_UNLOCKED_STORAGE_KEY = 'raad_admin_session_unlocked';
+const CERTIFICATE_ORIGIN_KEY = 'raad_certificate_origin';
 const THEME_STORAGE_KEY = 'raad_platform_theme_dark';
 const CACHED_SETTINGS_KEY = 'raad_cached_system_settings';
 const COURSE_THEME_STORAGE_KEY = 'raad_student_course_theme_color';
@@ -191,8 +201,18 @@ export default function App() {
     return true;
   });
 
-  const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
+  const route = useAppRoute();
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(ADMIN_UNLOCKED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const isAdminOpen = isAdminUnlocked && route.kind === 'admin';
   const [isAdminPasswordModalOpen, setIsAdminPasswordModalOpen] = useState<boolean>(false);
+  const pendingAuthRedirectRef = useRef<string | null>(null);
+  const preAdminPathRef = useRef<string>('/');
 
   // Initialize systemSettings from cached localStorage immediately for instant logo & branding rendering (0 Firestore reads)
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
@@ -225,7 +245,58 @@ export default function App() {
   const [resources, setResources] = useState<ResourceItem[]>(() => loadCachedResources());
   const [contentItems, setContentItems] = useState<ContentItem[]>(() => loadCachedContentItems());
 
-  const [activeCourse, setActiveCourse] = useState<CourseItem | null>(null);
+  const [activeCourseId, setActiveCourseId] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(ACTIVE_COURSE_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    if (route.kind === 'course' && route.courseId) {
+      setActiveCourseId(route.courseId);
+      try {
+        sessionStorage.setItem(ACTIVE_COURSE_STORAGE_KEY, route.courseId);
+      } catch {}
+    }
+  }, [route]);
+
+  const activeCourse = useMemo<CourseItem | null>(() => {
+    if (!currentUser) return null;
+    if (route.kind === 'course') {
+      return (
+        courses.find((c) => c.id === route.courseId) ||
+        courses.find((c) => c.id === activeCourseId) ||
+        courses[0] ||
+        null
+      );
+    }
+    const isCourseSubRoute =
+      route.kind === 'features' ||
+      route.kind === 'results' ||
+      route.kind === 'stats' ||
+      route.kind === 'folders' ||
+      route.kind === 'exam';
+    const isCourseCertRoute =
+      route.kind === 'certificate' &&
+      (() => {
+        try {
+          return sessionStorage.getItem(CERTIFICATE_ORIGIN_KEY) === 'course';
+        } catch {
+          return false;
+        }
+      })();
+    if (isCourseSubRoute || isCourseCertRoute) {
+      if (activeCourseId) {
+        const matched = courses.find((c) => c.id === activeCourseId);
+        if (matched) return matched;
+      }
+      const enrolledMatch = courses.find((c) => (currentUser.enrolledCourseIds || []).includes(c.id));
+      return enrolledMatch || courses[0] || null;
+    }
+    return null;
+  }, [currentUser, route, courses, activeCourseId]);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(false);
   const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
   const [showSplashScreen, setShowSplashScreen] = useState<boolean>(true);
@@ -401,10 +472,6 @@ export default function App() {
             setSections(catalogSnap.sections);
             setResources(catalogSnap.resources);
             setContentItems(catalogSnap.contentItems);
-            setActiveCourse((prev) => {
-              if (!prev) return prev;
-              return catalogSnap.courses.find((c) => c.id === prev.id) || null;
-            });
             setSplashProgress(84);
 
             await Promise.all(
@@ -533,12 +600,6 @@ export default function App() {
           img.src = c.imageUrl;
         }
       });
-
-      setActiveCourse((prev) => {
-        if (!prev) return prev;
-        const fresh = snapshot.courses.find((c) => c.id === prev.id);
-        return fresh || null;
-      });
     });
 
     const unsubLocalCatalog = subscribeCatalogUpdated((snapshot) => {
@@ -547,10 +608,6 @@ export default function App() {
       setSections(snapshot.sections);
       setResources(snapshot.resources);
       setContentItems(snapshot.contentItems);
-      setActiveCourse((prev) => {
-        if (!prev) return prev;
-        return snapshot.courses.find((c) => c.id === prev.id) || null;
-      });
     });
 
     return () => {
@@ -688,7 +745,45 @@ export default function App() {
     setIsDarkMode((prev) => !prev);
   };
 
+  // Auth & Admin Route Guards: protect deep links when logged out and restore intended route after login
+  useEffect(() => {
+    if (route.kind !== 'admin') {
+      preAdminPathRef.current = route.pathname;
+    }
+
+    if (route.kind === 'admin') {
+      if (!isAdminUnlocked && !isAdminPasswordModalOpen) {
+        setIsAdminPasswordModalOpen(true);
+      }
+      return;
+    }
+
+    if (!currentUser) {
+      if (
+        route.kind === 'courses' ||
+        route.kind === 'course' ||
+        route.kind === 'features' ||
+        route.kind === 'results' ||
+        route.kind === 'stats' ||
+        route.kind === 'folders' ||
+        route.kind === 'exam' ||
+        route.kind === 'certificate'
+      ) {
+        pendingAuthRedirectRef.current = route.pathname;
+        navigateTo('/login', { replace: true });
+      }
+    } else if (route.kind === 'login' || route.kind === 'signup') {
+      const target = pendingAuthRedirectRef.current || '/';
+      pendingAuthRedirectRef.current = null;
+      navigateTo(target, { replace: true });
+    }
+  }, [currentUser, route, isAdminUnlocked, isAdminPasswordModalOpen]);
+
   const handleSecretTriggerAdmin = () => {
+    if (isAdminUnlocked) {
+      navigateTo('/admin');
+      return;
+    }
     setIsAdminPasswordModalOpen(true);
   };
 
@@ -698,7 +793,13 @@ export default function App() {
     setShowSplashScreen(false);
     setIsSplashFading(false);
     setIsAdminPasswordModalOpen(false);
-    setIsAdminOpen(true);
+    setIsAdminUnlocked(true);
+    try {
+      sessionStorage.setItem(ADMIN_UNLOCKED_STORAGE_KEY, 'true');
+    } catch {}
+    if (route.kind !== 'admin') {
+      navigateTo('/admin');
+    }
   };
 
   // Clear Firebase Auth IndexedDB persistence safely without touching permanent Firestore database
@@ -738,8 +839,8 @@ export default function App() {
     setShowSplashScreen(false);
     setIsSplashFading(false);
     setCourseThemeColor('default');
-    setActiveCourse(null);
-    setIsAdminOpen(false);
+    setActiveCourseId(null);
+    setIsAdminUnlocked(false);
     setCurrentUser(null);
 
     // 2. Preserve public UI display preferences + permanent student folders/exam-date local storage (never wiped on logout)
@@ -796,10 +897,8 @@ export default function App() {
 
     try {
       if (typeof window !== 'undefined') {
-        const searchParams = new URLSearchParams(window.location.search);
-        if (searchParams.has('id') || window.location.pathname.includes('callback')) {
-          window.history.replaceState({}, document.title, '/');
-        }
+        navigateTo('/', { replace: true });
+        resetHistoryBoundary();
         window.scrollTo({ top: 0 });
       }
     } catch {}
@@ -823,7 +922,7 @@ export default function App() {
       // If a stale Firebase Auth token lingers while the local session was cleared/logged out, revoke it silently (0 Firestore reads)
       if (isLoggingOutRef.current || !hasValidStoredStudentSession()) {
         setCurrentUser(null);
-        setActiveCourse(null);
+        setActiveCourseId(null);
         void signOut(auth).catch(() => {});
         void clearAuthIndexedDb();
       }
@@ -872,8 +971,18 @@ export default function App() {
     setIsSplashFading(false);
 
     setCurrentUser(syncedUser);
-    setActiveCourse(null);
+    setActiveCourseId(null);
     setCourseThemeColor(resolvedColor);
+    try {
+      sessionStorage.removeItem(ACTIVE_COURSE_STORAGE_KEY);
+      sessionStorage.removeItem('raad_active_exam_session_v1');
+      sessionStorage.removeItem('raad_pending_exam_start_v1');
+    } catch {}
+    const redirectTarget = pendingAuthRedirectRef.current || '/';
+    pendingAuthRedirectRef.current = null;
+    if (route.kind === 'login' || route.kind === 'signup' || redirectTarget !== '/') {
+      navigateTo(redirectTarget, { replace: true });
+    }
 
     // Non-blocking background sync for latest settings, catalog, folders, and theme preference
     const activeEpoch = authEpochRef.current;
@@ -933,7 +1042,11 @@ export default function App() {
 
     const targetCourse = courses.find((c) => c.id === courseId);
     if (targetCourse) {
-      setActiveCourse(targetCourse);
+      setActiveCourseId(targetCourse.id);
+      try {
+        sessionStorage.setItem(ACTIVE_COURSE_STORAGE_KEY, targetCourse.id);
+      } catch {}
+      navigateTo(getCourseRoutePath(targetCourse.id));
     }
   };
 
@@ -1071,7 +1184,11 @@ export default function App() {
   };
 
   const handleSelectCourse = (course: CourseItem) => {
-    setActiveCourse(course);
+    setActiveCourseId(course.id);
+    try {
+      sessionStorage.setItem(ACTIVE_COURSE_STORAGE_KEY, course.id);
+    } catch {}
+    navigateTo(getCourseRoutePath(course.id));
   };
 
   // Verify Telegram Login Widget redirect callback or global callback, falling back to localStorage if Firestore fails
@@ -1199,7 +1316,13 @@ export default function App() {
       {isAdminOpen ? (
         <AdminPanel
           systemSettings={systemSettings}
-          onExit={() => setIsAdminOpen(false)}
+          onExit={() => {
+            setIsAdminUnlocked(false);
+            try {
+              sessionStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
+            } catch {}
+            navigateTo(preAdminPathRef.current || '/', { replace: true });
+          }}
         />
       ) : currentUser ? (
         !activeCourse ? (
@@ -1238,7 +1361,13 @@ export default function App() {
               toggleDarkMode={toggleDarkMode}
               onSecretTriggerAdmin={handleSecretTriggerAdmin}
               activeCourse={activeCourse}
-              onBackToCourses={() => setActiveCourse(null)}
+              onBackToCourses={() => {
+                setActiveCourseId(null);
+                try {
+                  sessionStorage.removeItem(ACTIVE_COURSE_STORAGE_KEY);
+                } catch {}
+                navigateTo('/courses');
+              }}
               currentThemeColor={courseThemeColor}
               onSelectThemeColor={handleSelectCourseThemeColor}
               customThemeHex={customThemeHex}
@@ -1267,7 +1396,12 @@ export default function App() {
       {/* Secret 7-Clicks Admin Password Modal */}
       <AdminPasswordModal
         isOpen={isAdminPasswordModalOpen}
-        onClose={() => setIsAdminPasswordModalOpen(false)}
+        onClose={() => {
+          setIsAdminPasswordModalOpen(false);
+          if (route.kind === 'admin' && !isAdminUnlocked) {
+            navigateBack('/');
+          }
+        }}
         onSuccess={handleAdminSuccess}
       />
 

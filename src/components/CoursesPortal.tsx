@@ -59,6 +59,14 @@ import {
   saveCustomBackgroundHex,
 } from '../utils/backgroundTheme';
 import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
+import {
+  CoursesListView,
+  canGoBackInApp,
+  getCoursesRoutePath,
+  navigateBack,
+  navigateTo,
+  useAppRoute,
+} from '../utils/appRouter';
 
 interface CoursesPortalProps {
   currentUser: StudentUser;
@@ -371,8 +379,13 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
     return '';
   });
 
-  // Track active list filter view: always defaults to 'paid' (الكورسات المتفعلة) for both first-time and returning students
-  const [activeListView, setActiveListView] = useState<'paid' | 'available' | 'steps' | 'contact'>('paid');
+  const route = useAppRoute();
+
+  // Track active list filter view synced with URL route (/courses, /courses/available, /courses/steps, /courses/contact)
+  const activeListView: CoursesListView = route.kind === 'courses' ? route.listView : 'paid';
+  const setActiveListView = useCallback((view: CoursesListView) => {
+    navigateTo(getCoursesRoutePath(view));
+  }, []);
 
   const selectedCourse = useMemo(() => {
     return sortedCourses.find((c) => c.id === selectedCourseId) || sortedCourses[0] || null;
@@ -384,7 +397,17 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
   const [isActivating, setIsActivating] = useState(false);
   const [copiedAccount, setCopiedAccount] = useState(false);
-  const [showCertificateModal, setShowCertificateModal] = useState(false);
+  const showCertificateModal = route.kind === 'certificate';
+  const setShowCertificateModal = useCallback((open: boolean) => {
+    if (open) {
+      try {
+        sessionStorage.removeItem('raad_certificate_origin');
+      } catch {}
+      navigateTo('/certificate');
+    } else {
+      navigateBack('/');
+    }
+  }, []);
   const [avatarLoadFailed, setAvatarLoadFailed] = useState(false);
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
     loadSavedBorderRadiusStyle()
@@ -593,6 +616,33 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
         {/* Header Right Actions */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {(canGoBackInApp() || route.pathname !== '/') && (
+            <button
+              type="button"
+              onClick={() => navigateBack('/')}
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.menuItemBg,
+                      borderColor: bgSurface.menuBorder,
+                      color: bgSurface.textPrimary,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-black transition cursor-pointer ${
+                bgSurface
+                  ? 'hover:opacity-90'
+                  : isDarkMode
+                  ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100 shadow-xs'
+              }`}
+              title="رجوع خطوة للخلف"
+            >
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">رجوع</span>
+            </button>
+          )}
+
           {/* Quick Enrolled Courses Counter Badge */}
           <div
             onClick={() => setActiveListView('paid')}
@@ -2332,20 +2382,16 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           customBackgroundHex={activeCustomBackgroundHex}
           onSecretTriggerAdmin={onSecretTriggerAdmin}
           onNavigateHome={() => {
-            setActiveListView('paid');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            navigateTo('/', { scrollTop: true });
           }}
           onNavigateCourses={() => {
-            setActiveListView('available');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            navigateTo(getCoursesRoutePath('available'), { scrollTop: true });
           }}
           onNavigateHowToUse={() => {
-            setActiveListView('steps');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            navigateTo(getCoursesRoutePath('steps'), { scrollTop: true });
           }}
           onNavigateSupport={() => {
-            setActiveListView('contact');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            navigateTo(getCoursesRoutePath('contact'), { scrollTop: true });
           }}
         />
       </div>

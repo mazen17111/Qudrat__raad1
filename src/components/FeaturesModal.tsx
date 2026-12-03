@@ -28,6 +28,7 @@ import {
 import { MyResultsQiyasModal } from './MyResultsQiyasModal';
 import { useDialect } from '../utils/dialect';
 import { ExamQuestionImage } from '../utils/examImagePack';
+import { getFeaturesRoutePath, navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
 import {
   StudentUser,
   SystemSettings,
@@ -100,8 +101,17 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   initialView = 'main',
 }) => {
   const { t } = useDialect();
-  // Navigation inside the features modal
-  const [activeView, setActiveView] = useState<'main' | 'diagnostic' | 'challenge' | 'results'>(initialView);
+  const route = useAppRoute();
+  // Navigation inside the features modal synced with URL (/features, /features/diagnostic, /features/challenge, /results)
+  const activeView: 'main' | 'diagnostic' | 'challenge' | 'results' =
+    route.kind === 'results'
+      ? 'results'
+      : route.kind === 'features'
+      ? route.featureView
+      : initialView || 'main';
+  const setActiveView = (view: 'main' | 'diagnostic' | 'challenge' | 'results') => {
+    navigateTo(getFeaturesRoutePath(view));
+  };
 
   // ================= 1. DIAGNOSTIC EXAM STATE =================
   const [selectedDiagnosticResource, setSelectedDiagnosticResource] = useState<string>('all');
@@ -135,15 +145,14 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   const [challengeAnswers, setChallengeAnswers] = useState<Record<number, number>>({});
   const [isSubmittingChallengeAnswer, setIsSubmittingChallengeAnswer] = useState<boolean>(false);
 
-  // Reset to initialView whenever modal opens
+  // Clear transient errors whenever modal opens or view changes
   useEffect(() => {
     if (isOpen) {
-      setActiveView(initialView || 'main');
       setJoinError('');
       setChallengeActionError('');
       setDiagnosticError('');
     }
-  }, [isOpen, initialView]);
+  }, [isOpen, activeView]);
 
   // Extract all available internal exams from contentItems
   const allPlatformExams = contentItems.filter(
@@ -304,7 +313,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     // Calculate approximate duration: 1.5 mins per question
     const totalMinutes = Math.max(10, Math.round(randomizedQuestions.length * 1.5));
 
-    onClose();
     onStartDiagnosticExam({
       title: 'اختبار تحديد مستوى الطالب (كافية للتقفيل التام)',
       questions: randomizedQuestions,
@@ -727,7 +735,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     return (
       <MyResultsQiyasModal
         isOpen={true}
-        onClose={() => setActiveView('main')}
+        onClose={() => navigateBack('/features')}
         currentUser={currentUser}
         isDarkMode={isDarkMode}
         sections={sections}
@@ -781,9 +789,9 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setActiveView('main');
                   setCreatedChallenge(null);
                   setActiveChallengeRoom(null);
+                  navigateBack('/features');
                 }}
                 className={`flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-black transition border cursor-pointer ${
                   isDarkMode
@@ -1370,7 +1378,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                         onClick={() => {
                           setActiveChallengeRoom(null);
                           setCreatedChallenge(null);
-                          setActiveView('main');
+                          navigateBack('/features');
                         }}
                         className="px-8 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs md:text-sm transition cursor-pointer shadow-lg shadow-amber-500/25"
                       >

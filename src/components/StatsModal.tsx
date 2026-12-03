@@ -629,7 +629,6 @@ export const StatsModal: React.FC<StatsModalProps> = ({
                               type="button"
                               onClick={() => {
                                 onSelectVideo(vid.item!);
-                                onClose();
                               }}
                               className="px-2.5 py-1 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shadow-md shadow-blue-600/20"
                               title="مشاهدة هذا الفيديو مجدداً"

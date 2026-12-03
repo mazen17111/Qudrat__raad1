@@ -31,6 +31,7 @@ import {
   removeLocalFolderQuestionsByFolder,
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
+import { navigateTo, useAppRoute } from '../utils/appRouter';
 
 const parseSafeTimeMs = (iso?: string): number => {
   if (!iso || typeof iso !== 'string') return 0;
@@ -215,6 +216,8 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
   onStartFolderExam,
   isDarkMode = true,
 }) => {
+  const route = useAppRoute();
+  const routeFolderId = route.kind === 'folders' ? route.folderId : null;
   const currentCourseId = courseId || 'course_default_1';
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<FolderItem | null>(null);
@@ -294,6 +297,10 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
       setFolders(list);
       setFolderCounts(counts);
       setSelectedFolder((prev) => {
+        if (routeFolderId) {
+          const fromRoute = list.find((f) => f.id === routeFolderId);
+          if (fromRoute) return fromRoute;
+        }
         if (prev && list.some((f) => f.id === prev.id)) {
           return list.find((f) => f.id === prev.id) || list[0];
         }
@@ -473,7 +480,6 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
       explanation: typeof fq.explanation === 'string' ? fq.explanation : '',
     }));
     setShowTimedPrompt(false);
-    onClose();
     onStartFolderExam(selectedFolder.title, examQuestions, isTimed, selectedFolder.id);
   };
 
@@ -622,7 +628,10 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
                   folder={f}
                   isSelected={selectedFolder?.id === f.id}
                   count={folderCounts[f.id] || 0}
-                  onSelect={setSelectedFolder}
+                  onSelect={(folder) => {
+                    setSelectedFolder(folder);
+                    navigateTo(`/folders/${encodeURIComponent(folder.id)}`, { replace: true });
+                  }}
                   onDelete={handleDeleteFolder}
                 />
               ))}

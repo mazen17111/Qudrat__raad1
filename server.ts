@@ -2075,7 +2075,10 @@ async function startServer() {
     app.use((req, res, next) => {
       if (
         req.method === 'GET' &&
-        (req.path === '/' || req.path === '/index.html' || req.path === '/version.json')
+        (req.path === '/' ||
+          req.path === '/index.html' ||
+          req.path === '/version.json' ||
+          (!req.path.startsWith('/api/') && !req.path.includes('.')))
       ) {
         applyNoStoreHtmlHeaders(res);
       }
