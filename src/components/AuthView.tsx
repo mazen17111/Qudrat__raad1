@@ -59,6 +59,77 @@ interface AuthViewProps {
   onSecretTriggerAdmin: () => void;
 }
 
+const AUTH_QUERY_TIMEOUT_MS = 5500;
+const AUTH_WRITE_FAST_WAIT_MS = 1200;
+const AUTH_FETCH_TIMEOUT_MS = 5000;
+
+class AuthTimeoutError extends Error {
+  constructor(operation = 'auth-operation') {
+    super(`Timed out during ${operation}`);
+    this.name = 'AuthTimeoutError';
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, operation: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new AuthTimeoutError(operation));
+    }, ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  ms = AUTH_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function queryWithTimeoutAndCacheFallback(
+  q: ReturnType<typeof query>,
+  timeoutMs = AUTH_QUERY_TIMEOUT_MS,
+  operation = 'firestore-query'
+): Promise<{
+  snap: Awaited<ReturnType<typeof getDocs>>;
+  fromCache: boolean;
+  timedOut: boolean;
+}> {
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (isQuotaExceededActive() || isOffline) {
+    const cachedSnap = await getDocsFromCache(q).catch(() => ({ empty: true, docs: [], forEach: () => {} } as any));
+    return { snap: cachedSnap, fromCache: true, timedOut: false };
+  }
+
+  try {
+    const snap = await withTimeout(getDocs(q), timeoutMs, operation);
+    return { snap, fromCache: snap.metadata.fromCache, timedOut: false };
+  } catch (err) {
+    const timedOut = err instanceof AuthTimeoutError;
+    if (timedOut || isQuotaExceededError(err) || isTransientFirestoreError(err)) {
+      const cachedSnap = await getDocsFromCache(q).catch(() => ({ empty: true, docs: [], forEach: () => {} } as any));
+      return { snap: cachedSnap, fromCache: true, timedOut };
+    }
+    throw err;
+  }
+}
+
 export const AuthView: React.FC<AuthViewProps> = ({
   onSuccessAuth,
   isDarkMode,
@@ -103,6 +174,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [error, setError] = useState('');
   const [showUnderDevModal, setShowUnderDevModal] = useState(false);
   const telegramContainerRef = useRef<HTMLDivElement>(null);
+  const isMountedRef = useRef(true);
+  const authSubmitAttemptRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Helper to resolve a Telegram student from IndexedDB cache, localStorage, server cache, or deterministic fallback
   const resolveTelegramFallbackUser = async (params: {
@@ -143,7 +223,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
     // 3. Try server's persistent Telegram user cache (/api/telegram/resolve-user)
     try {
-      const resp = await fetch('/api/telegram/resolve-user', {
+      const resp = await fetchWithTimeout('/api/telegram/resolve-user', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -152,7 +232,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           username,
           photoUrl,
         }),
-      });
+      }, 4000);
       if (resp.ok) {
         const data = await resp.json();
         if (data?.ok && data.user) {
@@ -223,7 +303,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       // 1. Try server verification when backend endpoint & token are available
       if (tgUser.hash && tgUser.auth_date) {
         try {
-          const resp = await fetch('/api/telegram/verify-widget', {
+          const resp = await fetchWithTimeout('/api/telegram/verify-widget', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -235,7 +315,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               auth_date: tgUser.auth_date,
               hash: tgUser.hash,
             }),
-          });
+          }, AUTH_FETCH_TIMEOUT_MS);
           const data = await resp.json().catch(() => ({}));
 
           if (resp.ok && data?.ok && data?.verified && data?.user) {
@@ -258,13 +338,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
       }
 
-      // 2. Separate try / catch for reading/saving student data in Firestore
+      // 2. Separate try / catch for reading/saving student data in Firestore (with strict timeout so UI never hangs)
       let firestoreResolvedUser: StudentUser | null = null;
       let isAccountBlocked = false;
       try {
         if (!isQuotaExceededActive()) {
           const qStr = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
-          const userSnap = await getDocs(qStr);
+          const { snap: userSnap } = await queryWithTimeoutAndCacheFallback(qStr, AUTH_QUERY_TIMEOUT_MS, 'tg-user-lookup');
           const nowIso = new Date().toISOString();
 
           if (!userSnap.empty) {
@@ -282,7 +362,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 photoUrl: photoUrl || existingData.photoUrl || '',
                 lastLoginAt: nowIso,
               };
-              await setDoc(
+              // Non-blocking profile update in background so login finishes immediately
+              setDoc(
                 doc(db, 'users', userDoc.id),
                 {
                   name: mergedUser.name,
@@ -291,7 +372,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   lastLoginAt: nowIso,
                 },
                 { merge: true }
-              );
+              ).catch((err) => {
+                console.warn('Background Telegram profile update skipped:', err);
+              });
               firestoreResolvedUser = mergedUser;
             }
           } else {
@@ -322,7 +405,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
               createdAt: nowIso,
               lastLoginAt: nowIso,
             };
-            await setDoc(newDocRef, newUser);
+            const writePromise = setDoc(newDocRef, newUser).catch((err) => {
+              console.warn('Background Telegram signup write skipped:', err);
+            });
+            await Promise.race([
+              writePromise,
+              new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
+            ]);
             createLocalFolder(newDocRef.id, {
               courseId: 'course_default_1',
               title: 'مجلد الأخطاء',
@@ -434,6 +523,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+
     setError('');
     const cleanEmail = email.trim().toLowerCase();
 
@@ -442,47 +533,42 @@ export const AuthView: React.FC<AuthViewProps> = ({
       return;
     }
 
+    if (isSignUp && !name.trim()) {
+      setError('يرجى إدخال اسمك الكريم');
+      return;
+    }
+
+    const attemptId = ++authSubmitAttemptRef.current;
     setLoading(true);
 
     try {
       if (isSignUp) {
-        // Sign Up Flow
-        if (!name.trim()) {
-          setError('يرجى إدخال اسمك الكريم');
-          setLoading(false);
-          return;
-        }
-
-        // 1. Check if email is in permanently banned emails
+        // 1. Run banned-email & duplicate-email checks in parallel with strict timeout + cache fallback
         const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
-        let bannedSnap;
-        try {
-          bannedSnap = await getDocs(bannedQuery);
-        } catch (banErr) {
-          if (isQuotaExceededError(banErr) || isTransientFirestoreError(banErr)) {
-            bannedSnap = await getDocsFromCache(bannedQuery).catch(() => ({ empty: true } as any));
-          } else {
-            throw banErr;
-          }
-        }
-
-        if (!bannedSnap.empty) {
-          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
-          setLoading(false);
-          return;
-        }
-
-        // 2. Check if email already exists
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
-        const userSnap = await getDocs(userQuery);
-        if (!userSnap.empty) {
-          setError('هذا البريد الإلكتروني مسجل بالفعل، يرجى تسجيل الدخول');
-          setLoading(false);
+
+        const [bannedResult, userResult] = await Promise.all([
+          queryWithTimeoutAndCacheFallback(bannedQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-banned-check').catch(
+            () => ({ snap: { empty: true, docs: [], forEach: () => {} } as any, fromCache: true, timedOut: false })
+          ),
+          queryWithTimeoutAndCacheFallback(userQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-duplicate-check'),
+        ]);
+
+        if (attemptId !== authSubmitAttemptRef.current) return;
+
+        if (!bannedResult.snap.empty) {
+          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
           return;
         }
 
-        // 3. Create new user in Firestore
+        if (!userResult.snap.empty) {
+          setError('هذا البريد الإلكتروني مسجل بالفعل، يرجى تسجيل الدخول');
+          return;
+        }
+
+        // 2. Prepare student document locally and queue Firestore write without blocking navigation
         const newUserRef = doc(collection(db, 'users'));
+        const nowIso = new Date().toISOString();
         const newUser: StudentUser = {
           id: newUserRef.id,
           name: name.trim(),
@@ -503,60 +589,81 @@ export const AuthView: React.FC<AuthViewProps> = ({
           averageScore: 0,
           enrolledCourseIds: [],
           preferredThemeColor: 'default',
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
+          lastLoginAt: nowIso,
         };
 
-        await setDoc(newUserRef, newUser);
-
-        // Provision default immutable "مجلد الأخطاء" permanently in local storage (0 Firestore writes)
+        // Provision default immutable "مجلد الأخطاء" & local session immediately (0ms)
         createLocalFolder(newUser.id, {
           courseId: 'course_default_1',
           title: 'مجلد الأخطاء',
           isDefaultMistakesFolder: true,
         });
+        try {
+          localStorage.setItem('raad_student_auth_session', JSON.stringify(newUser));
+          localStorage.setItem('raad_student_session', JSON.stringify(newUser));
+        } catch {}
 
+        // Initiate Firestore write immediately (persistentLocalCache persists locally at once)
+        // Race up to AUTH_WRITE_FAST_WAIT_MS so fast connections confirm immediately while slow networks never hang
+        const writeTask = setDoc(newUserRef, newUser).catch((writeErr) => {
+          if (isQuotaExceededError(writeErr)) {
+            handleFirestoreError(writeErr, OperationType.CREATE, `users/${newUser.id}`);
+          } else {
+            console.warn('Background student profile sync queued/deferred:', writeErr);
+          }
+        });
+
+        await Promise.race([
+          writeTask,
+          new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
+        ]);
+
+        if (attemptId !== authSubmitAttemptRef.current) return;
         onSuccessAuth(newUser);
       } else {
-        // Sign In Flow: check `users` FIRST (halves Firestore reads vs reading banned_emails on every login)
-        const userQuery = query(
-          collection(db, 'users'),
-          where('email', '==', cleanEmail)
+        // Sign In Flow: query `users` with strict timeout and automatic local cache fallback
+        const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
+        const userResult = await queryWithTimeoutAndCacheFallback(
+          userQuery,
+          AUTH_QUERY_TIMEOUT_MS,
+          'signin-user-lookup'
         );
-        let userSnap;
-        let usedUserCache = false;
-        try {
-          userSnap = await getDocs(userQuery);
-        } catch (queryErr) {
-          if (isQuotaExceededError(queryErr) || isTransientFirestoreError(queryErr)) {
-            userSnap = await getDocsFromCache(userQuery);
-            usedUserCache = true;
-          } else {
-            throw queryErr;
-          }
-        }
+
+        if (attemptId !== authSubmitAttemptRef.current) return;
+
+        const userSnap = userResult.snap;
 
         if (userSnap.empty) {
-          // Only query banned_emails if account wasn't found in users (e.g., permanently deleted & banned)
-          if (!usedUserCache) {
+          // Only query banned_emails if server responded and account wasn't found in users
+          if (!userResult.fromCache && !userResult.timedOut) {
             try {
               const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
-              const bannedSnap = await getDocs(bannedQuery);
-              if (!bannedSnap.empty) {
+              const bannedRes = await queryWithTimeoutAndCacheFallback(
+                bannedQuery,
+                3000,
+                'signin-banned-check'
+              );
+              if (!bannedRes.snap.empty) {
                 setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
-                setLoading(false);
                 return;
               }
             } catch {}
           }
-          setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو الحساب غير موجود');
-          setLoading(false);
+
+          if (userResult.timedOut) {
+            setError('استغرقت استجابة الخادم وقتاً طويلاً، يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
+          } else {
+            setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو الحساب غير موجود');
+          }
           return;
         }
 
         let foundUser: StudentUser | null = null;
         let foundDeleted = false;
         userSnap.forEach((d) => {
-          const u = { id: d.id, ...d.data() } as StudentUser;
+          const rawData = d.data() as Partial<StudentUser> | undefined;
+          const u = { ...(rawData || {}), id: d.id } as StudentUser;
           if (u.isDeleted) {
             foundDeleted = true;
           } else if (u.password === password) {
@@ -566,32 +673,53 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         if (foundDeleted) {
           setError('هذا الحساب تم حظره أو حذفه نهائياً من قبل الإدارة.');
-          setLoading(false);
           return;
         }
 
         if (!foundUser) {
           setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
-          setLoading(false);
           return;
         }
 
-        onSuccessAuth(foundUser);
+        const nowIso = new Date().toISOString();
+        const authenticatedUser: StudentUser = {
+          ...(foundUser as StudentUser),
+          lastLoginAt: nowIso,
+        };
+
+        try {
+          localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
+          localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
+        } catch {}
+
+        // Update lastLoginAt asynchronously in background so it never delays entering the platform
+        setDoc(
+          doc(db, 'users', authenticatedUser.id),
+          { lastLoginAt: nowIso },
+          { merge: true }
+        ).catch(() => {});
+
+        onSuccessAuth(authenticatedUser);
       }
     } catch (err: any) {
-      if (isQuotaExceededError(err) || isTransientFirestoreError(err)) {
-        if (isQuotaExceededError(err)) {
-          handleFirestoreError(err, OperationType.GET, 'users');
-        }
+      if (attemptId !== authSubmitAttemptRef.current || !isMountedRef.current) return;
+
+      if (err instanceof AuthTimeoutError) {
+        setError('انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى.');
+      } else if (isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.GET, 'users');
         setError('');
         setShowUnderDevModal(true);
+      } else if (isTransientFirestoreError(err)) {
+        setError('تعذر الاتصال بقاعدة البيانات حالياً، يرجى التحقق من الإنترنت والمحاولة مرة أخرى.');
       } else {
         console.error('Auth Error:', err);
-        setError('');
-        setShowUnderDevModal(true);
+        setError('تعذر إتمام عملية الدخول حالياً، يرجى المحاولة مرة أخرى.');
       }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && attemptId === authSubmitAttemptRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -869,6 +997,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        authSubmitAttemptRef.current += 1;
+                        setLoading(false);
                         setIsSignUp(!isSignUp);
                         setError('');
                       }}

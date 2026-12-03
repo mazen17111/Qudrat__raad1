@@ -585,7 +585,22 @@ export default function App() {
         if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
           return;
         }
-        if (!docSnap.exists() || (docSnap.data() as any)?.isDeleted) {
+        if (!docSnap.exists()) {
+          if (docSnap.metadata.fromCache) {
+            return;
+          }
+          const createdMs = currentUser.createdAt ? Date.parse(currentUser.createdAt) : 0;
+          const isJustCreated = Number.isFinite(createdMs) && Date.now() - createdMs < 30_000;
+          if (isJustCreated) {
+            setDoc(doc(db, 'users', uid), currentUser, { merge: true }).catch(() => {});
+            return;
+          }
+          // Account was deleted by admin -> perform full browser session wipe immediately (0 extra Firestore writes)
+          removeCachedTelegramUser(currentUser?.telegramId, uid);
+          void performFullBrowserLogoutCleanup();
+          return;
+        }
+        if ((docSnap.data() as any)?.isDeleted) {
           // Account was deleted by admin -> perform full browser session wipe immediately (0 extra Firestore writes)
           removeCachedTelegramUser(currentUser?.telegramId, uid);
           void performFullBrowserLogoutCleanup();
@@ -824,7 +839,7 @@ export default function App() {
     void performFullBrowserLogoutCleanup();
   };
 
-  // Student login success: restore saved theme color permanently & enter Courses Portal
+  // Student login success: enter Courses Portal immediately while syncing fresh catalog/settings/folders in background
   const handleStudentLoginSuccess = (user: StudentUser) => {
     isLoggingOutRef.current = false;
     authEpochRef.current += 1;
@@ -850,10 +865,41 @@ export default function App() {
       setIsDarkMode(true);
     }
 
+    // Cancel any splash overlay and transition immediately to the student main portal
+    splashSequenceIdRef.current += 1;
+    clearSplashTimers();
+    setShowSplashScreen(false);
+    setIsSplashFading(false);
+
     setCurrentUser(syncedUser);
     setActiveCourse(null);
     setCourseThemeColor(resolvedColor);
-    void runEntryPreloadSequence(syncedUser.id);
+
+    // Non-blocking background sync for latest settings, catalog, folders, and theme preference
+    const activeEpoch = authEpochRef.current;
+    void (async () => {
+      try {
+        const freshSettings = await fetchLatestGlobalSettingsFromServer(2400).catch(() => null);
+        if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
+
+        const resolvedCatalogVersion =
+          freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt;
+
+        const [catalogSnap] = await Promise.all([
+          syncCatalogFromFirestore({
+            remoteVersion: resolvedCatalogVersion,
+            includeContent: true,
+          }).catch(() => null),
+          ensureStudentFoldersLoaded(syncedUser.id).catch(() => {}),
+        ]);
+
+        if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch || !catalogSnap) return;
+        setCourses(catalogSnap.courses);
+        setSections(catalogSnap.sections);
+        setResources(catalogSnap.resources);
+        setContentItems(catalogSnap.contentItems);
+      } catch {}
+    })();
 
     if (savedLocal && remoteColor !== savedLocal) {
       setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true })
