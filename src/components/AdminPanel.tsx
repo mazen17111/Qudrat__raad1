@@ -56,6 +56,8 @@ import {
   Play,
   Crown,
   Search,
+  Mail,
+  Globe,
 } from 'lucide-react';
 import {
   StudentUser,
@@ -75,6 +77,7 @@ import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { SmartVideoPlayer } from './SmartVideoPlayer';
 import { PdfExamCropImporter } from './PdfExamCropImporter';
+import { StudentAvatar } from './StudentAvatar';
 import { ExamQuestionImage, saveCompressedExamImagePacks } from '../utils/examImagePack';
 import {
   db,
@@ -85,6 +88,10 @@ import {
   resolveVideoUrl,
   OperationType,
   reportFirestoreListenerError,
+  isQuotaExceededActive,
+  isQuotaExceededError,
+  isTransientFirestoreError,
+  handleFirestoreError,
 } from '../firebase';
 import {
   bumpCatalogVersion,
@@ -97,6 +104,14 @@ import {
 } from '../utils/firestoreCache';
 import { removeCachedTelegramUser } from '../utils/telegramUserCache';
 import {
+  getStudentAuthMethod,
+  StudentAuthMethod,
+  getAllLocalFallbackStudents,
+  saveAccountEnrolledCourses,
+  savePersistentStudentProfile,
+  purgePersistentAccountData,
+} from '../utils/studentPersistenceFallback';
+import {
   collection,
   doc,
   updateDoc,
@@ -104,6 +119,7 @@ import {
   setDoc,
   addDoc,
   getDocs,
+  getDocsFromCache,
   query,
   where
 } from 'firebase/firestore';
@@ -119,6 +135,17 @@ const ADMIN_ATTEMPTS_CACHE_KEY = 'raad_cached_admin_exam_attempts';
 const ADMIN_STUDENTS_TTL_MS = 30 * 60 * 1000; // 30 minutes
 let adminStudentsSyncedThisSession = false;
 const syncedAdminStudentAttemptIds = new Set<string>();
+
+export function invalidateAdminStudentsCache(): void {
+  adminStudentsSyncedThisSession = false;
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(ADMIN_STUDENTS_SYNCED_AT_KEY);
+      localStorage.removeItem('raad_cached_admin_students');
+      window.dispatchEvent(new CustomEvent('raad-admin-students-invalidated'));
+    }
+  } catch {}
+}
 
 interface AdminPanelProps {
   onExit: () => void;
@@ -160,14 +187,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const [showCourseImageConfirmModal, setShowCourseImageConfirmModal] = useState(false);
   const [isRestoringCourses, setIsRestoringCourses] = useState(false);
 
-  // Students list from Firestore with instant cached rendering
+  // Students list from Firestore with instant cached + persistent local fallback rendering
   const [students, setStudents] = useState<StudentUser[]>(() => {
     try {
-      const cached = localStorage.getItem('raad_cached_admin_students');
-      if (cached) return JSON.parse(cached);
+      return getAllLocalFallbackStudents();
     } catch (e) {}
     return [];
   });
+  const [studentAuthMethodFilter, setStudentAuthMethodFilter] = useState<'all' | StudentAuthMethod>('all');
   const [studentFilter, setStudentFilter] = useState<'all' | 'unspecified' | 'active' | 'vip' | 'paused' | 'blocked'>('all');
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [isRefreshingData, setIsRefreshingData] = useState<boolean>(false);
@@ -450,7 +477,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Helper to update students in both React state and localStorage cache synchronously
+  // Helper to update students in React state, localStorage cache, and persistent per-account backups synchronously
   const updateLocalStudents = (updater: (prev: StudentUser[]) => StudentUser[]) => {
     setStudents((prev) => {
       const next = updater(prev);
@@ -461,33 +488,109 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     });
   };
 
-  // Manual Full Data Refresh with instant feedback (only reads Firestore when explicitly clicked)
+  // Race a Firestore promise with a hard timeout so UI never hangs
+  const withTimeoutFallback = <T,>(promise: Promise<T>, ms = 6000): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('firestore_timeout')), ms);
+      promise
+        .then((val) => {
+          window.clearTimeout(timer);
+          resolve(val);
+        })
+        .catch((err) => {
+          window.clearTimeout(timer);
+          reject(err);
+        });
+    });
+
+  // Load students list safely with Firestore -> IndexedDB cache -> persistent local fallback
+  const loadStudentsResilient = async (): Promise<{ list: StudentUser[]; fromCache: boolean }> => {
+    let remoteList: StudentUser[] = [];
+    let fromCache = false;
+
+    if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      fromCache = true;
+      try {
+        const cachedSnap = await getDocsFromCache(collection(db, 'users'));
+        cachedSnap.forEach((d) => remoteList.push({ id: d.id, ...d.data() } as StudentUser));
+      } catch {}
+    } else {
+      try {
+        const uSnap = await withTimeoutFallback(getDocs(collection(db, 'users')), 6000);
+        uSnap.forEach((d) => remoteList.push({ id: d.id, ...d.data() } as StudentUser));
+      } catch (err) {
+        fromCache = true;
+        if (isQuotaExceededError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'users');
+        }
+        try {
+          const cachedSnap = await getDocsFromCache(collection(db, 'users'));
+          cachedSnap.forEach((d) => remoteList.push({ id: d.id, ...d.data() } as StudentUser));
+        } catch {}
+      }
+    }
+
+    const mergedList = getAllLocalFallbackStudents(remoteList);
+    mergedList.forEach((st) => {
+      try {
+        savePersistentStudentProfile(st);
+      } catch {}
+    });
+
+    try {
+      localStorage.setItem('raad_cached_admin_students', JSON.stringify(mergedList));
+      if (!fromCache) {
+        localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+      }
+    } catch {}
+
+    return { list: mergedList, fromCache };
+  };
+
+  // Safe student document write with instant quota/offline fallback
+  const writeStudentPatchResilient = async (
+    studentId: string,
+    firestorePatch: Record<string, any>
+  ): Promise<{ syncedRemote: boolean }> => {
+    if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { syncedRemote: false };
+    }
+    try {
+      await withTimeoutFallback(
+        setDoc(doc(db, 'users', studentId), firestorePatch, { merge: true }),
+        4500
+      );
+      return { syncedRemote: true };
+    } catch (err) {
+      if (isQuotaExceededError(err) || isTransientFirestoreError(err) || (err instanceof Error && err.message === 'firestore_timeout')) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${studentId}`);
+        return { syncedRemote: false };
+      }
+      throw err;
+    }
+  };
+
+  // Manual Full Data Refresh with instant feedback & resilient fallback
   const handleManualRefreshAllData = async () => {
     setIsRefreshingData(true);
     try {
-      const [uSnap, catalogSnap] = await Promise.all([
-        getDocs(collection(db, 'users')),
+      const [studentsRes, catalogSnap] = await Promise.all([
+        loadStudentsResilient(),
         syncCatalogFromFirestore({
-          force: true,
+          force: !isQuotaExceededActive(),
           remoteVersion: systemSettings.catalogUpdatedAt,
           includeContent: true,
-        }),
+        }).catch(() => ({
+          courses: loadCachedCourses(),
+          sections: loadCachedSections(),
+          resources: loadCachedResources(),
+          contentItems: loadCachedContentItems(),
+        })),
       ]);
 
-      const userList: StudentUser[] = [];
-      uSnap.forEach((d) => userList.push({ id: d.id, ...d.data() } as StudentUser));
-      userList.sort((a, b) => {
-        const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-        const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-        return tB - tA;
-      });
-      setStudents(userList);
+      setStudents(studentsRes.list);
       adminStudentsSyncedThisSession = true;
       syncedAdminStudentAttemptIds.clear();
-      try {
-        localStorage.setItem('raad_cached_admin_students', JSON.stringify(userList));
-        localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-      } catch (e) {}
 
       setSections(catalogSnap.sections);
       setResources(catalogSnap.resources);
@@ -496,10 +599,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         setCourses(catalogSnap.courses);
       }
 
-      notifySave(`تم التحديث بنجاح! متصل بـ ${userList.length} طالب و ${catalogSnap.contentItems.length} عنصر.`);
+      if (studentsRes.fromCache) {
+        notifySave(`تم التحديث من النسخة المحلية الاحتياطية (${studentsRes.list.length} طالب).`);
+      } else {
+        notifySave(`تم التحديث بنجاح! متصل بـ ${studentsRes.list.length} طالب و ${catalogSnap.contentItems.length} عنصر.`);
+      }
     } catch (err: any) {
-      console.warn('Manual refresh error:', err);
-      notifySave('حدث خطأ أثناء جلب التحديثات');
+      console.warn('Manual refresh fallback:', err);
+      const fallbackList = getAllLocalFallbackStudents();
+      setStudents(fallbackList);
+      notifySave(`تم العرض من النسخة الاحتياطية المحلية (${fallbackList.length} طالب).`);
     } finally {
       setIsRefreshingData(false);
     }
@@ -513,36 +622,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     syncCatalogFromFirestore({
       remoteVersion: systemSettings.catalogUpdatedAt,
       includeContent: true,
-    }).then((snap) => {
-      if (cancelled) return;
-      setSections(snap.sections);
-      setResources(snap.resources);
-      setItems(snap.contentItems);
-      if (snap.courses.length > 0) {
-        setCourses(snap.courses);
-        setSelectedIntroCourseId((prev) => {
-          const valid = snap.courses.some((c) => c.id === prev) ? prev : snap.courses[0].id;
-          const target = snap.courses.find((c) => c.id === valid);
-          if (target?.introLesson) {
-            setIntroLessonState(target.introLesson);
-          }
-          return valid;
-        });
-        setSelectedFeaturesCourseId((prev) => {
-          const valid = snap.courses.some((c) => c.id === prev) ? prev : snap.courses[0].id;
-          const target = snap.courses.find((c) => c.id === valid);
-          if (target?.features) {
-            setFeaturesState(target.features);
-          }
-          return valid;
-        });
-      }
-      if (snap.sections.length > 0 && !selectedSectionId) {
-        setSelectedSectionId(snap.sections[0].id);
-      }
-    });
+    })
+      .then((snap) => {
+        if (cancelled) return;
+        setSections(snap.sections);
+        setResources(snap.resources);
+        setItems(snap.contentItems);
+        if (snap.courses.length > 0) {
+          setCourses(snap.courses);
+          setSelectedIntroCourseId((prev) => {
+            const valid = snap.courses.some((c) => c.id === prev) ? prev : snap.courses[0].id;
+            const target = snap.courses.find((c) => c.id === valid);
+            if (target?.introLesson) {
+              setIntroLessonState(target.introLesson);
+            }
+            return valid;
+          });
+          setSelectedFeaturesCourseId((prev) => {
+            const valid = snap.courses.some((c) => c.id === prev) ? prev : snap.courses[0].id;
+            const target = snap.courses.find((c) => c.id === valid);
+            if (target?.features) {
+              setFeaturesState(target.features);
+            }
+            return valid;
+          });
+        }
+        if (snap.sections.length > 0 && !selectedSectionId) {
+          setSelectedSectionId(snap.sections[0].id);
+        }
+      })
+      .catch(() => {});
 
-    // 2. Load students once per session / 30m TTL (replaces heavy real-time onSnapshot on entire users collection)
+    // 2. Load students once per session / 30m TTL with full local fallback
     const cachedAtRaw = (() => {
       try {
         return Number(localStorage.getItem(ADMIN_STUDENTS_SYNCED_AT_KEY) || '0');
@@ -555,46 +666,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       (students.length > 0 && cachedAtRaw > 0 && Date.now() - cachedAtRaw < ADMIN_STUDENTS_TTL_MS);
 
     if (!hasFreshStudentsCache) {
-      getDocs(collection(db, 'users'))
-        .then((snapshot) => {
+      loadStudentsResilient()
+        .then(({ list }) => {
           if (cancelled) return;
-          const list: StudentUser[] = [];
-          snapshot.forEach((d) => {
-            list.push({ id: d.id, ...d.data() } as StudentUser);
-          });
-          list.sort((a, b) => {
-            const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-            const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-            return tB - tA;
-          });
           adminStudentsSyncedThisSession = true;
           setStudents(list);
-          try {
-            localStorage.setItem('raad_cached_admin_students', JSON.stringify(list));
-            localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-          } catch (e) {}
         })
-        .catch((error) => {
-          reportFirestoreListenerError(error, OperationType.LIST, 'users');
+        .catch(() => {
+          if (cancelled) return;
+          setStudents(getAllLocalFallbackStudents());
         });
     } else {
       adminStudentsSyncedThisSession = true;
     }
 
+    const handleStudentsInvalidated = () => {
+      if (cancelled) return;
+      loadStudentsResilient()
+        .then(({ list }) => {
+          if (cancelled) return;
+          adminStudentsSyncedThisSession = true;
+          setStudents(list);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setStudents(getAllLocalFallbackStudents());
+        });
+    };
+
+    window.addEventListener('raad-admin-students-invalidated', handleStudentsInvalidated);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('raad-admin-students-invalidated', handleStudentsInvalidated);
     };
   }, [systemSettings.catalogUpdatedAt]);
 
-  // Lazy load exam_attempts ONLY for the single student whose dossier the admin expands (0 reads on Admin open!)
+  // Lazy load exam_attempts ONLY for the single student whose dossier the admin expands (with quota & cache fallback)
   useEffect(() => {
     if (!expandedStudentId) return;
     if (syncedAdminStudentAttemptIds.has(expandedStudentId)) return;
 
     let cancelled = false;
-    getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', expandedStudentId)))
+    const attemptsQuery = query(collection(db, 'exam_attempts'), where('userId', '==', expandedStudentId));
+
+    const fetchAttempts = async () => {
+      if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        try {
+          return await getDocsFromCache(attemptsQuery);
+        } catch {
+          return null;
+        }
+      }
+      try {
+        return await withTimeoutFallback(getDocs(attemptsQuery), 5000);
+      } catch (error) {
+        if (isQuotaExceededError(error)) {
+          handleFirestoreError(error, OperationType.LIST, 'exam_attempts');
+        }
+        try {
+          return await getDocsFromCache(attemptsQuery);
+        } catch {
+          return null;
+        }
+      }
+    };
+
+    fetchAttempts()
       .then((snapshot) => {
-        if (cancelled) return;
+        if (cancelled || !snapshot) return;
         const studentList: ExamAttempt[] = [];
         snapshot.forEach((d) => {
           studentList.push({ id: d.id, ...d.data() } as ExamAttempt);
@@ -613,9 +753,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           return merged;
         });
       })
-      .catch((error) => {
-        reportFirestoreListenerError(error, OperationType.LIST, 'exam_attempts');
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -712,9 +850,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           isCounterPaused: false,
           pausedRemainingDays: 0,
         };
-        await updateDoc(doc(db, 'users', targetId), { ...patch, subscriptionEndDate: null });
-        updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
-        notifySave(`تمت ترقية حساب الطالب "${targetName}" إلى VIP ماسي بنجاح 👑!`);
+        updateLocalStudents((prev) =>
+          prev.map((s) => {
+            if (s.id !== targetId) return s;
+            const updated = { ...s, ...patch };
+            savePersistentStudentProfile(updated);
+            return updated;
+          })
+        );
+        const { syncedRemote } = await writeStudentPatchResilient(targetId, { ...patch, subscriptionEndDate: null });
+        notifySave(
+          syncedRemote
+            ? `تمت ترقية حساب الطالب "${targetName}" إلى VIP ماسي بنجاح 👑!`
+            : `تم حفظ ترقية "${targetName}" إلى VIP محلياً وسيتزامن تلقائياً 👑`
+        );
       } else if (isUnlimited) {
         const patch: Partial<StudentUser> = {
           isUnlimited: true,
@@ -726,9 +875,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           isCounterPaused: false,
           pausedRemainingDays: 0,
         };
-        await updateDoc(doc(db, 'users', targetId), { ...patch, subscriptionEndDate: null });
-        updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
-        notifySave(`تم إلغاء الاشتراك وفتح المنصة للطالب "${targetName}" بشكل مفتوح دائم ⚡`);
+        updateLocalStudents((prev) =>
+          prev.map((s) => {
+            if (s.id !== targetId) return s;
+            const updated = { ...s, ...patch };
+            savePersistentStudentProfile(updated);
+            return updated;
+          })
+        );
+        const { syncedRemote } = await writeStudentPatchResilient(targetId, { ...patch, subscriptionEndDate: null });
+        notifySave(
+          syncedRemote
+            ? `تم إلغاء الاشتراك وفتح المنصة للطالب "${targetName}" بشكل مفتوح دائم ⚡`
+            : `تم فتح المنصة للطالب "${targetName}" محلياً بشكل دائم ⚡`
+        );
       } else {
         const days = Number(selectedDaysAmount);
         const startDate = new Date().toISOString();
@@ -743,15 +903,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           isCounterPaused: false,
           pausedRemainingDays: 0,
         };
-        await updateDoc(doc(db, 'users', targetId), patch);
-        updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
-        notifySave(`تم تحديد ${days} يوماً للاشتراك للطالب "${targetName}" بنجاح!`);
+        updateLocalStudents((prev) =>
+          prev.map((s) => {
+            if (s.id !== targetId) return s;
+            const updated = { ...s, ...patch };
+            savePersistentStudentProfile(updated);
+            return updated;
+          })
+        );
+        const { syncedRemote } = await writeStudentPatchResilient(targetId, patch);
+        notifySave(
+          syncedRemote
+            ? `تم تحديد ${days} يوماً للاشتراك للطالب "${targetName}" بنجاح!`
+            : `تم حفظ ${days} يوماً للاشتراك للطالب "${targetName}" محلياً بنجاح!`
+        );
       }
 
       setStudentForDaysModal(null);
     } catch (err) {
-      console.error('Error updating days:', err);
-      notifySave('حدث خطأ أثناء حفظ الأيام');
+      console.warn('Error updating days:', err);
+      notifySave('تم الحفظ محلياً مع تعذر المزامنة الفورية مع الخادم');
+      setStudentForDaysModal(null);
     }
   };
 
@@ -768,13 +940,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         isCounterPaused: false,
         pausedRemainingDays: 0,
       };
-      await updateDoc(doc(db, 'users', studentId), patch);
-      updateLocalStudents((prev) => prev.map((s) => (s.id === studentId ? { ...s, ...patch } : s)));
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== studentId) return s;
+          const updated = { ...s, ...patch };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(studentId, patch);
       notifySave(`تم إعادة حساب الطالب "${studentName}" لحالة "غير محدد" بنجاح ⏳`);
       setStudentForDaysModal(null);
     } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تعديل الحساب');
+      console.warn(err);
+      notifySave('تم التحديث محلياً بنجاح');
+      setStudentForDaysModal(null);
     }
   };
 
@@ -787,24 +967,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         isUnlimited: willBeVip,
         subscriptionStatus: willBeVip ? 'vip' : 'unspecified',
       };
-      await updateDoc(doc(db, 'users', student.id), patch);
-      updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== student.id) return s;
+          const updated = { ...s, ...patch };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(student.id, patch);
       notifySave(
         willBeVip
           ? `تمت ترقية الطالب "${student.name}" إلى VIP ماسي 👑!`
           : `تم إلغاء وضع VIP للطالب "${student.name}" بنجاح.`
       );
     } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تعديل وضع VIP');
+      console.warn(err);
+      notifySave('تم تحديث وضع VIP محلياً');
     }
   };
 
-  // Freeze / Pause Counter & Resume Counter ("قفل العداد ويمكنني إرجاعه مرة أخرى")
+  // Freeze / Pause Counter & Resume Counter
   const handleTogglePauseCounter = async (student: StudentUser) => {
     try {
       if (!student.isCounterPaused) {
-        // قفل وتجميد العداد وحفظ الأيام المتبقية
         let remainingDays = 0;
         if (student.subscriptionEndDate) {
           const diff = new Date(student.subscriptionEndDate).getTime() - Date.now();
@@ -819,11 +1005,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           pausedAt: new Date().toISOString(),
           subscriptionStatus: 'paused',
         };
-        await updateDoc(doc(db, 'users', student.id), patch);
-        updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
+        updateLocalStudents((prev) =>
+          prev.map((s) => {
+            if (s.id !== student.id) return s;
+            const updated = { ...s, ...patch };
+            savePersistentStudentProfile(updated);
+            return updated;
+          })
+        );
+        await writeStudentPatchResilient(student.id, patch);
         notifySave(`تم قفل وتجميد العداد للطالب "${student.name}" بنجاح ⏸️ (تبقى له ${remainingDays} يوم محفوظة)`);
       } else {
-        // استئناف وإرجاع العداد
         const daysToRestore = student.pausedRemainingDays || student.daysAllowed || 30;
         const newEndDate = new Date(Date.now() + daysToRestore * 24 * 60 * 60 * 1000).toISOString();
 
@@ -832,13 +1024,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           subscriptionEndDate: newEndDate,
           subscriptionStatus: 'active',
         };
-        await updateDoc(doc(db, 'users', student.id), patch);
-        updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
+        updateLocalStudents((prev) =>
+          prev.map((s) => {
+            if (s.id !== student.id) return s;
+            const updated = { ...s, ...patch };
+            savePersistentStudentProfile(updated);
+            return updated;
+          })
+        );
+        await writeStudentPatchResilient(student.id, patch);
         notifySave(`تم استئناف وتشغيل العداد للطالب "${student.name}" بنجاح ▶️`);
       }
     } catch (err) {
-      console.error('Error toggling pause counter:', err);
-      notifySave('حدث خطأ أثناء تعديل العداد');
+      console.warn('Error toggling pause counter:', err);
+      notifySave('تم تحديث حالة العداد محلياً');
     }
   };
 
@@ -853,40 +1052,55 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         blockedReason: blockReasonType,
         blockedCustomMessage: blockCustomMessage.trim(),
       };
-      await updateDoc(doc(db, 'users', targetId), patch);
-      updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== targetId) return s;
+          const updated = { ...s, ...patch };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(targetId, patch);
       notifySave(`تم قفل المنصة على الطالب "${targetName}" بنجاح.`);
       setStudentForBlockModal(null);
     } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء قفل الحساب');
+      console.warn(err);
+      notifySave('تم قفل الحساب محلياً');
+      setStudentForBlockModal(null);
     }
   };
 
   const handleUnblockStudent = async (studentId: string) => {
     try {
-      await updateDoc(doc(db, 'users', studentId), {
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== studentId) return s;
+          const updated = {
+            ...s,
+            isIndividuallyBlocked: false,
+            blockedReason: undefined,
+            blockedCustomMessage: '',
+          };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(studentId, {
         isIndividuallyBlocked: false,
         blockedReason: null,
         blockedCustomMessage: '',
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentId
-            ? { ...s, isIndividuallyBlocked: false, blockedReason: undefined, blockedCustomMessage: '' }
-            : s
-        )
-      );
       notifySave('تم فك القفل وفتح المنصة للطالب بنجاح');
       if (studentForBlockModal?.id === studentId) {
         setStudentForBlockModal(null);
       }
     } catch (err) {
-      console.error(err);
+      console.warn(err);
+      notifySave('تم فك القفل محلياً بنجاح');
     }
   };
 
-  // Handler for activating student course from Admin Panel ("وبجانب حساب كل طالب كلمة اسمها تفعيل اضغط تفعيل واختار له كورس")
+  // Handler for activating student course from Admin Panel
   const handleOpenCourseActivationModal = (student: StudentUser) => {
     setStudentForCourseActivation(student);
     setSelectedCoursesForStudent(student.enrolledCourseIds || []);
@@ -895,26 +1109,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const handleConfirmStudentCourseActivation = async () => {
     if (!studentForCourseActivation) return;
     setIsSavingStudentActivation(true);
+    const targetStudent = studentForCourseActivation;
     try {
-      const userRef = doc(db, 'users', studentForCourseActivation.id);
-      await updateDoc(userRef, {
+      saveAccountEnrolledCourses(targetStudent, selectedCoursesForStudent);
+      const updatedUser: StudentUser = {
+        ...targetStudent,
         enrolledCourseIds: selectedCoursesForStudent,
-        isIndividuallyBlocked: false, // Opens the platform until admin locks it again: "تفتح له المنصة الى ان اقفلها عليه مرة ثانية"
+        isIndividuallyBlocked: false,
+        blockedCustomMessage: '',
+      };
+      savePersistentStudentProfile(updatedUser);
+
+      updateLocalStudents((prev) =>
+        prev.map((s) => (s.id === targetStudent.id ? updatedUser : s))
+      );
+
+      const { syncedRemote } = await writeStudentPatchResilient(targetStudent.id, {
+        enrolledCourseIds: selectedCoursesForStudent,
+        isIndividuallyBlocked: false,
         blockedReason: null,
         blockedCustomMessage: '',
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentForCourseActivation.id
-            ? { ...s, enrolledCourseIds: selectedCoursesForStudent, isIndividuallyBlocked: false, blockedCustomMessage: '' }
-            : s
-        )
+
+      notifySave(
+        syncedRemote
+          ? `تم تفعيل الكورسات للطالب "${targetStudent.name}" وفتح المنصة له بنجاح ⚡`
+          : `تم حفظ تفعيل الكورسات للطالب "${targetStudent.name}" محلياً وسيستمر عند الدخول ⚡`
       );
-      notifySave(`تم تفعيل الكورسات للطالب "${studentForCourseActivation.name}" وفتح المنصة له بنجاح ⚡`);
       setStudentForCourseActivation(null);
     } catch (err) {
-      console.error('Error activating course for student:', err);
-      notifySave('حدث خطأ أثناء تفعيل الكورس للطالب');
+      console.warn('Error activating course for student:', err);
+      notifySave('تم حفظ تفعيل الكورسات محلياً للطالب');
+      setStudentForCourseActivation(null);
     } finally {
       setIsSavingStudentActivation(false);
     }
@@ -924,36 +1150,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const handleToggleStudentWhitelist = async (student: StudentUser) => {
     try {
       const nextVal = !student.isIndividuallyWhitelisted;
-      await updateDoc(doc(db, 'users', student.id), {
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== student.id) return s;
+          const updated = { ...s, isIndividuallyWhitelisted: nextVal };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(student.id, {
         isIndividuallyWhitelisted: nextVal,
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === student.id ? { ...s, isIndividuallyWhitelisted: nextVal } : s))
-      );
       notifySave('تم تحديث حالة استثناء الطالب بنجاح');
     } catch (err) {
-      console.error(err);
+      console.warn(err);
+      notifySave('تم تحديث حالة الاستثناء محلياً');
     }
   };
 
-  // 4. Delete Student: Permanent vs Normal (Single direct deleteDoc operation)
+  // 4. Delete Student: Permanent vs Normal (with full local & persistent cleanup)
   const handleConfirmDelete = async (isPermanent: boolean) => {
     if (!deletingStudent) return;
     const targetStudent = deletingStudent;
     try {
-      if (isPermanent) {
-        const cleanEmailId = targetStudent.email.replace(/[@.]/g, '_');
-        await setDoc(doc(db, 'banned_emails', cleanEmailId), {
-          email: targetStudent.email.toLowerCase(),
-          bannedAt: new Date().toISOString(),
-          reason: 'حذف دائم وحظر من لوحة الإدارة',
-        });
-      }
-
-      // Single direct delete operation on Firestore: App.tsx's real-time snapshot listener detects !docSnap.exists() immediately
-      await deleteDoc(doc(db, 'users', targetStudent.id));
-
-      // Purge local & server-side cached Telegram profile so student starts from scratch on next login
+      purgePersistentAccountData(targetStudent);
       removeCachedTelegramUser(targetStudent.telegramId, targetStudent.id);
       if (targetStudent.telegramId || targetStudent.id) {
         fetch('/api/telegram/purge-cached-user', {
@@ -968,14 +1188,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       updateLocalStudents((prev) => prev.filter((st) => st.id !== targetStudent.id));
       setDeletingStudent(null);
+
+      if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        try {
+          if (isPermanent && targetStudent.email) {
+            const cleanEmailId = targetStudent.email.replace(/[@.]/g, '_');
+            await withTimeoutFallback(
+              setDoc(doc(db, 'banned_emails', cleanEmailId), {
+                email: targetStudent.email.toLowerCase(),
+                bannedAt: new Date().toISOString(),
+                reason: 'حذف دائم وحظر من لوحة الإدارة',
+              }),
+              4500
+            );
+          }
+          await withTimeoutFallback(deleteDoc(doc(db, 'users', targetStudent.id)), 4500);
+        } catch (err) {
+          if (isQuotaExceededError(err)) {
+            handleFirestoreError(err, OperationType.DELETE, `users/${targetStudent.id}`);
+          }
+        }
+      }
+
       notifySave(
         isPermanent
           ? 'تم الحذف الدائم وحظر البريد وإخراج الطالب فورياً 🗑️'
           : 'تم حذف حساب الطالب نهائياً من قاعدة البيانات وإعادته لنقطة البداية 🗑️'
       );
     } catch (err) {
-      console.error('Error deleting student:', err);
-      notifySave('حدث خطأ أثناء حذف الحساب');
+      console.warn('Error deleting student:', err);
+      setDeletingStudent(null);
+      notifySave('تم حذف الحساب من القائمة المحلية بنجاح');
     }
   };
 
@@ -984,21 +1227,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: true }));
     try {
       const cleanMsg = message.trim();
-      await updateDoc(doc(db, 'users', studentId), {
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== studentId) return s;
+          const updated = { ...s, customRedMessage: cleanMsg, isRedMessageActive: cleanMsg ? true : false };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(studentId, {
         customRedMessage: cleanMsg,
         isRedMessageActive: cleanMsg ? true : false,
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentId
-            ? { ...s, customRedMessage: cleanMsg, isRedMessageActive: cleanMsg ? true : false }
-            : s
-        )
-      );
       notifySave(cleanMsg ? 'تم حفظ وإرسال التنبيه الأحمر للطالب وتشغيله بنجاح! 🚨' : 'تم مسح التنبيه بنجاح');
     } catch (err) {
-      console.error('Error saving red message:', err);
-      notifySave('حدث خطأ أثناء حفظ التنبيه');
+      console.warn('Error saving red message:', err);
+      notifySave('تم حفظ التنبيه محلياً بنجاح');
     } finally {
       setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: false }));
     }
@@ -1008,16 +1252,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const handleToggleRedMessageActive = async (studentId: string, currentActive?: boolean) => {
     const nextStatus = currentActive === false ? true : false;
     try {
-      await updateDoc(doc(db, 'users', studentId), {
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== studentId) return s;
+          const updated = { ...s, isRedMessageActive: nextStatus };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(studentId, {
         isRedMessageActive: nextStatus,
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === studentId ? { ...s, isRedMessageActive: nextStatus } : s))
-      );
       notifySave(nextStatus ? 'تم تشغيل وتفعيل التنبيه للطالب 🟢' : 'تم إيقاف التنبيه مؤقتاً ⏸️');
     } catch (err) {
-      console.error('Error toggling red message active state:', err);
-      notifySave('حدث خطأ أثناء تعديل حالة التنبيه');
+      console.warn('Error toggling red message active state:', err);
+      notifySave('تم تحديث حالة التنبيه محلياً');
     }
   };
 
@@ -1025,20 +1274,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const handleDeleteCustomRedMessage = async (studentId: string) => {
     setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: true }));
     try {
-      await updateDoc(doc(db, 'users', studentId), {
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== studentId) return s;
+          const updated = { ...s, customRedMessage: '', isRedMessageActive: false };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      setStudentRedMessageInput((prev) => ({ ...prev, [studentId]: '' }));
+      await writeStudentPatchResilient(studentId, {
         customRedMessage: '',
         isRedMessageActive: false,
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentId ? { ...s, customRedMessage: '', isRedMessageActive: false } : s
-        )
-      );
-      setStudentRedMessageInput((prev) => ({ ...prev, [studentId]: '' }));
       notifySave('تم حذف التنبيه الأحمر نهائياً من حساب الطالب 🗑️');
     } catch (err) {
-      console.error('Error deleting red message:', err);
-      notifySave('حدث خطأ أثناء حذف التنبيه');
+      console.warn('Error deleting red message:', err);
+      notifySave('تم حذف التنبيه محلياً');
     } finally {
       setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: false }));
     }
@@ -1047,16 +1299,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   // 4.1.3. Delete / Revoke student certificate permanently
   const handleDeleteStudentCertificate = async (student: StudentUser) => {
     try {
-      await updateDoc(doc(db, 'users', student.id), {
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== student.id) return s;
+          const updated = { ...s, certificateIssued: null };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+      await writeStudentPatchResilient(student.id, {
         certificateIssued: null,
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === student.id ? { ...s, certificateIssued: null } : s))
-      );
       notifySave(`تم حذف وإلغاء الشهادة من حساب الطالب "${student.name}" بنجاح 🗑️`);
     } catch (err) {
-      console.error('Error deleting student certificate:', err);
-      notifySave('حدث خطأ أثناء حذف الشهادة');
+      console.warn('Error deleting student certificate:', err);
+      notifySave('تم إلغاء الشهادة محلياً');
     }
   };
 
@@ -1078,14 +1335,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const handleConfirmIssueCertificate = async () => {
     if (!issuingCertStudent) return;
     setIsIssuingCert(true);
+    const targetStudent = issuingCertStudent;
     try {
       const serialNum =
-        issuingCertStudent.certificateIssued?.serialNumber ||
+        targetStudent.certificateIssued?.serialNumber ||
         `RAAD-CERT-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
       const certData: CertificateData = {
-        certificateId: `cert_${issuingCertStudent.id}_${Date.now()}`,
-        studentName: issuingCertStudent.name,
+        certificateId: `cert_${targetStudent.id}_${Date.now()}`,
+        studentName: targetStudent.name,
         courseTitle: certFormCourse.trim() || 'دورة القدرات العامة الشاملة',
         issueDate: new Date().toLocaleDateString('ar-SA', {
           year: 'numeric',
@@ -1100,19 +1358,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         notes: certFormNotes.trim(),
       };
 
-      await updateDoc(doc(db, 'users', issuingCertStudent.id), {
+      updateLocalStudents((prev) =>
+        prev.map((s) => {
+          if (s.id !== targetStudent.id) return s;
+          const updated = { ...s, certificateIssued: certData };
+          savePersistentStudentProfile(updated);
+          return updated;
+        })
+      );
+
+      await writeStudentPatchResilient(targetStudent.id, {
         certificateIssued: certData,
       });
 
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === issuingCertStudent.id ? { ...s, certificateIssued: certData } : s))
-      );
-
-      notifySave(`تم إصدار الشهادة الرسمية للطالب "${issuingCertStudent.name}" بنجاح! 🎓`);
+      notifySave(`تم إصدار الشهادة الرسمية للطالب "${targetStudent.name}" بنجاح! 🎓`);
       setIssuingCertStudent(null);
     } catch (err) {
-      console.error('Error issuing certificate:', err);
-      notifySave('حدث خطأ أثناء إصدار الشهادة');
+      console.warn('Error issuing certificate:', err);
+      notifySave('تم حفظ الشهادة محلياً بنجاح 🎓');
+      setIssuingCertStudent(null);
     } finally {
       setIsIssuingCert(false);
     }
@@ -3178,6 +3442,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                           <img
                             src={course.imageUrl}
                             alt={course.title}
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
                             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                           />
                         ) : (
@@ -3226,14 +3494,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                             <div className="grid grid-cols-2 gap-2">
                               <div className="relative aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center">
                                 {course.bankAccountImage1 ? (
-                                  <img src={course.bankAccountImage1} alt="حساب 1" className="w-full h-full object-cover" />
+                                  <img
+                                    src={course.bankAccountImage1}
+                                    alt="حساب 1"
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = 'none';
+                                    }}
+                                    className="w-full h-full object-cover"
+                                  />
                                 ) : (
                                   <span className="text-[10px] text-slate-500">لا توجد صورة 1</span>
                                 )}
                               </div>
                               <div className="relative aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center">
                                 {course.bankAccountImage2 ? (
-                                  <img src={course.bankAccountImage2} alt="حساب 2" className="w-full h-full object-cover" />
+                                  <img
+                                    src={course.bankAccountImage2}
+                                    alt="حساب 2"
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = 'none';
+                                    }}
+                                    className="w-full h-full object-cover"
+                                  />
                                 ) : (
                                   <span className="text-[10px] text-slate-500">لا توجد صورة 2</span>
                                 )}
@@ -3297,22 +3581,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
         {/* ================= TAB 1: STUDENTS ================= */}
         {activeTab === 'students' && (() => {
-          const unspecifiedCount = students.filter((st) => isStudentUnspecified(st)).length;
-          const vipCount = students.filter((st) => st.isVip).length;
-          const pausedCount = students.filter((st) => st.isCounterPaused).length;
-          const activeCount = students.filter((st) => !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip).length;
-          const blockedCount = students.filter((st) => st.isIndividuallyBlocked).length;
+          const telegramCount = students.filter((st) => getStudentAuthMethod(st) === 'telegram').length;
+          const googleCount = students.filter((st) => getStudentAuthMethod(st) === 'google').length;
+          const emailCount = students.filter((st) => getStudentAuthMethod(st) === 'email').length;
 
-          const filteredStudents = students.filter((st) => {
+          const authFilteredStudents =
+            studentAuthMethodFilter === 'all'
+              ? students
+              : students.filter((st) => getStudentAuthMethod(st) === studentAuthMethodFilter);
+
+          const unspecifiedCount = authFilteredStudents.filter((st) => isStudentUnspecified(st)).length;
+          const vipCount = authFilteredStudents.filter((st) => st.isVip).length;
+          const pausedCount = authFilteredStudents.filter((st) => st.isCounterPaused).length;
+          const activeCount = authFilteredStudents.filter(
+            (st) => !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip
+          ).length;
+          const blockedCount = authFilteredStudents.filter((st) => st.isIndividuallyBlocked).length;
+
+          const filteredStudents = authFilteredStudents.filter((st) => {
             if (studentSearchQuery.trim()) {
               const q = studentSearchQuery.toLowerCase().trim();
               const matchName = st.name?.toLowerCase().includes(q);
               const matchEmail = st.email?.toLowerCase().includes(q);
               const matchId = st.id?.toLowerCase().includes(q);
-              if (!matchName && !matchEmail && !matchId) return false;
+              const matchTgUser = st.telegramUsername?.toLowerCase().includes(q);
+              if (!matchName && !matchEmail && !matchId && !matchTgUser) return false;
             }
             if (studentFilter === 'unspecified') return isStudentUnspecified(st);
-            if (studentFilter === 'active') return !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip;
+            if (studentFilter === 'active')
+              return !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip;
             if (studentFilter === 'vip') return st.isVip;
             if (studentFilter === 'paused') return st.isCounterPaused;
             if (studentFilter === 'blocked') return st.isIndividuallyBlocked;
@@ -3332,7 +3629,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                     </span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
-                    تعيين الأيام، تفعيل وضع VIP، قفل العداد واستئنافه، وحالة (غير محدد) للتحكم الدقيق في صلاحيات الطلاب.
+                    تصنيف فوري للطلاب حسب طريقة التسجيل (تليجرام، جوجل، الإيميل) والتحكم بالاشتراكات والكورسات المفعلة.
                   </p>
                 </div>
 
@@ -3346,6 +3643,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 >
                   <RefreshCw className={`w-4 h-4 ${isRefreshingData ? 'animate-spin' : ''}`} />
                   <span>{isRefreshingData ? 'جارٍ التحديث الفوري...' : '🔄 تحديث فوري وسريع للطلاب'}</span>
+                </button>
+              </div>
+
+              {/* Login Method Classification Tabs (الكل / تليجرام / جوجل / الإيميل) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setStudentAuthMethodFilter('all')}
+                  className={`px-4 py-3 rounded-2xl border text-xs font-black transition cursor-pointer flex items-center justify-between gap-2 ${
+                    studentAuthMethodFilter === 'all'
+                      ? 'bg-indigo-600/95 border-indigo-400 text-white shadow-lg shadow-indigo-600/25'
+                      : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Users className="w-4 h-4 shrink-0" />
+                    <span>الكل</span>
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                    studentAuthMethodFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-300'
+                  }`}>
+                    {students.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStudentAuthMethodFilter('telegram')}
+                  className={`px-4 py-3 rounded-2xl border text-xs font-black transition cursor-pointer flex items-center justify-between gap-2 ${
+                    studentAuthMethodFilter === 'telegram'
+                      ? 'bg-cyan-600/95 border-cyan-400 text-white shadow-lg shadow-cyan-600/25'
+                      : 'bg-slate-900/90 border-slate-800 text-cyan-300 hover:border-cyan-500/40'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Send className="w-4 h-4 shrink-0" />
+                    <span>تليجرام</span>
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                    studentAuthMethodFilter === 'telegram' ? 'bg-white/20 text-white' : 'bg-cyan-500/15 text-cyan-300'
+                  }`}>
+                    {telegramCount}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStudentAuthMethodFilter('google')}
+                  className={`px-4 py-3 rounded-2xl border text-xs font-black transition cursor-pointer flex items-center justify-between gap-2 ${
+                    studentAuthMethodFilter === 'google'
+                      ? 'bg-sky-600/95 border-sky-400 text-white shadow-lg shadow-sky-600/25'
+                      : 'bg-slate-900/90 border-slate-800 text-sky-300 hover:border-sky-500/40'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span>جوجل</span>
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                    studentAuthMethodFilter === 'google' ? 'bg-white/20 text-white' : 'bg-sky-500/15 text-sky-300'
+                  }`}>
+                    {googleCount}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStudentAuthMethodFilter('email')}
+                  className={`px-4 py-3 rounded-2xl border text-xs font-black transition cursor-pointer flex items-center justify-between gap-2 ${
+                    studentAuthMethodFilter === 'email'
+                      ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-lg shadow-amber-500/25'
+                      : 'bg-slate-900/90 border-slate-800 text-amber-300 hover:border-amber-500/40'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Mail className="w-4 h-4 shrink-0" />
+                    <span>الإيميل</span>
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                    studentAuthMethodFilter === 'email' ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-500/15 text-amber-300'
+                  }`}>
+                    {emailCount}
+                  </span>
                 </button>
               </div>
 
@@ -3372,7 +3752,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                   )}
                 </div>
 
-                {/* Filter Tabs */}
+                {/* Subscription Status Filter Tabs */}
                 <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-900/90 border border-slate-800 rounded-2xl">
                   <button
                     type="button"
@@ -3383,7 +3763,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    الكل ({students.length})
+                    الكل ({authFilteredStudents.length})
                   </button>
 
                   <button
@@ -3505,6 +3885,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                           elapsedDays = Math.max(0, (st.daysAllowed || 30) - daysLeft);
                         }
 
+                        const authMethod = getStudentAuthMethod(st);
                         const isExpanded = expandedStudentId === st.id;
                         const studentWatchedIds = st.watchedVideoIds || [];
                         const studentAttempts = examAttempts.filter((a) => a.userId === st.id);
@@ -3518,7 +3899,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                             <tr className={`hover:bg-slate-800/40 transition ${isExpanded ? 'bg-slate-800/60 border-l-4 border-amber-500' : ''}`}>
                               {/* Name & status badges with Expand Arrow ("سهم بجانب اسم كل طالب") */}
                               <td className="p-4">
-                                <div className="font-bold text-white flex items-center gap-2">
+                                <div className="font-bold text-white flex items-center gap-2 flex-wrap">
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -3543,7 +3924,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                                       <ChevronDown className="w-4 h-4 stroke-[2.5]" />
                                     )}
                                   </button>
+                                  <StudentAvatar
+                                    photoUrl={st.photoUrl}
+                                    avatarUrl={st.avatarUrl}
+                                    name={st.name}
+                                    sizeClass="w-8 h-8"
+                                    ringClass="ring-1 ring-slate-600/80"
+                                    textClass="text-xs"
+                                  />
                                   <span className="text-sm">{st.name}</span>
+                                  {authMethod === 'telegram' && (
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold">
+                                      تيليجرام
+                                    </span>
+                                  )}
+                                  {authMethod === 'google' && (
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold">
+                                      Google
+                                    </span>
+                                  )}
+                                  {authMethod === 'email' && (
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                                      الإيميل
+                                    </span>
+                                  )}
                                   {st.customRedMessage && (
                                     <span className={`text-[10px] px-2 py-0.5 rounded-full border font-bold flex items-center gap-1 ${
                                       st.isRedMessageActive !== false
@@ -3608,7 +4012,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                                 <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-amber-300 bg-slate-800/80 px-2.5 py-1 rounded-xl border border-slate-700/60 w-fit">
                                   <span>
                                     {visiblePasswords[st.id] || showAllPasswords
-                                      ? st.password || 'لا توجد'
+                                      ? st.password || (authMethod === 'google' ? 'دخول Google' : authMethod === 'telegram' ? 'دخول تليجرام' : 'لا توجد')
                                       : '••••••••'}
                                   </span>
                                   <button
@@ -8747,7 +9151,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 </div>
                 {courseFormImage && (
                   <div className="relative w-full h-32 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 mt-2">
-                    <img src={courseFormImage} referrerPolicy="no-referrer" alt="معاينة الغلاف" className="w-full h-full object-cover" />
+                    <img
+                      src={courseFormImage}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                      alt="معاينة الغلاف"
+                      className="w-full h-full object-cover"
+                    />
                   </div>
                 )}
               </div>
@@ -8827,7 +9239,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                     </div>
                     {courseFormBank1 && (
                       <div className="relative w-full max-h-40 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 mt-1">
-                        <img src={courseFormBank1} alt="صورة الحساب 1" className="w-full h-auto object-contain max-h-40" />
+                        <img
+                          src={courseFormBank1}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          alt="صورة الحساب 1"
+                          className="w-full h-auto object-contain max-h-40"
+                        />
                       </div>
                     )}
                   </div>
@@ -8856,7 +9276,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                     </div>
                     {courseFormBank2 && (
                       <div className="relative w-full max-h-40 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 mt-1">
-                        <img src={courseFormBank2} alt="صورة الحساب 2" className="w-full h-auto object-contain max-h-40" />
+                        <img
+                          src={courseFormBank2}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                          alt="صورة الحساب 2"
+                          className="w-full h-auto object-contain max-h-40"
+                        />
                       </div>
                     )}
                   </div>

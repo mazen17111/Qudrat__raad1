@@ -76,6 +76,9 @@ import {
   resolveVideoUrl,
   OperationType,
   reportFirestoreListenerError,
+  isQuotaExceededActive,
+  isQuotaExceededError,
+  handleFirestoreError,
 } from '../firebase';
 import {
   collection,
@@ -104,6 +107,7 @@ import {
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
 import { saveCatalogToCache } from '../utils/firestoreCache';
+import { savePersistentStudentProfile } from '../utils/studentPersistenceFallback';
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
 import {
@@ -121,6 +125,7 @@ const CERTIFICATE_ORIGIN_KEY = 'raad_certificate_origin';
 interface StudentHomeProps {
   currentUser: StudentUser;
   onLogout: () => void;
+  onEditDisplayName?: () => void;
   systemSettings: SystemSettings;
   isDarkMode: boolean;
   toggleDarkMode: () => void;
@@ -533,6 +538,7 @@ const MemoFileRow = React.memo<{
 export const StudentHome: React.FC<StudentHomeProps> = ({
   currentUser,
   onLogout,
+  onEditDisplayName,
   systemSettings,
   isDarkMode,
   toggleDarkMode,
@@ -1158,10 +1164,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       ? optimisticWatchedVideoIds.filter((id) => id !== videoId)
       : [...optimisticWatchedVideoIds, videoId];
 
-    // 1. Instant local optimistic update
+    // 1. Instant local optimistic update + persist locally in session & persistent account backup
     setOptimisticWatchedVideoIds(updated);
+    try {
+      const updatedUser = { ...currentUser, watchedVideoIds: updated };
+      localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
+      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
+      savePersistentStudentProfile(updatedUser);
+    } catch {}
 
-    // 2. Persist to Firestore asynchronously
+    // 2. Persist to Firestore asynchronously if online & quota allows
+    if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
     try {
       const userRef = doc(db, 'users', currentUser.id);
       if (isCurrentlyWatched) {
@@ -1174,23 +1187,38 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         });
       }
     } catch (err) {
-      console.error('Error toggling watched video status:', err);
-      // Revert if error
-      setOptimisticWatchedVideoIds(currentUser.watchedVideoIds || []);
+      if (isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`);
+      } else {
+        console.warn('Error syncing watched video status (kept locally):', err);
+      }
     }
   };
 
   // Automatically activate when video finishes to the end
   const handleVideoEnded = async (videoId: string) => {
     if (optimisticWatchedVideoIds.includes(videoId)) return;
-    setOptimisticWatchedVideoIds((prev) => [...prev, videoId]);
+    const updated = [...optimisticWatchedVideoIds, videoId];
+    setOptimisticWatchedVideoIds(updated);
+    try {
+      const updatedUser = { ...currentUser, watchedVideoIds: updated };
+      localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
+      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
+      savePersistentStudentProfile(updatedUser);
+    } catch {}
+
+    if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
     try {
       const userRef = doc(db, 'users', currentUser.id);
       await updateDoc(userRef, {
         watchedVideoIds: arrayUnion(videoId),
       });
     } catch (err) {
-      console.error('Error marking video as ended:', err);
+      if (isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${currentUser.id}`);
+      } else {
+        console.warn('Error marking video as ended (kept locally):', err);
+      }
     }
   };
 
@@ -1233,7 +1261,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       } catch {}
     }
 
-    if (finalQuestions.length === 0) {
+    if (finalQuestions.length === 0 && !isQuotaExceededActive()) {
       try {
         const fetchPromise = getDoc(doc(db, 'content_items', examToStart.id));
         const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 800));
@@ -2007,6 +2035,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             currentUser={currentUser}
             onLogout={onLogout}
             onNavigateToCourses={onBackToCourses}
+            onEditDisplayName={onEditDisplayName}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
             customThemeHex={customThemeHex}

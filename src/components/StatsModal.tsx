@@ -16,7 +16,13 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { StudentUser, ExamAttempt, ContentItem, SectionItem, ResourceItem } from '../types';
-import { db, OperationType, reportFirestoreListenerError } from '../firebase';
+import {
+  db,
+  OperationType,
+  reportFirestoreListenerError,
+  isQuotaExceededActive,
+  isQuotaExceededError,
+} from '../firebase';
 import {
   getCachedExamAttempts,
   hasSyncedExamAttemptsRecently,
@@ -29,7 +35,7 @@ import {
   hasCatalogSyncedInSession,
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
-import { collection, query, where, getDocs } from 'firebase/firestore';
+import { collection, query, where, getDocs, getDocsFromCache } from 'firebase/firestore';
 
 interface StatsModalProps {
   isOpen: boolean;
@@ -81,18 +87,39 @@ export const StatsModal: React.FC<StatsModalProps> = ({
           collection(db, 'exam_attempts'),
           where('userId', '==', currentUser.id)
         );
-        const snap = await getDocs(q);
+        let snap;
+        if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+          snap = await getDocsFromCache(q).catch(() => null);
+        } else {
+          try {
+            snap = await Promise.race([
+              getDocs(q),
+              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('stats_timeout')), 5000)),
+            ]);
+          } catch (innerErr) {
+            if (isQuotaExceededError(innerErr)) {
+              reportFirestoreListenerError(innerErr, OperationType.LIST, 'exam_attempts');
+            }
+            snap = await getDocsFromCache(q).catch(() => null);
+          }
+        }
         if (cancelled) return;
-        const list: ExamAttempt[] = [];
-        snap.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
-        });
-        const merged = mergeRemoteExamAttempts(currentUser.id, list);
-        markExamAttemptsSynced(currentUser.id);
-        setAttempts(merged);
+        if (snap) {
+          const list: ExamAttempt[] = [];
+          snap.forEach((docSnap) => {
+            list.push({ id: docSnap.id, ...docSnap.data() } as ExamAttempt);
+          });
+          const merged = mergeRemoteExamAttempts(currentUser.id, list);
+          markExamAttemptsSynced(currentUser.id);
+          setAttempts(merged);
+        } else {
+          setAttempts(getCachedExamAttempts(currentUser.id));
+        }
       } catch (err) {
         if (!cancelled) {
-          reportFirestoreListenerError(err, OperationType.LIST, 'exam_attempts');
+          if (isQuotaExceededError(err)) {
+            reportFirestoreListenerError(err, OperationType.LIST, 'exam_attempts');
+          }
           setAttempts(getCachedExamAttempts(currentUser.id));
         }
       } finally {
@@ -111,7 +138,7 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     if (propsItems && propsItems.length > 0) return;
 
     const cachedItems = loadCachedContentItems();
-    if (cachedItems.length > 0 || hasRealCachedContent() || hasCatalogSyncedInSession()) {
+    if (cachedItems.length > 0 || hasRealCachedContent() || hasCatalogSyncedInSession() || isQuotaExceededActive()) {
       setDbItems(cachedItems);
       return;
     }
@@ -124,7 +151,10 @@ export const StatsModal: React.FC<StatsModalProps> = ({
         }
       })
       .catch((e) => {
-        console.error('Error fetching items for stats:', e);
+        console.warn('Error fetching items for stats (using cached):', e);
+        if (!cancelled) {
+          setDbItems(loadCachedContentItems());
+        }
       });
 
     return () => {

@@ -42,6 +42,9 @@ export interface StudentUser {
   certificateIssued?: CertificateData | null; // شهادة الطالب المعتمدة والمصدرة من الإدارة
   telegramId?: string | number;
   telegramUsername?: string;
+  googleUid?: string;
+  authProvider?: 'email' | 'telegram' | 'google';
+  hasCustomDisplayName?: boolean;
   photoUrl?: string;
   avatarUrl?: string;
   isDeleted?: boolean; // علامة الحذف لتسجيل الخروج الفوري للطالب في وقتها

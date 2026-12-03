@@ -7,6 +7,7 @@ import {
   PlusCircle,
   ArrowRight,
 } from 'lucide-react';
+import { StudentAvatar } from './StudentAvatar';
 
 export interface TelegramAccount {
   id: string | number;
@@ -100,19 +101,13 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                  {acc.photoUrl ? (
-                    <img
-                      src={acc.photoUrl}
-                      alt={acc.name}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-cover border border-sky-500/40 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black flex items-center justify-center shrink-0">
-                      {(acc.name || 'ط').charAt(0)}
-                    </div>
-                  )}
+                  <StudentAvatar
+                    photoUrl={acc.photoUrl}
+                    name={acc.name}
+                    sizeClass="w-9 h-9 sm:w-10 sm:h-10"
+                    ringClass="ring-1 ring-sky-500/40"
+                    textClass="text-sm"
+                  />
                   <div className="text-right min-w-0">
                     <div className={`text-xs sm:text-sm font-black truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                       {acc.name}

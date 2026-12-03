@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import {
+  db,
+  OperationType,
+  isQuotaExceededActive,
+  isQuotaExceededError,
+  handleFirestoreError,
+} from '../firebase';
 
 const PACK_PREFIX = 'fbpack://';
 const CACHE_STORAGE_PREFIX = 'raad_img_pack_v1_';
@@ -56,6 +62,9 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
   if (existingPromise) return existingPromise;
 
   const promise = (async (): Promise<string[] | null> => {
+    if (isQuotaExceededActive()) {
+      return null;
+    }
     try {
       const snap = await getDoc(doc(db, 'exam_image_packs', packId));
       if (!snap.exists()) return null;
@@ -67,7 +76,11 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
       }
       return images;
     } catch (err) {
-      console.warn('Could not load exam image pack:', packId, err);
+      if (isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.GET, `exam_image_packs/${packId}`);
+      } else {
+        console.warn('Could not load exam image pack:', packId, err);
+      }
       return null;
     } finally {
       inFlightPackLoads.delete(packId);
@@ -128,12 +141,23 @@ export async function saveCompressedExamImagePacks(
     const packImages = chunks[cIdx];
     const packId = `pack_${baseStamp}_${cIdx}_${Math.random().toString(36).slice(2, 7)}`;
 
-    await setDoc(doc(db, 'exam_image_packs', packId), {
-      id: packId,
-      images: packImages,
-      count: packImages.length,
-      createdAt: new Date().toISOString(),
-    });
+    if (isQuotaExceededActive()) {
+      throw new Error('تم تجاوز الحصة اليومية لقاعدة البيانات حالياً، يرجى المحاولة لاحقاً.');
+    }
+
+    try {
+      await setDoc(doc(db, 'exam_image_packs', packId), {
+        id: packId,
+        images: packImages,
+        count: packImages.length,
+        createdAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_image_packs/${packId}`);
+      }
+      throw err;
+    }
 
     memoryPackCache.set(packId, packImages);
     savePackToLocalStorage(packId, packImages);

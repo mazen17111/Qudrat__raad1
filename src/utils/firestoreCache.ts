@@ -495,6 +495,7 @@ export async function bumpCatalogVersion(updatedSnapshot?: Partial<CatalogSnapsh
     catalogSyncedThisSession = true;
     writeMeta({ version, coursesFetchedAt: now, contentFetchedAt: now });
   }
+  if (isQuotaExceededActive()) return;
   try {
     await setDoc(
       doc(db, 'system_settings', 'global'),
@@ -502,6 +503,10 @@ export async function bumpCatalogVersion(updatedSnapshot?: Partial<CatalogSnapsh
       { merge: true }
     );
   } catch (err) {
+    if (isQuotaExceededError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, 'system_settings/global');
+      return;
+    }
     console.warn('Non-blocking catalog version bump error:', err);
   }
 }
