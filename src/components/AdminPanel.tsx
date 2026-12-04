@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Users,
   Settings,
@@ -56,6 +56,9 @@ import {
   Play,
   Crown,
   Search,
+  Sun,
+  Moon,
+  RotateCcw,
 } from 'lucide-react';
 import {
   StudentUser,
@@ -70,7 +73,10 @@ import {
   CourseItem,
   CertificateData,
   ExamAttempt,
+  AuthImagesConfig,
 } from '../types';
+import authStudioDefaultImg from '../assets/images/auth_study_studio_1796390022735.jpg';
+import heroWorkspaceDefaultImg from '../assets/images/hero_learning_workspace_1796390023195.jpg';
 import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { SmartVideoPlayer } from './SmartVideoPlayer';
@@ -85,6 +91,8 @@ import {
   resolveVideoUrl,
   OperationType,
   reportFirestoreListenerError,
+  isQuotaExceededActive,
+  runResilientFirestoreWrite,
 } from '../firebase';
 import {
   bumpCatalogVersion,
@@ -95,7 +103,13 @@ import {
   saveCatalogToCache,
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
-import { removeCachedTelegramUser } from '../utils/telegramUserCache';
+import { removeCachedTelegramUser, saveCachedTelegramUser } from '../utils/telegramUserCache';
+import {
+  checkLocalStudentLifecycle,
+  parseIsoTimestampMs,
+  registerStudentLifecycleAction,
+  wipeAllClientDataForDeletedStudent,
+} from '../utils/studentAccountLifecycle';
 import {
   collection,
   doc,
@@ -123,9 +137,16 @@ const syncedAdminStudentAttemptIds = new Set<string>();
 interface AdminPanelProps {
   onExit: () => void;
   systemSettings: SystemSettings;
+  isDarkMode?: boolean;
+  toggleDarkMode?: () => void;
 }
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }) => {
+export const AdminPanel: React.FC<AdminPanelProps> = ({
+  onExit,
+  systemSettings,
+  isDarkMode = true,
+  toggleDarkMode,
+}) => {
   const route = useAppRoute();
   const activeTab: AdminViewTab = route.kind === 'admin' ? route.adminTab : 'courses';
   const setActiveTab = (tab: AdminViewTab) => {
@@ -168,8 +189,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     } catch (e) {}
     return [];
   });
+  const studentsRef = useRef<StudentUser[]>(students);
+  useEffect(() => {
+    studentsRef.current = students;
+  }, [students]);
   const [studentFilter, setStudentFilter] = useState<'all' | 'unspecified' | 'active' | 'vip' | 'paused' | 'blocked'>('all');
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
+  const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(40);
   const [isRefreshingData, setIsRefreshingData] = useState<boolean>(false);
   
   // Student Password View State
@@ -192,6 +218,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
   // Deletion modal for students
   const [deletingStudent, setDeletingStudent] = useState<StudentUser | null>(null);
+  const [isDeletingStudent, setIsDeletingStudent] = useState<boolean>(false);
 
   // Student Expanded Dossier (Watched videos, solved exams, red message, certificate issuance)
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
@@ -256,9 +283,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const [platformLogoUrl, setPlatformLogoUrl] = useState<string>(systemSettings.logoUrl || '');
   const [isUploadingLogo, setIsUploadingLogo] = useState<boolean>(false);
 
+  // Auth & Login Page Images State ("صور التسجيل")
+  const [authImagesState, setAuthImagesState] = useState<AuthImagesConfig>(() => ({
+    landingHeroImageUrl: systemSettings.authImages?.landingHeroImageUrl || '',
+    loginStudioImageUrl: systemSettings.authImages?.loginStudioImageUrl || '',
+    loginCardBannerUrl: systemSettings.authImages?.loginCardBannerUrl || '',
+    loginBackgroundImageUrl: systemSettings.authImages?.loginBackgroundImageUrl || '',
+    loginLogoUrl: systemSettings.authImages?.loginLogoUrl || '',
+  }));
+  const [uploadingAuthImageKey, setUploadingAuthImageKey] = useState<keyof AuthImagesConfig | null>(null);
+  const [isSavingAuthImages, setIsSavingAuthImages] = useState<boolean>(false);
+
   // Selected Course for Per-Course Intro Lesson and Features
   const [selectedIntroCourseId, setSelectedIntroCourseId] = useState<string>('course_default_1');
   const [selectedFeaturesCourseId, setSelectedFeaturesCourseId] = useState<string>('course_default_1');
+  const selectedIntroCourseIdRef = useRef<string>(selectedIntroCourseId);
+  const selectedFeaturesCourseIdRef = useRef<string>(selectedFeaturesCourseId);
+  useEffect(() => {
+    selectedIntroCourseIdRef.current = selectedIntroCourseId;
+  }, [selectedIntroCourseId]);
+  useEffect(() => {
+    selectedFeaturesCourseIdRef.current = selectedFeaturesCourseId;
+  }, [selectedFeaturesCourseId]);
   const [isSavingIntroLesson, setIsSavingIntroLesson] = useState<boolean>(false);
 
   // Intro Lesson State ("الحصة التعريفية")
@@ -450,44 +496,133 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Helper to update students in both React state and localStorage cache synchronously
-  const updateLocalStudents = (updater: (prev: StudentUser[]) => StudentUser[]) => {
-    setStudents((prev) => {
-      const next = updater(prev);
-      try {
-        localStorage.setItem('raad_cached_admin_students', JSON.stringify(next));
-      } catch (e) {}
-      return next;
+  // Helper to filter out deleted/banned students from any fetched list
+  const filterActiveStudentsList = (rawList: StudentUser[]): StudentUser[] => {
+    return rawList.filter((u) => {
+      if (!u || !u.id || u.isDeleted) return false;
+      const lifecycle = checkLocalStudentLifecycle({
+        userId: u.id,
+        email: u.email,
+        telegramId: u.telegramId,
+      });
+      if (lifecycle.status === 'permanently_banned') return false;
+      if (
+        lifecycle.status === 'normal_deleted' &&
+        parseIsoTimestampMs(u.createdAt) <= (lifecycle.deletedAt || 0)
+      ) {
+        return false;
+      }
+      return true;
     });
   };
 
-  // Manual Full Data Refresh with instant feedback (only reads Firestore when explicitly clicked)
+  // Helper to update students in React state, localStorage cache, and notify App.tsx cleanly outside any state updater
+  const updateLocalStudents = (
+    updater: (prev: StudentUser[]) => StudentUser[],
+    updatedStudent?: StudentUser
+  ) => {
+    const next = updater(studentsRef.current);
+    studentsRef.current = next;
+    setStudents(next);
+    try {
+      localStorage.setItem('raad_cached_admin_students', JSON.stringify(next));
+    } catch (e) {}
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('raad-students-updated', {
+          detail: { students: next, student: updatedStudent },
+        })
+      );
+    }
+  };
+
+  // Persist a student update instantaneously locally while syncing Firestore in a non-blocking resilient call
+  const persistStudentPatch = async (
+    studentId: string,
+    statePatch: Partial<StudentUser>,
+    firestorePatch: Record<string, any> = statePatch
+  ) => {
+    let updatedStudentRef: StudentUser | undefined;
+    const nextStudents = studentsRef.current.map((s) => {
+      if (s.id === studentId) {
+        const nextStudent = { ...s, ...statePatch };
+        updatedStudentRef = nextStudent;
+        if (nextStudent.telegramId) {
+          saveCachedTelegramUser(nextStudent);
+        }
+        return nextStudent;
+      }
+      return s;
+    });
+    updateLocalStudents(() => nextStudents, updatedStudentRef);
+    if (!studentId.startsWith('tg_')) {
+      await runResilientFirestoreWrite(
+        () => updateDoc(doc(db, 'users', studentId), firestorePatch),
+        OperationType.UPDATE,
+        `users/${studentId}`
+      );
+    }
+  };
+
+  // Persist global system settings immediately locally + broadcast to App.tsx + resilient Firestore merge
+  const persistGlobalSettingsPatch = async (patch: Record<string, any>) => {
+    try {
+      const raw = localStorage.getItem('raad_cached_system_settings');
+      const existing = raw ? JSON.parse(raw) : {};
+      const merged = { ...systemSettings, ...existing, ...patch };
+      localStorage.setItem('raad_cached_system_settings', JSON.stringify(merged));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('raad-system-settings-updated', { detail: merged })
+        );
+      }
+    } catch {}
+    await runResilientFirestoreWrite(
+      () => setDoc(doc(db, 'system_settings', 'global'), patch, { merge: true }),
+      OperationType.WRITE,
+      'system_settings/global'
+    );
+  };
+
+  // Manual Full Data Refresh with instant feedback & strict timeout guard
   const handleManualRefreshAllData = async () => {
     setIsRefreshingData(true);
     try {
+      const usersReadPromise = isQuotaExceededActive()
+        ? Promise.resolve(null)
+        : Promise.race([
+            getDocs(collection(db, 'users')),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+          ]);
+
       const [uSnap, catalogSnap] = await Promise.all([
-        getDocs(collection(db, 'users')),
+        usersReadPromise,
         syncCatalogFromFirestore({
-          force: true,
+          force: !isQuotaExceededActive(),
           remoteVersion: systemSettings.catalogUpdatedAt,
           includeContent: true,
         }),
       ]);
 
-      const userList: StudentUser[] = [];
-      uSnap.forEach((d) => userList.push({ id: d.id, ...d.data() } as StudentUser));
-      userList.sort((a, b) => {
-        const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-        const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-        return tB - tA;
-      });
-      setStudents(userList);
-      adminStudentsSyncedThisSession = true;
-      syncedAdminStudentAttemptIds.clear();
-      try {
-        localStorage.setItem('raad_cached_admin_students', JSON.stringify(userList));
-        localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-      } catch (e) {}
+      let finalCount = students.length;
+      if (uSnap) {
+        const userList: StudentUser[] = [];
+        uSnap.forEach((d) => userList.push({ id: d.id, ...d.data() } as StudentUser));
+        const activeUsers = filterActiveStudentsList(userList).sort((a, b) => {
+          const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          return tB - tA;
+        });
+        studentsRef.current = activeUsers;
+        setStudents(activeUsers);
+        finalCount = activeUsers.length;
+        adminStudentsSyncedThisSession = true;
+        syncedAdminStudentAttemptIds.clear();
+        try {
+          localStorage.setItem('raad_cached_admin_students', JSON.stringify(activeUsers));
+          localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+        } catch (e) {}
+      }
 
       setSections(catalogSnap.sections);
       setResources(catalogSnap.resources);
@@ -496,7 +631,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         setCourses(catalogSnap.courses);
       }
 
-      notifySave(`تم التحديث بنجاح! متصل بـ ${userList.length} طالب و ${catalogSnap.contentItems.length} عنصر.`);
+      notifySave(
+        isQuotaExceededActive()
+          ? `تم تحديث البيانات من النسخة المحلية (${finalCount} طالب و ${catalogSnap.contentItems.length} عنصر).`
+          : `تم التحديث بنجاح! متصل بـ ${finalCount} طالب و ${catalogSnap.contentItems.length} عنصر.`
+      );
     } catch (err: any) {
       console.warn('Manual refresh error:', err);
       notifySave('حدث خطأ أثناء جلب التحديثات');
@@ -520,29 +659,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       setItems(snap.contentItems);
       if (snap.courses.length > 0) {
         setCourses(snap.courses);
-        setSelectedIntroCourseId((prev) => {
-          const valid = snap.courses.some((c) => c.id === prev) ? prev : snap.courses[0].id;
-          const target = snap.courses.find((c) => c.id === valid);
-          if (target?.introLesson) {
-            setIntroLessonState(target.introLesson);
-          }
-          return valid;
-        });
-        setSelectedFeaturesCourseId((prev) => {
-          const valid = snap.courses.some((c) => c.id === prev) ? prev : snap.courses[0].id;
-          const target = snap.courses.find((c) => c.id === valid);
-          if (target?.features) {
-            setFeaturesState(target.features);
-          }
-          return valid;
-        });
+        const validIntroId = snap.courses.some((c) => c.id === selectedIntroCourseIdRef.current)
+          ? selectedIntroCourseIdRef.current
+          : snap.courses[0].id;
+        setSelectedIntroCourseId(validIntroId);
+        const targetIntroCourse = snap.courses.find((c) => c.id === validIntroId);
+        if (targetIntroCourse?.introLesson) {
+          setIntroLessonState(targetIntroCourse.introLesson);
+        }
+
+        const validFeaturesId = snap.courses.some((c) => c.id === selectedFeaturesCourseIdRef.current)
+          ? selectedFeaturesCourseIdRef.current
+          : snap.courses[0].id;
+        setSelectedFeaturesCourseId(validFeaturesId);
+        const targetFeaturesCourse = snap.courses.find((c) => c.id === validFeaturesId);
+        if (targetFeaturesCourse?.features) {
+          setFeaturesState(targetFeaturesCourse.features);
+        }
       }
       if (snap.sections.length > 0 && !selectedSectionId) {
         setSelectedSectionId(snap.sections[0].id);
       }
     });
 
-    // 2. Load students once per session / 30m TTL (replaces heavy real-time onSnapshot on entire users collection)
+    // 2. Load students once per session / 30m TTL
     const cachedAtRaw = (() => {
       try {
         return Number(localStorage.getItem(ADMIN_STUDENTS_SYNCED_AT_KEY) || '0');
@@ -552,25 +692,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     })();
     const hasFreshStudentsCache =
       adminStudentsSyncedThisSession ||
+      isQuotaExceededActive() ||
       (students.length > 0 && cachedAtRaw > 0 && Date.now() - cachedAtRaw < ADMIN_STUDENTS_TTL_MS);
 
     if (!hasFreshStudentsCache) {
-      getDocs(collection(db, 'users'))
+      Promise.race([
+        getDocs(collection(db, 'users')),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+      ])
         .then((snapshot) => {
-          if (cancelled) return;
+          if (cancelled || !snapshot) return;
           const list: StudentUser[] = [];
           snapshot.forEach((d) => {
             list.push({ id: d.id, ...d.data() } as StudentUser);
           });
-          list.sort((a, b) => {
+          const activeList = filterActiveStudentsList(list).sort((a, b) => {
             const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
             const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
             return tB - tA;
           });
           adminStudentsSyncedThisSession = true;
-          setStudents(list);
+          studentsRef.current = activeList;
+          setStudents(activeList);
           try {
-            localStorage.setItem('raad_cached_admin_students', JSON.stringify(list));
+            localStorage.setItem('raad_cached_admin_students', JSON.stringify(activeList));
             localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
           } catch (e) {}
         })
@@ -579,6 +724,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         });
     } else {
       adminStudentsSyncedThisSession = true;
+      const activeLocal = filterActiveStudentsList(studentsRef.current);
+      studentsRef.current = activeLocal;
+      setStudents(activeLocal);
     }
 
     return () => {
@@ -589,12 +737,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   // Lazy load exam_attempts ONLY for the single student whose dossier the admin expands (0 reads on Admin open!)
   useEffect(() => {
     if (!expandedStudentId) return;
-    if (syncedAdminStudentAttemptIds.has(expandedStudentId)) return;
+    if (syncedAdminStudentAttemptIds.has(expandedStudentId) || isQuotaExceededActive()) return;
 
     let cancelled = false;
-    getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', expandedStudentId)))
+    Promise.race([
+      getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', expandedStudentId))),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+    ])
       .then((snapshot) => {
-        if (cancelled) return;
+        if (cancelled || !snapshot) return;
         const studentList: ExamAttempt[] = [];
         snapshot.forEach((d) => {
           studentList.push({ id: d.id, ...d.data() } as ExamAttempt);
@@ -700,145 +851,115 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     if (!studentForDaysModal) return;
     const targetId = studentForDaysModal.id;
     const targetName = studentForDaysModal.name;
-    try {
-      if (isVip) {
-        const patch: Partial<StudentUser> = {
-          isVip: true,
-          isUnlimited: true,
-          daysAllowed: 0,
-          subscriptionStatus: 'vip',
-          subscriptionStartDate: new Date().toISOString(),
-          subscriptionEndDate: '',
-          isCounterPaused: false,
-          pausedRemainingDays: 0,
-        };
-        await updateDoc(doc(db, 'users', targetId), { ...patch, subscriptionEndDate: null });
-        updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
-        notifySave(`تمت ترقية حساب الطالب "${targetName}" إلى VIP ماسي بنجاح 👑!`);
-      } else if (isUnlimited) {
-        const patch: Partial<StudentUser> = {
-          isUnlimited: true,
-          isVip: false,
-          daysAllowed: 0,
-          subscriptionStatus: 'active',
-          subscriptionStartDate: new Date().toISOString(),
-          subscriptionEndDate: '',
-          isCounterPaused: false,
-          pausedRemainingDays: 0,
-        };
-        await updateDoc(doc(db, 'users', targetId), { ...patch, subscriptionEndDate: null });
-        updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
-        notifySave(`تم إلغاء الاشتراك وفتح المنصة للطالب "${targetName}" بشكل مفتوح دائم ⚡`);
-      } else {
-        const days = Number(selectedDaysAmount);
-        const startDate = new Date().toISOString();
-        const endDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
-        const patch: Partial<StudentUser> = {
-          isUnlimited: false,
-          isVip: false,
-          daysAllowed: days,
-          subscriptionStatus: 'active',
-          subscriptionStartDate: startDate,
-          subscriptionEndDate: endDate,
-          isCounterPaused: false,
-          pausedRemainingDays: 0,
-        };
-        await updateDoc(doc(db, 'users', targetId), patch);
-        updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
-        notifySave(`تم تحديد ${days} يوماً للاشتراك للطالب "${targetName}" بنجاح!`);
-      }
-
-      setStudentForDaysModal(null);
-    } catch (err) {
-      console.error('Error updating days:', err);
-      notifySave('حدث خطأ أثناء حفظ الأيام');
+    setStudentForDaysModal(null);
+    if (isVip) {
+      const patch: Partial<StudentUser> = {
+        isVip: true,
+        isUnlimited: true,
+        daysAllowed: 0,
+        subscriptionStatus: 'vip',
+        subscriptionStartDate: new Date().toISOString(),
+        subscriptionEndDate: '',
+        isCounterPaused: false,
+        pausedRemainingDays: 0,
+      };
+      notifySave(`تمت ترقية حساب الطالب "${targetName}" إلى VIP ماسي بنجاح 👑!`);
+      await persistStudentPatch(targetId, patch, { ...patch, subscriptionEndDate: null });
+    } else if (isUnlimited) {
+      const patch: Partial<StudentUser> = {
+        isUnlimited: true,
+        isVip: false,
+        daysAllowed: 0,
+        subscriptionStatus: 'active',
+        subscriptionStartDate: new Date().toISOString(),
+        subscriptionEndDate: '',
+        isCounterPaused: false,
+        pausedRemainingDays: 0,
+      };
+      notifySave(`تم إلغاء الاشتراك وفتح المنصة للطالب "${targetName}" بشكل مفتوح دائم ⚡`);
+      await persistStudentPatch(targetId, patch, { ...patch, subscriptionEndDate: null });
+    } else {
+      const days = Number(selectedDaysAmount);
+      const startDate = new Date().toISOString();
+      const endDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      const patch: Partial<StudentUser> = {
+        isUnlimited: false,
+        isVip: false,
+        daysAllowed: days,
+        subscriptionStatus: 'active',
+        subscriptionStartDate: startDate,
+        subscriptionEndDate: endDate,
+        isCounterPaused: false,
+        pausedRemainingDays: 0,
+      };
+      notifySave(`تم تحديد ${days} يوماً للاشتراك للطالب "${targetName}" بنجاح!`);
+      await persistStudentPatch(targetId, patch);
     }
   };
 
   // Reset student back to "غير محدد"
   const handleResetToUnspecified = async (studentId: string, studentName: string) => {
-    try {
-      const patch: Partial<StudentUser> = {
-        daysAllowed: 0,
-        isUnlimited: false,
-        isVip: false,
-        subscriptionStatus: 'unspecified',
-        subscriptionStartDate: '',
-        subscriptionEndDate: '',
-        isCounterPaused: false,
-        pausedRemainingDays: 0,
-      };
-      await updateDoc(doc(db, 'users', studentId), patch);
-      updateLocalStudents((prev) => prev.map((s) => (s.id === studentId ? { ...s, ...patch } : s)));
-      notifySave(`تم إعادة حساب الطالب "${studentName}" لحالة "غير محدد" بنجاح ⏳`);
-      setStudentForDaysModal(null);
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تعديل الحساب');
-    }
+    setStudentForDaysModal(null);
+    const patch: Partial<StudentUser> = {
+      daysAllowed: 0,
+      isUnlimited: false,
+      isVip: false,
+      subscriptionStatus: 'unspecified',
+      subscriptionStartDate: '',
+      subscriptionEndDate: '',
+      isCounterPaused: false,
+      pausedRemainingDays: 0,
+    };
+    notifySave(`تم إعادة حساب الطالب "${studentName}" لحالة "غير محدد" بنجاح ⏳`);
+    await persistStudentPatch(studentId, patch);
   };
 
   // Toggle VIP directly
   const handleToggleVip = async (student: StudentUser) => {
-    try {
-      const willBeVip = !student.isVip;
-      const patch: Partial<StudentUser> = {
-        isVip: willBeVip,
-        isUnlimited: willBeVip,
-        subscriptionStatus: willBeVip ? 'vip' : 'unspecified',
-      };
-      await updateDoc(doc(db, 'users', student.id), patch);
-      updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
-      notifySave(
-        willBeVip
-          ? `تمت ترقية الطالب "${student.name}" إلى VIP ماسي 👑!`
-          : `تم إلغاء وضع VIP للطالب "${student.name}" بنجاح.`
-      );
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تعديل وضع VIP');
-    }
+    const willBeVip = !student.isVip;
+    const patch: Partial<StudentUser> = {
+      isVip: willBeVip,
+      isUnlimited: willBeVip,
+      subscriptionStatus: willBeVip ? 'vip' : 'unspecified',
+    };
+    notifySave(
+      willBeVip
+        ? `تمت ترقية الطالب "${student.name}" إلى VIP ماسي 👑!`
+        : `تم إلغاء وضع VIP للطالب "${student.name}" بنجاح.`
+    );
+    await persistStudentPatch(student.id, patch);
   };
 
-  // Freeze / Pause Counter & Resume Counter ("قفل العداد ويمكنني إرجاعه مرة أخرى")
+  // Freeze / Pause Counter & Resume Counter
   const handleTogglePauseCounter = async (student: StudentUser) => {
-    try {
-      if (!student.isCounterPaused) {
-        // قفل وتجميد العداد وحفظ الأيام المتبقية
-        let remainingDays = 0;
-        if (student.subscriptionEndDate) {
-          const diff = new Date(student.subscriptionEndDate).getTime() - Date.now();
-          remainingDays = Math.max(0, Number((diff / (1000 * 60 * 60 * 24)).toFixed(2)));
-        } else if (student.daysAllowed) {
-          remainingDays = student.daysAllowed;
-        }
-
-        const patch: Partial<StudentUser> = {
-          isCounterPaused: true,
-          pausedRemainingDays: remainingDays,
-          pausedAt: new Date().toISOString(),
-          subscriptionStatus: 'paused',
-        };
-        await updateDoc(doc(db, 'users', student.id), patch);
-        updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
-        notifySave(`تم قفل وتجميد العداد للطالب "${student.name}" بنجاح ⏸️ (تبقى له ${remainingDays} يوم محفوظة)`);
-      } else {
-        // استئناف وإرجاع العداد
-        const daysToRestore = student.pausedRemainingDays || student.daysAllowed || 30;
-        const newEndDate = new Date(Date.now() + daysToRestore * 24 * 60 * 60 * 1000).toISOString();
-
-        const patch: Partial<StudentUser> = {
-          isCounterPaused: false,
-          subscriptionEndDate: newEndDate,
-          subscriptionStatus: 'active',
-        };
-        await updateDoc(doc(db, 'users', student.id), patch);
-        updateLocalStudents((prev) => prev.map((s) => (s.id === student.id ? { ...s, ...patch } : s)));
-        notifySave(`تم استئناف وتشغيل العداد للطالب "${student.name}" بنجاح ▶️`);
+    if (!student.isCounterPaused) {
+      let remainingDays = 0;
+      if (student.subscriptionEndDate) {
+        const diff = new Date(student.subscriptionEndDate).getTime() - Date.now();
+        remainingDays = Math.max(0, Number((diff / (1000 * 60 * 60 * 24)).toFixed(2)));
+      } else if (student.daysAllowed) {
+        remainingDays = student.daysAllowed;
       }
-    } catch (err) {
-      console.error('Error toggling pause counter:', err);
-      notifySave('حدث خطأ أثناء تعديل العداد');
+
+      const patch: Partial<StudentUser> = {
+        isCounterPaused: true,
+        pausedRemainingDays: remainingDays,
+        pausedAt: new Date().toISOString(),
+        subscriptionStatus: 'paused',
+      };
+      notifySave(`تم قفل وتجميد العداد للطالب "${student.name}" بنجاح ⏸️ (تبقى له ${remainingDays} يوم محفوظة)`);
+      await persistStudentPatch(student.id, patch);
+    } else {
+      const daysToRestore = student.pausedRemainingDays || student.daysAllowed || 30;
+      const newEndDate = new Date(Date.now() + daysToRestore * 24 * 60 * 60 * 1000).toISOString();
+
+      const patch: Partial<StudentUser> = {
+        isCounterPaused: false,
+        subscriptionEndDate: newEndDate,
+        subscriptionStatus: 'active',
+      };
+      notifySave(`تم استئناف وتشغيل العداد للطالب "${student.name}" بنجاح ▶️`);
+      await persistStudentPatch(student.id, patch);
     }
   };
 
@@ -847,46 +968,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     if (!studentForBlockModal) return;
     const targetId = studentForBlockModal.id;
     const targetName = studentForBlockModal.name;
-    try {
-      const patch: Partial<StudentUser> = {
-        isIndividuallyBlocked: true,
-        blockedReason: blockReasonType,
-        blockedCustomMessage: blockCustomMessage.trim(),
-      };
-      await updateDoc(doc(db, 'users', targetId), patch);
-      updateLocalStudents((prev) => prev.map((s) => (s.id === targetId ? { ...s, ...patch } : s)));
-      notifySave(`تم قفل المنصة على الطالب "${targetName}" بنجاح.`);
-      setStudentForBlockModal(null);
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء قفل الحساب');
-    }
+    const patch: Partial<StudentUser> = {
+      isIndividuallyBlocked: true,
+      blockedReason: blockReasonType,
+      blockedCustomMessage: blockCustomMessage.trim(),
+    };
+    setStudentForBlockModal(null);
+    notifySave(`تم قفل المنصة على الطالب "${targetName}" بنجاح.`);
+    await persistStudentPatch(targetId, patch);
   };
 
   const handleUnblockStudent = async (studentId: string) => {
-    try {
-      await updateDoc(doc(db, 'users', studentId), {
-        isIndividuallyBlocked: false,
-        blockedReason: null,
-        blockedCustomMessage: '',
-      });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentId
-            ? { ...s, isIndividuallyBlocked: false, blockedReason: undefined, blockedCustomMessage: '' }
-            : s
-        )
-      );
-      notifySave('تم فك القفل وفتح المنصة للطالب بنجاح');
-      if (studentForBlockModal?.id === studentId) {
-        setStudentForBlockModal(null);
-      }
-    } catch (err) {
-      console.error(err);
+    if (studentForBlockModal?.id === studentId) {
+      setStudentForBlockModal(null);
     }
+    notifySave('تم فك القفل وفتح المنصة للطالب بنجاح');
+    await persistStudentPatch(
+      studentId,
+      { isIndividuallyBlocked: false, blockedReason: undefined, blockedCustomMessage: '' },
+      { isIndividuallyBlocked: false, blockedReason: null, blockedCustomMessage: '' }
+    );
   };
 
-  // Handler for activating student course from Admin Panel ("وبجانب حساب كل طالب كلمة اسمها تفعيل اضغط تفعيل واختار له كورس")
+  // Handler for activating student course from Admin Panel
   const handleOpenCourseActivationModal = (student: StudentUser) => {
     setStudentForCourseActivation(student);
     setSelectedCoursesForStudent(student.enrolledCourseIds || []);
@@ -894,27 +998,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
   const handleConfirmStudentCourseActivation = async () => {
     if (!studentForCourseActivation) return;
+    const targetStudent = studentForCourseActivation;
+    const nextCourses = [...selectedCoursesForStudent];
     setIsSavingStudentActivation(true);
+    setStudentForCourseActivation(null);
+    notifySave(`تم تفعيل الكورسات للطالب "${targetStudent.name}" وفتح المنصة له بنجاح ⚡`);
     try {
-      const userRef = doc(db, 'users', studentForCourseActivation.id);
-      await updateDoc(userRef, {
-        enrolledCourseIds: selectedCoursesForStudent,
-        isIndividuallyBlocked: false, // Opens the platform until admin locks it again: "تفتح له المنصة الى ان اقفلها عليه مرة ثانية"
-        blockedReason: null,
-        blockedCustomMessage: '',
-      });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentForCourseActivation.id
-            ? { ...s, enrolledCourseIds: selectedCoursesForStudent, isIndividuallyBlocked: false, blockedCustomMessage: '' }
-            : s
-        )
+      await persistStudentPatch(
+        targetStudent.id,
+        {
+          enrolledCourseIds: nextCourses,
+          isIndividuallyBlocked: false,
+          blockedReason: undefined,
+          blockedCustomMessage: '',
+        },
+        {
+          enrolledCourseIds: nextCourses,
+          isIndividuallyBlocked: false,
+          blockedReason: null,
+          blockedCustomMessage: '',
+        }
       );
-      notifySave(`تم تفعيل الكورسات للطالب "${studentForCourseActivation.name}" وفتح المنصة له بنجاح ⚡`);
-      setStudentForCourseActivation(null);
-    } catch (err) {
-      console.error('Error activating course for student:', err);
-      notifySave('حدث خطأ أثناء تفعيل الكورس للطالب');
     } finally {
       setIsSavingStudentActivation(false);
     }
@@ -922,60 +1026,102 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
   // 3. Toggle Whitelist (when platform is globally locked)
   const handleToggleStudentWhitelist = async (student: StudentUser) => {
-    try {
-      const nextVal = !student.isIndividuallyWhitelisted;
-      await updateDoc(doc(db, 'users', student.id), {
-        isIndividuallyWhitelisted: nextVal,
-      });
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === student.id ? { ...s, isIndividuallyWhitelisted: nextVal } : s))
-      );
-      notifySave('تم تحديث حالة استثناء الطالب بنجاح');
-    } catch (err) {
-      console.error(err);
-    }
+    const nextVal = !student.isIndividuallyWhitelisted;
+    notifySave('تم تحديث حالة استثناء الطالب بنجاح');
+    await persistStudentPatch(student.id, { isIndividuallyWhitelisted: nextVal });
   };
 
-  // 4. Delete Student: Permanent vs Normal (Single direct deleteDoc operation)
+  // 4. Delete Student: Permanent Ban vs Normal Full Reset Delete
   const handleConfirmDelete = async (isPermanent: boolean) => {
-    if (!deletingStudent) return;
+    if (!deletingStudent || isDeletingStudent) return;
     const targetStudent = deletingStudent;
+    setIsDeletingStudent(true);
+    setDeletingStudent(null);
+
     try {
+      const action = isPermanent ? 'permanent_delete' : 'normal_delete';
+
+      // 1. Register deletion in local + server persistent lifecycle registry FIRST (works offline & during quota exhaustion)
+      await registerStudentLifecycleAction({
+        action,
+        userId: targetStudent.id,
+        email: targetStudent.email,
+        telegramId: targetStudent.telegramId,
+      });
+
+      // 2. Completely wipe ALL client-side data (courses, colors, custom hex, background, radius, IDB mistake folders, stats, sessions)
+      await wipeAllClientDataForDeletedStudent({
+        id: targetStudent.id,
+        email: targetStudent.email,
+        telegramId: targetStudent.telegramId,
+      });
+
+      // 3. Update local admin student list immediately
+      updateLocalStudents((prev) => prev.filter((st) => st.id !== targetStudent.id));
+
+      notifySave(
+        isPermanent
+          ? 'تم الحذف النهائي وحظر الحساب نهائياً من الدخول أو التسجيل مجدداً 🚫'
+          : 'تم الحذف العادي وتصفير كامل بيانات الطالب ليبدأ من الصفر عند دخوله مجدداً 🔄'
+      );
+
+      // 4. Sync permanent ban + user deletion to Firestore cleanly with resilient bounded timeout
       if (isPermanent) {
-        const cleanEmailId = targetStudent.email.replace(/[@.]/g, '_');
-        await setDoc(doc(db, 'banned_emails', cleanEmailId), {
-          email: targetStudent.email.toLowerCase(),
-          bannedAt: new Date().toISOString(),
-          reason: 'حذف دائم وحظر من لوحة الإدارة',
-        });
+        const cleanEmail = (targetStudent.email || '').trim().toLowerCase();
+        if (cleanEmail) {
+          const cleanEmailId = cleanEmail.replace(/[@.]/g, '_');
+          void runResilientFirestoreWrite(
+            () =>
+              setDoc(doc(db, 'banned_emails', cleanEmailId), {
+                email: cleanEmail,
+                telegramId: targetStudent.telegramId ? String(targetStudent.telegramId) : '',
+                bannedAt: new Date().toISOString(),
+                reason: 'حذف دائم وحظر من لوحة الإدارة',
+              }),
+            OperationType.CREATE,
+            `banned_emails/${cleanEmailId}`
+          );
+        }
+        if (targetStudent.telegramId) {
+          const tgBanDocId = `tg_${String(targetStudent.telegramId).trim()}`;
+          void runResilientFirestoreWrite(
+            () =>
+              setDoc(doc(db, 'banned_emails', tgBanDocId), {
+                telegramId: String(targetStudent.telegramId).trim(),
+                email: cleanEmail,
+                bannedAt: new Date().toISOString(),
+                reason: 'حذف دائم وحظر من لوحة الإدارة',
+              }),
+            OperationType.CREATE,
+            `banned_emails/${tgBanDocId}`
+          );
+        }
       }
 
-      // Single direct delete operation on Firestore: App.tsx's real-time snapshot listener detects !docSnap.exists() immediately
-      await deleteDoc(doc(db, 'users', targetStudent.id));
+      if (!targetStudent.id.startsWith('tg_')) {
+        void runResilientFirestoreWrite(
+          () => deleteDoc(doc(db, 'users', targetStudent.id)),
+          OperationType.DELETE,
+          `users/${targetStudent.id}`
+        );
+      }
 
-      // Purge local & server-side cached Telegram profile so student starts from scratch on next login
-      removeCachedTelegramUser(targetStudent.telegramId, targetStudent.id);
       if (targetStudent.telegramId || targetStudent.id) {
         fetch('/api/telegram/purge-cached-user', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             userId: targetStudent.id,
+            email: targetStudent.email || '',
             telegramId: targetStudent.telegramId || '',
           }),
         }).catch(() => {});
       }
-
-      updateLocalStudents((prev) => prev.filter((st) => st.id !== targetStudent.id));
-      setDeletingStudent(null);
-      notifySave(
-        isPermanent
-          ? 'تم الحذف الدائم وحظر البريد وإخراج الطالب فورياً 🗑️'
-          : 'تم حذف حساب الطالب نهائياً من قاعدة البيانات وإعادته لنقطة البداية 🗑️'
-      );
     } catch (err) {
       console.error('Error deleting student:', err);
       notifySave('حدث خطأ أثناء حذف الحساب');
+    } finally {
+      setIsDeletingStudent(false);
     }
   };
 
@@ -984,21 +1130,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: true }));
     try {
       const cleanMsg = message.trim();
-      await updateDoc(doc(db, 'users', studentId), {
+      notifySave(cleanMsg ? 'تم حفظ وإرسال التنبيه الأحمر للطالب وتشغيله بنجاح! 🚨' : 'تم مسح التنبيه بنجاح');
+      await persistStudentPatch(studentId, {
         customRedMessage: cleanMsg,
         isRedMessageActive: cleanMsg ? true : false,
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentId
-            ? { ...s, customRedMessage: cleanMsg, isRedMessageActive: cleanMsg ? true : false }
-            : s
-        )
-      );
-      notifySave(cleanMsg ? 'تم حفظ وإرسال التنبيه الأحمر للطالب وتشغيله بنجاح! 🚨' : 'تم مسح التنبيه بنجاح');
-    } catch (err) {
-      console.error('Error saving red message:', err);
-      notifySave('حدث خطأ أثناء حفظ التنبيه');
     } finally {
       setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: false }));
     }
@@ -1007,38 +1143,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   // 4.1.1. Toggle pause / play of custom red message
   const handleToggleRedMessageActive = async (studentId: string, currentActive?: boolean) => {
     const nextStatus = currentActive === false ? true : false;
-    try {
-      await updateDoc(doc(db, 'users', studentId), {
-        isRedMessageActive: nextStatus,
-      });
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === studentId ? { ...s, isRedMessageActive: nextStatus } : s))
-      );
-      notifySave(nextStatus ? 'تم تشغيل وتفعيل التنبيه للطالب 🟢' : 'تم إيقاف التنبيه مؤقتاً ⏸️');
-    } catch (err) {
-      console.error('Error toggling red message active state:', err);
-      notifySave('حدث خطأ أثناء تعديل حالة التنبيه');
-    }
+    notifySave(nextStatus ? 'تم تشغيل وتفعيل التنبيه للطالب 🟢' : 'تم إيقاف التنبيه مؤقتاً ⏸️');
+    await persistStudentPatch(studentId, { isRedMessageActive: nextStatus });
   };
 
   // 4.1.2. Delete custom red message permanently
   const handleDeleteCustomRedMessage = async (studentId: string) => {
     setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: true }));
+    setStudentRedMessageInput((prev) => ({ ...prev, [studentId]: '' }));
+    notifySave('تم حذف التنبيه الأحمر نهائياً من حساب الطالب 🗑️');
     try {
-      await updateDoc(doc(db, 'users', studentId), {
+      await persistStudentPatch(studentId, {
         customRedMessage: '',
         isRedMessageActive: false,
       });
-      updateLocalStudents((prev) =>
-        prev.map((s) =>
-          s.id === studentId ? { ...s, customRedMessage: '', isRedMessageActive: false } : s
-        )
-      );
-      setStudentRedMessageInput((prev) => ({ ...prev, [studentId]: '' }));
-      notifySave('تم حذف التنبيه الأحمر نهائياً من حساب الطالب 🗑️');
-    } catch (err) {
-      console.error('Error deleting red message:', err);
-      notifySave('حدث خطأ أثناء حذف التنبيه');
     } finally {
       setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: false }));
     }
@@ -1046,18 +1164,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
   // 4.1.3. Delete / Revoke student certificate permanently
   const handleDeleteStudentCertificate = async (student: StudentUser) => {
-    try {
-      await updateDoc(doc(db, 'users', student.id), {
-        certificateIssued: null,
-      });
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === student.id ? { ...s, certificateIssued: null } : s))
-      );
-      notifySave(`تم حذف وإلغاء الشهادة من حساب الطالب "${student.name}" بنجاح 🗑️`);
-    } catch (err) {
-      console.error('Error deleting student certificate:', err);
-      notifySave('حدث خطأ أثناء حذف الشهادة');
-    }
+    notifySave(`تم حذف وإلغاء الشهادة من حساب الطالب "${student.name}" بنجاح 🗑️`);
+    await persistStudentPatch(student.id, { certificateIssued: null });
   };
 
   // 4.2. Open Certificate issuance modal
@@ -1077,15 +1185,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   // 4.3. Confirm issuance of certificate
   const handleConfirmIssueCertificate = async () => {
     if (!issuingCertStudent) return;
+    const targetStudent = issuingCertStudent;
     setIsIssuingCert(true);
+    setIssuingCertStudent(null);
     try {
       const serialNum =
-        issuingCertStudent.certificateIssued?.serialNumber ||
+        targetStudent.certificateIssued?.serialNumber ||
         `RAAD-CERT-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
       const certData: CertificateData = {
-        certificateId: `cert_${issuingCertStudent.id}_${Date.now()}`,
-        studentName: issuingCertStudent.name,
+        certificateId: `cert_${targetStudent.id}_${Date.now()}`,
+        studentName: targetStudent.name,
         courseTitle: certFormCourse.trim() || 'دورة القدرات العامة الشاملة',
         issueDate: new Date().toLocaleDateString('ar-SA', {
           year: 'numeric',
@@ -1100,19 +1210,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         notes: certFormNotes.trim(),
       };
 
-      await updateDoc(doc(db, 'users', issuingCertStudent.id), {
-        certificateIssued: certData,
-      });
-
-      updateLocalStudents((prev) =>
-        prev.map((s) => (s.id === issuingCertStudent.id ? { ...s, certificateIssued: certData } : s))
-      );
-
-      notifySave(`تم إصدار الشهادة الرسمية للطالب "${issuingCertStudent.name}" بنجاح! 🎓`);
-      setIssuingCertStudent(null);
-    } catch (err) {
-      console.error('Error issuing certificate:', err);
-      notifySave('حدث خطأ أثناء إصدار الشهادة');
+      notifySave(`تم إصدار الشهادة الرسمية للطالب "${targetStudent.name}" بنجاح! 🎓`);
+      await persistStudentPatch(targetStudent.id, { certificateIssued: certData });
     } finally {
       setIsIssuingCert(false);
     }
@@ -1120,23 +1219,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
   // 5. Save Platform Lock (Global)
   const handleSaveLock = async () => {
-    try {
-      await setDoc(doc(db, 'system_settings', 'global'), {
-        isPlatformLocked: lockSettings.isPlatformLocked,
-        lockReason: lockSettings.lockReason,
-        lockMessage: lockSettings.lockMessage,
-        maintenanceMessage: lockSettings.maintenanceMessage,
-        subscriptionMessage: lockSettings.subscriptionMessage,
-        whatsappNumber: lockSettings.whatsappNumber,
-        telegramUsername: lockSettings.telegramUsername,
-        topAchieversUrl: (lockSettings.topAchieversUrl || '').trim(),
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-      notifySave('تم تحديث وحفظ إعدادات قفل المنصة بنجاح!');
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء حفظ القفل');
-    }
+    notifySave('تم تحديث وحفظ إعدادات قفل المنصة بنجاح!');
+    await persistGlobalSettingsPatch({
+      isPlatformLocked: lockSettings.isPlatformLocked,
+      lockReason: lockSettings.lockReason,
+      lockMessage: lockSettings.lockMessage,
+      maintenanceMessage: lockSettings.maintenanceMessage,
+      subscriptionMessage: lockSettings.subscriptionMessage,
+      whatsappNumber: lockSettings.whatsappNumber,
+      telegramUsername: lockSettings.telegramUsername,
+      topAchieversUrl: (lockSettings.topAchieversUrl || '').trim(),
+      updatedAt: new Date().toISOString(),
+    });
   };
 
   // 5b. Save Footer Links (تابعنا + تجارب المتفوقين)
@@ -1145,17 +1239,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     try {
       const cleanFollowUs = (footerSettings.followUsUrl || '').trim();
       const cleanTopAchievers = (footerSettings.topAchieversUrl || '').trim();
-      await setDoc(doc(db, 'system_settings', 'global'), {
-        followUsUrl: cleanFollowUs,
-        topAchieversUrl: cleanTopAchievers,
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
       setLockSettings((prev) => ({ ...prev, topAchieversUrl: cleanTopAchievers }));
       setFeaturesState((prev) => ({ ...prev, topAchieversUrl: cleanTopAchievers }));
       notifySave('تم حفظ روابط الفوتر (تابعنا وتجارب المتفوقين) بنجاح!');
-    } catch (err) {
-      console.error('Error saving footer links:', err);
-      notifySave('حدث خطأ أثناء حفظ روابط الفوتر', { variant: 'error' });
+      await persistGlobalSettingsPatch({
+        followUsUrl: cleanFollowUs,
+        topAchieversUrl: cleanTopAchievers,
+        updatedAt: new Date().toISOString(),
+      });
     } finally {
       setIsSavingFooter(false);
     }
@@ -1163,70 +1254,53 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
   // 6. Save Announcement
   const handleSaveAnnouncement = async () => {
-    try {
-      await setDoc(doc(db, 'system_settings', 'global'), {
-        announcement: {
-          ...announcementState,
-          updatedAt: new Date().toISOString(),
-        },
-      }, { merge: true });
-      notifySave('تم حفظ التنبيه العام لجميع الطلاب!');
-    } catch (err) {
-      console.error(err);
-    }
+    notifySave('تم حفظ التنبيه العام لجميع الطلاب!');
+    await persistGlobalSettingsPatch({
+      announcement: {
+        ...announcementState,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   };
 
   // 7. Save Live Stream
   const handleSaveLiveStream = async () => {
-    try {
-      await setDoc(doc(db, 'system_settings', 'global'), {
-        liveStream: {
-          ...liveStreamState,
-          updatedAt: new Date().toISOString(),
-        },
-      }, { merge: true });
-      notifySave('تم تحديث بيانات البث المباشر بنجاح!');
-    } catch (err) {
-      console.error(err);
-    }
+    notifySave('تم تحديث بيانات البث المباشر بنجاح!');
+    await persistGlobalSettingsPatch({
+      liveStream: {
+        ...liveStreamState,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   };
 
-  // 8. Save Theme ("تصاميمي") — FIXED WITH setDoc merge: true
+  // 8. Save Theme ("تصاميمي")
   const handleSaveTheme = async () => {
     const themeObj = THEME_PRESETS.find((t) => t.id === selectedThemeId) || THEME_PRESETS[0];
-    try {
-      await setDoc(doc(db, 'system_settings', 'global'), {
-        activeTheme: themeObj,
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-      notifySave(`تم تطبيق وحفظ تصميم "${themeObj.name}" لجميع طلاب المنصة فورياً!`);
-    } catch (err) {
-      console.error('Error saving theme:', err);
-      notifySave('حدث خطأ أثناء حفظ التصميم');
-    }
+    notifySave(`تم تطبيق وحفظ تصميم "${themeObj.name}" لجميع طلاب المنصة فورياً!`);
+    await persistGlobalSettingsPatch({
+      activeTheme: themeObj,
+      updatedAt: new Date().toISOString(),
+    });
   };
 
   // 8.1. Save Platform Custom Logo & Favicon
   const handleSaveLogo = async () => {
-    try {
-      await setDoc(doc(db, 'system_settings', 'global'), {
-        logoUrl: platformLogoUrl.trim(),
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-      if (typeof window !== 'undefined' && platformLogoUrl.trim()) {
-        try {
-          localStorage.setItem('raad_platform_logo_url', platformLogoUrl.trim());
-          const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
-          iconLinks.forEach((link) => {
-            link.href = platformLogoUrl.trim();
-          });
-        } catch (e) {}
-      }
-      notifySave('تم حفظ وتحديث شعار المنصة بنجاح وسيظهر لجميع المتصفحات فورياً! ⚡');
-    } catch (err) {
-      console.error('Error saving logo:', err);
-      notifySave('حدث خطأ أثناء حفظ الشعار');
+    const cleanedLogo = platformLogoUrl.trim();
+    if (typeof window !== 'undefined' && cleanedLogo) {
+      try {
+        localStorage.setItem('raad_platform_logo_url', cleanedLogo);
+        const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
+        iconLinks.forEach((link) => {
+          link.href = cleanedLogo;
+        });
+      } catch (e) {}
     }
+    notifySave('تم حفظ وتحديث شعار المنصة بنجاح وسيظهر لجميع المتصفحات فورياً! ⚡');
+    await persistGlobalSettingsPatch({
+      logoUrl: cleanedLogo,
+      updatedAt: new Date().toISOString(),
+    });
   };
 
   const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1245,6 +1319,96 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       notifySave('حدث خطأ أثناء قراءة ملف الصورة');
     };
     reader.readAsDataURL(file);
+  };
+
+  // 8.2. Auth & Login Images Handlers ("صور التسجيل")
+  const handleAuthImageFileUpload = (
+    key: 'landingHeroImageUrl' | 'loginStudioImageUrl' | 'loginCardBannerUrl' | 'loginBackgroundImageUrl' | 'loginLogoUrl',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingAuthImageKey(key);
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const rawData = event.target?.result as string;
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        const maxDim = key === 'loginLogoUrl' ? 420 : 960;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          if (key === 'loginLogoUrl') {
+            ctx.clearRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            let output = canvas.toDataURL('image/png');
+            if (output.length > 160_000) {
+              output = canvas.toDataURL('image/jpeg', 0.8);
+            }
+            setAuthImagesState((prev) => ({ ...prev, [key]: output }));
+          } else {
+            ctx.fillStyle = '#0f1623';
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            let compressed = canvas.toDataURL('image/jpeg', 0.76);
+            if (compressed.length > 170_000) {
+              compressed = canvas.toDataURL('image/jpeg', 0.58);
+            }
+            setAuthImagesState((prev) => ({ ...prev, [key]: compressed }));
+          }
+        } else {
+          setAuthImagesState((prev) => ({ ...prev, [key]: rawData }));
+        }
+        setUploadingAuthImageKey(null);
+        notifySave(`تم تجهيز الصورة "${file.name}" بنجاح، اضغط على حفظ لتطبيقها للجميع`);
+      };
+      img.onerror = () => {
+        setUploadingAuthImageKey(null);
+        notifySave('حدث خطأ أثناء معالجة ملف الصورة');
+      };
+      img.src = rawData;
+    };
+    reader.onerror = () => {
+      setUploadingAuthImageKey(null);
+      notifySave('حدث خطأ أثناء قراءة ملف الصورة');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveAuthImages = async () => {
+    setIsSavingAuthImages(true);
+    try {
+      const cleanedAuthImages: AuthImagesConfig = {
+        landingHeroImageUrl: (authImagesState.landingHeroImageUrl || '').trim(),
+        loginStudioImageUrl: (authImagesState.loginStudioImageUrl || '').trim(),
+        loginCardBannerUrl: (authImagesState.loginCardBannerUrl || '').trim(),
+        loginBackgroundImageUrl: (authImagesState.loginBackgroundImageUrl || '').trim(),
+        loginLogoUrl: (authImagesState.loginLogoUrl || '').trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      notifySave('تم حفظ وتحديث كافة صور صفحة تسجيل الدخول والواجهة للجميع!');
+      await persistGlobalSettingsPatch({
+        authImages: cleanedAuthImages,
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setIsSavingAuthImages(false);
+    }
   };
 
   // Select Course for Intro Lesson Tab
@@ -1302,11 +1466,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       let introBackupUrl = introLessonState.backupUrl || '';
       if (resolvedIntroUrl && (resolvedIntroUrl.startsWith('http://') || resolvedIntroUrl.startsWith('https://'))) {
         try {
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 2500);
           const mirrorResp = await fetch('/api/mirror-video', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: resolvedIntroUrl }),
-          });
+            signal: controller.signal,
+          }).finally(() => window.clearTimeout(timer));
           const mirrorData = await mirrorResp.json();
           if (mirrorData?.success && mirrorData.savedInFirebase && mirrorData.playUrl) {
             introBackupUrl = resolvedIntroUrl;
@@ -1324,36 +1491,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         updatedAt: new Date().toISOString(),
       };
 
-      // 1. Save strictly to the chosen course doc in Firestore
-      await setDoc(
-        doc(db, 'courses', targetCourse.id),
-        {
-          introLesson: cleanIntro,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-
-      // 2. Immediate local state + shared cache update
       const updatedCoursesForIntro = courses.map((c) =>
         c.id === targetCourse.id ? { ...c, introLesson: cleanIntro } : c
       );
       setCourses(updatedCoursesForIntro);
+      notifySave(`تم حفظ وتحديث الحصة التعريفية الخاصة بكورس "${targetCourse.title}" بنجاح 🎬`);
 
-      // 3. Keep global fallback updated for primary course
+      await runResilientFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'courses', targetCourse.id),
+            {
+              introLesson: cleanIntro,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ),
+        OperationType.WRITE,
+        `courses/${targetCourse.id}`
+      );
+
       if (targetCourse.id === 'course_default_1') {
-        await setDoc(
-          doc(db, 'system_settings', 'global'),
-          {
-            introLesson: cleanIntro,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch(() => {});
+        void persistGlobalSettingsPatch({
+          introLesson: cleanIntro,
+          updatedAt: new Date().toISOString(),
+        });
       }
 
       void bumpCatalogVersion({ courses: updatedCoursesForIntro });
-      notifySave(`تم حفظ وتحديث الحصة التعريفية الخاصة بكورس "${targetCourse.title}" بنجاح 🎬`);
     } catch (err) {
       console.error('Error saving intro lesson:', err);
       notifySave('حدث خطأ أثناء حفظ الحصة التعريفية');
@@ -1565,7 +1730,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         updatedAt: new Date().toISOString(),
       };
 
-      await setDoc(courseRef, cleanData, { merge: true });
+      await runResilientFirestoreWrite(
+        () => setDoc(courseRef, cleanData, { merge: true }),
+        OperationType.WRITE,
+        `courses/${courseId}`
+      );
 
       // Pre-warm image in browser and broadcast immediately to local state + remote students
       try {
@@ -1581,8 +1750,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       setCourses(updatedCourses);
       setSelectedCourseId(courseId);
-      await bumpCatalogVersion({ courses: updatedCourses });
-
       setShowCourseImageConfirmModal(false);
       setIsAddingCourse(false);
       setEditingCourse(null);
@@ -1593,6 +1760,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚'
           : 'تم إضافة الكورس الجديد بنجاح 📚'
       );
+      void bumpCatalogVersion({ courses: updatedCourses });
     } catch (err) {
       console.error('Error saving course:', err);
       notifySave('حدث خطأ أثناء حفظ الكورس — تأكد من حجم الصورة أو الاتصال بالإنترنت');
@@ -1617,102 +1785,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const handleDeleteCourse = async (courseId: string) => {
     setIsDeletingCourseInProgress(true);
     try {
-      // 1. Identify sections belonging to this course
       const matchedSections = sections.filter(
         (s) => s.courseId === courseId || (courseId === 'course_default_1' && !s.courseId)
       );
       const sectionIds = new Set(matchedSections.map((s) => s.id));
-
-      // 2. Identify resources belonging to these sections or directly matching courseId
       const matchedResources = resources.filter(
         (r) => sectionIds.has(r.sectionId) || (r as any).courseId === courseId
       );
       const resourceIds = new Set(matchedResources.map((r) => r.id));
-
-      // 3. Identify content items (videos, files, exams) belonging to these resources or courseId
       const matchedItems = items.filter(
         (item) => resourceIds.has(item.resourceId) || (item as any).courseId === courseId
       );
       const itemIds = new Set(matchedItems.map((i) => i.id));
 
-      // 4. Cascade delete content items from Firestore
-      const itemsDeletePromises: Promise<any>[] = [];
-      itemIds.forEach((itemId) => {
-        itemsDeletePromises.push(deleteDoc(doc(db, 'content_items', itemId)).catch(() => {}));
-      });
-
-      // Query any items by resourceId in Firestore to guarantee complete purge
-      for (const resId of Array.from(resourceIds)) {
-        try {
-          const snap = await getDocs(query(collection(db, 'content_items'), where('resourceId', '==', resId)));
-          snap.forEach((d) => {
-            if (!itemIds.has(d.id)) {
-              itemsDeletePromises.push(deleteDoc(d.ref).catch(() => {}));
-            }
-          });
-        } catch (e) {}
-      }
-
-      // 5. Cascade delete resources from Firestore
-      const resourcesDeletePromises: Promise<any>[] = [];
-      resourceIds.forEach((resId) => {
-        resourcesDeletePromises.push(deleteDoc(doc(db, 'resources', resId)).catch(() => {}));
-      });
-
-      for (const secId of Array.from(sectionIds)) {
-        try {
-          const snap = await getDocs(query(collection(db, 'resources'), where('sectionId', '==', secId)));
-          snap.forEach((d) => {
-            if (!resourceIds.has(d.id)) {
-              resourcesDeletePromises.push(deleteDoc(d.ref).catch(() => {}));
-            }
-          });
-        } catch (e) {}
-      }
-
-      // 6. Cascade delete sections from Firestore
-      const sectionsDeletePromises: Promise<any>[] = [];
-      sectionIds.forEach((secId) => {
-        sectionsDeletePromises.push(deleteDoc(doc(db, 'sections', secId)).catch(() => {}));
-      });
-
-      try {
-        const snap = await getDocs(query(collection(db, 'sections'), where('courseId', '==', courseId)));
-        snap.forEach((d) => {
-          sectionsDeletePromises.push(deleteDoc(d.ref).catch(() => {}));
-        });
-      } catch (e) {}
-
-      // 7. Cascade delete folders and folder questions associated with this course
-      const folderDeletePromises: Promise<any>[] = [];
-      try {
-        const foldersSnap = await getDocs(query(collection(db, 'folders'), where('courseId', '==', courseId)));
-        for (const fDoc of foldersSnap.docs) {
-          folderDeletePromises.push(deleteDoc(fDoc.ref).catch(() => {}));
-          const fqSnap = await getDocs(query(collection(db, 'folder_questions'), where('folderId', '==', fDoc.id)));
-          fqSnap.forEach((fqDoc) => {
-            folderDeletePromises.push(deleteDoc(fqDoc.ref).catch(() => {}));
-          });
-        }
-
-        const fqCourseSnap = await getDocs(query(collection(db, 'folder_questions'), where('courseId', '==', courseId)));
-        fqCourseSnap.forEach((fqDoc) => {
-          folderDeletePromises.push(deleteDoc(fqDoc.ref).catch(() => {}));
-        });
-      } catch (e) {}
-
-      // 8. Delete the Course document itself
-      const courseDocPromise = deleteDoc(doc(db, 'courses', courseId));
-
-      await Promise.all([
-        ...itemsDeletePromises,
-        ...resourcesDeletePromises,
-        ...sectionsDeletePromises,
-        ...folderDeletePromises,
-        courseDocPromise,
-      ]);
-
-      // 9. Update local state + shared cache immediately for zero-delay UI feedback
+      // Update local state + shared cache immediately for instant response
       const updatedCourses = courses.filter((c) => c.id !== courseId);
       const updatedSections = sections.filter((s) => !sectionIds.has(s.id) && s.courseId !== courseId);
       const updatedResources = resources.filter((r) => !resourceIds.has(r.id));
@@ -1721,6 +1807,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       setSections(updatedSections);
       setResources(updatedResources);
       setItems(updatedItems);
+      if (selectedCourseId === courseId) {
+        setSelectedCourseId(updatedCourses.length > 0 ? updatedCourses[0].id : '');
+      }
+      setDeletingCourse(null);
+      notifySave('تم حذف الكورس وجميع أقسامه ومصادره وفيديوهاته وملفاته واختباراته بنجاح 🗑️');
+
       void bumpCatalogVersion({
         courses: updatedCourses,
         sections: updatedSections,
@@ -1728,12 +1820,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         contentItems: updatedItems,
       });
 
-      if (selectedCourseId === courseId) {
-        setSelectedCourseId(updatedCourses.length > 0 ? updatedCourses[0].id : '');
+      if (!isQuotaExceededActive()) {
+        await runResilientFirestoreWrite(
+          () => deleteDoc(doc(db, 'courses', courseId)),
+          OperationType.DELETE,
+          `courses/${courseId}`
+        );
+        // Cascade delete children in background with bounded timeout
+        void (async () => {
+          const ops: Promise<any>[] = [];
+          itemIds.forEach((id) => ops.push(deleteDoc(doc(db, 'content_items', id)).catch(() => {})));
+          resourceIds.forEach((id) => ops.push(deleteDoc(doc(db, 'resources', id)).catch(() => {})));
+          sectionIds.forEach((id) => ops.push(deleteDoc(doc(db, 'sections', id)).catch(() => {})));
+          await Promise.race([
+            Promise.all(ops),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 3500)),
+          ]);
+        })();
       }
-
-      setDeletingCourse(null);
-      notifySave('تم حذف الكورس وجميع أقسامه ومصادره وفيديوهاته وملفاته واختباراته بنجاح 🗑️');
     } catch (err) {
       console.error('Error cascade deleting course:', err);
       notifySave('حدث خطأ أثناء حذف الكورس ومحتوياته');
@@ -1747,72 +1851,70 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   const handleCreateSection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSectionTitle.trim()) return;
-    try {
-      const newRef = doc(collection(db, 'sections'));
-      const newSec: SectionItem = {
-        id: newRef.id,
-        courseId: selectedCourseId || 'course_default_1',
-        title: newSectionTitle.trim(),
-        description: newSectionDesc.trim(),
-        order: Number(newSectionOrder) || sections.length + 1,
-        createdAt: new Date().toISOString(),
-      };
-      await setDoc(newRef, newSec);
-      const updatedSections = [...sections, newSec].sort((a, b) => (a.order || 0) - (b.order || 0));
-      setSections(updatedSections);
-      void bumpCatalogVersion({ sections: updatedSections });
-      setNewSectionTitle('');
-      setNewSectionDesc('');
-      setNewSectionOrder(updatedSections.length + 1);
-      setIsAddingSection(false);
-      setSelectedSectionId(newRef.id);
-      notifySave('تم إضافة القسم بنجاح');
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء إضافة القسم');
-    }
+    const newRef = doc(collection(db, 'sections'));
+    const newSec: SectionItem = {
+      id: newRef.id,
+      courseId: selectedCourseId || 'course_default_1',
+      title: newSectionTitle.trim(),
+      description: newSectionDesc.trim(),
+      order: Number(newSectionOrder) || sections.length + 1,
+      createdAt: new Date().toISOString(),
+    };
+    const updatedSections = [...sections, newSec].sort((a, b) => (a.order || 0) - (b.order || 0));
+    setSections(updatedSections);
+    setNewSectionTitle('');
+    setNewSectionDesc('');
+    setNewSectionOrder(updatedSections.length + 1);
+    setIsAddingSection(false);
+    setSelectedSectionId(newRef.id);
+    notifySave('تم إضافة القسم بنجاح');
+    void bumpCatalogVersion({ sections: updatedSections });
+    await runResilientFirestoreWrite(
+      () => setDoc(newRef, newSec),
+      OperationType.CREATE,
+      `sections/${newRef.id}`
+    );
   };
 
   const handleUpdateSection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSection || !newSectionTitle.trim()) return;
-    try {
-      const patch = {
-        title: newSectionTitle.trim(),
-        description: newSectionDesc.trim(),
-        order: Number(newSectionOrder) || editingSection.order || 1,
-        courseId: editingSection.courseId || selectedCourseId || 'course_default_1',
-      };
-      await updateDoc(doc(db, 'sections', editingSection.id), patch);
-      const updatedSections = sections
-        .map((s) => (s.id === editingSection.id ? { ...s, ...patch } : s))
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
-      setSections(updatedSections);
-      void bumpCatalogVersion({ sections: updatedSections });
-      setEditingSection(null);
-      setNewSectionTitle('');
-      setNewSectionDesc('');
-      notifySave('تم تعديل بيانات القسم وترتيبه بنجاح');
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تعديل القسم');
-    }
+    const targetId = editingSection.id;
+    const patch = {
+      title: newSectionTitle.trim(),
+      description: newSectionDesc.trim(),
+      order: Number(newSectionOrder) || editingSection.order || 1,
+      courseId: editingSection.courseId || selectedCourseId || 'course_default_1',
+    };
+    const updatedSections = sections
+      .map((s) => (s.id === targetId ? { ...s, ...patch } : s))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    setSections(updatedSections);
+    setEditingSection(null);
+    setNewSectionTitle('');
+    setNewSectionDesc('');
+    notifySave('تم تعديل بيانات القسم وترتيبه بنجاح');
+    void bumpCatalogVersion({ sections: updatedSections });
+    await runResilientFirestoreWrite(
+      () => updateDoc(doc(db, 'sections', targetId), patch),
+      OperationType.UPDATE,
+      `sections/${targetId}`
+    );
   };
 
   const handleReorderSection = async (secId: string, newOrder: number) => {
-    try {
-      const orderNum = Number(newOrder);
-      await updateDoc(doc(db, 'sections', secId), { order: orderNum });
-      const updatedSections = sections
-        .map((s) => (s.id === secId ? { ...s, order: orderNum } : s))
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
-      setSections(updatedSections);
-      void bumpCatalogVersion({ sections: updatedSections });
-      notifySave(`تم تعديل ترتيب القسم إلى (${orderNum}) بنجاح`);
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تحديث الترتيب');
-    }
+    const orderNum = Number(newOrder);
+    const updatedSections = sections
+      .map((s) => (s.id === secId ? { ...s, order: orderNum } : s))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    setSections(updatedSections);
+    notifySave(`تم تعديل ترتيب القسم إلى (${orderNum}) بنجاح`);
+    void bumpCatalogVersion({ sections: updatedSections });
+    await runResilientFirestoreWrite(
+      () => updateDoc(doc(db, 'sections', secId), { order: orderNum }),
+      OperationType.UPDATE,
+      `sections/${secId}`
+    );
   };
 
   const handleDeleteSection = (secId: string, secTitle?: string) => {
@@ -1830,73 +1932,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     e.preventDefault();
     const targetSecId = selectedSectionId || effectiveSectionId;
     if (!newResourceTitle.trim() || !targetSecId) return;
-    try {
-      const newRef = doc(collection(db, 'resources'));
-      const secResources = resources.filter((r) => r.sectionId === targetSecId);
-      const newRes: ResourceItem = {
-        id: newRef.id,
-        courseId: selectedCourseId || 'course_default_1',
-        sectionId: targetSecId,
-        title: newResourceTitle.trim(),
-        description: newResourceDesc.trim(),
-        order: Number(newResourceOrder) || secResources.length + 1,
-        createdAt: new Date().toISOString(),
-      };
-      await setDoc(newRef, newRes);
-      const updatedResources = [...resources, newRes].sort((a, b) => (a.order || 0) - (b.order || 0));
-      setResources(updatedResources);
-      void bumpCatalogVersion({ resources: updatedResources });
-      setNewResourceTitle('');
-      setNewResourceDesc('');
-      setNewResourceOrder(secResources.length + 2);
-      setIsAddingResource(false);
-      setSelectedResourceId(newRef.id);
-      notifySave('تم إضافة المصدر بنجاح لهذا الكورس 📚');
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء إضافة المصدر');
-    }
+    const newRef = doc(collection(db, 'resources'));
+    const secResources = resources.filter((r) => r.sectionId === targetSecId);
+    const newRes: ResourceItem = {
+      id: newRef.id,
+      courseId: selectedCourseId || 'course_default_1',
+      sectionId: targetSecId,
+      title: newResourceTitle.trim(),
+      description: newResourceDesc.trim(),
+      order: Number(newResourceOrder) || secResources.length + 1,
+      createdAt: new Date().toISOString(),
+    };
+    const updatedResources = [...resources, newRes].sort((a, b) => (a.order || 0) - (b.order || 0));
+    setResources(updatedResources);
+    setNewResourceTitle('');
+    setNewResourceDesc('');
+    setNewResourceOrder(secResources.length + 2);
+    setIsAddingResource(false);
+    setSelectedResourceId(newRef.id);
+    notifySave('تم إضافة المصدر بنجاح لهذا الكورس 📚');
+    void bumpCatalogVersion({ resources: updatedResources });
+    await runResilientFirestoreWrite(
+      () => setDoc(newRef, newRes),
+      OperationType.CREATE,
+      `resources/${newRef.id}`
+    );
   };
 
   const handleUpdateResource = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingResource || !newResourceTitle.trim()) return;
-    try {
-      const patch = {
-        title: newResourceTitle.trim(),
-        description: newResourceDesc.trim(),
-        order: Number(newResourceOrder) || editingResource.order || 1,
-      };
-      await updateDoc(doc(db, 'resources', editingResource.id), patch);
-      const updatedResources = resources
-        .map((r) => (r.id === editingResource.id ? { ...r, ...patch } : r))
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
-      setResources(updatedResources);
-      void bumpCatalogVersion({ resources: updatedResources });
-      setEditingResource(null);
-      setNewResourceTitle('');
-      setNewResourceDesc('');
-      notifySave('تم تعديل بيانات المصدر وترتيبه بنجاح');
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تعديل المصدر');
-    }
+    const targetId = editingResource.id;
+    const patch = {
+      title: newResourceTitle.trim(),
+      description: newResourceDesc.trim(),
+      order: Number(newResourceOrder) || editingResource.order || 1,
+    };
+    const updatedResources = resources
+      .map((r) => (r.id === targetId ? { ...r, ...patch } : r))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    setResources(updatedResources);
+    setEditingResource(null);
+    setNewResourceTitle('');
+    setNewResourceDesc('');
+    notifySave('تم تعديل بيانات المصدر وترتيبه بنجاح');
+    void bumpCatalogVersion({ resources: updatedResources });
+    await runResilientFirestoreWrite(
+      () => updateDoc(doc(db, 'resources', targetId), patch),
+      OperationType.UPDATE,
+      `resources/${targetId}`
+    );
   };
 
   const handleReorderResource = async (resId: string, newOrder: number) => {
-    try {
-      const orderNum = Number(newOrder);
-      await updateDoc(doc(db, 'resources', resId), { order: orderNum });
-      const updatedResources = resources
-        .map((r) => (r.id === resId ? { ...r, order: orderNum } : r))
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
-      setResources(updatedResources);
-      void bumpCatalogVersion({ resources: updatedResources });
-      notifySave(`تم تعديل ترتيب المصدر إلى (${orderNum}) بنجاح`);
-    } catch (err) {
-      console.error(err);
-      notifySave('حدث خطأ أثناء تحديث الترتيب');
-    }
+    const orderNum = Number(newOrder);
+    const updatedResources = resources
+      .map((r) => (r.id === resId ? { ...r, order: orderNum } : r))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    setResources(updatedResources);
+    notifySave(`تم تعديل ترتيب المصدر إلى (${orderNum}) بنجاح`);
+    void bumpCatalogVersion({ resources: updatedResources });
+    await runResilientFirestoreWrite(
+      () => updateDoc(doc(db, 'resources', resId), { order: orderNum }),
+      OperationType.UPDATE,
+      `resources/${resId}`
+    );
   };
 
   const handleDeleteResource = (resId: string, resTitle?: string) => {
@@ -2196,7 +2296,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             order: 1,
             createdAt: new Date().toISOString(),
           };
-          await setDoc(newResRef, createdAutoResource);
+          await runResilientFirestoreWrite(
+            () => setDoc(newResRef, createdAutoResource!),
+            OperationType.CREATE,
+            `resources/${newResRef.id}`
+          );
           targetResId = newResRef.id;
           setSelectedResourceId(targetResId);
         }
@@ -2365,11 +2469,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             : currentFileIds;
 
           linkedVideoPatch = { id: attachToVideoId, linkedExamIds: newExamIds, linkedFileIds: newFileIds };
-          await updateDoc(doc(db, 'content_items', attachToVideoId), {
-            linkedExamIds: newExamIds,
-            linkedFileIds: newFileIds,
-            updatedAt: new Date().toISOString(),
-          }).catch(() => {});
+          void runResilientFirestoreWrite(
+            () =>
+              updateDoc(doc(db, 'content_items', attachToVideoId), {
+                linkedExamIds: newExamIds,
+                linkedFileIds: newFileIds,
+                updatedAt: new Date().toISOString(),
+              }),
+            OperationType.UPDATE,
+            `content_items/${attachToVideoId}`
+          );
         }
       }
 
@@ -2414,8 +2523,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       }
       setItems(updatedItems);
 
-      // 3. Persist to Firestore with single merge write + sync shared cache without self re-read
-      await setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true });
+      // 3. Persist to Firestore reliably (non-hanging) + sync shared cache without self re-read
+      await runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true }),
+        OperationType.WRITE,
+        `content_items/${targetId}`
+      );
       void bumpCatalogVersion({
         contentItems: updatedItems,
         ...(createdAutoResource ? { resources: effectiveResources } : {}),
@@ -2459,17 +2572,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       const typeAr = itemType === 'video' ? 'الفيديو التعليمي' : itemType === 'exam' ? 'الاختبار التفاعلي' : 'الملف والمستند';
       notifySave(
         editingItem
-          ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" في قاعدة البيانات بنجاح ✓`
-          : `تمت إضافة ورفع ${typeAr} "${resolvedTitle}" إلى قاعدة البيانات بنجاح ✓`,
+          ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`
+          : `تمت إضافة وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
         {
-          subtitle: 'تم تثبيت العنصر في قاعدة البيانات (Firebase) وأصبح متاحاً للطلاب فوراً.',
+          subtitle: 'تم تثبيت العنصر وأصبح متاحاً للطلاب فوراً.',
           variant: 'success',
           durationMs: 6000,
         }
       );
     } catch (err) {
       console.error('Error saving to Firebase:', err);
-      notifySave('حدث خطأ أثناء حفظ المحتوى في Firebase، يرجى المحاولة مرة أخرى');
+      notifySave('حدث خطأ أثناء حفظ المحتوى، يرجى المحاولة مرة أخرى');
     } finally {
       setIsSavingItem(false);
     }
@@ -2501,22 +2614,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
       const updatedLinkedExams = quickLinkExamId ? [quickLinkExamId] : [];
       const updatedLinkedFiles = quickLinkFileId ? [quickLinkFileId] : [];
 
-      await updateDoc(doc(db, 'content_items', quickLinkVideoId), {
-        linkedExamIds: updatedLinkedExams,
-        linkedFileIds: updatedLinkedFiles,
-        updatedAt: new Date().toISOString(),
-      });
-
       const updatedItems = items.map((it) =>
         it.id === quickLinkVideoId
           ? { ...it, linkedExamIds: updatedLinkedExams, linkedFileIds: updatedLinkedFiles }
           : it
       );
       setItems(updatedItems);
+      setIsQuickLinkModalOpen(false);
+      notifySave(`تم ربط الاختبار والملف باسم الفيديو "${vid.title}" بنجاح! ⚡`);
       void bumpCatalogVersion({ contentItems: updatedItems });
 
-      notifySave(`تم ربط الاختبار والملف باسم الفيديو "${vid.title}" بنجاح! ⚡`);
-      setIsQuickLinkModalOpen(false);
+      await runResilientFirestoreWrite(
+        () =>
+          updateDoc(doc(db, 'content_items', quickLinkVideoId), {
+            linkedExamIds: updatedLinkedExams,
+            linkedFileIds: updatedLinkedFiles,
+            updatedAt: new Date().toISOString(),
+          }),
+        OperationType.UPDATE,
+        `content_items/${quickLinkVideoId}`
+      );
     } catch (err) {
       console.error('Error saving quick link:', err);
       notifySave('حدث خطأ أثناء حفظ الربط');
@@ -2641,27 +2758,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
   // Unified execution for Deleting Sections, Resources, or Content Items
   const executeDeleteTarget = async () => {
     if (!deleteTarget) return;
+    const target = deleteTarget;
     setIsDeletingTarget(true);
+    setDeleteTarget(null);
     try {
       let nextSections = sections;
       let nextResources = resources;
       let nextItems = items;
+      const deleteOps: Promise<any>[] = [];
 
-      if (deleteTarget.type === 'section') {
-        const secId = deleteTarget.id;
-        // 1. Delete Section doc
-        await deleteDoc(doc(db, 'sections', secId));
-        // 2. Cascade delete child resources & items
+      if (target.type === 'section') {
+        const secId = target.id;
         const resToDelete = resources.filter((r) => r.sectionId === secId);
-        for (const r of resToDelete) {
-          await deleteDoc(doc(db, 'resources', r.id)).catch(() => {});
-        }
-        const itemsToDelete = items.filter(
-          (it) => resToDelete.some((r) => r.id === it.resourceId)
-        );
-        for (const it of itemsToDelete) {
-          await deleteDoc(doc(db, 'content_items', it.id)).catch(() => {});
-        }
+        const itemsToDelete = items.filter((it) => resToDelete.some((r) => r.id === it.resourceId));
         nextSections = sections.filter((s) => s.id !== secId);
         nextResources = resources.filter((r) => r.sectionId !== secId);
         nextItems = items.filter((it) => !resToDelete.some((r) => r.id === it.resourceId));
@@ -2672,16 +2781,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           setSelectedSectionId(nextSections.length > 0 ? nextSections[0].id : '');
           setSelectedResourceId('');
         }
-        notifySave(`تم حذف القسم "${deleteTarget.title}" وكافة محتوياته بنجاح 🗑️`);
-      } else if (deleteTarget.type === 'resource') {
-        const resId = deleteTarget.id;
-        // 1. Delete Resource doc
-        await deleteDoc(doc(db, 'resources', resId));
-        // 2. Cascade delete child content items
+        notifySave(`تم حذف القسم "${target.title}" وكافة محتوياته بنجاح 🗑️`);
+
+        deleteOps.push(
+          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'sections', secId)), OperationType.DELETE, `sections/${secId}`)
+        );
+        resToDelete.forEach((r) =>
+          deleteOps.push(
+            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'resources', r.id)), OperationType.DELETE, `resources/${r.id}`)
+          )
+        );
+        itemsToDelete.forEach((it) =>
+          deleteOps.push(
+            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', it.id)), OperationType.DELETE, `content_items/${it.id}`)
+          )
+        );
+      } else if (target.type === 'resource') {
+        const resId = target.id;
         const itemsToDelete = items.filter((it) => it.resourceId === resId);
-        for (const it of itemsToDelete) {
-          await deleteDoc(doc(db, 'content_items', it.id)).catch(() => {});
-        }
         nextResources = resources.filter((r) => r.id !== resId);
         nextItems = items.filter((it) => it.resourceId !== resId);
         setResources(nextResources);
@@ -2689,24 +2806,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         if (selectedResourceId === resId) {
           setSelectedResourceId('');
         }
-        notifySave(`تم حذف المصدر "${deleteTarget.title}" وكافة عناصره بنجاح 🗑️`);
-      } else if (deleteTarget.type === 'item') {
-        const itemId = deleteTarget.id;
-        await deleteDoc(doc(db, 'content_items', itemId));
+        notifySave(`تم حذف المصدر "${target.title}" وكافة عناصره بنجاح 🗑️`);
+
+        deleteOps.push(
+          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'resources', resId)), OperationType.DELETE, `resources/${resId}`)
+        );
+        itemsToDelete.forEach((it) =>
+          deleteOps.push(
+            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', it.id)), OperationType.DELETE, `content_items/${it.id}`)
+          )
+        );
+      } else if (target.type === 'item') {
+        const itemId = target.id;
         nextItems = items.filter((it) => it.id !== itemId);
         setItems(nextItems);
         if (editingItem?.id === itemId) {
           setIsAddingItem(false);
           setEditingItem(null);
         }
-        notifySave(`تم حذف "${deleteTarget.title}" بنجاح 🗑️`);
+        notifySave(`تم حذف "${target.title}" بنجاح 🗑️`);
+
+        deleteOps.push(
+          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', itemId)), OperationType.DELETE, `content_items/${itemId}`)
+        );
       }
+
       void bumpCatalogVersion({
         sections: nextSections,
         resources: nextResources,
         contentItems: nextItems,
       });
-      setDeleteTarget(null);
+      await Promise.all(deleteOps);
     } catch (err) {
       console.error('Error during deletion:', err);
       notifySave('حدث خطأ أثناء تنفيذ الحذف، يرجى المحاولة ثانية');
@@ -2715,33 +2845,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     }
   };
 
-  // Instantly apply theme when selected: "اجعل عندما اختار اللون من داخل قسم التحكم اللون ينطبق حتى الضغط على المصادر والفيديوهات"
+  // Instantly apply theme when selected
   const handleSelectAndApplyTheme = async (theme: ThemeConfig) => {
     setSelectedThemeId(theme.id);
-    try {
-      await setDoc(
-        doc(db, 'system_settings', 'global'),
-        {
-          activeTheme: theme,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-      notifySave(`تم تطبيق وتفعيل تصميم "${theme.name}" على المنصة فورياً 🎨`);
-    } catch (err) {
-      console.error('Error applying theme:', err);
-    }
+    notifySave(`تم تطبيق وتفعيل تصميم "${theme.name}" على المنصة فورياً 🎨`);
+    await persistGlobalSettingsPatch({
+      activeTheme: theme,
+      updatedAt: new Date().toISOString(),
+    });
   };
 
   const [isGlobalSaving, setIsGlobalSaving] = useState(false);
 
-  // Save all global changes (settings, lock, theme, announcements, live stream) immediately to Firebase
+  // Save all global changes (settings, lock, theme, announcements, live stream) immediately
   const handleSaveAllGlobalChanges = async () => {
     setIsGlobalSaving(true);
     try {
       const chosenTheme = THEME_PRESETS.find((t) => t.id === selectedThemeId) || systemSettings.activeTheme;
+      notifySave('تم حفظ وتثبيت جميع التغييرات والإعدادات بنجاح الآن! ⚡');
 
-      await setDoc(doc(db, 'system_settings', 'global'), {
+      await persistGlobalSettingsPatch({
         isPlatformLocked: lockSettings.isPlatformLocked,
         lockReason: lockSettings.lockReason,
         lockMessage: lockSettings.lockMessage,
@@ -2765,11 +2888,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           ...featuresState,
           updatedAt: new Date().toISOString(),
         },
+        authImages: {
+          landingHeroImageUrl: (authImagesState.landingHeroImageUrl || '').trim(),
+          loginStudioImageUrl: (authImagesState.loginStudioImageUrl || '').trim(),
+          loginCardBannerUrl: (authImagesState.loginCardBannerUrl || '').trim(),
+          loginBackgroundImageUrl: (authImagesState.loginBackgroundImageUrl || '').trim(),
+          loginLogoUrl: (authImagesState.loginLogoUrl || '').trim(),
+          updatedAt: new Date().toISOString(),
+        },
         activeTheme: chosenTheme,
         updatedAt: new Date().toISOString(),
-      }, { merge: true });
-
-      notifySave('تم حفظ وتثبيت جميع التغييرات والإعدادات في السيرفر بنجاح الآن! ⚡');
+      });
     } catch (err) {
       console.error('Error saving global changes:', err);
       notifySave('حدث خطأ أثناء حفظ التغييرات');
@@ -2801,46 +2930,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         updatedAt: new Date().toISOString(),
       };
 
-      // 1. Save strictly to the chosen course doc in Firestore
-      await setDoc(
-        doc(db, 'courses', targetCourse.id),
-        {
-          features: cleanFeatures,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-
-      // 2. Immediate local state + shared cache update
       const updatedCoursesForFeatures = courses.map((c) =>
         c.id === targetCourse.id ? { ...c, features: cleanFeatures } : c
       );
       setCourses(updatedCoursesForFeatures);
+      notifySave(`تم حفظ روابط التليجرام والمميزات الخاصة بكورس "${targetCourse.title}" بنجاح ⚡`);
 
-      // 3. Keep global fallback + footer Top Achievers URL synced on system_settings/global
+      await runResilientFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'courses', targetCourse.id),
+            {
+              features: cleanFeatures,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ),
+        OperationType.WRITE,
+        `courses/${targetCourse.id}`
+      );
+
       if (targetCourse.id === 'course_default_1') {
-        await setDoc(
-          doc(db, 'system_settings', 'global'),
-          {
-            features: cleanFeatures,
-            topAchieversUrl: resolvedTopAchieversUrl,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch(() => {});
+        void persistGlobalSettingsPatch({
+          features: cleanFeatures,
+          topAchieversUrl: resolvedTopAchieversUrl,
+          updatedAt: new Date().toISOString(),
+        });
       } else if (featuresState.topAchieversUrl !== undefined) {
-        await setDoc(
-          doc(db, 'system_settings', 'global'),
-          {
-            topAchieversUrl: resolvedTopAchieversUrl,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch(() => {});
+        void persistGlobalSettingsPatch({
+          topAchieversUrl: resolvedTopAchieversUrl,
+          updatedAt: new Date().toISOString(),
+        });
       }
 
       void bumpCatalogVersion({ courses: updatedCoursesForFeatures });
-      notifySave(`تم حفظ روابط التليجرام والمميزات الخاصة بكورس "${targetCourse.title}" بنجاح ⚡`);
     } catch (err) {
       console.error('Error saving features in admin:', err);
       notifySave('حدث خطأ أثناء حفظ المميزات');
@@ -2849,75 +2972,137 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
     }
   };
 
-  const currentCourse = courses.find((c) => c.id === selectedCourseId) || courses[0] || null;
-  const filteredCourseSections = sections.filter((s) => {
-    if (s.courseId) return s.courseId === selectedCourseId;
-    const defaultId = courses[0]?.id || 'course_default_1';
-    return selectedCourseId === 'course_default_1' || selectedCourseId === defaultId;
-  });
-  // If filtered is empty or user wants all, fall back to sections so no content is ever hidden!
-  const courseSections = (filteredCourseSections.length > 0 ? filteredCourseSections : sections)
-    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  const currentCourse = useMemo(
+    () => courses.find((c) => c.id === selectedCourseId) || courses[0] || null,
+    [courses, selectedCourseId]
+  );
 
-  // Active section strictly within current course or fallback to first section
-  const effectiveSection = courseSections.find((s) => s.id === selectedSectionId) || courseSections[0] || sections[0] || null;
+  const courseSections = useMemo(() => {
+    const defaultId = courses[0]?.id || 'course_default_1';
+    const filtered = sections.filter((s) => {
+      if (s.courseId) return s.courseId === selectedCourseId;
+      return selectedCourseId === 'course_default_1' || selectedCourseId === defaultId;
+    });
+    const base = filtered.length > 0 ? filtered : sections;
+    return [...base].sort((a, b) => (a.order || 0) - (b.order || 0));
+  }, [courses, sections, selectedCourseId]);
+
+  const effectiveSection = useMemo(
+    () => courseSections.find((s) => s.id === selectedSectionId) || courseSections[0] || sections[0] || null,
+    [courseSections, selectedSectionId, sections]
+  );
   const effectiveSectionId = effectiveSection ? effectiveSection.id : '';
 
-  const filteredResources = effectiveSectionId
-    ? resources.filter((r) => r.sectionId === effectiveSectionId)
-    : [];
-  const currentResources = (filteredResources.length > 0 ? filteredResources : resources)
-    .sort((a, b) => (a.order || 0) - (b.order || 0));
+  const currentResources = useMemo(() => {
+    const filtered = effectiveSectionId
+      ? resources.filter((r) => r.sectionId === effectiveSectionId)
+      : [];
+    const base = filtered.length > 0 ? filtered : resources;
+    return [...base].sort((a, b) => (a.order || 0) - (b.order || 0));
+  }, [effectiveSectionId, resources]);
 
-  const effectiveResource = currentResources.find((r) => r.id === selectedResourceId) || currentResources[0] || resources[0] || null;
+  const effectiveResource = useMemo(
+    () => currentResources.find((r) => r.id === selectedResourceId) || currentResources[0] || resources[0] || null,
+    [currentResources, selectedResourceId, resources]
+  );
   const effectiveResourceId = effectiveResource ? effectiveResource.id : '';
 
-  // If showAllPlatformContent is enabled, show all items from all sections/resources!
-  const filteredItems = effectiveResourceId
-    ? items.filter((i) => i.resourceId === effectiveResourceId)
-    : [];
-  const currentItems = (showAllPlatformContent ? items : (filteredItems.length > 0 ? filteredItems : items))
-    .sort((a, b) => {
+  const currentItems = useMemo(() => {
+    const filtered = effectiveResourceId
+      ? items.filter((i) => i.resourceId === effectiveResourceId)
+      : [];
+    const base = showAllPlatformContent ? items : (filtered.length > 0 ? filtered : items);
+    return [...base].sort((a, b) => {
       const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       if (tA !== tB) return tA - tB;
       return (a.id || '').localeCompare(b.id || '');
     });
+  }, [effectiveResourceId, items, showAllPlatformContent]);
 
-  const currentVideos = currentItems.filter((i) => i.type === 'video');
-  const currentExams = currentItems.filter((i) => i.type === 'exam');
-  const currentFiles = currentItems.filter((i) => i.type === 'file');
+  const currentVideos = useMemo(() => currentItems.filter((i) => i.type === 'video'), [currentItems]);
+  const currentExams = useMemo(() => currentItems.filter((i) => i.type === 'exam'), [currentItems]);
+  const currentFiles = useMemo(() => currentItems.filter((i) => i.type === 'file'), [currentItems]);
 
-  const displayedAdminItems = adminContentSubTab === 'all'
-    ? currentItems
-    : adminContentSubTab === 'video'
-    ? currentVideos
-    : adminContentSubTab === 'exam'
-    ? currentExams
-    : currentFiles;
+  const displayedAdminItems = useMemo(() => {
+    if (adminContentSubTab === 'all') return currentItems;
+    if (adminContentSubTab === 'video') return currentVideos;
+    if (adminContentSubTab === 'exam') return currentExams;
+    return currentFiles;
+  }, [adminContentSubTab, currentItems, currentVideos, currentExams, currentFiles]);
+
+  const attemptsByUserId = useMemo(() => {
+    const map = new Map<string, ExamAttempt[]>();
+    for (let i = 0; i < examAttempts.length; i++) {
+      const a = examAttempts[i];
+      if (!a.userId) continue;
+      const list = map.get(a.userId);
+      if (list) list.push(a);
+      else map.set(a.userId, [a]);
+    }
+    return map;
+  }, [examAttempts]);
+
+  const studentSummary = useMemo(() => {
+    let unspecifiedCount = 0;
+    let vipCount = 0;
+    let pausedCount = 0;
+    let activeCount = 0;
+    let blockedCount = 0;
+    for (let i = 0; i < students.length; i++) {
+      const st = students[i];
+      const unspec = isStudentUnspecified(st);
+      if (unspec) unspecifiedCount++;
+      if (st.isVip) vipCount++;
+      if (st.isCounterPaused) pausedCount++;
+      if (st.isIndividuallyBlocked) blockedCount++;
+      if (!unspec && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip) activeCount++;
+    }
+    return { unspecifiedCount, vipCount, pausedCount, activeCount, blockedCount };
+  }, [students]);
+
+  const filteredStudents = useMemo(() => {
+    const q = studentSearchQuery.toLowerCase().trim();
+    return students.filter((st) => {
+      if (q) {
+        const matchName = st.name?.toLowerCase().includes(q);
+        const matchEmail = st.email?.toLowerCase().includes(q);
+        const matchId = st.id?.toLowerCase().includes(q);
+        if (!matchName && !matchEmail && !matchId) return false;
+      }
+      if (studentFilter === 'unspecified') return isStudentUnspecified(st);
+      if (studentFilter === 'active') return !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip;
+      if (studentFilter === 'vip') return st.isVip;
+      if (studentFilter === 'paused') return st.isCounterPaused;
+      if (studentFilter === 'blocked') return st.isIndividuallyBlocked;
+      return true;
+    });
+  }, [students, studentSearchQuery, studentFilter]);
+
+  const visibleStudents = useMemo(
+    () => filteredStudents.slice(0, visibleStudentLimit),
+    [filteredStudents, visibleStudentLimit]
+  );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col text-right">
+    <div data-admin-panel="true" className="min-h-screen bg-[#080c14] text-slate-100 flex flex-col text-right">
       {/* Top Admin Header */}
-      <header className="p-4 md:px-8 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4 sticky top-0 z-40 backdrop-blur-xl">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400">
-            <Settings className="w-6 h-6 animate-spin-slow" />
+      <header className="px-4 md:px-8 h-16 md:h-[72px] bg-[#0f1623]/95 backdrop-blur-xl border-b border-slate-800/80 flex items-center justify-between gap-4 sticky top-0 z-40">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
+            <Settings className="w-5 h-5" />
           </div>
-          <div>
-            <h1 className="text-xl md:text-2xl font-black text-white flex items-center gap-2">
-              <span>قسم التحكم الإداري الشامل</span>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                منصة أقسام رعد
-              </span>
+          <div className="min-w-0">
+            <h1 className="text-base md:text-lg font-bold text-white truncate">
+              قسم التحكم الإداري الشامل
             </h1>
-            <p className="text-xs text-slate-400">
-              إدارة المشتركين، أشرطة التقدم، الصيانة، البث المباشر، التعديل والحذف، وتصاميم المنصة
+            <p className="text-[11px] text-slate-400 truncate hidden sm:block">
+              إدارة المشتركين، الكورسات، المحتوى، الصيانة، البث المباشر، والتصاميم
             </p>
           </div>
         </div>
 
-        {/* Floating Top Toast Notification (always visible above modals & scroll) */}
+        {/* Floating Top Toast Notification */}
         {saveStatus && (
           <div
             role="status"
@@ -2925,10 +3110,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
             className="fixed top-4 left-1/2 -translate-x-1/2 z-[120] w-[92%] max-w-lg pointer-events-auto animate-in fade-in slide-in-from-top-3 duration-200"
           >
             <div
-              className={`rounded-2xl px-4 py-3.5 shadow-2xl backdrop-blur-xl border-2 flex items-start gap-3 ${
+              className={`rounded-2xl px-4 py-3.5 shadow-2xl border flex items-start gap-3 ${
                 saveToastDetails?.variant === 'error'
-                  ? 'bg-rose-950/95 border-rose-500/70 text-rose-100 shadow-rose-900/40'
-                  : 'bg-slate-900/95 border-emerald-500/80 text-white shadow-emerald-500/25'
+                  ? 'bg-rose-950 border-rose-500/70 text-rose-100'
+                  : 'bg-[#0f1623] border-emerald-500/70 text-white'
               }`}
             >
               <div
@@ -2945,11 +3130,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 )}
               </div>
               <div className="flex-1 min-w-0 space-y-0.5 text-right">
-                <p className="text-xs md:text-sm font-black leading-snug">
+                <p className="text-xs md:text-sm font-bold leading-snug">
                   {saveToastDetails?.title || saveStatus}
                 </p>
                 {saveToastDetails?.subtitle && (
-                  <p className="text-[11px] font-bold text-emerald-300/90 leading-relaxed">
+                  <p className="text-[11px] font-medium text-emerald-300/90 leading-relaxed">
                     {saveToastDetails.subtitle}
                   </p>
                 )}
@@ -2973,73 +3158,106 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           </div>
         )}
 
-        <div className="flex items-center gap-3">
-          {/* Main Global Save Button ("وداخل قسم التحكم ضيف زر حفظ التغييرات الان لما اضغط عليه يحفظ كل شيء") */}
+        <div className="flex items-center gap-2 shrink-0">
+          {toggleDarkMode && (
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                isDarkMode
+                  ? 'bg-[#101726] hover:bg-slate-800 text-amber-300 border-slate-700'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200'
+              }`}
+              title={isDarkMode ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن'}
+            >
+              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <span className="hidden md:inline">{isDarkMode ? 'الوضع الفاتح' : 'الوضع الداكن'}</span>
+            </button>
+          )}
+
           <button
             onClick={handleSaveAllGlobalChanges}
             disabled={isGlobalSaving}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs md:text-sm shadow-xl shadow-emerald-600/30 transition transform active:scale-95 hover:scale-105 cursor-pointer disabled:opacity-50"
-            title="حفظ كافة الإعدادات والخيارات والتصاميم والتنبيهات فوراً في Firebase"
+            data-preserve-colors="true"
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs md:text-sm transition cursor-pointer disabled:opacity-50"
+            title="حفظ كافة الإعدادات والخيارات والتصاميم والتنبيهات فوراً"
           >
             <Save className="w-4 h-4" />
-            <span>{isGlobalSaving ? 'جاري حفظ كل شيء...' : 'حفظ التغييرات الآن'}</span>
+            <span>{isGlobalSaving ? 'جاري الحفظ...' : 'حفظ التغييرات'}</span>
           </button>
 
           <button
             onClick={onExit}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs md:text-sm font-bold border border-slate-700 transition"
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#101726] hover:bg-slate-800 text-slate-200 text-xs md:text-sm font-bold border border-slate-700 transition cursor-pointer"
           >
-            <span>الخروج إلى واجهة الطلاب</span>
+            <span className="hidden sm:inline">واجهة الطلاب</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* Admin Tabs */}
-      <div className="bg-slate-900/60 border-b border-slate-800 px-4 md:px-8 py-2 overflow-x-auto">
+      {/* Architectural Admin Navigation Bar */}
+      <nav className="bg-[#0b1120] border-b border-slate-800/80 px-4 md:px-8 py-2.5 overflow-x-auto">
         <div className="flex items-center gap-2 min-w-max">
           <button
             onClick={() => setActiveTab('courses')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition ${
+            data-preserve-colors={activeTab === 'courses' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'courses'
-                ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
-                : 'text-indigo-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-indigo-600 border-indigo-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
           >
             <BookOpen className="w-4 h-4" />
-            <span>الكورسات ({courses.length}) 📚</span>
+            <span className="tabular-nums">الكورسات ({courses.length})</span>
           </button>
 
           <button
             onClick={() => setActiveTab('students')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition ${
+            data-preserve-colors={activeTab === 'students' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'students'
-                ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-blue-600 border-blue-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
           >
             <Users className="w-4 h-4" />
-            <span>الطلاب المشتركين ({students.length})</span>
+            <span className="tabular-nums">الطلاب ({students.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('content')}
+            data-preserve-colors={activeTab === 'content' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              activeTab === 'content'
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
+            }`}
+          >
+            <FolderTree className="w-4 h-4" />
+            <span>إدارة المحتوى</span>
           </button>
 
           <button
             onClick={() => setActiveTab('platform_lock')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition ${
+            data-preserve-colors={activeTab === 'platform_lock' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'platform_lock'
-                ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/20'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-rose-600 border-rose-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
           >
             <Lock className="w-4 h-4" />
-            <span>قفل المنصة والصيانة والواتساب</span>
+            <span>قفل المنصة والواتساب</span>
           </button>
 
           <button
             onClick={() => setActiveTab('announcement')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition ${
+            data-preserve-colors={activeTab === 'announcement' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'announcement'
-                ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-amber-600 border-amber-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
           >
             <Bell className="w-4 h-4" />
@@ -3048,10 +3266,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
           <button
             onClick={() => setActiveTab('live_stream')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition ${
+            data-preserve-colors={activeTab === 'live_stream' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'live_stream'
-                ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/20'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-purple-600 border-purple-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
           >
             <Tv className="w-4 h-4" />
@@ -3059,66 +3278,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           </button>
 
           <button
-            onClick={() => setActiveTab('content')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition ${
-              activeTab === 'content'
-                ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'
-            }`}
-          >
-            <FolderTree className="w-4 h-4" />
-            <span>إدارة المحتوى (تعديل وحذف وإضافة)</span>
-          </button>
-
-          <button
             onClick={() => setActiveTab('designs')}
-            className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs md:text-sm font-black transition ${
+            data-preserve-colors={activeTab === 'designs' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'designs'
-                ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 shadow-lg shadow-amber-500/25'
-                : 'text-amber-400 hover:text-amber-300 hover:bg-amber-500/10'
+                ? 'bg-amber-500 border-amber-400 text-slate-950'
+                : 'bg-[#101726] border-slate-800 text-amber-400 hover:border-amber-500/40'
             }`}
           >
             <Palette className="w-4 h-4" />
-            <span>تصاميمي 🎨</span>
+            <span>تصاميمي</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('auth_images')}
+            data-preserve-colors={activeTab === 'auth_images' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              activeTab === 'auth_images'
+                ? 'bg-teal-600 border-teal-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-teal-400 hover:border-teal-500/40'
+            }`}
+          >
+            <ImageIcon className="w-4 h-4" />
+            <span>صور التسجيل</span>
           </button>
 
           <button
             onClick={() => setActiveTab('intro_lesson')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition ${
+            data-preserve-colors={activeTab === 'intro_lesson' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'intro_lesson'
-                ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20'
-                : 'text-amber-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-amber-600 border-amber-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-amber-400 hover:border-amber-500/40'
             }`}
           >
-            <Film className="w-4 h-4 text-amber-400" />
-            <span>الحصة التعريفية 🎬</span>
+            <Film className="w-4 h-4" />
+            <span>الحصة التعريفية</span>
           </button>
 
           <button
             onClick={() => setActiveTab('features')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition ${
+            data-preserve-colors={activeTab === 'features' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'features'
-                ? 'bg-amber-500 text-slate-950 font-black shadow-lg shadow-amber-500/20'
-                : 'text-amber-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-amber-500 border-amber-400 text-slate-950'
+                : 'bg-[#101726] border-slate-800 text-amber-400 hover:border-amber-500/40'
             }`}
           >
-            <Sparkles className="w-4 h-4 text-amber-400" />
-            <span>المميزات ⭐</span>
+            <Sparkles className="w-4 h-4" />
+            <span>المميزات</span>
           </button>
 
           <button
             onClick={() => setActiveTab('footer')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs md:text-sm font-black transition ${
+            data-preserve-colors={activeTab === 'footer' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
               activeTab === 'footer'
-                ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/25'
-                : 'text-sky-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-sky-600 border-sky-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-sky-400 hover:border-sky-500/40'
             }`}
           >
             <LinkIcon className="w-4 h-4" />
-            <span>الفوتر 🔗</span>
+            <span>الفوتر</span>
           </button>
         </div>
-      </div>
+      </nav>
 
       {/* Main Tab Content */}
       <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full">
@@ -3151,7 +3375,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 <button
                   type="button"
                   onClick={handleOpenAddCourse}
-                  className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-indigo-600/30 transition transform hover:scale-105 cursor-pointer"
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-indigo-600/25 transition cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>إضافة كورس جديد 📚</span>
@@ -3178,7 +3402,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                           <img
                             src={course.imageUrl}
                             alt={course.title}
-                            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                            className="w-full h-full object-cover transition duration-200"
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-slate-500">
@@ -3190,12 +3414,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                         {/* Lock / Free badge */}
                         <div className="absolute top-3 right-3">
                           {course.isLocked ? (
-                            <span className="px-3 py-1 rounded-full text-xs font-black bg-rose-600/90 text-white backdrop-blur-md shadow-md flex items-center gap-1">
+                            <span className="px-3 py-1 rounded-full text-xs font-black bg-rose-600 text-white shadow-md flex items-center gap-1">
                               <Lock className="w-3.5 h-3.5" />
                               <span>مقفول ({course.price || '199 ريال'})</span>
                             </span>
                           ) : (
-                            <span className="px-3 py-1 rounded-full text-xs font-black bg-emerald-600/90 text-white backdrop-blur-md shadow-md flex items-center gap-1">
+                            <span className="px-3 py-1 rounded-full text-xs font-black bg-emerald-600 text-white shadow-md flex items-center gap-1">
                               <Unlock className="w-3.5 h-3.5" />
                               <span>مفتوح مجاناً 🔓</span>
                             </span>
@@ -3297,27 +3521,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
         {/* ================= TAB 1: STUDENTS ================= */}
         {activeTab === 'students' && (() => {
-          const unspecifiedCount = students.filter((st) => isStudentUnspecified(st)).length;
-          const vipCount = students.filter((st) => st.isVip).length;
-          const pausedCount = students.filter((st) => st.isCounterPaused).length;
-          const activeCount = students.filter((st) => !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip).length;
-          const blockedCount = students.filter((st) => st.isIndividuallyBlocked).length;
-
-          const filteredStudents = students.filter((st) => {
-            if (studentSearchQuery.trim()) {
-              const q = studentSearchQuery.toLowerCase().trim();
-              const matchName = st.name?.toLowerCase().includes(q);
-              const matchEmail = st.email?.toLowerCase().includes(q);
-              const matchId = st.id?.toLowerCase().includes(q);
-              if (!matchName && !matchEmail && !matchId) return false;
-            }
-            if (studentFilter === 'unspecified') return isStudentUnspecified(st);
-            if (studentFilter === 'active') return !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip;
-            if (studentFilter === 'vip') return st.isVip;
-            if (studentFilter === 'paused') return st.isCounterPaused;
-            if (studentFilter === 'blocked') return st.isIndividuallyBlocked;
-            return true;
-          });
+          const { unspecifiedCount, vipCount, pausedCount, activeCount, blockedCount } = studentSummary;
 
           return (
             <div className="space-y-5">
@@ -3357,14 +3561,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                   <input
                     type="text"
                     value={studentSearchQuery}
-                    onChange={(e) => setStudentSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setStudentSearchQuery(e.target.value);
+                      setVisibleStudentLimit(40);
+                    }}
                     placeholder="ابحث باسم الطالب أو البريد الإلكتروني..."
                     className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-slate-900 border border-slate-800 text-white placeholder-slate-500 text-xs font-bold focus:outline-none focus:border-indigo-500 transition"
                   />
                   {studentSearchQuery && (
                     <button
                       type="button"
-                      onClick={() => setStudentSearchQuery('')}
+                      onClick={() => {
+                        setStudentSearchQuery('');
+                        setVisibleStudentLimit(40);
+                      }}
                       className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -3376,7 +3586,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                 <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-900/90 border border-slate-800 rounded-2xl">
                   <button
                     type="button"
-                    onClick={() => setStudentFilter('all')}
+                    onClick={() => {
+                      setStudentFilter('all');
+                      setVisibleStudentLimit(40);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
                       studentFilter === 'all'
                         ? 'bg-indigo-600 text-white shadow-md'
@@ -3388,7 +3601,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
                   <button
                     type="button"
-                    onClick={() => setStudentFilter('unspecified')}
+                    onClick={() => {
+                      setStudentFilter('unspecified');
+                      setVisibleStudentLimit(40);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'unspecified'
                         ? 'bg-amber-500 text-slate-950 shadow-md font-black'
@@ -3403,7 +3619,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
                   <button
                     type="button"
-                    onClick={() => setStudentFilter('active')}
+                    onClick={() => {
+                      setStudentFilter('active');
+                      setVisibleStudentLimit(40);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'active'
                         ? 'bg-emerald-600 text-white shadow-md'
@@ -3418,7 +3637,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
                   <button
                     type="button"
-                    onClick={() => setStudentFilter('vip')}
+                    onClick={() => {
+                      setStudentFilter('vip');
+                      setVisibleStudentLimit(40);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'vip'
                         ? 'bg-yellow-500 text-slate-950 shadow-md font-black'
@@ -3431,7 +3653,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
                   <button
                     type="button"
-                    onClick={() => setStudentFilter('paused')}
+                    onClick={() => {
+                      setStudentFilter('paused');
+                      setVisibleStudentLimit(40);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'paused'
                         ? 'bg-purple-600 text-white shadow-md'
@@ -3444,7 +3669,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
                   <button
                     type="button"
-                    onClick={() => setStudentFilter('blocked')}
+                    onClick={() => {
+                      setStudentFilter('blocked');
+                      setVisibleStudentLimit(40);
+                    }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'blocked'
                         ? 'bg-rose-600 text-white shadow-md'
@@ -3496,7 +3724,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                           </td>
                         </tr>
                       ) : (
-                        filteredStudents.map((st) => {
+                        visibleStudents.map((st) => {
                           let daysLeft = 0;
                         let elapsedDays = 0;
                         if (st.subscriptionEndDate) {
@@ -3507,7 +3735,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
                         const isExpanded = expandedStudentId === st.id;
                         const studentWatchedIds = st.watchedVideoIds || [];
-                        const studentAttempts = examAttempts.filter((a) => a.userId === st.id);
+                        const studentAttempts = attemptsByUserId.get(st.id) || [];
                         const currentRedInput =
                           studentRedMessageInput[st.id] !== undefined
                             ? studentRedMessageInput[st.id]
@@ -3515,7 +3743,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
                         return (
                           <React.Fragment key={st.id}>
-                            <tr className={`hover:bg-slate-800/40 transition ${isExpanded ? 'bg-slate-800/60 border-l-4 border-amber-500' : ''}`}>
+                            <tr className={`raad-list-row hover:bg-slate-800/40 transition ${isExpanded ? 'bg-slate-800/60 ring-1 ring-inset ring-amber-500/40' : ''}`}>
                               {/* Name & status badges with Expand Arrow ("سهم بجانب اسم كل طالب") */}
                               <td className="p-4">
                                 <div className="font-bold text-white flex items-center gap-2">
@@ -3657,7 +3885,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                                 <button
                                   type="button"
                                   onClick={() => handleOpenCourseActivationModal(st)}
-                                  className="px-3.5 py-1.5 text-xs font-black rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md shadow-emerald-600/30 transition flex items-center justify-center gap-1.5 cursor-pointer transform hover:scale-105 mx-auto"
+                                  className="px-3.5 py-1.5 text-xs font-black rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md shadow-emerald-600/25 transition flex items-center justify-center gap-1.5 cursor-pointer mx-auto"
                                   title="تفعيل كورس لهذا الطالب وفتح المنصة له"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -4182,7 +4410,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                                             <button
                                               type="button"
                                               onClick={() => handleOpenIssueCertModal(st)}
-                                              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-600 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs shadow-lg shadow-amber-500/25 transition flex items-center justify-center gap-2 cursor-pointer transform hover:scale-[1.02]"
+                                              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-yellow-500 to-amber-600 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs shadow-lg shadow-amber-500/25 transition flex items-center justify-center gap-2 cursor-pointer"
                                             >
                                               <Award className="w-4 h-4" />
                                               <span>إصدار شهادة تفوق معتمدة للطالب ({st.name}) 🎓</span>
@@ -4202,6 +4430,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                   </tbody>
                 </table>
               </div>
+              {filteredStudents.length > visibleStudents.length && (
+                <div className="p-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/60">
+                  <span className="text-xs font-bold text-slate-400 tabular-nums">
+                    عرض {visibleStudents.length} من أصل {filteredStudents.length} طالب
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleStudentLimit((prev) => prev + 40)}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition cursor-pointer"
+                    >
+                      عرض 40 طالب إضافي
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleStudentLimit(filteredStudents.length)}
+                      className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition cursor-pointer"
+                    >
+                      عرض الكل ({filteredStudents.length})
+                    </button>
+                  </div>
+                </div>
+              )}
               </div>
             </div>
           );
@@ -4504,8 +4755,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                       updatedAt: new Date().toISOString(),
                     };
                     setAnnouncementState(cleared);
-                    await setDoc(doc(db, 'system_settings', 'global'), { announcement: cleared }, { merge: true });
                     notifySave('تم مسح وإلغاء التنبيه العام بنجاح 🗑️');
+                    await persistGlobalSettingsPatch({ announcement: cleared });
                   }}
                   className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
                 >
@@ -4603,8 +4854,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                       updatedAt: new Date().toISOString(),
                     };
                     setLiveStreamState(cleared);
-                    await setDoc(doc(db, 'system_settings', 'global'), { liveStream: cleared }, { merge: true });
                     notifySave('تم إيقاف وحذف بيانات البث المباشر بنجاح 🗑️');
+                    await persistGlobalSettingsPatch({ liveStream: cleared });
                   }}
                   className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
                 >
@@ -5674,7 +5925,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
               <button
                 onClick={handleSaveTheme}
-                className="flex items-center gap-2 px-8 py-3 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/25 transition transform hover:scale-105"
+                className="flex items-center gap-2 px-8 py-3 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/25 transition cursor-pointer"
               >
                 <Save className="w-5 h-5" />
                 <span>حفظ وتطبيق التصميم للجميع</span>
@@ -5893,6 +6144,172 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
           </div>
         )}
 
+        {/* ================= TAB 6.5: "صور التسجيل" (LOGIN & LANDING IMAGES) ================= */}
+        {activeTab === 'auth_images' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2.5">
+                  <ImageIcon className="w-6 h-6 text-teal-400" />
+                  <span>إدارة صور صفحة تسجيل الدخول والواجهة الرئيسية</span>
+                </h2>
+                <p className="text-xs md:text-sm text-slate-400 mt-1">
+                  يمكنك من هنا تغيير كل الصور التي تظهر للطلاب في الواجهة الترحيبية وصفحة تسجيل الدخول وإنشاء الحساب فوراً.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveAuthImages}
+                disabled={isSavingAuthImages}
+                data-preserve-colors="true"
+                className="flex items-center gap-2 px-6 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-teal-600/20 transition cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSavingAuthImages ? 'جاري الحفظ...' : 'حفظ وتطبيق صور التسجيل للجميع'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {(
+                [
+                  {
+                    key: 'loginStudioImageUrl',
+                    title: 'الصورة الجانبية في صفحة تسجيل الدخول',
+                    desc: 'تظهر في العمود الجانبي لصفحة تسجيل الدخول وإنشاء الحساب.',
+                    defaultPreview: authStudioDefaultImg,
+                    placeholder: 'https://example.com/login-studio.jpg',
+                    optionalEmptyLabel: 'افتراضية مدمجة',
+                  },
+                  {
+                    key: 'landingHeroImageUrl',
+                    title: 'صورة الواجهة الرئيسية قبل الدخول',
+                    desc: 'تظهر في أعلى الصفحة الرئيسية التعريفية قبل انتقال الطالب للدخول.',
+                    defaultPreview: heroWorkspaceDefaultImg,
+                    placeholder: 'https://example.com/hero-workspace.jpg',
+                    optionalEmptyLabel: 'افتراضية مدمجة',
+                  },
+                  {
+                    key: 'loginLogoUrl',
+                    title: 'شعار صفحة تسجيل الدخول (اللوجو الخاص)',
+                    desc: 'يظهر في أعلى صفحة تسجيل الدخول وبطاقة البريد (اتركه فارغاً لاستخدام شعار المنصة العام).',
+                    defaultPreview: systemSettings.logoUrl || '',
+                    placeholder: 'https://example.com/auth-logo.png',
+                    optionalEmptyLabel: 'يستخدم الشعار العام للمنصة',
+                  },
+                  {
+                    key: 'loginCardBannerUrl',
+                    title: 'صورة بنر أعلى بطاقة تسجيل الدخول (اختياري)',
+                    desc: 'تظهر كصورة ترحيبية أعلى نموذج تسجيل الدخول مباشرة عند إضافتها.',
+                    defaultPreview: '',
+                    placeholder: 'https://example.com/login-banner.jpg',
+                    optionalEmptyLabel: 'غير مفعلة حالياً (اختيارية)',
+                  },
+                  {
+                    key: 'loginBackgroundImageUrl',
+                    title: 'صورة خلفية صفحة تسجيل الدخول (اختياري)',
+                    desc: 'تظهر كخلفية كاملة لصفحة تسجيل الدخول مع تظليل يحافظ على وضوح النصوص.',
+                    defaultPreview: '',
+                    placeholder: 'https://example.com/login-bg.jpg',
+                    optionalEmptyLabel: 'خلفية صافية افتراضية',
+                  },
+                ] as const
+              ).map((slot) => {
+                const currentVal = authImagesState[slot.key] || '';
+                const previewSrc = currentVal.trim() || slot.defaultPreview;
+                const isUploading = uploadingAuthImageKey === slot.key;
+
+                return (
+                  <div
+                    key={slot.key}
+                    className="rounded-2xl bg-[#0f1623] border border-slate-800 p-5 flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm sm:text-base font-bold text-white">{slot.title}</h3>
+                          <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">{slot.desc}</p>
+                        </div>
+                        {currentVal.trim() && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAuthImagesState((prev) => ({
+                                ...prev,
+                                [slot.key]: '',
+                              }))
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/50 text-slate-300 hover:text-rose-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
+                            title="استعادة الوضع الافتراضي"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>استعادة</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Preview Frame */}
+                      <div className="aspect-[16/9] w-full rounded-xl overflow-hidden border border-slate-800 bg-[#080c14] flex items-center justify-center relative">
+                        {previewSrc ? (
+                          <img
+                            src={previewSrc}
+                            alt={slot.title}
+                            referrerPolicy="no-referrer"
+                            className={`w-full h-full ${
+                              slot.key === 'loginLogoUrl' ? 'object-contain p-4' : 'object-cover'
+                            }`}
+                          />
+                        ) : (
+                          <div className="text-center space-y-1.5 p-4 text-slate-500">
+                            <ImageIcon className="w-8 h-8 mx-auto opacity-40" />
+                            <span className="text-xs font-bold block">{slot.optionalEmptyLabel}</span>
+                          </div>
+                        )}
+                        <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/75 border border-white/10 text-[10px] font-bold text-slate-200">
+                          {currentVal.trim() ? 'صورة مخصصة' : slot.optionalEmptyLabel}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={currentVal}
+                        onChange={(e) =>
+                          setAuthImagesState((prev) => ({
+                            ...prev,
+                            [slot.key]: e.target.value,
+                          }))
+                        }
+                        placeholder={slot.placeholder}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#080c14] border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-teal-500 text-left"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition cursor-pointer">
+                          <Upload className="w-3.5 h-3.5 text-teal-400" />
+                          <span>{isUploading ? 'جاري ضغط وتجهيز الصورة...' : 'رفع صورة من الجهاز'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={isUploading}
+                            onChange={(e) => handleAuthImageFileUpload(slot.key, e)}
+                            className="hidden"
+                          />
+                        </label>
+                        <span className="text-[10px] text-slate-500">
+                          يتم ضغط الصورة تلقائياً لضمان سرعة التحميل
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* ================= TAB 7: INTRO LESSON (الحصة التعريفية) ================= */}
         {activeTab === 'intro_lesson' && (
           <div className="max-w-4xl mx-auto space-y-6">
@@ -6092,12 +6509,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                     </button>
                   </div>
 
-                  <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black shadow-inner border border-slate-800">
+                  <div
+                    className={`aspect-video w-full rounded-2xl overflow-hidden shadow-inner border ${
+                      isDarkMode ? 'bg-[#060911] border-slate-800' : 'bg-[#eef3f9] border-slate-200'
+                    }`}
+                  >
                     <SmartVideoPlayer
                       key={`${introLessonState.videoUrl}-${introLessonState.backupUrl || ''}`}
                       url={introLessonState.videoUrl}
                       backupUrl={introLessonState.backupUrl}
                       title={introLessonState.title || 'معاينة الحصة التعريفية'}
+                      isDarkMode={isDarkMode}
                     />
                   </div>
                 </div>
@@ -6636,7 +7058,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: SET STUDENT DAYS (WITH QUICK BUTTONS & UNLIMITED) ================= */}
       {studentForDaysModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-200">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl text-right space-y-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2.5">
@@ -6842,7 +7264,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: INDIVIDUAL STUDENT BLOCK MODAL ================= */}
       {studentForBlockModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-200">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl text-right space-y-5">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2.5 text-rose-400">
@@ -6946,7 +7368,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: DELETE STUDENT (PERMANENT VS NORMAL) ================= */}
       {deletingStudent && (
-        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-200">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl text-right space-y-6">
             <div className="p-3.5 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-2xl w-fit mx-auto">
               <ShieldAlert className="w-8 h-8" />
@@ -6963,33 +7385,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
             <div className="space-y-3 pt-2">
               <button
+                type="button"
+                disabled={isDeletingStudent}
                 onClick={() => handleConfirmDelete(true)}
-                className="w-full p-4 rounded-2xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/50 text-rose-300 font-bold text-right transition group"
+                className="w-full p-4 rounded-2xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/50 text-rose-300 font-bold text-right transition group disabled:opacity-50"
               >
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-sm font-black text-white">🚫 حذف دائم وحظر كامل</span>
                   <span className="text-[10px] px-2 py-0.5 rounded bg-rose-500 text-white font-bold">نهائي</span>
                 </div>
                 <p className="text-xs text-rose-300/80">
-                  لو ضغطته لا يمكنه تسجيل الدخول أو إنشاء حساب بهذا البريد أبداً في المنصة.
+                  لو ضغطته لا يمكنه تسجيل الدخول أو إنشاء حساب بهذا الحساب (البريد أو تليجرام) أبداً في المنصة.
                 </p>
               </button>
 
               <button
+                type="button"
+                disabled={isDeletingStudent}
                 onClick={() => handleConfirmDelete(false)}
-                className="w-full p-4 rounded-2xl bg-slate-800 hover:bg-slate-700/80 border border-slate-700 text-slate-200 font-bold text-right transition"
+                className="w-full p-4 rounded-2xl bg-slate-800 hover:bg-slate-700/80 border border-slate-700 text-slate-200 font-bold text-right transition disabled:opacity-50"
               >
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-sm font-black text-white">🔄 حذف عادي للحساب</span>
                   <span className="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300">عادي</span>
                 </div>
                 <p className="text-xs text-slate-400">
-                  يحذف حساب الطالب وسجله نهائياً من قاعدة البيانات، وعند دخوله مجدداً بتليجرام يبدأ كطالب جديد بدون أي كورسات مفعلة.
+                  يحذف الحساب ويصفّر جميع بياناته (الدورات المفعلة، الاسم، الألوان، المجلدات والاختبارات)، وعند دخوله بنفس الحساب يبدأ من الصفر كطالب جديد.
                 </p>
               </button>
             </div>
 
             <button
+              type="button"
+              disabled={isDeletingStudent}
               onClick={() => setDeletingStudent(null)}
               className="w-full py-2.5 rounded-xl text-xs text-slate-400 hover:text-white transition"
             >
@@ -7001,7 +7429,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: ADD / EDIT SECTION ================= */}
       {isAddingSection && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
           <form
             onSubmit={editingSection ? handleUpdateSection : handleCreateSection}
             className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4"
@@ -7066,7 +7494,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: ADD / EDIT RESOURCE ================= */}
       {isAddingResource && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
           <form
             onSubmit={editingResource ? handleUpdateResource : handleCreateResource}
             className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4"
@@ -7131,7 +7559,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: ADD / EDIT CONTENT ITEM ================= */}
       {isAddingItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/75 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-2xl w-full my-auto space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <h3 className="text-lg font-black text-white flex items-center gap-2">
@@ -7602,11 +8030,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
                         </span>
                       )}
                     </div>
-                    <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black border border-slate-700">
+                    <div
+                      className={`aspect-video w-full rounded-2xl overflow-hidden border ${
+                        isDarkMode ? 'bg-[#060911] border-slate-700' : 'bg-[#eef3f9] border-slate-200'
+                      }`}
+                    >
                       <SmartVideoPlayer
                         url={itemUrl.trim()}
                         backupUrl={itemBackupUrl || editingItem?.backupUrl}
                         title={itemTitle || 'معاينة الفيديو'}
+                        isDarkMode={isDarkMode}
                       />
                     </div>
                   </div>
@@ -8329,7 +8762,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: CONFIRM SAVE CHANGES (تأكيد حفظ التعديلات) ================= */}
       {isConfirmSaveOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-200">
           <div className="bg-slate-900 border-2 border-emerald-500/70 rounded-3xl p-6 max-w-md w-full space-y-5 shadow-2xl shadow-emerald-500/25">
             <div className="flex items-center gap-3 pb-3 border-b border-slate-800">
               <div className="p-3 rounded-2xl bg-emerald-500/20 text-emerald-400">
@@ -8415,7 +8848,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: QUICK LINK EXAM AND FILE TO VIDEO ================= */}
       {isQuickLinkModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/75 overflow-y-auto">
           <div className="bg-slate-900 border-2 border-amber-500/50 rounded-3xl p-5 md:p-6 max-w-2xl w-full my-auto space-y-5 max-h-[92vh] overflow-y-auto shadow-2xl shadow-amber-500/10">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
@@ -8611,7 +9044,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: UNIFIED DELETE CONFIRMATION (SECTIONS, RESOURCES, CONTENT ITEMS) ================= */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-200">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl text-right space-y-6">
             <div className="p-4 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-2xl w-fit mx-auto">
               <Trash2 className="w-8 h-8" />
@@ -8668,7 +9101,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: ADD / EDIT COURSE ================= */}
       {isAddingCourse && (
-        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/75 overflow-y-auto animate-in fade-in duration-200">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 max-w-2xl w-full shadow-2xl text-right my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800">
               <div className="flex items-center gap-3">
@@ -8931,7 +9364,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: CONFIRM COURSE IMAGE CHANGE ================= */}
       {showCourseImageConfirmModal && editingCourse && (
-        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-150">
+        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-150">
           <div className="bg-slate-900 border border-purple-500/40 rounded-3xl p-6 md:p-7 max-w-md w-full shadow-2xl text-right space-y-5">
             <div className="flex items-center gap-3">
               <div className="p-3 rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-400 shrink-0">
@@ -9013,7 +9446,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
         const examsAndFilesCount = matchedItems.filter((i) => i.type !== 'video').length;
 
         return (
-          <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-200">
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl text-right space-y-5">
               <div className="p-4 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-2xl w-fit mx-auto">
                 <Trash2 className="w-8 h-8" />
@@ -9088,7 +9521,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExit, systemSettings }
 
       {/* ================= MODAL: STUDENT COURSE ACTIVATION ================= */}
       {studentForCourseActivation && (
-        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-200">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 max-w-lg w-full shadow-2xl text-right space-y-6">
             <div className="flex items-center justify-between pb-4 border-b border-slate-800">
               <div className="flex items-center gap-3">

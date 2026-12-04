@@ -196,9 +196,10 @@ export function buildFallbackTelegramUser(params: {
   username?: string;
   photoUrl?: string;
   existing?: StudentUser | null;
+  forceFresh?: boolean;
 }): StudentUser {
   const telegramIdStr = String(params.telegramId).trim();
-  const existing = params.existing || getCachedTelegramUser(telegramIdStr);
+  const existing = params.forceFresh ? null : (params.existing || getCachedTelegramUser(telegramIdStr));
   const nowIso = new Date().toISOString();
 
   if (existing) {
@@ -212,8 +213,10 @@ export function buildFallbackTelegramUser(params: {
     };
   }
 
+  const freshId = params.forceFresh ? `tg_${telegramIdStr}_${Date.now()}` : `tg_${telegramIdStr}`;
+
   return {
-    id: `tg_${telegramIdStr}`,
+    id: freshId,
     name: params.name || (params.username ? params.username : `طالب_${telegramIdStr}`),
     email: params.username ? `${params.username.toLowerCase()}@telegram.raad` : `tg_${telegramIdStr}@telegram.raad`,
     password: `tg_${telegramIdStr}_pass`,

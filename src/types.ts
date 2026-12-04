@@ -42,6 +42,9 @@ export interface StudentUser {
   certificateIssued?: CertificateData | null; // شهادة الطالب المعتمدة والمصدرة من الإدارة
   telegramId?: string | number;
   telegramUsername?: string;
+  googleUid?: string;
+  authProvider?: 'email' | 'telegram' | 'google';
+  hasCustomDisplayName?: boolean;
   photoUrl?: string;
   avatarUrl?: string;
   isDeleted?: boolean; // علامة الحذف لتسجيل الخروج الفوري للطالب في وقتها
@@ -141,6 +144,7 @@ export interface FolderItem {
   userId: string;
   courseId?: string; // معرّف الكورس التابع له المجلد
   title: string;
+  color?: string; // لون مخصص للمجلد (Hex أو اسم لون)
   isDefaultMistakesFolder?: boolean;
   createdAt: string;
 }
@@ -268,6 +272,15 @@ export interface FriendChallengeDoc {
   updatedAt?: string;
 }
 
+export interface AuthImagesConfig {
+  landingHeroImageUrl?: string;
+  loginStudioImageUrl?: string;
+  loginCardBannerUrl?: string;
+  loginBackgroundImageUrl?: string;
+  loginLogoUrl?: string;
+  updatedAt?: string;
+}
+
 export interface SystemSettings {
   isPlatformLocked: boolean;
   lockReason: 'maintenance' | 'subscription' | 'none';
@@ -283,6 +296,7 @@ export interface SystemSettings {
   activeTheme: ThemeConfig;
   introLesson?: IntroLessonConfig;
   features?: FeaturesConfig;
+  authImages?: AuthImagesConfig;
   logoUrl?: string;
   catalogUpdatedAt?: number;
   updatedAt?: string;

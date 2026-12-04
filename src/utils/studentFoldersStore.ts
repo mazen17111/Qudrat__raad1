@@ -185,11 +185,14 @@ export function normalizeFolderItem(raw: any, fallbackUserId = ''): FolderItem |
     title: rawTitle,
   });
 
+  const rawColor = typeof raw.color === 'string' ? raw.color.trim() : '';
+
   return {
     id,
     userId: typeof raw.userId === 'string' && raw.userId ? raw.userId : fallbackUserId,
     courseId: typeof raw.courseId === 'string' && raw.courseId ? raw.courseId : 'course_default_1',
     title: isMistakes ? 'مجلد الأخطاء' : rawTitle.trim() || 'مجلد خاص',
+    ...(rawColor ? { color: rawColor } : {}),
     isDefaultMistakesFolder: isMistakes,
     createdAt:
       typeof raw.createdAt === 'string' && raw.createdAt
@@ -697,6 +700,7 @@ export function createLocalFolder(
   params: {
     courseId?: string;
     title: string;
+    color?: string;
     isDefaultMistakesFolder?: boolean;
   }
 ): FolderItem {
@@ -717,11 +721,14 @@ export function createLocalFolder(
     }
   }
 
+  const trimmedColor = typeof params.color === 'string' ? params.color.trim() : '';
+
   const newFolder: FolderItem = {
     id: generateLocalFolderId(isMistakes ? 'local_mistakes' : 'local_folder'),
     userId,
     courseId,
     title: isMistakes ? 'مجلد الأخطاء' : params.title.trim() || 'مجلد خاص',
+    ...(trimmedColor ? { color: trimmedColor } : {}),
     isDefaultMistakesFolder: isMistakes,
     createdAt: new Date().toISOString(),
   };
@@ -750,7 +757,7 @@ export function addLocalFolder(userId: string, folder: FolderItem): void {
 export function updateLocalFolder(
   userId: string,
   folderId: string,
-  patch: Partial<Pick<FolderItem, 'title' | 'courseId'>>
+  patch: Partial<Pick<FolderItem, 'title' | 'courseId' | 'color'>>
 ): void {
   if (!userId || !folderId) return;
   const bucket = getOrInitBucket(userId);
@@ -765,6 +772,11 @@ export function updateLocalFolder(
         : {}),
       ...(typeof patch.courseId === 'string' && patch.courseId
         ? { courseId: patch.courseId }
+        : {}),
+      ...(typeof patch.color === 'string'
+        ? patch.color.trim()
+          ? { color: patch.color.trim() }
+          : { color: undefined }
         : {}),
     };
   });
@@ -903,4 +915,41 @@ export function clearStudentFoldersMemoryCache(): void {
   buckets.clear();
   inFlightIdbHydrate.clear();
   inFlightFoldersSync.clear();
+}
+
+export async function purgeStudentFoldersCompletely(userId: string): Promise<void> {
+  if (!userId) return;
+  buckets.delete(userId);
+  inFlightIdbHydrate.delete(userId);
+  inFlightFoldersSync.delete(userId);
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(getFoldersKey(userId));
+      localStorage.removeItem(getFolderQuestionsKey(userId));
+      localStorage.removeItem(getDeletedKey(userId));
+      localStorage.removeItem(getDeletedFoldersKey(userId));
+      localStorage.removeItem(getMetaKey(userId));
+    } catch {}
+  }
+
+  try {
+    const database = await openFoldersDatabase();
+    if (database) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = database.transaction(IDB_STORE, 'readwrite');
+          const store = tx.objectStore(IDB_STORE);
+          store.delete(userId);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+  } catch {}
+
+  emit(userId);
 }

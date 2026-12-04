@@ -56,6 +56,7 @@ import {
   reportFirestoreListenerError,
 } from '../firebase';
 import { saveLocalExamAttempt } from '../utils/examAttemptsCache';
+import { savePersistentStudentProfile } from '../utils/studentPersistenceFallback';
 import {
   addLocalFolderQuestion,
   createLocalFolder,
@@ -1132,8 +1133,20 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         }
       }
 
-      // 3. Commit exam result + student stats in ONE Firestore batch (folders stay local-only)
-      if (!isQuotaExceededActive()) {
+      // Save updated exam stats to session & persistent account backup immediately
+      try {
+        const updatedUser: StudentUser = {
+          ...currentUser,
+          totalExamsTaken: updatedCount,
+          averageScore: updatedAvg,
+        };
+        localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
+        localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
+        savePersistentStudentProfile(updatedUser);
+      } catch {}
+
+      // 3. Commit exam result + student stats in ONE Firestore batch with fast timeout
+      if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
         const userUpdatePayload: Record<string, unknown> = {
           totalExamsTaken: updatedCount,
           averageScore: updatedAvg,
@@ -1162,7 +1175,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               batch.set(ref, data);
             }
           });
-          await batch.commit();
+          await Promise.race([
+            batch.commit(),
+            new Promise<void>((resolve) => setTimeout(resolve, 4000)),
+          ]);
         }
       }
 

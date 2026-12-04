@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Sun,
   Moon,
@@ -7,11 +7,14 @@ import {
   FileCheck2,
   Cpu,
   FolderKanban,
+  Layers,
+  ShieldCheck,
 } from 'lucide-react';
 import { SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
+import heroWorkspaceImg from '../assets/images/hero_learning_workspace_1796390023195.jpg';
 
 interface LandingPageProps {
   systemSettings: SystemSettings;
@@ -107,7 +110,6 @@ const DualExamSystemsIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
     className="w-full h-36 select-none"
     aria-hidden="true"
   >
-    {/* Computer Frame */}
     <rect
       x="20"
       y="14"
@@ -118,17 +120,14 @@ const DualExamSystemsIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       stroke={isDarkMode ? '#334155' : '#CBD5E1'}
       strokeWidth="2"
     />
-    {/* Stand */}
     <rect x="142" y="126" width="36" height="8" fill={isDarkMode ? '#334155' : '#94A3B8'} />
     <rect x="120" y="134" width="80" height="5" rx="2.5" fill={isDarkMode ? '#475569' : '#64748B'} />
 
-    {/* Right Half: Nimr Teal System (#00a59a) */}
     <rect x="163" y="22" width="129" height="96" rx="6" fill={isDarkMode ? '#0B2828' : '#F0FDFA'} stroke="#00A59A" strokeWidth="1.5" />
     <rect x="163" y="22" width="129" height="18" rx="4" fill="#00A59A" />
     <text x="227" y="34" textAnchor="middle" fill="#FFFFFF" fontSize="9.5" fontWeight="800">
       نظام نمر (قياس)
     </text>
-    {/* Question Grid Tiles */}
     <rect x="172" y="48" width="16" height="14" rx="2" fill="#2E7D32" />
     <rect x="192" y="48" width="16" height="14" rx="2" fill="#2E7D32" />
     <rect x="212" y="48" width="16" height="14" rx="2" fill="#4A90E2" />
@@ -138,7 +137,6 @@ const DualExamSystemsIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
     <rect x="172" y="84" width="90" height="8" rx="3" fill={isDarkMode ? '#115E59' : '#CCFBF1'} />
     <rect x="172" y="99" width="54" height="12" rx="3" fill="#00A59A" />
 
-    {/* Left Half: Blue System (#005A8C) */}
     <rect x="28" y="22" width="129" height="96" rx="6" fill={isDarkMode ? '#0B1E33' : '#F0F9FF'} stroke="#005A8C" strokeWidth="1.5" />
     <rect x="28" y="22" width="129" height="18" rx="4" fill="#005A8C" />
     <text x="92" y="34" textAnchor="middle" fill="#FFFFFF" fontSize="9.5" fontWeight="800">
@@ -170,7 +168,6 @@ const LevelAssessmentIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       fill={isDarkMode ? '#0F172A' : '#F8FAFC'}
       stroke={isDarkMode ? '#1E293B' : '#E2E8F0'}
     />
-    {/* Left Trajectory Chart */}
     <line x1="36" y1="112" x2="180" y2="112" stroke={isDarkMode ? '#334155' : '#CBD5E1'} strokeWidth="1.5" />
     <line x1="36" y1="34" x2="36" y2="112" stroke={isDarkMode ? '#334155' : '#CBD5E1'} strokeWidth="1.5" />
     <rect x="48" y="86" width="18" height="26" rx="3" fill="#3B82F6" fillOpacity="0.45" />
@@ -187,7 +184,6 @@ const LevelAssessmentIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
     <circle cx="141" cy="34" r="4" fill="#F59E0B" />
     <circle cx="168" cy="28" r="4.5" fill="#10B981" stroke="#FFFFFF" strokeWidth="1.5" />
 
-    {/* Right Circular Score Gauge */}
     <circle
       cx="244"
       cy="75"
@@ -246,7 +242,6 @@ const QuestionFoldersIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       fill={isDarkMode ? '#0F172A' : '#F8FAFC'}
       stroke={isDarkMode ? '#1E293B' : '#E2E8F0'}
     />
-    {/* Folder 1: Custom Folder (Blue) */}
     <path
       d="M32 42C32 38.5 34.5 36 38 36H76L84 44H136C139.5 44 142 46.5 142 50V110C142 113.5 139.5 116 136 116H38C34.5 116 32 113.5 32 110V42Z"
       fill={isDarkMode ? '#1E3A8A' : '#DBEAFE'}
@@ -259,7 +254,6 @@ const QuestionFoldersIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       مجلداتي الخاصة
     </text>
 
-    {/* Folder 2: Mistakes Folder (Amber / Rose) */}
     <path
       d="M178 42C178 38.5 180.5 36 184 36H222L230 44H282C285.5 44 288 46.5 288 50V110C288 113.5 285.5 116 282 116H184C180.5 116 178 113.5 178 110V42Z"
       fill={isDarkMode ? '#451A03' : '#FEF3C7'}
@@ -272,7 +266,6 @@ const QuestionFoldersIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       مجلد الأخطاء التراكمي
     </text>
 
-    {/* Bookmark Connector Badge in Center */}
     <circle cx="160" cy="76" r="14" fill="#10B981" />
     <path d="M155 71H165V83L160 79.5L155 83V71Z" fill="#FFFFFF" />
   </svg>
@@ -287,8 +280,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const { t } = useDialect();
   const activeTheme = systemSettings.activeTheme;
+  const heroImageSrc = systemSettings.authImages?.landingHeroImageUrl?.trim() || heroWorkspaceImg;
+  const effectiveLogoUrl = systemSettings.authImages?.loginLogoUrl?.trim() || systemSettings.logoUrl;
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // Clean WhatsApp & Telegram contact links from cached/default settings (0 Firestore reads)
+  useEffect(() => {
+    setHeroImgFailed(false);
+  }, [heroImageSrc]);
+
   const rawWhatsapp = systemSettings.whatsappNumber || '966500000000';
   const cleanWhatsapp = rawWhatsapp.replace(/[^0-9]/g, '') || '966500000000';
   const whatsappUrl = `https://wa.me/${cleanWhatsapp}?text=${encodeURIComponent(
@@ -296,7 +295,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   )}`;
 
   const rawTelegram = systemSettings.telegramUsername || '@raad_aksam';
-  const cleanTelegram = rawTelegram.replace(/^@/, '').replace(/^https?:\/\/t\.me\//i, '').trim() || 'raad_aksam';
+  const cleanTelegram =
+    rawTelegram.replace(/^@/, '').replace(/^https?:\/\/t\.me\//i, '').trim() || 'raad_aksam';
   const telegramUrl = `https://t.me/${cleanTelegram}`;
 
   const excellenceBoxes = [
@@ -305,28 +305,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       title: 'شرح أقسام رعد',
       desc: 'شروحات تأسيسية مركزة تبسط القوانين وتكشف لك أسرع طرق الحل في القدرات.',
       icon: Video,
-      accentClass: isDarkMode ? 'text-sky-400 bg-sky-500/10 border-sky-500/25' : 'text-sky-700 bg-sky-50 border-sky-200',
+      iconTone: isDarkMode ? 'text-sky-400' : 'text-sky-700',
     },
     {
       num: '02',
       title: 'اختبار أقسام رعد',
       desc: 'اختبارات تفاعلية شاملة ومحدثة بتوقيت حقيقي وتصحيح فوري مع التوضيح.',
       icon: FileCheck2,
-      accentClass: isDarkMode ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/25' : 'text-emerald-700 bg-emerald-50 border-emerald-200',
+      iconTone: isDarkMode ? 'text-emerald-400' : 'text-emerald-700',
     },
     {
       num: '03',
       title: 'نظام أقسام رعد',
       desc: 'أنظمة اختبار محاكية لبيئة الاختبار الفعلية تضمن جاهزيتك الكاملة بدون مفاجآت.',
       icon: Cpu,
-      accentClass: isDarkMode ? 'text-amber-400 bg-amber-500/10 border-amber-500/25' : 'text-amber-700 bg-amber-50 border-amber-200',
+      iconTone: isDarkMode ? 'text-amber-400' : 'text-amber-700',
     },
     {
       num: '04',
       title: 'مجلدات أقسام رعد',
       desc: 'تجميع ذكي وتراكمي للأخطاء مع حفظ الأسئلة المهمة وتصديرها بصيغة PDF.',
       icon: FolderKanban,
-      accentClass: isDarkMode ? 'text-indigo-400 bg-indigo-500/10 border-indigo-500/25' : 'text-indigo-700 bg-indigo-50 border-indigo-200',
+      iconTone: isDarkMode ? 'text-indigo-400' : 'text-indigo-700',
     },
   ];
 
@@ -361,179 +361,298 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     <div
       dir="rtl"
       className={`min-h-screen flex flex-col justify-between transition-colors ${
-        isDarkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
+        isDarkMode ? 'bg-[#080c14] text-slate-100' : 'bg-[#f8fafc] text-slate-900'
       }`}
     >
-      {/* ================= TOP NAVIGATION BAR (Clean 3-Zone Contract) ================= */}
+      {/* ================= CLEAN 3-ZONE EDITORIAL TOP NAVIGATION ================= */}
       <header
-        className={`border-b sticky top-0 z-40 ${
+        className={`sticky top-0 z-40 border-b backdrop-blur-md transition-colors ${
           isDarkMode
-            ? 'bg-slate-950 border-slate-800/80 text-white'
-            : 'bg-white border-slate-200 text-slate-900'
+            ? 'bg-[#080c14]/90 border-slate-800/80 text-white'
+            : 'bg-white/90 border-slate-200/90 text-slate-900'
         }`}
       >
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-8">
-          {/* Zone 1: Single-line Brand Title */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
+          {/* Zone 1: Brand Wordmark */}
           <a
             href="#hero"
-            className="flex items-center gap-2 sm:gap-2.5 whitespace-nowrap shrink-0 min-w-0"
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 min-w-0"
           >
             <BrandLogo
-              customLogoUrl={systemSettings.logoUrl}
+              customLogoUrl={effectiveLogoUrl}
               size="sm"
               primaryColor={activeTheme?.primary || '#059669'}
             />
-            <span className="text-sm sm:text-lg font-black tracking-tight truncate">
+            <span className="text-base sm:text-lg font-extrabold tracking-tight truncate">
               منصة أقسام رعد
             </span>
           </a>
 
-          {/* Zone 2: Clean Text Nav Links */}
+          {/* Zone 2: Minimal Text Links */}
           <nav
-            className={`hidden md:flex items-center gap-6 text-sm font-bold ${
-              isDarkMode ? 'text-slate-300' : 'text-slate-700'
+            className={`hidden md:flex items-center gap-7 text-sm font-semibold ${
+              isDarkMode ? 'text-slate-300' : 'text-slate-600'
             }`}
           >
             <a
               href="#hero"
-              className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavHome}
             </a>
             <a
               href="#excellence-100"
-              className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavExcellence}
             </a>
             <a
               href="#platform-tech"
-              className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavTech}
             </a>
             <a
               href="#contact-us"
-              className="hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavContact}
             </a>
           </nav>
 
-          {/* Zone 3: Dark / Light Mode Switch */}
+          {/* Zone 3: Compact Theme Toggle + Primary Login Action */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={toggleDarkMode}
-              className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl border text-[11px] sm:text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                 isDarkMode
                   ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
-                  : 'bg-slate-100 border-slate-200 text-slate-900 hover:bg-slate-200'
+                  : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'
               }`}
               title={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
+              aria-label={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
             >
-              {isDarkMode ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
-              <span>{isDarkMode ? 'الوضع الفاتح' : 'الوضع الليلي'}</span>
+              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              data-preserve-colors="true"
+              onClick={onGoToLogin}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>دخول الطالب</span>
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         </div>
 
-        {/* Clean Mobile Sub-Nav Strip */}
+        {/* Clean Mobile Sub-Nav */}
         <nav
-          className={`md:hidden border-t px-3 py-2 flex items-center justify-around gap-2 text-[11px] font-bold overflow-x-auto ${
+          className={`md:hidden border-t px-4 py-2 flex items-center justify-around gap-3 text-xs font-semibold overflow-x-auto ${
             isDarkMode
-              ? 'border-slate-800/80 bg-slate-950/90 text-slate-300'
-              : 'border-slate-100 bg-slate-50/90 text-slate-700'
+              ? 'border-slate-800/70 bg-[#0b101b] text-slate-300'
+              : 'border-slate-200/70 bg-slate-50 text-slate-700'
           }`}
         >
-          <a href="#hero" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+          <a href="#hero" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
             {t.landingNavHome}
           </a>
-          <a href="#excellence-100" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+          <a href="#excellence-100" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
             {t.landingNavExcellence}
           </a>
-          <a href="#platform-tech" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+          <a href="#platform-tech" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
             {t.landingNavTech}
           </a>
-          <a href="#contact-us" className="whitespace-nowrap px-2 py-0.5 rounded-md hover:opacity-80">
+          <a href="#contact-us" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
             {t.landingNavContact}
           </a>
         </nav>
       </header>
 
       <main className="flex-1">
-        {/* ================= 1. HERO SECTION ================= */}
+        {/* ================= 1. ASYMMETRIC ARCHITECTURAL HERO ================= */}
         <section
           id="hero"
-          className={`relative overflow-hidden border-b ${
-            isDarkMode
-              ? 'bg-gradient-to-b from-slate-950 via-slate-900/70 to-slate-950 border-slate-800/80'
-              : 'bg-gradient-to-b from-white via-slate-50 to-white border-slate-200'
+          className={`relative border-b ${
+            isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90 bg-white'
           }`}
         >
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-20 lg:py-24 flex flex-col items-center text-center">
-            {/* Large Prominent Uploaded Platform Logo */}
-            <div
-              className={`p-2.5 sm:p-4 rounded-2xl border shadow-xl mb-5 sm:mb-7 ${
-                isDarkMode
-                  ? 'bg-slate-900/90 border-slate-800 shadow-black/40'
-                  : 'bg-white border-slate-200 shadow-slate-200/70'
-              }`}
-            >
-              <BrandLogo
-                customLogoUrl={systemSettings.logoUrl}
-                size="3xl"
-                primaryColor={activeTheme?.primary || '#059669'}
-              />
-            </div>
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-16 lg:py-20">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+              {/* Right Column: Editorial Typography & Direct Actions */}
+              <div className="lg:col-span-6 space-y-6 text-right">
+                <div className="flex items-center gap-3">
+                  <BrandLogo
+                    customLogoUrl={effectiveLogoUrl}
+                    size="md"
+                    primaryColor={activeTheme?.primary || '#059669'}
+                  />
+                  <div className="text-xs sm:text-sm font-bold tracking-wide text-emerald-500">
+                    منصة أقسام رعد
+                  </div>
+                </div>
 
-            {/* Bold Main Platform Headline */}
-            <h1
-              className={`text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight text-balance leading-tight ${
-                isDarkMode ? 'text-white' : 'text-slate-950'
-              }`}
-            >
-              منصة أقسام رعد
-            </h1>
+                <h1
+                  className={`text-3xl sm:text-5xl lg:text-[3.35rem] font-extrabold tracking-tight leading-[1.15] text-balance ${
+                    isDarkMode ? 'text-white' : 'text-slate-950'
+                  }`}
+                >
+                  طريقك الواضح لإتقان أقسام القدرات والوصول إلى 100%
+                </h1>
 
-            <p
-              className={`mt-3.5 sm:mt-4 max-w-2xl text-xs sm:text-base lg:text-lg leading-relaxed font-semibold ${
-                isDarkMode ? 'text-slate-300' : 'text-slate-700'
-              }`}
-            >
-              {t.landingHeroSubtitle}
-            </p>
+                <p
+                  className={`text-sm sm:text-base lg:text-lg leading-relaxed max-w-xl font-medium ${
+                    isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                  }`}
+                >
+                  {t.landingHeroSubtitle}
+                </p>
 
-            {/* Single Prominent Primary CTA Button */}
-            <div className="mt-6 sm:mt-10 w-full sm:w-auto">
-              <button
-                type="button"
-                data-preserve-colors="true"
-                onClick={onGoToLogin}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 sm:gap-3 px-6 sm:px-10 py-3.5 sm:py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-black text-sm sm:text-lg shadow-xl shadow-emerald-600/25 transition cursor-pointer whitespace-nowrap"
-              >
-                <span>{t.landingLoginCta}</span>
-                <ArrowLeft className="w-5 h-5 shrink-0" />
-              </button>
+                {/* Primary + Secondary Action */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    data-preserve-colors="true"
+                    onClick={onGoToLogin}
+                    className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm sm:text-base shadow-lg shadow-emerald-600/20 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{t.landingLoginCta}</span>
+                    <ArrowLeft className="w-4 h-4 shrink-0" />
+                  </button>
+
+                  <a
+                    href="#platform-tech"
+                    className={`inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border font-bold text-sm sm:text-base transition whitespace-nowrap ${
+                      isDarkMode
+                        ? 'border-slate-700 text-slate-200 hover:bg-slate-900'
+                        : 'border-slate-300 text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Layers className="w-4 h-4 shrink-0 text-emerald-500" />
+                    <span>استكشف أنظمة التدريب</span>
+                  </a>
+                </div>
+
+                {/* Unboxed Hairline Metric Strip */}
+                <div
+                  className={`pt-6 border-t grid grid-cols-3 gap-4 ${
+                    isDarkMode ? 'border-slate-800/80' : 'border-slate-200'
+                  }`}
+                >
+                  <div>
+                    <div className="text-lg sm:text-2xl font-extrabold tabular-nums text-emerald-500">
+                      100%
+                    </div>
+                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      هدف الإتقان الشامل
+                    </div>
+                  </div>
+                  <div className={`border-r pr-4 ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                    <div className={`text-lg sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                      نمر + الأزرق
+                    </div>
+                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      محاكاة قياس الحقيقية
+                    </div>
+                  </div>
+                  <div className={`border-r pr-4 ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                    <div className={`text-lg sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                      PDF ذكي
+                    </div>
+                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      مجلد أخطاء تراكمي
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Left Column: Architectural Studio Showcase Frame */}
+              <div className="lg:col-span-6">
+                <div
+                  className={`relative rounded-2xl border overflow-hidden ${
+                    isDarkMode
+                      ? 'bg-[#0f1623] border-slate-800 shadow-2xl shadow-black/50'
+                      : 'bg-slate-100 border-slate-200 shadow-xl shadow-slate-200/60'
+                  }`}
+                >
+                  <div className="aspect-[16/10] w-full relative overflow-hidden">
+                    {!heroImgFailed ? (
+                      <img
+                        src={heroImageSrc}
+                        alt="بيئة التعلم والمذاكرة في منصة أقسام رعد"
+                        referrerPolicy="no-referrer"
+                        onError={() => setHeroImgFailed(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-950 flex items-center justify-center">
+                        <BrandLogo
+                          customLogoUrl={effectiveLogoUrl}
+                          size="3xl"
+                          primaryColor={activeTheme?.primary || '#059669'}
+                        />
+                      </div>
+                    )}
+                    <div
+                      className="absolute inset-0 pointer-events-none"
+                      style={{
+                        background:
+                          'linear-gradient(to top, rgba(8, 12, 20, 0.88) 0%, rgba(8, 12, 20, 0.25) 50%, transparent 100%)',
+                      }}
+                    />
+
+                    {/* Crisp Inset Frame Caption */}
+                    <div
+                      data-preserve-colors="true"
+                      className="absolute inset-x-0 bottom-0 p-4 sm:p-6 flex items-end justify-between gap-4 text-white"
+                    >
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>منهجية تدريب موثوقة ومتجددة</span>
+                        </div>
+                        <div className="text-sm sm:text-lg font-extrabold text-white">
+                          شروحات مركّزة · بنوك أسئلة · تصحيح فوري
+                        </div>
+                      </div>
+                      <div className="hidden sm:block text-left shrink-0 border-r border-white/20 pr-4">
+                        <div className="text-2xl font-extrabold tabular-nums text-white" dir="ltr">
+                          100%
+                        </div>
+                        <div className="text-[10px] text-slate-300 font-semibold">
+                          جاهزية الاختبار
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        {/* ================= 2. 100% EXCELLENCE SECTION (قسم التميز والـ 100%) ================= */}
+        {/* ================= 2. EDITORIAL EXCELLENCE INDEX (100% MASTERY) ================= */}
         <section
           id="excellence-100"
-          className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-6 sm:pt-14 sm:pb-8"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16 lg:py-20"
         >
-          <div className="text-center max-w-2xl mx-auto mb-8 sm:mb-10">
-            <h2
-              className={`text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-balance ${
-                isDarkMode ? 'text-white' : 'text-slate-950'
-              }`}
-            >
-              محور التميز والوصول إلى 100%
-            </h2>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8 sm:mb-10">
+            <div className="space-y-2 max-w-2xl">
+              <div className="text-xs font-extrabold tracking-wide text-emerald-500">
+                منهجية التفوق الدراسي
+              </div>
+              <h2
+                className={`text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight ${
+                  isDarkMode ? 'text-white' : 'text-slate-950'
+                }`}
+              >
+                محور التميز والوصول إلى 100%
+              </h2>
+            </div>
             <p
-              className={`mt-2.5 text-sm sm:text-base font-medium ${
+              className={`text-xs sm:text-sm max-w-md font-medium leading-relaxed ${
                 isDarkMode ? 'text-slate-400' : 'text-slate-600'
               }`}
             >
@@ -541,118 +660,105 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </p>
           </div>
 
-          {/* Hub Layout: 2 Boxes on Right + Central "100" Symbol + 2 Boxes on Left */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-center">
-            {/* Right Side Boxes (01 & 02 in RTL) */}
-            <div className="lg:col-span-4 space-y-5 order-2 lg:order-1">
-              {excellenceBoxes.slice(0, 2).map((box) => {
-                const IconComp = box.icon;
-                return (
-                  <div
-                    key={box.num}
-                    className={`raad-card-interactive p-5 sm:p-6 rounded-2xl border ${
-                      isDarkMode
-                        ? 'bg-slate-900/95 border-slate-800 hover:border-slate-700'
-                        : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-3 mb-3">
-                      <span
-                        className={`text-xs font-mono font-black tabular-nums ${
-                          isDarkMode ? 'text-slate-400' : 'text-slate-500'
-                        }`}
-                      >
-                        {box.num}
-                      </span>
-                      <div className={`p-2.5 rounded-xl border ${box.accentClass}`}>
-                        <IconComp className="w-5 h-5" />
-                      </div>
-                    </div>
-                    <h3
-                      className={`text-lg font-black mb-1.5 ${
-                        isDarkMode ? 'text-white' : 'text-slate-950'
-                      }`}
-                    >
-                      {box.title}
-                    </h3>
-                    <p
-                      className={`text-xs sm:text-sm leading-relaxed ${
-                        isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                      }`}
-                    >
-                      {box.desc}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Centerpiece: Prominent "100" Visual Hub */}
-            <div className="lg:col-span-4 flex flex-col items-center justify-center py-2 sm:py-4 order-1 lg:order-2">
-              <div
-                className={`relative w-48 h-48 sm:w-64 sm:h-64 rounded-full border-2 flex items-center justify-center p-3.5 sm:p-4 ${
-                  isDarkMode
-                    ? 'bg-slate-900/60 border-emerald-500/35 shadow-2xl shadow-emerald-950/50'
-                    : 'bg-white border-emerald-500/40 shadow-xl shadow-emerald-100'
-                }`}
-              >
-                {/* Inner Structural Ring */}
-                <div
-                  data-preserve-colors="true"
-                  className="w-full h-full rounded-full bg-gradient-to-br from-emerald-600 via-teal-600 to-blue-700 flex flex-col items-center justify-center text-white text-center shadow-inner p-3 sm:p-4"
-                >
-                  <div
-                    className="text-5xl sm:text-7xl font-black tabular-nums tracking-tight leading-none"
-                    dir="ltr"
-                  >
-                    100
-                  </div>
-                  <div className="mt-1.5 sm:mt-2 text-xs sm:text-sm font-black text-white/95">
-                    هدفنا الدرجة الكاملة
-                  </div>
-                </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Editorial 100% Pillar Card */}
+            <div
+              data-preserve-colors="true"
+              className="lg:col-span-4 rounded-2xl p-7 sm:p-8 bg-gradient-to-br from-emerald-700 via-teal-800 to-slate-900 text-white flex flex-col justify-between gap-8 border border-emerald-500/30 shadow-xl"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-bold text-emerald-200 tracking-wide">
+                  المعيار الذهبي
+                </span>
+                <BrandLogo
+                  customLogoUrl={effectiveLogoUrl}
+                  size="sm"
+                  primaryColor="#10b981"
+                />
               </div>
+
+              <div>
+                <div
+                  className="text-6xl sm:text-7xl font-extrabold tabular-nums tracking-tight leading-none text-white"
+                  dir="ltr"
+                >
+                  100%
+                </div>
+                <h3 className="text-xl font-extrabold mt-4 text-white">
+                  هدفنا الدرجة الكاملة
+                </h3>
+                <p className="text-xs sm:text-sm text-emerald-100/90 leading-relaxed mt-2">
+                  كل أداة داخل المنصة — من الفيديو التأسيسي حتى مجلد الأخطاء — صُممت لبناء سرعتك ودقتك يوم الاختبار الفعلي.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                data-preserve-colors="true"
+                onClick={onGoToLogin}
+                className="w-full py-3 px-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <span>ابدأ رحلتك الآن</span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+              </button>
             </div>
 
-            {/* Left Side Boxes (03 & 04 in RTL) */}
-            <div className="lg:col-span-4 space-y-5 order-3">
-              {excellenceBoxes.slice(2, 4).map((box) => {
+            {/* Clean Architectural 2x2 Grid with Hairline Dividers */}
+            <div
+              className={`lg:col-span-8 rounded-2xl border overflow-hidden grid grid-cols-1 sm:grid-cols-2 ${
+                isDarkMode
+                  ? 'bg-[#0d1320] border-slate-800 divide-y sm:divide-y-0'
+                  : 'bg-white border-slate-200 shadow-xs'
+              }`}
+            >
+              {excellenceBoxes.map((box, index) => {
                 const IconComp = box.icon;
+                const borderClasses = `${
+                  index % 2 === 0
+                    ? isDarkMode
+                      ? 'sm:border-l sm:border-slate-800'
+                      : 'sm:border-l sm:border-slate-200'
+                    : ''
+                } ${
+                  index < 2
+                    ? isDarkMode
+                      ? 'sm:border-b sm:border-slate-800'
+                      : 'sm:border-b sm:border-slate-200'
+                    : ''
+                }`;
                 return (
                   <div
                     key={box.num}
-                    className={`raad-card-interactive p-5 sm:p-6 rounded-2xl border ${
-                      isDarkMode
-                        ? 'bg-slate-900/95 border-slate-800 hover:border-slate-700'
-                        : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+                    className={`p-6 sm:p-7 flex flex-col justify-between gap-4 transition-colors ${borderClasses} ${
+                      isDarkMode ? 'hover:bg-slate-900/60' : 'hover:bg-slate-50/80'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-3 mb-3">
+                    <div className="flex items-center justify-between gap-3">
                       <span
-                        className={`text-xs font-mono font-black tabular-nums ${
-                          isDarkMode ? 'text-slate-400' : 'text-slate-500'
+                        className={`text-xs font-mono font-bold tabular-nums ${
+                          isDarkMode ? 'text-slate-500' : 'text-slate-400'
                         }`}
                       >
                         {box.num}
                       </span>
-                      <div className={`p-2.5 rounded-xl border ${box.accentClass}`}>
-                        <IconComp className="w-5 h-5" />
-                      </div>
+                      <IconComp className={`w-5 h-5 ${box.iconTone}`} />
                     </div>
-                    <h3
-                      className={`text-lg font-black mb-1.5 ${
-                        isDarkMode ? 'text-white' : 'text-slate-950'
-                      }`}
-                    >
-                      {box.title}
-                    </h3>
-                    <p
-                      className={`text-xs sm:text-sm leading-relaxed ${
-                        isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                      }`}
-                    >
-                      {box.desc}
-                    </p>
+                    <div>
+                      <h3
+                        className={`text-lg font-extrabold mb-1.5 ${
+                          isDarkMode ? 'text-white' : 'text-slate-950'
+                        }`}
+                      >
+                        {box.title}
+                      </h3>
+                      <p
+                        className={`text-xs sm:text-sm leading-relaxed ${
+                          isDarkMode ? 'text-slate-400' : 'text-slate-600'
+                        }`}
+                      >
+                        {box.desc}
+                      </p>
+                    </div>
                   </div>
                 );
               })}
@@ -660,24 +766,29 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* ================= 3. PLATFORM TECHNOLOGIES SECTION (قسم تقنيات منصة أقسام رعد) ================= */}
+        {/* ================= 3. PLATFORM TECHNOLOGIES GALLERY ================= */}
         <section
           id="platform-tech"
           className={`border-y ${
-            isDarkMode ? 'bg-slate-900/40 border-slate-800/80' : 'bg-white border-slate-200'
+            isDarkMode ? 'bg-[#0b101b] border-slate-800/80' : 'bg-white border-slate-200'
           }`}
         >
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-12 sm:pt-10 sm:pb-14">
-            <div className="text-center max-w-2xl mx-auto mb-8 sm:mb-10">
-              <h2
-                className={`text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-balance ${
-                  isDarkMode ? 'text-white' : 'text-slate-950'
-                }`}
-              >
-                تقنيات منصة أقسام رعد
-              </h2>
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8 sm:mb-10">
+              <div className="space-y-2 max-w-2xl">
+                <div className="text-xs font-extrabold tracking-wide text-blue-500">
+                  تقنيات التدريب والتقييم
+                </div>
+                <h2
+                  className={`text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight ${
+                    isDarkMode ? 'text-white' : 'text-slate-950'
+                  }`}
+                >
+                  تقنيات منصة أقسام رعد
+                </h2>
+              </div>
               <p
-                className={`mt-2.5 text-sm sm:text-base font-medium ${
+                className={`text-xs sm:text-sm max-w-md font-medium leading-relaxed ${
                   isDarkMode ? 'text-slate-400' : 'text-slate-600'
                 }`}
               >
@@ -691,17 +802,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   key={card.num}
                   className={`raad-card-interactive rounded-2xl border p-5 sm:p-6 flex flex-col gap-4 ${
                     isDarkMode
-                      ? 'bg-slate-900 border-slate-800 hover:border-slate-700'
-                      : 'bg-slate-50/90 border-slate-200 hover:border-slate-300 shadow-xs'
+                      ? 'bg-[#0f1623] border-slate-800'
+                      : 'bg-slate-50/70 border-slate-200'
                   }`}
                 >
-                  <div className="overflow-hidden rounded-xl">
-                    {card.illustration}
-                  </div>
+                  <div className="overflow-hidden rounded-xl">{card.illustration}</div>
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <h3
-                        className={`text-lg sm:text-xl font-black ${
+                        className={`text-base sm:text-lg font-extrabold ${
                           isDarkMode ? 'text-white' : 'text-slate-950'
                         }`}
                       >
@@ -727,16 +836,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               ))}
             </div>
 
-            {/* More Tech Callout + Discover CTA */}
+            {/* Sleek Action Strip */}
             <div
-              className={`mt-8 sm:mt-10 rounded-2xl border p-6 sm:p-7 text-center flex flex-col items-center justify-center gap-4 ${
+              className={`mt-8 sm:mt-10 rounded-2xl border p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-5 ${
                 isDarkMode
-                  ? 'bg-gradient-to-r from-blue-950/40 via-slate-900 to-sky-950/30 border-blue-500/25'
-                  : 'bg-gradient-to-r from-blue-50/80 via-white to-sky-50/80 border-blue-200 shadow-xs'
+                  ? 'bg-[#0f1623] border-slate-800'
+                  : 'bg-slate-50 border-slate-200'
               }`}
             >
               <p
-                className={`text-base sm:text-xl font-black leading-relaxed ${
+                className={`text-base sm:text-lg font-extrabold text-center md:text-right leading-relaxed ${
                   isDarkMode ? 'text-white' : 'text-slate-950'
                 }`}
               >
@@ -746,7 +855,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 type="button"
                 data-preserve-colors="true"
                 onClick={onGoToLogin}
-                className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 via-blue-600 to-sky-600 hover:from-blue-500 hover:to-sky-500 text-white font-black text-sm sm:text-base shadow-lg shadow-blue-600/25 transition transform hover:-translate-y-0.5 active:scale-95 cursor-pointer"
+                className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm sm:text-base transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>{t.landingDiscoverCta}</span>
                 <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -755,21 +864,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* ================= 4. CONTACT US SECTION (قسم تواصل معنا) ================= */}
+        {/* ================= 4. CONTACT US SECTION ================= */}
         <section
           id="contact-us"
-          className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-20"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16"
         >
-          <div className="text-center max-w-xl mx-auto mb-6 sm:mb-10">
-            <h2
-              className={`text-2xl sm:text-3xl font-black tracking-tight ${
-                isDarkMode ? 'text-white' : 'text-slate-950'
-              }`}
-            >
-              تواصل معنا
-            </h2>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+            <div className="space-y-1.5">
+              <div className="text-xs font-extrabold text-emerald-500">قنوات التواصل المباشر</div>
+              <h2
+                className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${
+                  isDarkMode ? 'text-white' : 'text-slate-950'
+                }`}
+              >
+                تواصل معنا
+              </h2>
+            </div>
             <p
-              className={`mt-2 text-xs sm:text-sm font-medium ${
+              className={`text-xs sm:text-sm font-medium max-w-md ${
                 isDarkMode ? 'text-slate-400' : 'text-slate-600'
               }`}
             >
@@ -777,27 +889,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-6">
-            {/* Rectangle 1: WhatsApp */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
             <a
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="raad-card-interactive group rounded-2xl p-4 sm:p-7 bg-[#128C7E] hover:bg-[#0F766E] text-white shadow-xl shadow-emerald-900/20 flex items-center justify-between gap-3 sm:gap-4"
+              className="raad-card-interactive group rounded-2xl p-5 sm:p-7 bg-[#0F766E] hover:bg-[#0D655E] text-white flex items-center justify-between gap-4"
             >
-              <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                  {/* Official WhatsApp Glyph */}
-                  <svg viewBox="0 0 32 32" className="w-7 h-7 sm:w-8 sm:h-8 fill-white" aria-hidden="true">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="w-12 h-12 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 32 32" className="w-7 h-7 fill-white" aria-hidden="true">
                     <path d="M16 3C8.82 3 3 8.82 3 16c0 2.48.7 4.88 2.02 6.96L3.3 29l6.24-1.64A12.93 12.93 0 0 0 16 29c7.18 0 13-5.82 13-13S23.18 3 16 3zm0 23.6c-2.06 0-4.08-.56-5.84-1.62l-.42-.25-3.7.97.99-3.6-.27-.44A10.56 10.56 0 0 1 5.4 16c0-5.85 4.75-10.6 10.6-10.6S26.6 10.15 26.6 16 21.85 26.6 16 26.6zm5.82-7.93c-.32-.16-1.88-.93-2.17-1.03-.29-.11-.5-.16-.71.16-.21.32-.82 1.03-1 1.24-.19.21-.37.24-.69.08-.32-.16-1.35-.5-2.57-1.59-.95-.85-1.59-1.9-1.78-2.22-.19-.32-.02-.49.14-.65.14-.14.32-.37.48-.56.16-.19.21-.32.32-.53.11-.21.05-.4-.03-.56-.08-.16-.71-1.72-.98-2.35-.26-.62-.52-.54-.71-.55h-.61c-.21 0-.56.08-.85.4-.29.32-1.11 1.08-1.11 2.64 0 1.56 1.14 3.07 1.3 3.28.16.21 2.24 3.42 5.42 4.79.76.33 1.35.52 1.81.67.76.24 1.45.21 2 .13.61-.09 1.88-.77 2.15-1.51.26-.74.26-1.38.18-1.51-.08-.13-.29-.21-.61-.37z" />
                   </svg>
                 </div>
                 <div className="text-right min-w-0">
-                  <h3 className="text-base sm:text-xl font-black text-white">
+                  <h3 className="text-base sm:text-lg font-extrabold text-white">
                     تواصل عبر واتساب
                   </h3>
-                  <p className="text-[11px] sm:text-sm text-white/90 font-medium mt-0.5 truncate">
+                  <p className="text-xs sm:text-sm text-white/85 font-medium mt-0.5 truncate">
                     رد سريع للاستفسارات والاشتراكات
                   </p>
                 </div>
@@ -805,26 +915,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <ArrowLeft className="w-5 h-5 text-white shrink-0 transition-transform group-hover:-translate-x-1" />
             </a>
 
-            {/* Rectangle 2: Telegram */}
             <a
               href={telegramUrl}
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="raad-card-interactive group rounded-2xl p-4 sm:p-7 bg-[#0088CC] hover:bg-[#0073AD] text-white shadow-xl shadow-sky-900/20 flex items-center justify-between gap-3 sm:gap-4"
+              className="raad-card-interactive group rounded-2xl p-5 sm:p-7 bg-[#0284C7] hover:bg-[#0369A1] text-white flex items-center justify-between gap-4"
             >
-              <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-                  {/* Official Telegram Glyph */}
-                  <svg viewBox="0 0 32 32" className="w-7 h-7 sm:w-8 sm:h-8 fill-white" aria-hidden="true">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="w-12 h-12 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <svg viewBox="0 0 32 32" className="w-7 h-7 fill-white" aria-hidden="true">
                     <path d="M27.7 5.2a1.4 1.4 0 0 0-1.46-.22L4.2 13.78a1.4 1.4 0 0 0 .06 2.62l5.6 1.87 2.1 6.72a1.2 1.2 0 0 0 2.02.48l3.15-3.22 5.95 4.41a1.4 1.4 0 0 0 2.2-.84l3.7-19.04a1.4 1.4 0 0 0-1.28-1.58zm-4.12 4.35-9.78 8.92a.8.8 0 0 0-.24.46l-.48 3.43-1.46-4.66 11.96-8.15z" />
                   </svg>
                 </div>
                 <div className="text-right min-w-0">
-                  <h3 className="text-base sm:text-xl font-black text-white">
+                  <h3 className="text-base sm:text-lg font-extrabold text-white">
                     تواصل عبر تليجرام
                   </h3>
-                  <p className="text-[11px] sm:text-sm text-white/90 font-medium mt-0.5 truncate">
+                  <p className="text-xs sm:text-sm text-white/85 font-medium mt-0.5 truncate">
                     الدعم المباشر ومتابعة التحديثات
                   </p>
                 </div>
@@ -835,7 +943,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
       </main>
 
-      {/* Redesigned 3-Column Platform Footer (Preserves 20-Click Admin Trigger + Dialect Switcher) */}
       <PlatformFooter
         isDarkMode={isDarkMode}
         systemSettings={systemSettings}

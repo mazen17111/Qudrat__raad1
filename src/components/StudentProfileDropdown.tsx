@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { LogOut, Check, ChevronDown, Sparkles, BookOpen, Palette } from 'lucide-react';
+import { LogOut, Check, ChevronDown, BookOpen, Palette, Edit3 } from 'lucide-react';
 import { StudentUser, CourseThemeColor } from '../types';
 import {
   COURSE_COLOR_OPTIONS,
@@ -14,11 +14,13 @@ import {
 } from '../utils/borderRadiusTheme';
 import { useDialect } from '../utils/dialect';
 import { PortalBackgroundTheme, getBackgroundSurfacePalette } from '../utils/backgroundTheme';
+import { StudentAvatar } from './StudentAvatar';
 
 interface StudentProfileDropdownProps {
   currentUser: StudentUser;
   onLogout: () => void;
   onNavigateToCourses?: () => void;
+  onEditDisplayName?: () => void;
   currentThemeColor: CourseThemeColor;
   onSelectThemeColor: (color: CourseThemeColor) => void;
   customThemeHex?: string;
@@ -34,6 +36,7 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   currentUser,
   onLogout,
   onNavigateToCourses,
+  onEditDisplayName,
   currentThemeColor,
   onSelectThemeColor,
   customThemeHex,
@@ -62,7 +65,6 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
     onSelectBorderRadiusStyle?.(style);
   };
 
-  // Close on outside click or escape key
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -104,7 +106,6 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
 
   return (
     <div className="relative" ref={dropdownRef} dir="rtl">
-      {/* ================= زر الطالب (Trigger Button) ================= */}
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
@@ -120,51 +121,54 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
               }
             : undefined
         }
-        className={`flex items-center gap-2 p-1 sm:pr-2.5 sm:pl-2 rounded-lg border transition shadow-xs cursor-pointer select-none group ${
+        className={`flex items-center gap-2.5 px-2 py-1.5 sm:px-2.5 sm:py-1.5 rounded-xl border transition-all cursor-pointer select-none group ${
           bgSurface
             ? isOpen
               ? 'ring-2 ring-sky-400/40 shadow-md'
               : ''
             : isOpen
             ? isDarkMode
-              ? 'bg-slate-700/90 border-sky-500/70 ring-2 ring-sky-500/30'
-              : 'bg-white border-sky-400 ring-2 ring-sky-400/30 shadow-md'
+              ? 'bg-[#172033] border-sky-500/60 ring-2 ring-sky-500/20'
+              : 'bg-white border-sky-500 ring-2 ring-sky-500/20 shadow-sm'
             : isDarkMode
-            ? 'bg-slate-800/80 border-slate-700/80 hover:bg-slate-750 hover:border-slate-600'
-            : 'bg-slate-100/90 border-slate-300 hover:bg-white hover:border-slate-400'
+            ? 'bg-[#101726] border-slate-800 hover:border-slate-600'
+            : 'bg-slate-50 border-slate-200 hover:bg-white hover:border-slate-300'
         }`}
-        title="اضغط لفتح القائمة وتخصيص الألوان"
+        title="فتح قائمة الطالب وتخصيص المظهر"
       >
-        {/* الصورة الدائرية */}
-        {currentUser?.photoUrl ? (
-          <img
-            src={currentUser.photoUrl}
-            alt={currentUser?.name || 'طالب'}
-            loading="lazy"
-            decoding="async"
-            className="w-8 h-8 rounded-full object-cover ring-2 ring-emerald-500/70 shadow-sm shrink-0"
-          />
-        ) : (
-          <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black text-xs flex items-center justify-center ring-2 ring-sky-400/50 shadow-sm shrink-0">
-            {currentUser?.name ? currentUser.name.trim().charAt(0) : 'ط'}
-          </div>
-        )}
+        <StudentAvatar
+          photoUrl={currentUser?.photoUrl}
+          avatarUrl={currentUser?.avatarUrl}
+          name={currentUser?.name}
+          sizeClass="w-8 h-8"
+          ringClass="ring-1 ring-emerald-500/60"
+          textClass="text-xs"
+        />
 
-        {/* الاسم والمعرف */}
-        <div className="hidden sm:flex flex-col text-right min-w-0 pr-0.5">
-          <span className={`text-xs font-black truncate max-w-[130px] group-hover:text-sky-400 transition-colors ${
-            isDarkMode ? 'text-white' : 'text-slate-900'
-          }`}>
+        <div className="hidden sm:flex flex-col text-right min-w-0">
+          <span
+            className={`text-xs font-bold truncate max-w-[130px] transition-colors ${
+              isDarkMode ? 'text-white group-hover:text-sky-300' : 'text-slate-900 group-hover:text-blue-700'
+            }`}
+          >
             {currentUser?.name || 'طالب رعد'}
           </span>
-          {currentUser?.telegramUsername && (
-            <span className="text-[10px] text-sky-400 font-bold truncate" dir="ltr">
+          {currentUser?.telegramUsername ? (
+            <span className="text-[10px] text-sky-400 font-semibold truncate max-w-[130px]" dir="ltr">
               @{currentUser.telegramUsername}
             </span>
-          )}
+          ) : currentUser?.email ? (
+            <span
+              className={`text-[10px] font-medium truncate max-w-[130px] ${
+                isDarkMode ? 'text-slate-400' : 'text-slate-500'
+              }`}
+              dir="ltr"
+            >
+              {currentUser.email}
+            </span>
+          ) : null}
         </div>
 
-        {/* سهم مؤشر القائمة */}
         <ChevronDown
           className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 shrink-0 ${
             isOpen ? 'rotate-180 text-sky-400' : ''
@@ -172,7 +176,6 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
         />
       </button>
 
-      {/* ================= القائمة المنسدلة (Dropdown Menu) ================= */}
       {isOpen && (
         <div
           data-no-hover-scale="true"
@@ -183,95 +186,116 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                   backgroundColor: bgSurface.menuElevatedBg,
                   borderColor: bgSurface.menuBorder,
                   color: bgSurface.textPrimary,
-                  backdropFilter: 'blur(16px)',
+                  backdropFilter: 'blur(18px)',
                 }
               : undefined
           }
-          className={`absolute left-0 sm:right-auto sm:left-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-lg border shadow-2xl p-3 z-50 animate-in fade-in zoom-in-95 duration-150 ${
+          className={`absolute left-0 mt-2.5 w-76 sm:w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl p-3.5 z-50 animate-in fade-in zoom-in-95 duration-150 ${
             bgSurface
               ? ''
               : isDarkMode
-              ? 'bg-slate-900 border-slate-700/90 text-white shadow-slate-950/80'
+              ? 'bg-[#0f1623] border-slate-800 text-white shadow-black/70'
               : 'bg-white border-slate-200 text-slate-900 shadow-slate-300/60'
           }`}
         >
-          {/* 1. ترويسة بيانات الطالب */}
+          {/* Student Header */}
           <div
             style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
-            className="p-2 pb-3 mb-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-3"
+            className={`pb-3 mb-2.5 border-b flex items-center gap-3 ${
+              isDarkMode ? 'border-slate-800' : 'border-slate-200'
+            }`}
           >
-            {currentUser?.photoUrl ? (
-              <img
-                src={currentUser.photoUrl}
-                alt={currentUser?.name || 'طالب'}
-                loading="lazy"
-                decoding="async"
-                className="w-10 h-10 rounded-full object-cover ring-2 ring-emerald-500/70 shrink-0"
-              />
-            ) : (
-              <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black text-sm flex items-center justify-center ring-2 ring-sky-400/50 shrink-0">
-                {currentUser?.name ? currentUser.name.trim().charAt(0) : 'ط'}
-              </div>
-            )}
+            <StudentAvatar
+              photoUrl={currentUser?.photoUrl}
+              avatarUrl={currentUser?.avatarUrl}
+              name={currentUser?.name}
+              sizeClass="w-10 h-10"
+              ringClass="ring-1 ring-emerald-500/60"
+              textClass="text-sm"
+            />
             <div className="min-w-0 flex-1 text-right">
-              <div className="text-sm font-black truncate text-slate-900 dark:text-white">
+              <div className={`text-sm font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                 {currentUser?.name || 'طالب رعد'}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {currentUser?.telegramUsername ? `@${currentUser.telegramUsername}` : (currentUser?.email || '')}
+              <div className={`text-[11px] truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`} dir="ltr">
+                {currentUser?.telegramUsername ? `@${currentUser.telegramUsername}` : currentUser?.email || ''}
               </div>
             </div>
           </div>
 
-          {/* 2. الخيارات الرئيسية (أولاً: حسابي، ثانياً: تسجيل خروج) */}
+          {/* Account Actions */}
           <div className="space-y-1">
-            {/* أولاً: كلمة حسابي (تنتقل لواجهة الكورسات) */}
             <button
               type="button"
               onClick={handleMyAccountClick}
-              className={`w-full flex items-center gap-2.5 p-2.5 rounded-lg text-xs font-black transition cursor-pointer ${
+              className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                 isDarkMode
-                  ? 'hover:bg-slate-800 text-slate-200 hover:text-white'
-                  : 'hover:bg-slate-100 text-slate-800 hover:text-black'
+                  ? 'hover:bg-white/5 text-slate-200 hover:text-white'
+                  : 'hover:bg-slate-100 text-slate-800 hover:text-slate-950'
               }`}
             >
-              <div className="w-8 h-8 rounded-md bg-sky-500/15 text-sky-500 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
                 <BookOpen className="w-4 h-4" />
               </div>
               <div className="text-right flex-1">
-                <div className="font-black text-xs">حسابي</div>
-                <div className="text-[10px] text-slate-400 font-normal">{t.goToCoursesSub}</div>
+                <div className="font-bold text-xs">حسابي</div>
+                <div className={`text-[10px] font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {t.goToCoursesSub}
+                </div>
               </div>
             </button>
 
-            {/* ثانياً: كلمة تسجيل خروج */}
+            {onEditDisplayName && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onEditDisplayName();
+                }}
+                className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  isDarkMode
+                    ? 'hover:bg-white/5 text-slate-200 hover:text-white'
+                    : 'hover:bg-slate-100 text-slate-800 hover:text-slate-950'
+                }`}
+              >
+                <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                  <Edit3 className="w-4 h-4" />
+                </div>
+                <div className="text-right flex-1">
+                  <div className="font-bold text-xs">تعديل الاسم الظاهر</div>
+                  <div className={`text-[10px] font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    تغيير اسمك في المنصة والشهادات
+                  </div>
+                </div>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleLogoutClick}
-              className="w-full flex items-center gap-2.5 p-2.5 rounded-lg text-xs font-black transition cursor-pointer text-rose-500 dark:text-rose-400 hover:bg-rose-500/10"
+              className="w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer text-rose-500 hover:bg-rose-500/10"
             >
-              <div className="w-8 h-8 rounded-md bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
                 <LogOut className="w-4 h-4" />
               </div>
               <div className="text-right flex-1">
-                <div className="font-black text-xs">تسجيل خروج</div>
-                <div className="text-[10px] text-rose-400/80 font-normal">الخروج الآمن من المنصة</div>
+                <div className="font-bold text-xs">تسجيل خروج</div>
+                <div className="text-[10px] text-rose-400/80 font-medium">الخروج الآمن من المنصة</div>
               </div>
             </button>
           </div>
 
-          {/* فاصل */}
           <div
             style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
-            className="my-2.5 border-t border-slate-200 dark:border-slate-800"
+            className={`my-3 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}
           />
 
-          {/* 3. دوائر الألوان لتخصيص الكورس من الداخل */}
-          <div className="p-1 text-right">
-            <div className="flex items-center justify-between gap-1 mb-2">
-              <span className="text-[11px] font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                <span>تخصيص لون الكورس 🎨:</span>
+          {/* Course Theme Colors */}
+          <div className="px-1 text-right">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <span className={`text-[11px] font-bold flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                <Palette className="w-3.5 h-3.5 text-sky-400" />
+                <span>تخصيص لون الكورس</span>
               </span>
               <span className="text-[10px] font-bold text-sky-500">
                 {currentThemeColor === 'custom'
@@ -280,8 +304,7 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
               </span>
             </div>
 
-            {/* شبكة الدوائر للألوان الثمانية */}
-            <div className="grid grid-cols-4 gap-2 pt-1 px-1">
+            <div className="grid grid-cols-4 gap-2 pt-0.5">
               {COURSE_COLOR_OPTIONS.map((option) => {
                 const isSelected = currentThemeColor === option.id;
                 return (
@@ -297,16 +320,14 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                       className={`w-7 h-7 rounded-full flex items-center justify-center transition-all duration-200 ${option.circleClass} ${
                         isSelected
                           ? isDarkMode
-                            ? 'ring-2 ring-offset-2 ring-offset-slate-900 ring-white scale-110 shadow-lg'
-                            : 'ring-2 ring-offset-2 ring-offset-white ring-slate-900 scale-110 shadow-lg'
+                            ? 'ring-2 ring-offset-2 ring-offset-[#0f1623] ring-white scale-110'
+                            : 'ring-2 ring-offset-2 ring-offset-white ring-slate-900 scale-110'
                           : 'opacity-85 hover:opacity-100 hover:scale-105'
                       }`}
                     >
-                      {isSelected && (
-                        <Check className="w-3.5 h-3.5 text-white stroke-[3] drop-shadow-sm" />
-                      )}
+                      {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
                     </div>
-                    <span className="text-[9px] font-bold text-slate-500 dark:text-slate-400 group-hover:text-sky-400 transition-colors">
+                    <span className={`text-[9px] font-semibold transition-colors ${isDarkMode ? 'text-slate-400 group-hover:text-sky-300' : 'text-slate-500 group-hover:text-blue-700'}`}>
                       {option.label}
                     </span>
                   </button>
@@ -314,18 +335,17 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
               })}
             </div>
 
-            {/* اختيار لون مخصص حر للمنصة */}
             {onSelectCustomThemeHex && (
               <label
                 data-theme-swatch="true"
-                className={`relative mt-2.5 w-full px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-[11px] font-black transition cursor-pointer ${
+                className={`relative mt-3 w-full px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-[11px] font-bold transition cursor-pointer ${
                   currentThemeColor === 'custom'
                     ? isDarkMode
-                      ? 'bg-slate-800 border-white text-white ring-1 ring-white/40'
+                      ? 'bg-slate-800 border-white text-white'
                       : 'bg-slate-100 border-slate-900 text-slate-900'
                     : isDarkMode
-                    ? 'bg-slate-800/70 border-slate-700 text-slate-200 hover:bg-slate-800'
-                    : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+                    ? 'bg-[#0b1120] border-slate-800 text-slate-200 hover:border-slate-600'
+                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
                 }`}
               >
                 <input
@@ -363,27 +383,22 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                 </span>
               </label>
             )}
-
-            <p className="text-[10px] text-slate-400 dark:text-slate-500 text-center mt-2 font-medium">
-              يتحول شكل الكورس من الداخل فوراً للون المختار
-            </p>
           </div>
 
-          {/* فاصل */}
           <div
             style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
-            className="my-2.5 border-t border-slate-200 dark:border-slate-800"
+            className={`my-3 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}
           />
 
-          {/* 4. شكل الحواف (حواف منحنية / حواف عادية حادة) - حفظ محلي 100% بدون فايربيس */}
-          <div className="p-1 text-right">
-            <div className="flex items-center justify-between gap-1 mb-2">
-              <span className="text-[11px] font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+          {/* Border Radius Switcher */}
+          <div className="px-1 text-right">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className={`text-[11px] font-bold flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                 <span
                   data-radius-preview={activeRadiusStyle}
                   className="inline-block w-3.5 h-3.5 border-2 border-sky-500 bg-sky-500/20"
                 />
-                <span>شكل الحواف:</span>
+                <span>شكل الحواف</span>
               </span>
               <span className="text-[10px] font-bold text-sky-500">
                 {activeRadiusStyle === 'rounded' ? 'حواف منحنية' : 'حواف عادية'}
@@ -395,56 +410,50 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                 type="button"
                 onClick={() => handleRadiusSelect('rounded')}
                 aria-pressed={activeRadiusStyle === 'rounded'}
-                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-[11px] font-black transition cursor-pointer ${
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
                   activeRadiusStyle === 'rounded'
                     ? isDarkMode
-                      ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/50 shadow-md'
-                      : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/35 shadow-sm'
+                      ? 'bg-sky-500/15 border-sky-400 text-sky-300'
+                      : 'bg-sky-50 border-sky-600 text-sky-700'
                     : isDarkMode
-                    ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
-                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                    ? 'bg-[#0b1120] border-slate-800 text-slate-300 hover:border-slate-600'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                 }`}
               >
                 <span
                   data-radius-preview="rounded"
-                  className={`w-4 h-4 border-2 shrink-0 flex items-center justify-center ${
+                  className={`w-3.5 h-3.5 border-2 shrink-0 ${
                     activeRadiusStyle === 'rounded'
-                      ? 'border-sky-400 bg-sky-500/25'
+                      ? 'border-sky-400 bg-sky-500/20'
                       : 'border-slate-400 dark:border-slate-500'
                   }`}
                 />
                 <span>حواف منحنية</span>
-                {activeRadiusStyle === 'rounded' && (
-                  <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 stroke-[3]" />
-                )}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleRadiusSelect('sharp')}
                 aria-pressed={activeRadiusStyle === 'sharp'}
-                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border text-[11px] font-black transition cursor-pointer ${
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
                   activeRadiusStyle === 'sharp'
                     ? isDarkMode
-                      ? 'bg-sky-500/20 border-sky-400 text-sky-300 ring-2 ring-sky-400/50 shadow-md'
-                      : 'bg-sky-50 border-sky-600 text-sky-700 ring-2 ring-sky-500/35 shadow-sm'
+                      ? 'bg-sky-500/15 border-sky-400 text-sky-300'
+                      : 'bg-sky-50 border-sky-600 text-sky-700'
                     : isDarkMode
-                    ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800 hover:border-slate-500'
-                    : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100 hover:border-slate-400'
+                    ? 'bg-[#0b1120] border-slate-800 text-slate-300 hover:border-slate-600'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                 }`}
               >
                 <span
                   data-radius-preview="sharp"
-                  className={`w-4 h-4 border-2 shrink-0 flex items-center justify-center ${
+                  className={`w-3.5 h-3.5 border-2 shrink-0 ${
                     activeRadiusStyle === 'sharp'
-                      ? 'border-sky-400 bg-sky-500/25'
+                      ? 'border-sky-400 bg-sky-500/20'
                       : 'border-slate-400 dark:border-slate-500'
                   }`}
                 />
-                <span>حواف عادية (حادة)</span>
-                {activeRadiusStyle === 'sharp' && (
-                  <Check className="w-3.5 h-3.5 text-sky-400 shrink-0 stroke-[3]" />
-                )}
+                <span>حواف عادية</span>
               </button>
             </div>
           </div>

@@ -113,4 +113,14 @@ export function clearExamAttemptsMemoryCache(): void {
   syncedAttemptUsersInSession.clear();
 }
 
+export function clearStudentExamAttempts(userId?: string): void {
+  if (!userId) return;
+  syncedAttemptUsersInSession.delete(userId);
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(getAttemptsCacheKey(userId));
+    localStorage.removeItem(getAttemptsSyncMetaKey(userId));
+  } catch {}
+}
+
 

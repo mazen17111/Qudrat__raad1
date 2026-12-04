@@ -5,6 +5,7 @@ import {
   isQuotaExceededError,
   isQuotaExceededActive,
   handleFirestoreError,
+  runResilientFirestoreWrite,
   OperationType,
   INITIAL_COURSES,
   INITIAL_SECTIONS,
@@ -495,13 +496,14 @@ export async function bumpCatalogVersion(updatedSnapshot?: Partial<CatalogSnapsh
     catalogSyncedThisSession = true;
     writeMeta({ version, coursesFetchedAt: now, contentFetchedAt: now });
   }
-  try {
-    await setDoc(
-      doc(db, 'system_settings', 'global'),
-      { catalogUpdatedAt: version },
-      { merge: true }
-    );
-  } catch (err) {
-    console.warn('Non-blocking catalog version bump error:', err);
-  }
+  await runResilientFirestoreWrite(
+    () =>
+      setDoc(
+        doc(db, 'system_settings', 'global'),
+        { catalogUpdatedAt: version },
+        { merge: true }
+      ),
+    OperationType.WRITE,
+    'system_settings/global'
+  );
 }

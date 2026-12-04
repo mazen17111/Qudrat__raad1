@@ -1,6 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import {
+  db,
+  isQuotaExceededActive,
+  isQuotaExceededError,
+  handleFirestoreError,
+  runResilientFirestoreWrite,
+  OperationType,
+} from '../firebase';
 
 const PACK_PREFIX = 'fbpack://';
 const CACHE_STORAGE_PREFIX = 'raad_img_pack_v1_';
@@ -52,6 +59,10 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
     return lsHit;
   }
 
+  if (isQuotaExceededActive()) {
+    return null;
+  }
+
   const existingPromise = inFlightPackLoads.get(packId);
   if (existingPromise) return existingPromise;
 
@@ -67,7 +78,11 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
       }
       return images;
     } catch (err) {
-      console.warn('Could not load exam image pack:', packId, err);
+      if (isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.GET, `exam_image_packs/${packId}`);
+      } else {
+        console.warn('Could not load exam image pack:', packId, err);
+      }
       return null;
     } finally {
       inFlightPackLoads.delete(packId);
@@ -128,12 +143,18 @@ export async function saveCompressedExamImagePacks(
     const packImages = chunks[cIdx];
     const packId = `pack_${baseStamp}_${cIdx}_${Math.random().toString(36).slice(2, 7)}`;
 
-    await setDoc(doc(db, 'exam_image_packs', packId), {
-      id: packId,
-      images: packImages,
-      count: packImages.length,
-      createdAt: new Date().toISOString(),
-    });
+    await runResilientFirestoreWrite(
+      () =>
+        setDoc(doc(db, 'exam_image_packs', packId), {
+          id: packId,
+          images: packImages,
+          count: packImages.length,
+          createdAt: new Date().toISOString(),
+        }),
+      OperationType.WRITE,
+      `exam_image_packs/${packId}`,
+      3000
+    );
 
     memoryPackCache.set(packId, packImages);
     savePackToLocalStorage(packId, packImages);

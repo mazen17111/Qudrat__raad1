@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Zap,
   Mail,
   Lock,
   User,
@@ -8,15 +7,15 @@ import {
   Moon,
   ArrowLeft,
   ArrowRight,
-  CheckCircle,
   AlertCircle,
-  ShieldCheck,
   Sparkles,
   Send,
   UserPlus,
   Wrench,
   X,
   Info,
+  ShieldCheck,
+  CheckCircle2,
 } from 'lucide-react';
 import { StudentUser, SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
@@ -29,6 +28,7 @@ import {
   isQuotaExceededActive,
   isTransientFirestoreError,
   handleFirestoreError,
+  runResilientFirestoreWrite,
 } from '../firebase';
 import {
   collection,
@@ -38,6 +38,7 @@ import {
   getDocsFromCache,
   doc,
   setDoc,
+  deleteDoc,
 } from 'firebase/firestore';
 import {
   getCachedTelegramUser,
@@ -47,10 +48,17 @@ import {
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
 } from '../utils/telegramUserCache';
+import {
+  checkLocalStudentLifecycle,
+  checkStudentLifecycle,
+  parseIsoTimestampMs,
+  wipeAllClientDataForDeletedStudent,
+} from '../utils/studentAccountLifecycle';
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
 import { navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
+import authStudioImg from '../assets/images/auth_study_studio_1796390022735.jpg';
 
 interface AuthViewProps {
   onSuccessAuth: (user: StudentUser) => void;
@@ -146,14 +154,30 @@ export const AuthView: React.FC<AuthViewProps> = ({
     route.kind === 'signup' ? 'email' : 'telegram'
   );
   const [isAddingNewTelegram, setIsAddingNewTelegram] = useState(false);
+  const [studioImgFailed, setStudioImgFailed] = useState(false);
   const [savedTelegramAccounts, setSavedTelegramAccounts] = useState<TelegramAccount[]>(() => {
     try {
       const saved = localStorage.getItem('raad_saved_telegram_accounts');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved) as TelegramAccount[];
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (acc) =>
+              checkLocalStudentLifecycle({ telegramId: acc.id }).status !== 'permanently_banned'
+          );
+        }
+      }
       const sessionRaw = localStorage.getItem('raad_student_session');
       if (sessionRaw) {
         const sess = JSON.parse(sessionRaw);
-        if (sess.telegramId) {
+        if (
+          sess.telegramId &&
+          checkLocalStudentLifecycle({
+            userId: sess.id,
+            email: sess.email,
+            telegramId: sess.telegramId,
+          }).status === 'ok'
+        ) {
           return [
             {
               id: sess.telegramId,
@@ -198,44 +222,70 @@ export const AuthView: React.FC<AuthViewProps> = ({
     };
   }, []);
 
-  // Helper to resolve a Telegram student from IndexedDB cache, localStorage, server cache, or deterministic fallback
   const resolveTelegramFallbackUser = async (params: {
     telegramIdStr: string;
     name?: string;
     username?: string;
     photoUrl?: string;
-  }): Promise<StudentUser> => {
-    const { telegramIdStr, name, username, photoUrl } = params;
+    deletedAt?: number;
+    forceFresh?: boolean;
+  }): Promise<{ user: StudentUser; blocked?: boolean }> => {
+    const { telegramIdStr, name, username, photoUrl, deletedAt = 0, forceFresh = false } = params;
 
-    // 1. Try Firestore IndexedDB local cache first (0 network reads)
-    try {
-      const q = query(collection(db, 'users'), where('telegramId', '==', telegramIdStr));
-      const cachedSnap = await getDocsFromCache(q);
-      if (!cachedSnap.empty) {
-        const d = cachedSnap.docs[0];
-        return buildFallbackTelegramUser({
-          telegramId: telegramIdStr,
-          name,
-          username,
-          photoUrl,
-          existing: { id: d.id, ...d.data() } as StudentUser,
-        });
-      }
-    } catch {}
+    const lifecycle = await checkStudentLifecycle({ telegramId: telegramIdStr });
+    if (lifecycle.status === 'permanently_banned') {
+      return { user: { id: '', isDeleted: true } as StudentUser, blocked: true };
+    }
+    const effectiveDeletedAt = Math.max(deletedAt, lifecycle.deletedAt || 0);
+    const shouldForceFresh = forceFresh || effectiveDeletedAt > 0;
 
-    // 2. Try localStorage saved Telegram profiles
-    const localCached = getCachedTelegramUser(telegramIdStr);
-    if (localCached) {
-      return buildFallbackTelegramUser({
-        telegramId: telegramIdStr,
-        name,
-        username,
-        photoUrl,
-        existing: localCached,
-      });
+    if (shouldForceFresh) {
+      await wipeAllClientDataForDeletedStudent({ telegramId: telegramIdStr });
     }
 
-    // 3. Try server's persistent Telegram user cache (/api/telegram/resolve-user)
+    if (!shouldForceFresh) {
+      try {
+        const q = query(collection(db, 'users'), where('telegramId', '==', telegramIdStr));
+        const cachedSnap = await getDocsFromCache(q);
+        for (const d of cachedSnap.docs) {
+          const data = d.data() as Partial<StudentUser>;
+          if (data.isDeleted) {
+            return { user: { id: d.id, ...data } as StudentUser, blocked: true };
+          }
+          if (effectiveDeletedAt > 0 && parseIsoTimestampMs(data.createdAt) <= effectiveDeletedAt) {
+            continue;
+          }
+          return {
+            user: buildFallbackTelegramUser({
+              telegramId: telegramIdStr,
+              name,
+              username,
+              photoUrl,
+              existing: { id: d.id, ...data } as StudentUser,
+            }),
+          };
+        }
+      } catch {}
+
+      const localCached = getCachedTelegramUser(telegramIdStr);
+      if (localCached) {
+        if (localCached.isDeleted) {
+          return { user: localCached, blocked: true };
+        }
+        if (effectiveDeletedAt === 0 || parseIsoTimestampMs(localCached.createdAt) > effectiveDeletedAt) {
+          return {
+            user: buildFallbackTelegramUser({
+              telegramId: telegramIdStr,
+              name,
+              username,
+              photoUrl,
+              existing: localCached,
+            }),
+          };
+        }
+      }
+    }
+
     try {
       const resp = await fetchWithTimeout('/api/telegram/resolve-user', {
         method: 'POST',
@@ -247,31 +297,52 @@ export const AuthView: React.FC<AuthViewProps> = ({
           photoUrl,
         }),
       }, 4000);
+      if (resp.status === 403) {
+        return { user: { id: '', isDeleted: true } as StudentUser, blocked: true };
+      }
       if (resp.ok) {
         const data = await resp.json();
+        if (data?.blocked) {
+          return { user: { id: '', isDeleted: true } as StudentUser, blocked: true };
+        }
         if (data?.ok && data.user) {
-          return buildFallbackTelegramUser({
-            telegramId: telegramIdStr,
-            name,
-            username,
-            photoUrl,
-            existing: data.user as StudentUser,
-          });
+          const srvUser = data.user as StudentUser;
+          if (srvUser.isDeleted) {
+            return { user: srvUser, blocked: true };
+          }
+          if (effectiveDeletedAt === 0 || parseIsoTimestampMs(srvUser.createdAt) > effectiveDeletedAt) {
+            return {
+              user: buildFallbackTelegramUser({
+                telegramId: telegramIdStr,
+                name,
+                username,
+                photoUrl,
+                existing: srvUser,
+              }),
+            };
+          }
         }
       }
     } catch {}
 
-    // 4. Deterministic fallback so student enters smoothly
-    return buildFallbackTelegramUser({
+    const freshUser = buildFallbackTelegramUser({
       telegramId: telegramIdStr,
       name,
       username,
       photoUrl,
       existing: null,
+      forceFresh: shouldForceFresh,
     });
+    if (shouldForceFresh) {
+      createLocalFolder(freshUser.id, {
+        courseId: 'course_default_1',
+        title: 'مجلد الأخطاء',
+        isDefaultMistakesFolder: true,
+      });
+    }
+    return { user: freshUser };
   };
 
-  // Helper to complete Telegram login and update all local + server caches cleanly
   const finalizeTelegramLogin = (authenticatedUser: StudentUser) => {
     try {
       localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
@@ -283,7 +354,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setSavedTelegramAccounts(updatedAccounts);
     }
 
-    // Warm server's local Telegram cache in background (0 Firestore reads)
     fetch('/api/telegram/resolve-user', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -297,7 +367,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
     onSuccessAuth(authenticatedUser);
   };
 
-  // Handle Telegram Authentication Callback from Widget (onTelegramAuth)
   const handleTelegramAuthSuccess = async (tgUser: any) => {
     if (!tgUser || !tgUser.id) return;
     setTelegramLoading(true);
@@ -314,7 +383,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const photoUrl = tgUser.photo_url ? String(tgUser.photo_url).trim() : '';
 
     try {
-      // 1. Try server verification when backend endpoint & token are available
+      const lifecycle = await checkStudentLifecycle({ telegramId: tgIdStr });
+      if (lifecycle.status === 'permanently_banned') {
+        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
+        setSavedTelegramAccounts(cleanedAccounts);
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+        return;
+      }
+      const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
+      if (deletedAt > 0) {
+        await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
+      }
+
       if (tgUser.hash && tgUser.auth_date) {
         try {
           const resp = await fetchWithTimeout('/api/telegram/verify-widget', {
@@ -339,7 +419,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           }
 
           if (resp.status === 403) {
-            setError(data?.error || 'هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+            const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
+            setSavedTelegramAccounts(cleanedAccounts);
+            setError(data?.error || 'هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
             return;
           }
 
@@ -352,86 +434,113 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
       }
 
-      // 2. Separate try / catch for reading/saving student data in Firestore (with strict timeout so UI never hangs)
       let firestoreResolvedUser: StudentUser | null = null;
       let isAccountBlocked = false;
       try {
         if (!isQuotaExceededActive()) {
-          const qStr = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
-          const { snap: userSnap } = await queryWithTimeoutAndCacheFallback(qStr, AUTH_QUERY_TIMEOUT_MS, 'tg-user-lookup');
-          const nowIso = new Date().toISOString();
-
-          if (!userSnap.empty) {
-            const userDoc = userSnap.docs[0];
-            const existingData = userDoc.data() as Partial<StudentUser>;
-            if (existingData.isDeleted) {
-              isAccountBlocked = true;
-            } else {
-              const mergedUser: StudentUser = {
-                ...(existingData as StudentUser),
-                id: userDoc.id,
-                name: (firstName || lastName) ? fullName : (existingData.name || fullName),
-                telegramId: tgIdStr,
-                telegramUsername: username || existingData.telegramUsername || '',
-                photoUrl: photoUrl || existingData.photoUrl || '',
-                lastLoginAt: nowIso,
-              };
-              // Non-blocking profile update in background so login finishes immediately
-              setDoc(
-                doc(db, 'users', userDoc.id),
-                {
-                  name: mergedUser.name,
-                  telegramUsername: mergedUser.telegramUsername,
-                  photoUrl: mergedUser.photoUrl,
-                  lastLoginAt: nowIso,
-                },
-                { merge: true }
-              ).catch((err) => {
-                console.warn('Background Telegram profile update skipped:', err);
-              });
-              firestoreResolvedUser = mergedUser;
-            }
+          const bannedRes = await queryWithTimeoutAndCacheFallback(
+            query(collection(db, 'banned_emails'), where('telegramId', '==', tgIdStr)),
+            3000,
+            'tg-banned-check'
+          ).catch(() => ({ snap: { empty: true, docs: [] } as any }));
+          if (!bannedRes.snap.empty) {
+            isAccountBlocked = true;
           } else {
-            const newDocRef = doc(collection(db, 'users'));
-            const newUser: StudentUser = {
-              id: newDocRef.id,
-              name: fullName,
-              email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${tgIdStr}@raad.platform`,
-              password: `auto_tg_${tgIdStr}`,
-              daysAllowed: 0,
-              isUnlimited: false,
-              isVip: false,
-              subscriptionStatus: 'unspecified',
-              subscriptionStartDate: '',
-              subscriptionEndDate: '',
-              isCounterPaused: false,
-              pausedRemainingDays: 0,
-              isIndividuallyBlocked: false,
-              isIndividuallyWhitelisted: false,
-              watchedVideoIds: [],
-              totalExamsTaken: 0,
-              averageScore: 0,
-              enrolledCourseIds: [],
-              preferredThemeColor: 'default',
-              telegramId: tgIdStr,
-              telegramUsername: username,
-              photoUrl,
-              createdAt: nowIso,
-              lastLoginAt: nowIso,
-            };
-            const writePromise = setDoc(newDocRef, newUser).catch((err) => {
-              console.warn('Background Telegram signup write skipped:', err);
-            });
-            await Promise.race([
-              writePromise,
-              new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
-            ]);
-            createLocalFolder(newDocRef.id, {
-              courseId: 'course_default_1',
-              title: 'مجلد الأخطاء',
-              isDefaultMistakesFolder: true,
-            });
-            firestoreResolvedUser = newUser;
+            const qStr = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
+            const { snap: userSnap } = await queryWithTimeoutAndCacheFallback(qStr, AUTH_QUERY_TIMEOUT_MS, 'tg-user-lookup');
+            const nowIso = new Date().toISOString();
+
+            let activeUserDoc: any = null;
+            for (const d of userSnap.docs) {
+              const existingData = d.data() as Partial<StudentUser>;
+              if (existingData.isDeleted) {
+                isAccountBlocked = true;
+                break;
+              }
+              if (deletedAt > 0 && parseIsoTimestampMs(existingData.createdAt) <= deletedAt) {
+                void runResilientFirestoreWrite(
+                  () => deleteDoc(doc(db, 'users', d.id)),
+                  OperationType.DELETE,
+                  `users/${d.id}`,
+                  1500
+                );
+                continue;
+              }
+              activeUserDoc = d;
+              break;
+            }
+
+            if (!isAccountBlocked) {
+              if (activeUserDoc) {
+                const existingData = activeUserDoc.data() as Partial<StudentUser>;
+                const mergedUser: StudentUser = {
+                  ...(existingData as StudentUser),
+                  id: activeUserDoc.id,
+                  name: (firstName || lastName) ? fullName : (existingData.name || fullName),
+                  telegramId: tgIdStr,
+                  telegramUsername: username || existingData.telegramUsername || '',
+                  photoUrl: photoUrl || existingData.photoUrl || '',
+                  lastLoginAt: nowIso,
+                };
+                void runResilientFirestoreWrite(
+                  () =>
+                    setDoc(
+                      doc(db, 'users', activeUserDoc.id),
+                      {
+                        name: mergedUser.name,
+                        telegramUsername: mergedUser.telegramUsername,
+                        photoUrl: mergedUser.photoUrl,
+                        lastLoginAt: nowIso,
+                      },
+                      { merge: true }
+                    ),
+                  OperationType.UPDATE,
+                  `users/${activeUserDoc.id}`,
+                  1200
+                );
+                firestoreResolvedUser = mergedUser;
+              } else {
+                const newDocRef = doc(collection(db, 'users'));
+                const newUser: StudentUser = {
+                  id: newDocRef.id,
+                  name: fullName,
+                  email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${tgIdStr}@raad.platform`,
+                  password: `auto_tg_${tgIdStr}`,
+                  daysAllowed: 0,
+                  isUnlimited: false,
+                  isVip: false,
+                  subscriptionStatus: 'unspecified',
+                  subscriptionStartDate: '',
+                  subscriptionEndDate: '',
+                  isCounterPaused: false,
+                  pausedRemainingDays: 0,
+                  isIndividuallyBlocked: false,
+                  isIndividuallyWhitelisted: false,
+                  watchedVideoIds: [],
+                  totalExamsTaken: 0,
+                  averageScore: 0,
+                  enrolledCourseIds: [],
+                  preferredThemeColor: 'default',
+                  telegramId: tgIdStr,
+                  telegramUsername: username,
+                  photoUrl,
+                  createdAt: nowIso,
+                  lastLoginAt: nowIso,
+                };
+                await runResilientFirestoreWrite(
+                  () => setDoc(newDocRef, newUser),
+                  OperationType.CREATE,
+                  `users/${newDocRef.id}`,
+                  AUTH_WRITE_FAST_WAIT_MS
+                );
+                createLocalFolder(newDocRef.id, {
+                  courseId: 'course_default_1',
+                  title: 'مجلد الأخطاء',
+                  isDefaultMistakesFolder: true,
+                });
+                firestoreResolvedUser = newUser;
+              }
+            }
           }
         }
       } catch (firestoreErr) {
@@ -439,7 +548,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
 
       if (isAccountBlocked) {
-        setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
+        setSavedTelegramAccounts(cleanedAccounts);
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
 
@@ -449,47 +560,70 @@ export const AuthView: React.FC<AuthViewProps> = ({
         return;
       }
 
-      // 3. Fallback: rely on received Telegram data (id, first_name, username, photo_url), persist to localStorage, enter immediately
-      const fallbackUser = await resolveTelegramFallbackUser({
+      const fallbackResult = await resolveTelegramFallbackUser({
         telegramIdStr: tgIdStr,
         name: fullName,
         username,
         photoUrl,
+        deletedAt,
+        forceFresh: deletedAt > 0,
       });
-      if (fallbackUser.isDeleted) {
-        setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+      if (fallbackResult.blocked || fallbackResult.user.isDeleted) {
+        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
+        setSavedTelegramAccounts(cleanedAccounts);
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
-      markTelegramUserPendingSync(fallbackUser);
-      finalizeTelegramLogin(fallbackUser);
+      markTelegramUserPendingSync(fallbackResult.user);
+      finalizeTelegramLogin(fallbackResult.user);
     } finally {
       setTelegramLoading(false);
     }
   };
 
-  // Direct login with one of the saved Telegram accounts from localStorage (0 repeated Firestore reads)
   const handleSavedTelegramLogin = async (account: TelegramAccount) => {
     setTelegramLoading(true);
     setError('');
     const telegramIdStr = String(account.id);
-    const localCached = getCachedTelegramUser(telegramIdStr);
 
     try {
+      const lifecycle = await checkStudentLifecycle({ telegramId: telegramIdStr });
+      if (lifecycle.status === 'permanently_banned') {
+        const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
+        setSavedTelegramAccounts(cleanedAccounts);
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+        return;
+      }
+
+      const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
+      const localCached = getCachedTelegramUser(telegramIdStr);
+
       if (localCached) {
         if (localCached.isDeleted) {
-          setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+          const cleanedAccounts = removeCachedTelegramUser(telegramIdStr, localCached.id);
+          setSavedTelegramAccounts(cleanedAccounts);
+          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
           return;
         }
-        finalizeTelegramLogin(
-          buildFallbackTelegramUser({
-            telegramId: telegramIdStr,
-            name: account.name,
-            username: account.username || '',
-            photoUrl: account.photoUrl || '',
-            existing: localCached,
-          })
-        );
-        return;
+        const isStaleFromNormalDelete =
+          deletedAt > 0 && parseIsoTimestampMs(localCached.createdAt) <= deletedAt;
+        if (!isStaleFromNormalDelete) {
+          finalizeTelegramLogin(
+            buildFallbackTelegramUser({
+              telegramId: telegramIdStr,
+              name: account.name,
+              username: account.username || '',
+              photoUrl: account.photoUrl || '',
+              existing: localCached,
+            })
+          );
+          return;
+        }
+        await wipeAllClientDataForDeletedStudent({
+          id: localCached.id,
+          email: localCached.email,
+          telegramId: telegramIdStr,
+        });
       }
 
       const resolved = await resolveTelegramFallbackUser({
@@ -497,12 +631,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
         name: account.name,
         username: account.username || '',
         photoUrl: account.photoUrl || '',
+        deletedAt,
+        forceFresh: deletedAt > 0,
       });
-      if (resolved.isDeleted) {
-        setError('هذا الحساب تم حظره أو حذفه من قبل الإدارة.');
+      if (resolved.blocked || resolved.user.isDeleted) {
+        const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
+        setSavedTelegramAccounts(cleanedAccounts);
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
-      finalizeTelegramLogin(resolved);
+      finalizeTelegramLogin(resolved.user);
     } catch {
       setIsAddingNewTelegram(true);
       setError('تعذر استرجاع الجلسة المحفوظة، يرجى تسجيل الدخول عبر تليجرام.');
@@ -511,11 +649,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
-  // Mount Telegram Login Widget ONLY when student opens the dedicated login screen
   useEffect(() => {
     if (viewMode !== 'login' || authMode !== 'telegram' || telegramLoading) return;
 
-    // Global callback for Telegram Login Widget
     (window as any).onTelegramAuth = (user: any) => {
       handleTelegramAuthSuccess(user);
     };
@@ -556,8 +692,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setLoading(true);
 
     try {
+      const lifecycle = await checkStudentLifecycle({ email: cleanEmail });
+      if (attemptId !== authSubmitAttemptRef.current) return;
+
+      if (lifecycle.status === 'permanently_banned') {
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول أو التسجيل به مرة أخرى.');
+        return;
+      }
+
       if (isSignUp) {
-        // 1. Run banned-email & duplicate-email checks in parallel with strict timeout + cache fallback
         const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
 
@@ -571,16 +714,45 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (attemptId !== authSubmitAttemptRef.current) return;
 
         if (!bannedResult.snap.empty) {
-          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
+          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول أو التسجيل به مرة أخرى.');
           return;
         }
 
-        if (!userResult.snap.empty) {
+        const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
+        let hasActiveExisting = false;
+        let hasBannedDoc = false;
+        userResult.snap.docs.forEach((d) => {
+          const u = d.data() as Partial<StudentUser>;
+          if (u.isDeleted) {
+            hasBannedDoc = true;
+            return;
+          }
+          if (deletedAt > 0 && parseIsoTimestampMs(u.createdAt) <= deletedAt) {
+            void runResilientFirestoreWrite(
+              () => deleteDoc(doc(db, 'users', d.id)),
+              OperationType.DELETE,
+              `users/${d.id}`,
+              1500
+            );
+            return;
+          }
+          hasActiveExisting = true;
+        });
+
+        if (hasBannedDoc) {
+          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول أو التسجيل به مرة أخرى.');
+          return;
+        }
+
+        if (hasActiveExisting) {
           setError('هذا البريد الإلكتروني مسجل بالفعل، يرجى تسجيل الدخول');
           return;
         }
 
-        // 2. Prepare student document locally and queue Firestore write without blocking navigation
+        if (deletedAt > 0) {
+          await wipeAllClientDataForDeletedStudent({ email: cleanEmail });
+        }
+
         const newUserRef = doc(collection(db, 'users'));
         const nowIso = new Date().toISOString();
         const newUser: StudentUser = {
@@ -588,7 +760,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           name: name.trim(),
           email: cleanEmail,
           password: password,
-          daysAllowed: 0, // No default counter until admin assigns days in Admin Panel
+          daysAllowed: 0,
           isUnlimited: false,
           isVip: false,
           subscriptionStatus: 'unspecified',
@@ -607,7 +779,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
           lastLoginAt: nowIso,
         };
 
-        // Provision default immutable "مجلد الأخطاء" & local session immediately (0ms)
         createLocalFolder(newUser.id, {
           courseId: 'course_default_1',
           title: 'مجلد الأخطاء',
@@ -618,25 +789,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
           localStorage.setItem('raad_student_session', JSON.stringify(newUser));
         } catch {}
 
-        // Initiate Firestore write immediately (persistentLocalCache persists locally at once)
-        // Race up to AUTH_WRITE_FAST_WAIT_MS so fast connections confirm immediately while slow networks never hang
-        const writeTask = setDoc(newUserRef, newUser).catch((writeErr) => {
-          if (isQuotaExceededError(writeErr)) {
-            handleFirestoreError(writeErr, OperationType.CREATE, `users/${newUser.id}`);
-          } else {
-            console.warn('Background student profile sync queued/deferred:', writeErr);
-          }
-        });
-
-        await Promise.race([
-          writeTask,
-          new Promise<void>((resolve) => window.setTimeout(resolve, AUTH_WRITE_FAST_WAIT_MS)),
-        ]);
+        await runResilientFirestoreWrite(
+          () => setDoc(newUserRef, newUser),
+          OperationType.CREATE,
+          `users/${newUser.id}`,
+          AUTH_WRITE_FAST_WAIT_MS
+        );
 
         if (attemptId !== authSubmitAttemptRef.current) return;
         onSuccessAuth(newUser);
       } else {
-        // Sign In Flow: query `users` with strict timeout and automatic local cache fallback
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
         const userResult = await queryWithTimeoutAndCacheFallback(
           userQuery,
@@ -647,9 +809,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (attemptId !== authSubmitAttemptRef.current) return;
 
         const userSnap = userResult.snap;
+        const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
 
         if (userSnap.empty) {
-          // Only query banned_emails if server responded and account wasn't found in users
           if (!userResult.fromCache && !userResult.timedOut) {
             try {
               const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
@@ -659,10 +821,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 'signin-banned-check'
               );
               if (!bannedRes.snap.empty) {
-                setError('هذا الحساب تم حظره نهائياً من قبل الإدارة.');
+                setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
                 return;
               }
             } catch {}
+          }
+
+          if (deletedAt > 0) {
+            await wipeAllClientDataForDeletedStudent({ email: cleanEmail });
+            setError('تم حذف هذا الحساب مسبقاً، يرجى إنشاء حساب جديد للبدء من جديد.');
+            return;
           }
 
           if (userResult.timedOut) {
@@ -675,18 +843,37 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         let foundUser: StudentUser | null = null;
         let foundDeleted = false;
+        let foundNormalDeletedStale = false;
         userSnap.forEach((d) => {
           const rawData = d.data() as Partial<StudentUser> | undefined;
           const u = { ...(rawData || {}), id: d.id } as StudentUser;
           if (u.isDeleted) {
             foundDeleted = true;
-          } else if (u.password === password) {
+            return;
+          }
+          if (deletedAt > 0 && parseIsoTimestampMs(u.createdAt) <= deletedAt) {
+            foundNormalDeletedStale = true;
+            void runResilientFirestoreWrite(
+              () => deleteDoc(doc(db, 'users', d.id)),
+              OperationType.DELETE,
+              `users/${d.id}`,
+              1500
+            );
+            return;
+          }
+          if (u.password === password) {
             foundUser = u;
           }
         });
 
         if (foundDeleted) {
-          setError('هذا الحساب تم حظره أو حذفه نهائياً من قبل الإدارة.');
+          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+          return;
+        }
+
+        if (!foundUser && foundNormalDeletedStale) {
+          await wipeAllClientDataForDeletedStudent({ email: cleanEmail });
+          setError('تم حذف هذا الحساب مسبقاً، يرجى إنشاء حساب جديد للبدء من جديد.');
           return;
         }
 
@@ -706,12 +893,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
           localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
         } catch {}
 
-        // Update lastLoginAt asynchronously in background so it never delays entering the platform
-        setDoc(
-          doc(db, 'users', authenticatedUser.id),
-          { lastLoginAt: nowIso },
-          { merge: true }
-        ).catch(() => {});
+        void runResilientFirestoreWrite(
+          () => setDoc(doc(db, 'users', authenticatedUser.id), { lastLoginAt: nowIso }, { merge: true }),
+          OperationType.UPDATE,
+          `users/${authenticatedUser.id}`,
+          1200
+        );
 
         onSuccessAuth(authenticatedUser);
       }
@@ -738,6 +925,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   const activeTheme = systemSettings.activeTheme;
+  const effectiveAuthLogo = systemSettings.authImages?.loginLogoUrl?.trim() || systemSettings.logoUrl;
+  const effectiveStudioImg = systemSettings.authImages?.loginStudioImageUrl?.trim() || authStudioImg;
+  const effectiveCardBannerUrl = systemSettings.authImages?.loginCardBannerUrl?.trim() || '';
+  const effectiveAuthBgUrl = systemSettings.authImages?.loginBackgroundImageUrl?.trim() || '';
+
+  useEffect(() => {
+    setStudioImgFailed(false);
+  }, [effectiveStudioImg]);
 
   if (viewMode === 'landing') {
     return (
@@ -756,360 +951,446 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   return (
     <div
-      className={`min-h-screen flex flex-col justify-between transition-colors duration-300 text-right ${
-        isDarkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
+      className={`relative min-h-screen flex flex-col justify-between transition-colors duration-300 text-right ${
+        isDarkMode ? 'bg-[#080c14] text-slate-100' : 'bg-[#f8fafc] text-slate-900'
       }`}
     >
-      {/* Top Navbar */}
-      <header className="p-3 sm:p-4 md:px-8 flex items-center justify-between gap-2 sm:gap-3 max-w-6xl mx-auto w-full">
-        {/* Top-Right Logo & Brand Title */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <BrandLogo
-            customLogoUrl={systemSettings.logoUrl}
-            size="md"
-            primaryColor={activeTheme?.primary || '#059669'}
+      {effectiveAuthBgUrl && (
+        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
+          <img
+            src={effectiveAuthBgUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
           />
-          <div className="min-w-0">
-            <h1 className="text-sm sm:text-lg md:text-xl font-black truncate">منصة أقسام رعد</h1>
-            <p className={`hidden sm:block text-[11px] truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-bold'}`}>
-              {t.authGateSubtitle}
-            </p>
-          </div>
-        </div>
-
-        {/* Back to Landing + Day/Night Mode Toggle */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setError('');
-              navigateBack('/');
-            }}
-            className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl border text-[11px] sm:text-xs font-black transition cursor-pointer whitespace-nowrap ${
-              isDarkMode
-                ? 'bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800'
-                : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-100 shadow-xs'
-            }`}
-          >
-            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-            <span>الرئيسية<span className="hidden sm:inline"> · العودة</span></span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleDarkMode}
-            className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-black transition shadow-xs cursor-pointer whitespace-nowrap ${
-              isDarkMode
-                ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
-                : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 shadow-xs'
-            }`}
-            title={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
-          >
-            {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            <span className="hidden sm:inline">{isDarkMode ? 'الوضع الفاتح' : 'الوضع الليلي'}</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Main Clean Login Area: ONLY Telegram Login or Email Login */}
-      <main className="flex-1 max-w-xl mx-auto w-full px-3.5 sm:px-6 py-4 sm:py-6 md:py-10 flex items-center justify-center">
-        <div className="w-full space-y-4">
-          {/* Method Switcher Tabs (تسجيل الدخول عبر تليجرام أو البريد الإلكتروني) */}
           <div
-            className={`grid grid-cols-2 gap-1.5 sm:gap-2 p-1.5 rounded-2xl border shadow-lg ${
-              isDarkMode
-                ? 'bg-slate-900/90 border-slate-800'
-                : 'bg-white border-slate-200'
+            className={`absolute inset-0 ${
+              isDarkMode ? 'bg-[#080c14]/82 backdrop-blur-[2px]' : 'bg-[#f8fafc]/86 backdrop-blur-[2px]'
             }`}
-          >
-            <button
-              type="button"
-              data-preserve-colors={authMode === 'telegram' ? 'true' : undefined}
-              onClick={() => {
-                setAuthMode('telegram');
-                setError('');
-              }}
-              className={`py-2.5 px-2 sm:px-3 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition cursor-pointer whitespace-nowrap ${
-                authMode === 'telegram'
-                  ? 'bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-lg shadow-sky-600/30'
-                  : isDarkMode
-                  ? 'text-slate-400 hover:text-white'
-                  : 'text-slate-700 hover:text-slate-950'
-              }`}
-            >
-              <Send className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current shrink-0" />
-              <span className="sm:hidden">عبر تليجرام</span>
-              <span className="hidden sm:inline">تسجيل الدخول عبر تليجرام</span>
-            </button>
-
-            <button
-              type="button"
-              data-preserve-colors={authMode === 'email' ? 'true' : undefined}
-              onClick={() => {
-                setAuthMode('email');
-                setError('');
-              }}
-              className={`py-2.5 px-2 sm:px-3 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition cursor-pointer whitespace-nowrap ${
-                authMode === 'email'
-                  ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-600/30'
-                  : isDarkMode
-                  ? 'text-slate-400 hover:text-white'
-                  : 'text-slate-700 hover:text-slate-950'
-              }`}
-            >
-              <Mail className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span className="sm:hidden">البريد الإلكتروني</span>
-              <span className="hidden sm:inline">تسجيل الدخول عبر البريد الإلكتروني</span>
-            </button>
-          </div>
-
-          {/* 1. TELEGRAM LOGIN CARD */}
-          {authMode === 'telegram' ? (
-                <TelegramLoginCard
-                  accounts={savedTelegramAccounts}
-                  onLogin={handleSavedTelegramLogin}
-                  onUseAnotherAccount={() => setIsAddingNewTelegram((prev) => !prev)}
-                  isAddingNew={isAddingNewTelegram}
-                  isLoading={telegramLoading}
-                  errorMessage={error}
-                  isDarkMode={isDarkMode}
-                  widgetNode={
-                    telegramLoading ? (
-                      <div className="flex items-center gap-2 py-2 px-4 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-black animate-pulse">
-                        <Sparkles className="w-4 h-4 animate-spin text-sky-400" />
-                        <span>جاري التحقق من حساب تليجرام...</span>
-                      </div>
-                    ) : (
-                      <div
-                        ref={telegramContainerRef}
-                        className="telegram-login-widget flex items-center justify-center w-full min-h-[46px]"
-                      />
-                    )
-                  }
-                  onSwitchToEmail={() => {
-                    setAuthMode('email');
-                    setError('');
-                  }}
-                />
-              ) : (
-                /* 2. EMAIL / PASSWORD FORM */
-                <div
-                  className={`w-full p-5 sm:p-8 rounded-3xl border shadow-2xl relative transition-all ${
-                    isDarkMode
-                      ? 'bg-slate-900 border-slate-800 shadow-slate-950/50'
-                      : 'bg-white border-slate-200 shadow-xl shadow-slate-200/50'
-                  }`}
-                >
-                  {/* Card Header with Brand Logo */}
-                  <div className="text-center space-y-3 mb-6">
-                    <div className="flex justify-center">
-                      <BrandLogo
-                        customLogoUrl={systemSettings.logoUrl}
-                        size="lg"
-                        primaryColor={activeTheme?.primary || '#2563eb'}
-                      />
-                    </div>
-                    <h2 className="text-2xl font-black">
-                      {isSignUp ? t.authSignupTitle : t.authLoginTitle}
-                    </h2>
-                    <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-bold'}`}>
-                      {isSignUp ? t.authSignupSub : t.authLoginSub}
-                    </p>
-                  </div>
-
-                  {/* Form */}
-                  <form onSubmit={handleSubmit} className="space-y-4">
-                    {isSignUp && (
-                      <div>
-                        <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
-                          الاسم الكامل:
-                        </label>
-                        <div className="relative">
-                          <User className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
-                          <input
-                            type="text"
-                            required
-                            placeholder="مثال: أحمد عبد الله..."
-                            value={name}
-                            onChange={(e) => setName(e.target.value)}
-                            className={`w-full pr-10 pl-4 py-2.5 text-xs rounded-xl border focus:outline-none focus:ring-1 ${
-                              isDarkMode
-                                ? 'bg-slate-800/80 border-slate-700 text-white focus:border-blue-500'
-                                : 'bg-white border-slate-300 text-slate-900 focus:border-blue-500'
-                            }`}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
-                        البريد الإلكتروني:
-                      </label>
-                      <div className="relative">
-                        <Mail className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
-                        <input
-                          type="email"
-                          required
-                          placeholder="your.email@example.com"
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          className={`w-full pr-10 pl-4 py-2.5 text-xs rounded-xl border focus:outline-none focus:ring-1 ${
-                            isDarkMode
-                              ? 'bg-slate-800/80 border-slate-700 text-white focus:border-blue-500'
-                              : 'bg-white border-slate-300 text-slate-900 focus:border-blue-500'
-                          }`}
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
-                        كلمة المرور:
-                      </label>
-                      <div className="relative">
-                        <Lock className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
-                        <input
-                          type="password"
-                          required
-                          placeholder="••••••••"
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          className={`w-full pr-10 pl-4 py-2.5 text-xs rounded-xl border focus:outline-none focus:ring-1 ${
-                            isDarkMode
-                              ? 'bg-slate-800/80 border-slate-700 text-white focus:border-blue-500'
-                              : 'bg-white border-slate-300 text-slate-900 focus:border-blue-500'
-                          }`}
-                        />
-                      </div>
-                    </div>
-
-                    {error && (
-                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-2">
-                        <AlertCircle className="w-4 h-4 shrink-0" />
-                        <span>{error}</span>
-                      </div>
-                    )}
-
-                    <button
-                      type="submit"
-                      data-preserve-colors="true"
-                      disabled={loading || telegramLoading}
-                      className="w-full flex items-center justify-center gap-2 py-3 rounded-xl text-white font-black text-sm shadow-xl transition transform active:scale-95 disabled:opacity-50 cursor-pointer"
-                      style={{ backgroundColor: activeTheme?.primary || '#2563eb' }}
-                    >
-                      <span>{loading ? 'جاري المعالجة...' : isSignUp ? t.authSignupSubmit : t.authLoginSubmit}</span>
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                  </form>
-
-                  {/* Toggle between Login and Sign Up */}
-                  <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800/60 text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        authSubmitAttemptRef.current += 1;
-                        setLoading(false);
-                        setError('');
-                        navigateTo(isSignUp ? '/login' : '/signup');
-                      }}
-                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline font-bold transition cursor-pointer"
-                    >
-                      {isSignUp
-                        ? 'لديك حساب بالفعل؟ اضغط هنا لتسجيل الدخول'
-                        : 'ليس لديك حساب؟ اضغط هنا لإنشاء حساب جديد'}
-                    </button>
-                  </div>
-
-                  {/* Quick Telegram Shortcut in Email View */}
-                  <div className="mt-5 pt-3 border-t border-slate-200 dark:border-slate-800/60 text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode('telegram');
-                        setError('');
-                      }}
-                      className="text-xs text-sky-500 dark:text-sky-400 hover:text-sky-300 font-bold transition cursor-pointer flex items-center justify-center gap-1.5 mx-auto"
-                    >
-                      <Send className="w-3.5 h-3.5 fill-current" />
-                      <span>أو التبديل إلى تسجيل الدخول بتليجرام ✈️</span>
-                    </button>
-                  </div>
-                </div>
-              )}
+          />
         </div>
-      </main>
+      )}
 
-      {/* ================= SOFT BLUE NOTE BANNER (Below Login Form) ================= */}
-      <div className="w-full max-w-4xl mx-auto px-3.5 sm:px-6 pb-8">
-        <div
-          className={`p-3.5 sm:p-4 rounded-2xl border shadow-sm transition-all flex flex-col md:flex-row items-center justify-between gap-3.5 ${
-            isDarkMode
-              ? 'bg-gradient-to-r from-blue-950/35 via-slate-900 to-sky-950/30 border-blue-500/35 shadow-blue-500/10'
-              : 'bg-gradient-to-r from-blue-50 via-white to-sky-50/70 border-blue-200 shadow-blue-100/60'
-          }`}
-        >
-          <div className="flex items-start sm:items-center gap-3 w-full md:w-auto">
-            <div
-              data-preserve-colors="true"
-              className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/25"
-            >
-              <Info className="w-5 h-5 sm:w-6 sm:h-6" />
-            </div>
-            <div className="text-right flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <span
-                  data-preserve-colors="true"
-                  className={`text-[10px] sm:text-xs font-black px-2 py-0.5 rounded-md border ${
-                    isDarkMode
-                      ? 'text-blue-300 bg-blue-500/15 border-blue-500/30'
-                      : 'text-blue-700 bg-blue-100 border-blue-200'
-                  }`}
-                >
-                  ملحوظة
-                </span>
-              </div>
-              <p className={`text-xs sm:text-sm font-bold mt-1 leading-relaxed ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
-                في حال لم يعمل معك تسجيل الدخول بحساب تيليجرام، يمكنك بكل سهولة إنشاء حساب أو تسجيل الدخول بالبريد الإلكتروني وكلمة المرور.
+      {/* Clean 3-Zone Top Header */}
+      <header
+        className={`border-b sticky top-0 z-30 backdrop-blur-md ${
+          isDarkMode ? 'bg-[#080c14]/90 border-slate-800/80' : 'bg-white/90 border-slate-200'
+        }`}
+      >
+        <div className="px-4 sm:px-6 md:px-10 h-16 flex items-center justify-between gap-3 max-w-7xl mx-auto w-full">
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandLogo
+              customLogoUrl={effectiveAuthLogo}
+              size="sm"
+              primaryColor={activeTheme?.primary || '#059669'}
+            />
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-extrabold truncate">منصة أقسام رعد</h1>
+              <p className={`hidden sm:block text-[11px] truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-semibold'}`}>
+                {t.authGateSubtitle}
               </p>
             </div>
           </div>
 
-          <div className="w-full md:w-auto grid grid-cols-2 sm:flex sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-            <button
-              type="button"
-              data-preserve-colors="true"
-              onClick={() => {
-                setAuthMode('email');
-                setError('');
-                navigateTo('/signup', { scrollTop: true });
-              }}
-              className="px-2.5 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-sky-600 hover:from-blue-500 hover:to-sky-500 text-white font-black text-[11px] sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 shadow-md shadow-blue-600/20 transition transform active:scale-95 cursor-pointer whitespace-nowrap"
-            >
-              <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span>إنشاء حساب</span>
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
-                setAuthMode('email');
                 setError('');
-                navigateTo('/login', { scrollTop: true });
+                navigateBack('/');
               }}
-              className={`px-2.5 sm:px-4 py-2.5 rounded-xl border font-black text-[11px] sm:text-sm flex items-center justify-center gap-1.5 sm:gap-2 transition transform active:scale-95 cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                 isDarkMode
-                  ? 'bg-slate-800 hover:bg-slate-700 border-blue-500/40 text-blue-300'
-                  : 'bg-white hover:bg-blue-50 border-blue-300 text-blue-800'
+                  ? 'bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
               }`}
             >
-              <Mail className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span>دخول بالبريد</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <span>الرئيسية</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                isDarkMode
+                  ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+              }`}
+              title={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
+              aria-label={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
+            >
+              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* Redesigned 3-Column Platform Footer */}
+      {/* Main Split-Screen Studio Workspace */}
+      <main className="relative z-10 flex-1 max-w-6xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-10 flex items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+          {/* Right/Form Studio Column */}
+          <div className="lg:col-span-7 flex flex-col justify-center space-y-4">
+            {effectiveCardBannerUrl && (
+              <div
+                className={`rounded-2xl overflow-hidden border h-32 sm:h-40 w-full ${
+                  isDarkMode ? 'border-slate-800 bg-[#0f1623]' : 'border-slate-200 bg-white shadow-xs'
+                }`}
+              >
+                <img
+                  src={effectiveCardBannerUrl}
+                  alt="بنر صفحة تسجيل الدخول"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+            {/* Crisp Segmented Method Switcher */}
+            <div
+              className={`grid grid-cols-2 gap-1.5 p-1.5 rounded-xl border ${
+                isDarkMode ? 'bg-[#0f1623] border-slate-800' : 'bg-white border-slate-200 shadow-xs'
+              }`}
+            >
+              <button
+                type="button"
+                data-preserve-colors={authMode === 'telegram' ? 'true' : undefined}
+                onClick={() => {
+                  setAuthMode('telegram');
+                  setError('');
+                }}
+                className={`py-2.5 px-3 rounded-lg font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                  authMode === 'telegram'
+                    ? 'bg-sky-600 text-white'
+                    : isDarkMode
+                    ? 'text-slate-400 hover:text-white'
+                    : 'text-slate-700 hover:text-slate-950'
+                }`}
+              >
+                <Send className="w-4 h-4 fill-current shrink-0" />
+                <span>تسجيل الدخول بتليجرام</span>
+              </button>
+
+              <button
+                type="button"
+                data-preserve-colors={authMode === 'email' ? 'true' : undefined}
+                onClick={() => {
+                  setAuthMode('email');
+                  setError('');
+                }}
+                className={`py-2.5 px-3 rounded-lg font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                  authMode === 'email'
+                    ? 'bg-emerald-600 text-white'
+                    : isDarkMode
+                    ? 'text-slate-400 hover:text-white'
+                    : 'text-slate-700 hover:text-slate-950'
+                }`}
+              >
+                <Mail className="w-4 h-4 shrink-0" />
+                <span>البريد الإلكتروني</span>
+              </button>
+            </div>
+
+            {authMode === 'telegram' ? (
+              <TelegramLoginCard
+                accounts={savedTelegramAccounts}
+                onLogin={handleSavedTelegramLogin}
+                onUseAnotherAccount={() => setIsAddingNewTelegram((prev) => !prev)}
+                isAddingNew={isAddingNewTelegram}
+                isLoading={telegramLoading}
+                errorMessage={error}
+                isDarkMode={isDarkMode}
+                widgetNode={
+                  telegramLoading ? (
+                    <div className="flex items-center gap-2 py-2 px-4 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-bold">
+                      <Sparkles className="w-4 h-4 animate-spin text-sky-400" />
+                      <span>جاري التحقق من حساب تليجرام...</span>
+                    </div>
+                  ) : (
+                    <div
+                      ref={telegramContainerRef}
+                      className="telegram-login-widget flex items-center justify-center w-full min-h-[46px]"
+                    />
+                  )
+                }
+                onSwitchToEmail={() => {
+                  setAuthMode('email');
+                  setError('');
+                }}
+              />
+            ) : (
+              <div
+                className={`w-full p-5 sm:p-8 rounded-2xl border transition-all ${
+                  isDarkMode
+                    ? 'bg-[#0f1623] border-slate-800'
+                    : 'bg-white border-slate-200 shadow-sm'
+                }`}
+              >
+                <div
+                  className={`flex items-center gap-3.5 pb-5 mb-5 border-b ${
+                    isDarkMode ? 'border-slate-800' : 'border-slate-200'
+                  }`}
+                >
+                  <BrandLogo
+                    customLogoUrl={effectiveAuthLogo}
+                    size="md"
+                    primaryColor={activeTheme?.primary || '#059669'}
+                  />
+                  <div>
+                    <h2 className={`text-xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                      {isSignUp ? t.authSignupTitle : t.authLoginTitle}
+                    </h2>
+                    <p className={`text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      {isSignUp ? t.authSignupSub : t.authLoginSub}
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  {isSignUp && (
+                    <div>
+                      <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
+                        الاسم الكامل
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
+                        <input
+                          type="text"
+                          required
+                          placeholder="مثال: أحمد عبد الله..."
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          className={`w-full pr-10 pl-4 py-2.5 text-xs sm:text-sm rounded-xl border focus:outline-none focus:ring-1 ${
+                            isDarkMode
+                              ? 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                              : 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
+                      البريد الإلكتروني
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
+                      <input
+                        type="email"
+                        required
+                        placeholder="your.email@example.com"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        className={`w-full pr-10 pl-4 py-2.5 text-xs sm:text-sm rounded-xl border focus:outline-none focus:ring-1 ${
+                          isDarkMode
+                            ? 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                            : 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
+                      كلمة المرور
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
+                      <input
+                        type="password"
+                        required
+                        placeholder="••••••••"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className={`w-full pr-10 pl-4 py-2.5 text-xs sm:text-sm rounded-xl border focus:outline-none focus:ring-1 ${
+                          isDarkMode
+                            ? 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                            : 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {error && (
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{error}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    data-preserve-colors="true"
+                    disabled={loading || telegramLoading}
+                    className="w-full flex items-center justify-center gap-2 py-3 rounded-xl text-white font-bold text-sm transition cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: activeTheme?.primary || '#059669' }}
+                  >
+                    <span>{loading ? 'جاري المعالجة...' : isSignUp ? t.authSignupSubmit : t.authLoginSubmit}</span>
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                </form>
+
+                <div
+                  className={`mt-5 pt-4 border-t flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-bold ${
+                    isDarkMode ? 'border-slate-800' : 'border-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      authSubmitAttemptRef.current += 1;
+                      setLoading(false);
+                      setError('');
+                      navigateTo(isSignUp ? '/login' : '/signup');
+                    }}
+                    className="text-emerald-500 hover:underline cursor-pointer"
+                  >
+                    {isSignUp
+                      ? 'لديك حساب بالفعل؟ تسجيل الدخول'
+                      : 'ليس لديك حساب؟ إنشاء حساب جديد'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('telegram');
+                      setError('');
+                    }}
+                    className="text-sky-500 hover:underline cursor-pointer flex items-center gap-1"
+                  >
+                    <Send className="w-3.5 h-3.5 fill-current" />
+                    <span>التبديل لتليجرام</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Concise Alternative Email Note */}
+            <div
+              className={`p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
+                isDarkMode
+                  ? 'bg-[#0f1623] border-slate-800 text-slate-300'
+                  : 'bg-blue-50/70 border-blue-200 text-slate-700'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+                <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
+                <span>
+                  في حال لم يعمل تسجيل الدخول بتليجرام، يمكنك إنشاء حساب أو الدخول بالبريد الإلكتروني مباشرة.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                <button
+                  type="button"
+                  data-preserve-colors="true"
+                  onClick={() => {
+                    setAuthMode('email');
+                    setError('');
+                    navigateTo('/signup', { scrollTop: true });
+                  }}
+                  className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                >
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>إنشاء حساب</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('email');
+                    setError('');
+                    navigateTo('/login', { scrollTop: true });
+                  }}
+                  className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    isDarkMode
+                      ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                      : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span>دخول بالبريد</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Left Visual Studio Column */}
+          <div className="lg:col-span-5 hidden lg:flex flex-col">
+            <div
+              className={`flex-1 rounded-2xl border overflow-hidden flex flex-col justify-between ${
+                isDarkMode ? 'bg-[#0f1623] border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+              }`}
+            >
+              <div className="relative h-64 w-full overflow-hidden">
+                {!studioImgFailed ? (
+                  <img
+                    src={effectiveStudioImg}
+                    alt="استوديو الدراسة في منصة أقسام رعد"
+                    referrerPolicy="no-referrer"
+                    onError={() => setStudioImgFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-950 flex items-center justify-center">
+                    <BrandLogo
+                      customLogoUrl={effectiveAuthLogo}
+                      size="2xl"
+                      primaryColor={activeTheme?.primary || '#059669'}
+                    />
+                  </div>
+                )}
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    background: 'linear-gradient(to top, rgba(15, 22, 35, 0.95) 0%, transparent 60%)',
+                  }}
+                />
+                <div data-preserve-colors="true" className="absolute bottom-4 right-5 left-5 text-white">
+                  <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>بوابة الطالب المعتمدة</span>
+                  </div>
+                  <h3 className="text-lg font-extrabold mt-0.5 text-white">
+                    بيئة تدريب متكاملة نحو 100%
+                  </h3>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-4 flex-1 flex flex-col justify-between">
+                <ul className="space-y-3 text-xs sm:text-sm font-medium">
+                  <li className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <span className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>
+                      دخول موحّد يحفظ تقدمك ومجلدات أخطائك وإحصائياتك بدقة.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <span className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>
+                      اختبارات محاكية لقياس بنظام نمر والنظام الأزرق المحوسب.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                    <span className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>
+                      إمكانية التبديل السريع بين تليجرام أو البريد الإلكتروني.
+                    </span>
+                  </li>
+                </ul>
+
+                <div
+                  className={`pt-4 border-t text-[11px] font-bold flex items-center justify-between ${
+                    isDarkMode ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'
+                  }`}
+                >
+                  <span>منصة أقسام رعد للقدرات</span>
+                  <span className="tabular-nums text-emerald-500">100% بإذن الله</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
       <PlatformFooter
         isDarkMode={isDarkMode}
         systemSettings={systemSettings}
@@ -1123,7 +1404,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }}
       />
 
-      {/* Sleek "Under Development" Modal when backend limits pause login */}
       {showUnderDevModal && (
         <div
           className="fixed inset-0 z-[150] bg-slate-950/90 flex items-center justify-center p-4 animate-in fade-in duration-200"
@@ -1131,10 +1411,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md rounded-3xl border p-6 sm:p-8 shadow-2xl text-center relative overflow-hidden ${
+            className={`w-full max-w-md rounded-2xl border p-6 sm:p-8 shadow-2xl text-center relative overflow-hidden ${
               isDarkMode
-                ? 'bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 border-indigo-500/30 text-white shadow-indigo-500/15'
-                : 'bg-white border-indigo-200 text-slate-900 shadow-indigo-200/40'
+                ? 'bg-[#0f1623] border-slate-700 text-white'
+                : 'bg-white border-slate-200 text-slate-900'
             }`}
           >
             <button
@@ -1148,16 +1428,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <X className="w-4 h-4" />
             </button>
 
-            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-indigo-500/20 via-sky-500/20 to-purple-500/20 border border-indigo-400/30 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-              <Wrench className="w-8 h-8 text-indigo-400" />
+            <div className="w-14 h-14 mx-auto mb-4 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center">
+              <Wrench className="w-7 h-7 text-indigo-400" />
             </div>
 
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 text-[11px] font-black mb-3">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>تحديث وتحسين مستمر</span>
-            </div>
-
-            <h3 className="text-xl sm:text-2xl font-black mb-2">
+            <h3 className="text-xl font-extrabold mb-2">
               عذراً، هذه الميزة حالياً تحت التطوير
             </h3>
             <p className={`text-xs sm:text-sm leading-relaxed mb-6 ${isDarkMode ? 'text-slate-300' : 'text-slate-600 font-medium'}`}>
@@ -1167,12 +1442,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div className="flex flex-col sm:flex-row gap-2.5">
               <button
                 type="button"
+                data-preserve-colors="true"
                 onClick={() => {
                   setShowUnderDevModal(false);
                   setAuthMode('email');
                   setError('');
                 }}
-                className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white font-black text-xs sm:text-sm shadow-lg shadow-indigo-600/25 transition cursor-pointer flex items-center justify-center gap-2"
+                className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs sm:text-sm transition cursor-pointer flex items-center justify-center gap-2"
               >
                 <Mail className="w-4 h-4" />
                 <span>الدخول بالبريد الإلكتروني</span>
@@ -1180,7 +1456,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowUnderDevModal(false)}
-                className={`py-3 px-5 rounded-xl font-black text-xs sm:text-sm border transition cursor-pointer ${
+                className={`py-3 px-5 rounded-xl font-bold text-xs sm:text-sm border transition cursor-pointer ${
                   isDarkMode
                     ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                     : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'

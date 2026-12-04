@@ -258,7 +258,7 @@ export function loadSavedBackgroundTheme(userId?: string | null): PortalBackgrou
   try {
     if (userId) {
       const perUser = localStorage.getItem(getPerUserBgStorageKey(userId));
-      if (perUser) return normalizeBackgroundTheme(perUser);
+      return perUser ? normalizeBackgroundTheme(perUser) : 'natural';
     }
     const globalSaved = localStorage.getItem(PORTAL_BACKGROUND_STORAGE_KEY);
     return normalizeBackgroundTheme(globalSaved);
@@ -286,7 +286,7 @@ export function loadSavedCustomBackgroundHex(userId?: string | null): string {
   try {
     if (userId) {
       const perUser = localStorage.getItem(getPerUserCustomBgHexKey(userId));
-      if (perUser) return normalizeBackgroundHex(perUser);
+      return perUser ? normalizeBackgroundHex(perUser) : DEFAULT_CUSTOM_BACKGROUND_HEX;
     }
     const globalSaved = localStorage.getItem(PORTAL_CUSTOM_BG_HEX_KEY);
     return normalizeBackgroundHex(globalSaved);

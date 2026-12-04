@@ -53,7 +53,7 @@ export function loadSavedCustomThemeHex(userId?: string | null): string {
   try {
     if (userId) {
       const perUser = localStorage.getItem(`${CUSTOM_THEME_HEX_STORAGE_KEY}_${userId}`);
-      if (perUser) return normalizeThemeHex(perUser);
+      return perUser ? normalizeThemeHex(perUser) : DEFAULT_CUSTOM_THEME_HEX;
     }
     const saved = localStorage.getItem(CUSTOM_THEME_HEX_STORAGE_KEY);
     return normalizeThemeHex(saved);

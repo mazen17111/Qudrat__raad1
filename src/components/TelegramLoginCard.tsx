@@ -7,6 +7,7 @@ import {
   PlusCircle,
   ArrowRight,
 } from 'lucide-react';
+import { StudentAvatar } from './StudentAvatar';
 
 export interface TelegramAccount {
   id: string | number;
@@ -45,43 +46,43 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
     <div
       dir="rtl"
       data-preserve-colors="true"
-      className={`w-full max-w-lg mx-auto rounded-3xl border shadow-2xl p-4 sm:p-7 text-right transition-colors duration-200 font-sans ${
+      className={`w-full rounded-2xl border p-5 sm:p-7 text-right transition-colors duration-200 ${
         isDarkMode
-          ? 'bg-[#1E293B] border-slate-700/80 text-slate-100 shadow-slate-950/70'
-          : 'bg-white border-slate-200 text-slate-900 shadow-slate-200/70'
+          ? 'bg-[#0f1623] border-slate-800 text-slate-100'
+          : 'bg-white border-slate-200 text-slate-900 shadow-sm'
       }`}
     >
-      {/* ================= 1. رأس الكارت ================= */}
+      {/* Header */}
       <div
-        className={`flex flex-col items-center text-center space-y-3 pb-4 sm:pb-5 border-b ${
-          isDarkMode ? 'border-slate-700/60' : 'border-slate-200'
+        className={`flex items-center gap-3.5 pb-5 border-b ${
+          isDarkMode ? 'border-slate-800' : 'border-slate-200'
         }`}
       >
-        <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-tr from-sky-500 to-blue-600 flex items-center justify-center shadow-lg shadow-sky-500/25 ring-4 ring-sky-500/20">
-          <Send className="w-6 h-6 sm:w-7 sm:h-7 text-white fill-current -translate-x-0.5 translate-y-0.5" />
+        <div className="w-12 h-12 rounded-xl bg-sky-600 flex items-center justify-center shrink-0">
+          <Send className="w-5 h-5 text-white fill-current -translate-x-0.5 translate-y-0.5" />
         </div>
 
-        <div className="space-y-1">
-          <h2 className={`text-lg sm:text-2xl font-black tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+        <div className="min-w-0">
+          <h2 className={`text-lg sm:text-xl font-extrabold tracking-tight ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
             تسجيل الدخول بتليجرام
           </h2>
-          <p className={`text-xs sm:text-sm font-medium leading-relaxed max-w-sm mx-auto ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-            اضغط على زر تليجرام بالأسفل لتسجيل الدخول السريع والآمن بحسابك.
+          <p className={`text-xs sm:text-sm font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+            دخول سريع وآمن عبر حسابك في تليجرام
           </p>
         </div>
       </div>
 
-      {/* رسالة الخطأ إن وجدت */}
+      {/* Error */}
       {errorMessage && (
-        <div className="mt-4 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-2">
+        <div className="mt-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{errorMessage}</span>
         </div>
       )}
 
-      {/* ================= 2. الحسابات المحفوظة أو ويدجت تليجرام الرسمي ================= */}
+      {/* Saved Accounts or Official Telegram Widget */}
       {showSavedAccounts ? (
-        <div className="my-4 sm:my-5 space-y-3">
+        <div className="my-5 space-y-3">
           <p className={`text-xs font-bold ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
             حسابات تليجرام المحفوظة على هذا الجهاز:
           </p>
@@ -93,39 +94,33 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
                 type="button"
                 disabled={isLoading}
                 onClick={() => onLogin?.(acc)}
-                className={`raad-card-interactive w-full p-3 sm:p-3.5 rounded-2xl border flex items-center justify-between gap-2 sm:gap-3 transition cursor-pointer disabled:opacity-60 ${
+                className={`raad-card-interactive w-full p-3.5 rounded-xl border flex items-center justify-between gap-3 transition cursor-pointer disabled:opacity-60 ${
                   isDarkMode
-                    ? 'bg-slate-800/80 border-slate-700 hover:border-sky-500/70'
-                    : 'bg-slate-50 border-slate-200 hover:border-sky-500/70'
+                    ? 'bg-slate-900/90 border-slate-800 hover:border-sky-500/60'
+                    : 'bg-slate-50 border-slate-200 hover:border-sky-500/60'
                 }`}
               >
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                  {acc.photoUrl ? (
-                    <img
-                      src={acc.photoUrl}
-                      alt={acc.name}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-9 h-9 sm:w-10 sm:h-10 rounded-full object-cover border border-sky-500/40 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gradient-to-tr from-sky-500 to-blue-600 text-white font-black flex items-center justify-center shrink-0">
-                      {(acc.name || 'ط').charAt(0)}
-                    </div>
-                  )}
+                <div className="flex items-center gap-3 min-w-0">
+                  <StudentAvatar
+                    photoUrl={acc.photoUrl}
+                    name={acc.name}
+                    sizeClass="w-10 h-10"
+                    ringClass="ring-1 ring-sky-500/40"
+                    textClass="text-sm"
+                  />
                   <div className="text-right min-w-0">
-                    <div className={`text-xs sm:text-sm font-black truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                    <div className={`text-sm font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                       {acc.name}
                     </div>
                     {acc.username && (
-                      <div className="text-[10px] sm:text-[11px] text-sky-400 font-bold truncate" dir="ltr">
+                      <div className="text-[11px] text-sky-500 font-semibold truncate" dir="ltr">
                         @{acc.username}
                       </div>
                     )}
                   </div>
                 </div>
 
-                <span className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 text-[11px] sm:text-xs font-black flex items-center gap-1 shrink-0 whitespace-nowrap">
+                <span className="px-3 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-400 text-xs font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap">
                   <UserCheck className="w-3.5 h-3.5" />
                   <span>{isLoading ? 'دخول...' : 'دخول سريع'}</span>
                 </span>
@@ -137,9 +132,9 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
             <button
               type="button"
               onClick={onUseAnotherAccount}
-              className={`w-full py-2.5 px-4 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition cursor-pointer ${
+              className={`w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
                 isDarkMode
-                  ? 'bg-slate-800/50 border-slate-700 text-sky-400 hover:bg-slate-800'
+                  ? 'bg-slate-900/60 border-slate-800 text-sky-400 hover:bg-slate-800'
                   : 'bg-slate-50 border-slate-200 text-sky-700 hover:bg-slate-100'
               }`}
             >
@@ -163,11 +158,11 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
             </button>
           )}
 
-          {/* زر ويدجت تليجرام الرسمي */}
+          {/* Official Widget Container */}
           <div
-            className={`p-5 rounded-2xl border flex justify-center items-center min-h-[76px] w-full ${
+            className={`p-5 rounded-xl border flex justify-center items-center min-h-[76px] w-full ${
               isDarkMode
-                ? 'bg-slate-800/70 border-slate-700'
+                ? 'bg-slate-900/80 border-slate-800'
                 : 'bg-slate-50 border-slate-200'
             }`}
           >
@@ -176,17 +171,17 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
         </div>
       )}
 
-      {/* التبديل للدخول بالبريد الإلكتروني */}
+      {/* Switch to Email */}
       {onSwitchToEmail && (
         <div
-          className={`pt-3.5 border-t text-center ${
-            isDarkMode ? 'border-slate-700/60' : 'border-slate-200'
+          className={`pt-4 border-t text-center ${
+            isDarkMode ? 'border-slate-800' : 'border-slate-200'
           }`}
         >
           <button
             type="button"
             onClick={onSwitchToEmail}
-            className="text-xs text-sky-400 hover:text-sky-300 font-bold transition cursor-pointer flex items-center justify-center gap-1.5 mx-auto"
+            className="text-xs text-sky-500 hover:text-sky-400 font-bold transition cursor-pointer flex items-center justify-center gap-1.5 mx-auto"
           >
             <Mail className="w-3.5 h-3.5" />
             <span>الدخول عبر البريد الإلكتروني وكلمة المرور</span>

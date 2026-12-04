@@ -1,5 +1,5 @@
-import React from 'react';
-import { BrandLogo } from './BrandLogo';
+import React, { useState, useEffect } from 'react';
+import { Zap } from 'lucide-react';
 
 interface PlatformSplashScreenProps {
   logoUrl?: string;
@@ -17,6 +17,11 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
   progress,
 }) => {
   const clampedProgress = Math.max(8, Math.min(100, Math.round(progress)));
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [logoUrl]);
 
   return (
     <div
@@ -39,16 +44,16 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
         style={{ background: `radial-gradient(circle, ${primaryColor} 0%, transparent 70%)` }}
       />
 
-      <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full space-y-7">
-        {/* Uploaded Platform Logo Showcase */}
-        <div className="relative flex items-center justify-center">
-          <div
-            aria-hidden="true"
-            data-transparent-overlay="true"
-            className="absolute -inset-6 rounded-3xl opacity-30 animate-pulse"
-            style={{ background: `radial-gradient(circle, ${primaryColor} 0%, transparent 72%)` }}
-          />
-          <div className="raad-boot-float">
+      <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full space-y-8">
+        {/* Rotating Square Frame with Standalone Center Logo (No Inner Box) */}
+        <div className="raad-boot-float">
+          <div className="relative w-48 h-48 sm:w-56 sm:h-56 flex items-center justify-center">
+            <div
+              aria-hidden="true"
+              data-transparent-overlay="true"
+              className="absolute -inset-6 rounded-full opacity-25 animate-pulse"
+              style={{ background: `radial-gradient(circle, ${primaryColor} 0%, transparent 72%)` }}
+            />
             <div
               aria-hidden="true"
               data-transparent-overlay="true"
@@ -57,18 +62,28 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
                 background: `conic-gradient(from 0deg, transparent 0%, ${primaryColor} 40%, #f59e0b 70%, transparent 100%)`,
               }}
             />
-            <div
-              className={`relative p-4 sm:p-5 rounded-3xl border shadow-2xl transition-transform duration-700 ${
-                isDarkMode
-                  ? 'bg-slate-900/90 border-slate-800 shadow-black/50'
-                  : 'bg-white border-slate-200/90 shadow-slate-200/80'
-              }`}
-            >
-              <BrandLogo
-                customLogoUrl={logoUrl}
-                size="3xl"
-                primaryColor={primaryColor}
-              />
+
+            <div className="relative z-10 flex items-center justify-center w-32 h-32 sm:w-40 sm:h-40">
+              {logoUrl && !imgFailed ? (
+                <img
+                  src={logoUrl}
+                  alt="شعار منصة أقسام رعد"
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  loading="eager"
+                  decoding="sync"
+                  className="w-full h-full object-contain drop-shadow-[0_14px_30px_rgba(0,0,0,0.28)]"
+                />
+              ) : (
+                <Zap
+                  className="w-20 h-20 sm:w-24 sm:h-24"
+                  fill="currentColor"
+                  style={{
+                    color: primaryColor,
+                    filter: `drop-shadow(0 12px 26px ${primaryColor}55)`,
+                  }}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -76,7 +91,7 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
         {/* Loading Message */}
         <div className="space-y-4 w-full">
           <p
-            className={`text-xl sm:text-2xl font-black tracking-tight ${
+            className={`text-xl sm:text-2xl font-bold tracking-tight ${
               isDarkMode ? 'text-white' : 'text-slate-900'
             }`}
           >
@@ -99,20 +114,12 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
               />
             </div>
 
-            {/* Subtle Pulsing Dots */}
-            <div className="flex items-center justify-center gap-1.5 pt-1" aria-hidden="true">
-              <span
-                className="w-2 h-2 rounded-full animate-bounce"
-                style={{ backgroundColor: primaryColor, animationDelay: '0ms' }}
-              />
-              <span
-                className="w-2 h-2 rounded-full animate-bounce"
-                style={{ backgroundColor: primaryColor, animationDelay: '150ms' }}
-              />
-              <span
-                className="w-2 h-2 rounded-full animate-bounce"
-                style={{ backgroundColor: primaryColor, animationDelay: '300ms' }}
-              />
+            <div
+              className={`text-xs font-bold tabular-nums ${
+                isDarkMode ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            >
+              %{clampedProgress}
             </div>
           </div>
         </div>
@@ -120,3 +127,4 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
     </div>
   );
 };
+

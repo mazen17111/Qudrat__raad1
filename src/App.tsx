@@ -20,6 +20,7 @@ import {
   reportFirestoreListenerError,
   subscribeQuotaExceeded,
   isQuotaExceededActive,
+  runResilientFirestoreWrite,
   FIRESTORE_PRICING_URL,
   FIRESTORE_UPGRADE_URL,
 } from './firebase';
@@ -45,6 +46,13 @@ import {
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
 } from './utils/telegramUserCache';
+import {
+  checkLocalStudentLifecycle,
+  checkStudentLifecycle,
+  parseIsoTimestampMs,
+  STUDENT_LIFECYCLE_UPDATED_EVENT,
+  wipeAllClientDataForDeletedStudent,
+} from './utils/studentAccountLifecycle';
 import { doc, getDoc, getDocFromServer, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { CoursesPortal } from './components/CoursesPortal';
@@ -160,13 +168,34 @@ function extractPendingTelegramRedirectPayload(): TelegramRedirectPayload | null
   return null;
 }
 
+function isSessionStaleOrBanned(user: Partial<StudentUser> | null): boolean {
+  if (!user || typeof user !== 'object' || !user.id) return true;
+  if (user.isDeleted) return true;
+  const lifecycle = checkLocalStudentLifecycle({
+    userId: user.id,
+    email: user.email,
+    telegramId: user.telegramId,
+  });
+  if (lifecycle.status === 'permanently_banned') return true;
+  if (
+    lifecycle.status === 'normal_deleted' &&
+    parseIsoTimestampMs(user.createdAt) <= (lifecycle.deletedAt || 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function hasValidStoredStudentSession(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     const raw = localStorage.getItem(STUDENT_SESSION_KEY) || localStorage.getItem('raad_student_session');
     if (!raw) return false;
     const parsed = JSON.parse(raw) as Partial<StudentUser> | null;
-    return Boolean(parsed && typeof parsed === 'object' && typeof parsed.id === 'string' && parsed.id.trim().length > 0);
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'string' || !parsed.id.trim()) {
+      return false;
+    }
+    return !isSessionStaleOrBanned(parsed);
   } catch {
     return false;
   }
@@ -182,6 +211,11 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as StudentUser;
         if (parsed && parsed.id) {
+          if (isSessionStaleOrBanned(parsed)) {
+            localStorage.removeItem(STUDENT_SESSION_KEY);
+            localStorage.removeItem('raad_student_session');
+            return null;
+          }
           return parsed;
         }
       }
@@ -347,6 +381,14 @@ export default function App() {
         '',
       features: mergedFeatures,
       introLesson: mergedIntroLesson,
+      authImages: {
+        landingHeroImageUrl: fetched.authImages?.landingHeroImageUrl || '',
+        loginStudioImageUrl: fetched.authImages?.loginStudioImageUrl || '',
+        loginCardBannerUrl: fetched.authImages?.loginCardBannerUrl || '',
+        loginBackgroundImageUrl: fetched.authImages?.loginBackgroundImageUrl || '',
+        loginLogoUrl: fetched.authImages?.loginLogoUrl || '',
+        updatedAt: fetched.authImages?.updatedAt,
+      },
     };
   };
 
@@ -362,6 +404,21 @@ export default function App() {
     if (updated.logoUrl) {
       const img = new Image();
       img.src = updated.logoUrl;
+    }
+    const authImgs = updated.authImages;
+    if (authImgs) {
+      [
+        authImgs.landingHeroImageUrl,
+        authImgs.loginStudioImageUrl,
+        authImgs.loginCardBannerUrl,
+        authImgs.loginBackgroundImageUrl,
+        authImgs.loginLogoUrl,
+      ]
+        .filter((u): u is string => Boolean(u && u.trim()))
+        .forEach((url) => {
+          const preload = new Image();
+          preload.src = url;
+        });
     }
     return updated;
   };
@@ -632,9 +689,67 @@ export default function App() {
 
   // Sync current user document & preload course contents in real-time when logged in
   useEffect(() => {
-    if (!currentUser?.id || currentUser.id.startsWith('tg_')) return;
+    if (!currentUser?.id) return;
     const uid = currentUser.id;
     const activeEpoch = authEpochRef.current;
+
+    const verifyLifecycle = async () => {
+      const lifecycle = await checkStudentLifecycle({
+        userId: uid,
+        email: currentUser.email,
+        telegramId: currentUser.telegramId,
+      });
+      if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
+      const isDeletedHere =
+        lifecycle.status === 'permanently_banned' ||
+        (lifecycle.status === 'normal_deleted' &&
+          parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0));
+      if (isDeletedHere) {
+        await wipeAllClientDataForDeletedStudent(currentUser);
+        await performFullBrowserLogoutCleanup();
+      }
+    };
+    void verifyLifecycle();
+
+    const handleLifecycleEvent = () => {
+      void verifyLifecycle();
+    };
+    const handleLocalStudentUpdate = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ student?: StudentUser; students?: StudentUser[] }>;
+      const updated =
+        customEv.detail?.student?.id === uid
+          ? customEv.detail.student
+          : customEv.detail?.students?.find((s) => s.id === uid);
+      if (updated) {
+        if (updated.isDeleted) {
+          void wipeAllClientDataForDeletedStudent(updated).then(() => performFullBrowserLogoutCleanup());
+          return;
+        }
+        setCurrentUser(updated);
+        try {
+          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updated));
+          localStorage.setItem('raad_student_session', JSON.stringify(updated));
+        } catch {}
+      }
+    };
+    const handleLocalSettingsUpdate = (ev: Event) => {
+      const customEv = ev as CustomEvent<Partial<SystemSettings>>;
+      if (customEv.detail) {
+        applyFreshSystemSettings(customEv.detail);
+      }
+    };
+
+    window.addEventListener(STUDENT_LIFECYCLE_UPDATED_EVENT, handleLifecycleEvent);
+    window.addEventListener('raad-students-updated', handleLocalStudentUpdate);
+    window.addEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+
+    if (uid.startsWith('tg_')) {
+      return () => {
+        window.removeEventListener(STUDENT_LIFECYCLE_UPDATED_EVENT, handleLifecycleEvent);
+        window.removeEventListener('raad-students-updated', handleLocalStudentUpdate);
+        window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+      };
+    }
 
     const unsubUser = onSnapshot(
       doc(db, 'users', uid),
@@ -646,26 +761,56 @@ export default function App() {
           if (docSnap.metadata.fromCache) {
             return;
           }
-          const createdMs = currentUser.createdAt ? Date.parse(currentUser.createdAt) : 0;
-          const isJustCreated = Number.isFinite(createdMs) && Date.now() - createdMs < 30_000;
-          if (isJustCreated) {
-            setDoc(doc(db, 'users', uid), currentUser, { merge: true }).catch(() => {});
+          const lifecycle = checkLocalStudentLifecycle({
+            userId: uid,
+            email: currentUser.email,
+            telegramId: currentUser.telegramId,
+          });
+          const createdMs = parseIsoTimestampMs(currentUser.createdAt);
+          const isBrandNewSelfHeal =
+            lifecycle.status === 'ok' &&
+            createdMs > 0 &&
+            Date.now() - createdMs < 8_000;
+          if (isBrandNewSelfHeal) {
+            void runResilientFirestoreWrite(
+              () => setDoc(doc(db, 'users', uid), currentUser, { merge: true }),
+              OperationType.WRITE,
+              `users/${uid}`,
+              1200
+            );
             return;
           }
-          // Account was deleted by admin -> perform full browser session wipe immediately (0 extra Firestore writes)
-          removeCachedTelegramUser(currentUser?.telegramId, uid);
-          void performFullBrowserLogoutCleanup();
+          // Account was deleted by admin -> perform full wipe & session cleanup immediately
+          void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+            performFullBrowserLogoutCleanup()
+          );
           return;
         }
         if ((docSnap.data() as any)?.isDeleted) {
-          // Account was deleted by admin -> perform full browser session wipe immediately (0 extra Firestore writes)
-          removeCachedTelegramUser(currentUser?.telegramId, uid);
-          void performFullBrowserLogoutCleanup();
+          void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+            performFullBrowserLogoutCleanup()
+          );
           return;
         }
 
         const rawRemote = docSnap.data() as Partial<StudentUser>;
         const updated = { id: docSnap.id, ...rawRemote } as StudentUser;
+        const lifecycle = checkLocalStudentLifecycle({
+          userId: updated.id,
+          email: updated.email,
+          telegramId: updated.telegramId,
+        });
+        if (
+          lifecycle.status === 'permanently_banned' ||
+          (lifecycle.status === 'normal_deleted' &&
+            parseIsoTimestampMs(updated.createdAt) <= (lifecycle.deletedAt || 0))
+        ) {
+          void wipeAllClientDataForDeletedStudent(updated).then(() =>
+            performFullBrowserLogoutCleanup()
+          );
+          return;
+        }
+
         const savedLocal = getSavedThemeForUser(uid);
         const remoteColor = normalizeThemeColor(updated.preferredThemeColor);
         const pending = pendingThemeRef.current;
@@ -706,23 +851,44 @@ export default function App() {
     );
 
     return () => {
+      window.removeEventListener(STUDENT_LIFECYCLE_UPDATED_EVENT, handleLifecycleEvent);
+      window.removeEventListener('raad-students-updated', handleLocalStudentUpdate);
+      window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
       unsubUser();
     };
   }, [currentUser?.id]);
 
-  // Border Radius Preference (100% localStorage + CSS classes, 0 Firestore reads/writes)
+  // Listen to immediate local Admin settings updates even when not logged in as a student (e.g. testing/Admin exit)
+  useEffect(() => {
+    const handleLocalSettingsUpdate = (ev: Event) => {
+      const customEv = ev as CustomEvent<Partial<SystemSettings>>;
+      if (customEv.detail) {
+        applyFreshSystemSettings(customEv.detail);
+      }
+    };
+    window.addEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+    return () => {
+      window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+    };
+  }, []);
+
+  // Border Radius Preference (100% localStorage + CSS classes, scoped per user)
   const [borderRadiusStyle, setBorderRadiusStyle] = useState<BorderRadiusStyle>(() => {
-    const initial = loadSavedBorderRadiusStyle();
+    const initial = loadSavedBorderRadiusStyle(currentUser?.id);
     applyBorderRadiusStyleToDocument(initial);
     return initial;
   });
+
+  useEffect(() => {
+    setBorderRadiusStyle(loadSavedBorderRadiusStyle(currentUser?.id));
+  }, [currentUser?.id]);
 
   useEffect(() => {
     applyBorderRadiusStyleToDocument(borderRadiusStyle);
   }, [borderRadiusStyle]);
 
   const handleSelectBorderRadiusStyle = (style: BorderRadiusStyle) => {
-    const applied = saveAndApplyBorderRadiusStyle(style);
+    const applied = saveAndApplyBorderRadiusStyle(style, currentUser?.id);
     setBorderRadiusStyle(applied);
   };
 
@@ -843,10 +1009,10 @@ export default function App() {
     setIsAdminUnlocked(false);
     setCurrentUser(null);
 
-    // 2. Preserve public UI display preferences + permanent student folders/exam-date local storage (never wiped on logout)
+    // 2. Preserve public UI display preferences, lifecycle registry & surviving student folders
     let preservedDarkTheme: string | null = null;
-    let preservedBorderRadius: string | null = null;
     let preservedLogoUrl: string | null = null;
+    let preservedLifecycle: string | null = null;
     const preservedPersistentEntries: Array<[string, string]> = [];
     const PERSISTENT_PREFIXES = [
       'raad_cached_folders_',
@@ -856,11 +1022,16 @@ export default function App() {
       'raad_folders_meta_',
       'raad_mistakes_folder_map_',
       'raad_exam_date_',
+      'raad_student_course_theme_',
+      'raad_student_custom_theme_hex_',
+      'raad_platform_background_theme_',
+      'raad_platform_custom_bg_hex_',
+      'raad_platform_border_radius_',
     ];
     try {
       preservedDarkTheme = localStorage.getItem(THEME_STORAGE_KEY);
-      preservedBorderRadius = localStorage.getItem(BORDER_RADIUS_STORAGE_KEY);
       preservedLogoUrl = localStorage.getItem('raad_platform_logo_url');
+      preservedLifecycle = localStorage.getItem('raad_student_lifecycle_local_v1');
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (key && PERSISTENT_PREFIXES.some((prefix) => key.startsWith(prefix))) {
@@ -872,18 +1043,18 @@ export default function App() {
       }
     } catch {}
 
-    // 3. Wipe auth/session localStorage, sessionStorage, URL auth params, and in-memory caches while keeping permanent student folders
+    // 3. Wipe auth/session localStorage, sessionStorage, and un-scoped theme fallback keys
     try {
       localStorage.clear();
       sessionStorage.clear();
       if (preservedDarkTheme !== null) {
         localStorage.setItem(THEME_STORAGE_KEY, preservedDarkTheme);
       }
-      if (preservedBorderRadius !== null) {
-        localStorage.setItem(BORDER_RADIUS_STORAGE_KEY, preservedBorderRadius);
-      }
       if (preservedLogoUrl) {
         localStorage.setItem('raad_platform_logo_url', preservedLogoUrl);
+      }
+      if (preservedLifecycle) {
+        localStorage.setItem('raad_student_lifecycle_local_v1', preservedLifecycle);
       }
       preservedPersistentEntries.forEach(([key, val]) => {
         try {
@@ -1011,25 +1182,20 @@ export default function App() {
     })();
 
     if (savedLocal && remoteColor !== savedLocal) {
-      setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true })
-        .catch(() => {});
+      void runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true }),
+        OperationType.UPDATE,
+        `users/${user.id}`,
+        1200
+      );
     }
   };
 
-  // Course activation handler
+  // Course activation handler (optimistic + resilient so activation is instant even if quota exceeded)
   const handleActivateCourse = async (courseId: string) => {
     if (!currentUser) return;
     const currentEnrolled = currentUser.enrolledCourseIds || [];
     if (!currentEnrolled.includes(courseId)) {
-      try {
-        const userRef = doc(db, 'users', currentUser.id);
-        await updateDoc(userRef, {
-          enrolledCourseIds: arrayUnion(courseId)
-        });
-      } catch (err) {
-        console.error('Error updating enrolled courses in Firestore:', err);
-      }
-
       const updatedUser: StudentUser = {
         ...currentUser,
         enrolledCourseIds: [...currentEnrolled, courseId]
@@ -1037,7 +1203,20 @@ export default function App() {
       setCurrentUser(updatedUser);
       try {
         localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
+        localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
       } catch (e) {}
+
+      if (!currentUser.id.startsWith('tg_')) {
+        void runResilientFirestoreWrite(
+          () =>
+            updateDoc(doc(db, 'users', currentUser.id), {
+              enrolledCourseIds: arrayUnion(courseId)
+            }),
+          OperationType.UPDATE,
+          `users/${currentUser.id}`,
+          1500
+        );
+      }
     }
 
     const targetCourse = courses.find((c) => c.id === courseId);
@@ -1051,11 +1230,12 @@ export default function App() {
   };
 
   const [courseThemeColor, setCourseThemeColor] = useState<CourseThemeColor>(() => {
-    const savedForUser = getSavedThemeForUser(currentUser?.id);
-    if (savedForUser) return savedForUser;
-    const normalizedUserColor = normalizeThemeColor(currentUser?.preferredThemeColor);
-    if (normalizedUserColor) {
-      return normalizedUserColor;
+    if (currentUser?.id) {
+      const savedForUser = getSavedThemeForUser(currentUser.id);
+      if (savedForUser) return savedForUser;
+      const normalizedUserColor = normalizeThemeColor(currentUser.preferredThemeColor);
+      if (normalizedUserColor) return normalizedUserColor;
+      return 'default';
     }
     try {
       const saved = localStorage.getItem(COURSE_THEME_STORAGE_KEY);
@@ -1138,11 +1318,13 @@ export default function App() {
         } catch (e) {}
         return updated;
       });
-      try {
-        const userRef = doc(db, 'users', currentUser.id);
-        await setDoc(userRef, { preferredThemeColor: color }, { merge: true });
-      } catch (err) {
-        console.warn('Failed to update preferredThemeColor in Firestore:', err);
+      if (!currentUser.id.startsWith('tg_')) {
+        void runResilientFirestoreWrite(
+          () => setDoc(doc(db, 'users', currentUser.id), { preferredThemeColor: color }, { merge: true }),
+          OperationType.UPDATE,
+          `users/${currentUser.id}`,
+          1200
+        );
       }
     }
   };
@@ -1173,12 +1355,19 @@ export default function App() {
         window.clearTimeout(customThemeSyncTimerRef.current);
       }
       customThemeSyncTimerRef.current = window.setTimeout(() => {
-        setDoc(
-          doc(db, 'users', targetUserId),
-          { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
-          { merge: true }
-        )
-          .catch(() => {});
+        if (!targetUserId.startsWith('tg_')) {
+          void runResilientFirestoreWrite(
+            () =>
+              setDoc(
+                doc(db, 'users', targetUserId),
+                { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
+                { merge: true }
+              ),
+            OperationType.UPDATE,
+            `users/${targetUserId}`,
+            1200
+          );
+        }
       }, 750);
     }
   };
@@ -1203,6 +1392,16 @@ export default function App() {
       const username = tgPayload.username ? String(tgPayload.username).trim() : '';
       const photoUrl = tgPayload.photo_url ? String(tgPayload.photo_url).trim() : '';
 
+      const lifecycle = await checkStudentLifecycle({ telegramId: tgIdStr });
+      if (lifecycle.status === 'permanently_banned') {
+        await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
+        return;
+      }
+      const isNormalDeleted = lifecycle.status === 'normal_deleted';
+      if (isNormalDeleted) {
+        await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
+      }
+
       if (tgPayload.hash && tgPayload.auth_date) {
         try {
           const resp = await fetch('/api/telegram/verify-widget', {
@@ -1223,7 +1422,11 @@ export default function App() {
       }
 
       // Fallback immediately with received Telegram fields + localStorage session
-      const existingCached = getCachedTelegramUser(tgIdStr);
+      const rawCached = isNormalDeleted ? null : getCachedTelegramUser(tgIdStr);
+      const existingCached =
+        rawCached && isNormalDeleted && parseIsoTimestampMs(rawCached.createdAt) <= (lifecycle.deletedAt || 0)
+          ? null
+          : rawCached;
       if (existingCached?.isDeleted) return;
       const fallbackUser = buildFallbackTelegramUser({
         telegramId: tgIdStr,
@@ -1231,6 +1434,7 @@ export default function App() {
         username,
         photoUrl,
         existing: existingCached,
+        forceFresh: isNormalDeleted || !existingCached,
       });
       try {
         localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(fallbackUser));
@@ -1316,6 +1520,8 @@ export default function App() {
       {isAdminOpen ? (
         <AdminPanel
           systemSettings={systemSettings}
+          isDarkMode={isDarkMode}
+          toggleDarkMode={toggleDarkMode}
           onExit={() => {
             setIsAdminUnlocked(false);
             try {

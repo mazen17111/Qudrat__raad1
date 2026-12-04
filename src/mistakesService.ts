@@ -47,6 +47,21 @@ function persistMistakesFolderId(userId: string, courseId: string, folderId: str
   }
 }
 
+export function clearMistakesFolderMap(userId: string): void {
+  if (!userId) return;
+  const prefix = `${userId}:::`;
+  Object.keys(cachedCourseMistakesFolderId).forEach((k) => {
+    if (k.startsWith(prefix)) {
+      delete cachedCourseMistakesFolderId[k];
+    }
+  });
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(getMistakesFolderMapKey(userId));
+    } catch {}
+  }
+}
+
 function isMistakesFolderDoc(d: { isDefaultMistakesFolder?: boolean; title?: string }): boolean {
   return isDefaultMistakesFolderItem(d);
 }

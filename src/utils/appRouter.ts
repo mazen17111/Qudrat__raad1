@@ -11,6 +11,7 @@ export type AdminViewTab =
   | 'live_stream'
   | 'content'
   | 'designs'
+  | 'auth_images'
   | 'intro_lesson'
   | 'features'
   | 'footer';
@@ -39,6 +40,8 @@ const ADMIN_SLUG_TO_TAB: Record<string, AdminViewTab> = {
   live_stream: 'live_stream',
   content: 'content',
   designs: 'designs',
+  'auth-images': 'auth_images',
+  auth_images: 'auth_images',
   intro: 'intro_lesson',
   intro_lesson: 'intro_lesson',
   features: 'features',
@@ -53,6 +56,7 @@ const ADMIN_TAB_TO_SLUG: Record<AdminViewTab, string> = {
   live_stream: 'live',
   content: 'content',
   designs: 'designs',
+  auth_images: 'auth-images',
   intro_lesson: 'intro',
   features: 'features',
   footer: 'footer',

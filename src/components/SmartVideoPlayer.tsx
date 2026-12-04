@@ -19,6 +19,24 @@ import {
 import { resolveVideoUrl } from '../firebase';
 import { PlatformYouTubePlayer } from './PlatformYouTubePlayer';
 
+function useIsLightTheme(isDarkModeProp?: boolean): boolean {
+  const [docIsLight, setDocIsLight] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('light')
+  );
+
+  useEffect(() => {
+    if (isDarkModeProp !== undefined || typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const sync = () => setDocIsLight(root.classList.contains('light'));
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, [isDarkModeProp]);
+
+  return isDarkModeProp !== undefined ? !isDarkModeProp : docIsLight;
+}
+
 interface SmartVideoPlayerProps {
   url: string;
   backupUrl?: string;
@@ -29,6 +47,7 @@ interface SmartVideoPlayerProps {
   externalVideoRef?: React.RefObject<HTMLVideoElement | null>;
   pipTrigger?: number;
   pipActionRef?: React.MutableRefObject<(() => void) | null>;
+  isDarkMode?: boolean;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -92,7 +111,9 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
   externalVideoRef,
   pipTrigger = 0,
   pipActionRef,
+  isDarkMode,
 }) => {
+  const isLightMode = useIsLightTheme(isDarkMode);
   const internalVideoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const playerWrapperRef = useRef<HTMLDivElement>(null);
@@ -782,8 +803,14 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
 
   if (!url || !url.trim()) {
     return (
-      <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-slate-500 space-y-2 bg-slate-950">
-        <Play className="w-10 h-10 opacity-30 stroke-[1.5]" />
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-2 ${
+          isLightMode ? 'text-slate-700 bg-[#eef3f9]' : 'text-slate-400 bg-[#060911]'
+        }`}
+      >
+        <Play className="w-10 h-10 opacity-40 stroke-[1.5]" />
         <p className="text-xs sm:text-sm font-bold">لا يوجد رابط فيديو محدد لهذا المحتوى</p>
       </div>
     );
@@ -802,6 +829,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
         title={title}
         onEnded={onEnded}
         watermarkContent={watermarkContent}
+        isDarkMode={isDarkMode}
       />
     );
   }
@@ -812,7 +840,11 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
   const driveId = (driveFileMatch && driveFileMatch[1]) || (driveOpenMatch && driveOpenMatch[1]);
   if (driveId) {
     return (
-      <div className="relative w-full h-full bg-black overflow-hidden group">
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden group ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+      >
         {watermarkContent}
         <iframe
           key={`drive-${driveId}`}
@@ -831,7 +863,11 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
   if (vimeoMatch && vimeoMatch[1]) {
     const vimeoId = vimeoMatch[1];
     return (
-      <div className="relative w-full h-full bg-black overflow-hidden group">
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden group ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+      >
         {watermarkContent}
         <iframe
           key={`vimeo-${vimeoId}`}
@@ -860,16 +896,34 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-full bg-black overflow-hidden flex items-center justify-center select-none"
+      data-video-player="true"
+      data-player-theme={isLightMode ? 'light' : 'dark'}
+      className={`relative w-full h-full overflow-hidden flex items-center justify-center select-none ${
+        isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'
+      }`}
       dir="rtl"
     >
       {/* Inline placeholder while Floating PiP fallback is active */}
       {isFloatingPiP && (
-        <div className="w-full h-full bg-slate-950 flex flex-col items-center justify-center p-6 text-center space-y-3 border border-blue-500/30">
-          <div className="w-12 h-12 rounded-2xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center">
-            <PictureInPicture2 className="w-6 h-6 text-blue-400 animate-pulse" />
+        <div
+          className={`w-full h-full flex flex-col items-center justify-center p-6 text-center space-y-3 border ${
+            isLightMode
+              ? 'bg-slate-50 border-blue-200'
+              : 'bg-[#080c17] border-blue-500/30'
+          }`}
+        >
+          <div
+            className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${
+              isLightMode
+                ? 'bg-blue-50 border-blue-200'
+                : 'bg-blue-600/20 border-blue-500/40'
+            }`}
+          >
+            <PictureInPicture2 className={`w-6 h-6 ${isLightMode ? 'text-blue-600' : 'text-blue-400'}`} />
           </div>
-          <p className="text-white font-black text-sm">الفيديو يعمل في النافذة العائمة المتحركة (PiP) ⚡</p>
+          <p className={`font-black text-sm ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+            الفيديو يعمل في النافذة العائمة (PiP)
+          </p>
           <button
             type="button"
             onClick={() => setIsFloatingPiP(false)}
@@ -881,7 +935,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Main Custom Platform Player Container (or Draggable Floating PiP Window / Mobile Pseudo-Fullscreen) */}
+      {/* Main Custom Platform Player Container */}
       <div
         ref={playerWrapperRef}
         onPointerDown={(e) => {
@@ -903,29 +957,39 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
         }
         className={
           isFloatingPiP
-            ? 'fixed bottom-4 left-3 z-[9999] w-72 sm:w-96 max-w-[calc(100vw-24px)] rounded-2xl overflow-hidden shadow-2xl border-2 border-blue-500/80 bg-slate-950 flex flex-col select-none'
+            ? `fixed bottom-4 left-3 z-[9999] w-72 sm:w-96 max-w-[calc(100vw-24px)] rounded-2xl overflow-hidden shadow-2xl border flex flex-col select-none ${
+                isLightMode ? 'border-blue-300 bg-white' : 'border-blue-500/60 bg-[#060911]'
+              }`
             : isPseudoFullscreen
-            ? 'fixed inset-0 z-[99999] w-screen h-[100dvh] bg-black overflow-hidden select-none group'
-            : 'relative w-full h-full bg-black overflow-hidden select-none group'
+            ? `fixed inset-0 z-[99999] w-screen h-[100dvh] ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'} overflow-hidden select-none group`
+            : `relative w-full h-full ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'} overflow-hidden select-none group`
         }
       >
-        {/* Draggable Floating PiP Header Bar (fallback mode) */}
+        {/* Draggable Floating PiP Header Bar */}
         {isFloatingPiP && (
           <div
             onPointerDown={startDraggingFloatingWin}
-            className="flex items-center justify-between px-3 py-2 bg-gradient-to-r from-slate-900 via-blue-950 to-slate-900 border-b border-blue-500/30 text-white cursor-grab active:cursor-grabbing touch-none"
+            className={`flex items-center justify-between px-3 py-2 border-b cursor-grab active:cursor-grabbing touch-none ${
+              isLightMode
+                ? 'bg-slate-50 border-slate-200 text-slate-900'
+                : 'bg-[#0c1324] border-white/10 text-white'
+            }`}
             title="اسحب لتحريك النافذة العائمة في أي مكان"
           >
             <div className="flex items-center gap-1.5 min-w-0">
-              <Move className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-              <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="text-[11px] font-black truncate">{title || 'منصة أقسام رعد'}</span>
+              <Move className={`w-3.5 h-3.5 shrink-0 ${isLightMode ? 'text-blue-600' : 'text-sky-400'}`} />
+              <Zap className={`w-3.5 h-3.5 shrink-0 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+              <span className="text-[11px] font-bold truncate">{title || 'منصة أقسام رعد'}</span>
             </div>
             <div className="flex items-center gap-1 shrink-0" onPointerDown={(e) => e.stopPropagation()}>
               <button
                 type="button"
                 onClick={() => setIsFloatingPiP(false)}
-                className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+                className={`p-1 rounded-lg transition cursor-pointer ${
+                  isLightMode
+                    ? 'bg-slate-200 hover:bg-slate-300 text-slate-800'
+                    : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                }`}
                 title="العودة للحجم الطبيعي"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
@@ -938,7 +1002,11 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                   } catch {}
                   setIsFloatingPiP(false);
                 }}
-                className="p-1 rounded-lg bg-rose-600/30 hover:bg-rose-600 text-rose-200 hover:text-white transition cursor-pointer"
+                className={`p-1 rounded-lg transition cursor-pointer ${
+                  isLightMode
+                    ? 'bg-rose-100 hover:bg-rose-600 text-rose-700 hover:text-white'
+                    : 'bg-rose-600/30 hover:bg-rose-600 text-rose-200 hover:text-white'
+                }`}
                 title="إغلاق"
               >
                 <X className="w-3.5 h-3.5" />
@@ -948,8 +1016,13 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
         )}
 
         {/* Video Frame Container */}
-        <div className={isFloatingPiP ? 'relative aspect-video w-full bg-black overflow-hidden flex items-center justify-center' : 'relative w-full h-full bg-black overflow-hidden flex items-center justify-center'}>
-          {/* Native <video> with native browser controls hidden so our unified platform skin applies */}
+        <div
+          className={
+            isFloatingPiP
+              ? `relative aspect-video w-full ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'} overflow-hidden flex items-center justify-center`
+              : `relative w-full h-full ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'} overflow-hidden flex items-center justify-center`
+          }
+        >
           {!hasError && (
             <video
               ref={setCombinedVideoRef}
@@ -1042,7 +1115,11 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
               onError={() => {
                 triggerPlaybackErrorRecovery();
               }}
-              className={isFloatingPiP ? 'w-full h-full object-contain bg-black' : className}
+              className={
+                isFloatingPiP
+                  ? `w-full h-full object-contain ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`
+                  : className
+              }
             >
               متصفحك لا يدعم تشغيل هذا الفيديو.
             </video>
@@ -1051,7 +1128,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           {/* Platform Watermark */}
           {!isFloatingPiP && watermarkContent}
 
-          {/* Movable Animated Quick PiP Pill (available ONLY for non-YouTube videos) */}
+          {/* Movable Quick PiP Pill (available ONLY for non-YouTube videos) */}
           {!hasError && !isFloatingPiP && (
             <div
               onPointerDown={startDraggingPipButton}
@@ -1061,19 +1138,25 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                   ? { left: `${pipBtnPos.left}px`, top: `${pipBtnPos.top}px`, right: 'auto' }
                   : undefined
               }
-              className={`absolute ${pipBtnPos ? '' : 'top-3 right-3'} z-30 flex items-center gap-1 p-1 rounded-2xl bg-slate-950/90 border border-white/20 shadow-xl cursor-grab active:cursor-grabbing touch-none select-none`}
+              className={`absolute ${pipBtnPos ? '' : 'top-3 right-3'} z-30 flex items-center gap-1 p-1 rounded-xl border shadow-lg cursor-grab active:cursor-grabbing touch-none select-none ${
+                isLightMode
+                  ? 'bg-white/95 border-slate-200'
+                  : 'bg-[#0a0f1c]/90 border-white/15'
+              }`}
               title="اسحب لتحريك زر PiP في أي مكان على الشاشة"
             >
-              <span className="px-1 text-slate-400" aria-hidden="true">
+              <span className={`px-1 ${isLightMode ? 'text-slate-500' : 'text-slate-400'}`} aria-hidden="true">
                 <Move className="w-3 h-3" />
               </span>
               <button
                 type="button"
                 onClick={handleTogglePiP}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-black transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer ${
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
                   isAnyPip
-                    ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/30 ring-2 ring-amber-400/40'
-                    : 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border-amber-400/50 animate-pulse'
+                    ? 'bg-amber-500 text-slate-950 border-amber-300 shadow shadow-amber-500/30'
+                    : isLightMode
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-400/35'
                 }`}
                 title={
                   isAnyPip
@@ -1081,7 +1164,15 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                     : 'تشغيل في نافذة عائمة تبقى ظاهرة حتى لو دخلت موقعاً آخر (PiP) — اسحب للتحريك'
                 }
               >
-                <PictureInPicture2 className={`w-3.5 h-3.5 ${isAnyPip ? 'text-slate-950' : 'text-amber-300'}`} />
+                <PictureInPicture2
+                  className={`w-3.5 h-3.5 ${
+                    isAnyPip
+                      ? 'text-slate-950'
+                      : isLightMode
+                      ? 'text-amber-700'
+                      : 'text-amber-300'
+                  }`}
+                />
                 <span>PiP</span>
               </button>
             </div>
@@ -1104,45 +1195,74 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
             />
           )}
 
-          {/* Unified Platform Branded Idle / Paused / Ended Cover (Exact match to YouTube custom cover) */}
+          {/* Luxury Cinema Studio Idle / Paused / Ended Cover */}
           {(!isPlaying || isEnded) && !hasError && (
             <div
               onClick={togglePlay}
-              className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center cursor-pointer bg-gradient-to-br from-slate-950/95 via-slate-900/92 to-blue-950/95 transition-opacity duration-200"
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center p-5 text-center cursor-pointer transition-opacity duration-200"
+              style={{
+                background: isLightMode
+                  ? 'radial-gradient(ellipse at 50% 42%, rgba(59, 130, 246, 0.14) 0%, rgba(248, 250, 252, 0.96) 56%, rgba(236, 242, 250, 0.99) 100%)'
+                  : 'radial-gradient(ellipse at 50% 42%, rgba(37, 99, 235, 0.22) 0%, rgba(11, 16, 30, 0.94) 55%, rgba(6, 9, 17, 0.98) 100%)',
+              }}
             >
+              {!isFloatingPiP && (
+                <div
+                  className={`pointer-events-none absolute inset-4 rounded-2xl border ${
+                    isLightMode ? 'border-slate-300/75' : 'border-white/[0.06]'
+                  }`}
+                />
+              )}
+
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   togglePlay();
                 }}
-                className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white flex items-center justify-center shadow-2xl shadow-blue-600/40 ring-4 ring-white/15 hover:scale-105 active:scale-95 transition-all cursor-pointer"
+                className={`relative w-18 h-18 sm:w-22 sm:h-22 rounded-full flex items-center justify-center transition cursor-pointer ${
+                  isLightMode
+                    ? 'bg-blue-500/12 hover:bg-blue-500/20 ring-1 ring-blue-500/35 shadow-[0_14px_38px_-6px_rgba(37,99,235,0.32)]'
+                    : 'bg-white/[0.08] hover:bg-white/[0.14] ring-1 ring-white/25 shadow-[0_0_45px_-6px_rgba(59,130,246,0.55)]'
+                }`}
                 title={isEnded ? 'إعادة تشغيل الدرس' : 'تشغيل الدرس'}
               >
-                {isEnded ? (
-                  <RotateCcw className="w-7 h-7 sm:w-8 sm:h-8" />
-                ) : (
-                  <Play className="w-7 h-7 sm:w-8 sm:h-8 fill-current -mr-0.5" />
-                )}
+                <span className="w-13 h-13 sm:w-16 sm:h-16 rounded-full bg-gradient-to-br from-blue-500 via-indigo-500 to-blue-700 text-white flex items-center justify-center shadow-lg shadow-blue-600/40 ring-1 ring-white/30">
+                  {isEnded ? (
+                    <RotateCcw className="w-6 h-6 sm:w-7 sm:h-7" />
+                  ) : (
+                    <Play className="w-6 h-6 sm:w-7 sm:h-7 fill-current -mr-0.5" />
+                  )}
+                </span>
               </button>
 
               {!isFloatingPiP && (
-                <div className="mt-4 max-w-md space-y-1.5 px-3">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-300 text-[11px] font-black">
-                    <Zap className="w-3.5 h-3.5 text-amber-400" />
-                    <span>مشغل منصة أقسام رعد الخاص</span>
+                <div className="mt-4 max-w-lg space-y-1.5 px-3 relative z-10">
+                  <div
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold ${
+                      isLightMode
+                        ? 'bg-white/95 border-amber-300 text-amber-800 shadow-sm'
+                        : 'bg-white/[0.07] border-white/15 text-amber-300'
+                    }`}
+                  >
+                    <Zap className={`w-3.5 h-3.5 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                    <span>استوديو أقسام رعد التعليمي</span>
                   </div>
                   {title && (
-                    <h4 className="text-white font-black text-sm sm:text-base line-clamp-2 drop-shadow">
+                    <h4
+                      className={`font-black text-sm sm:text-lg line-clamp-2 pt-0.5 ${
+                        isLightMode ? 'text-slate-900' : 'text-white drop-shadow-sm'
+                      }`}
+                    >
                       {title}
                     </h4>
                   )}
-                  <p className="text-slate-300 text-[11px] font-medium">
+                  <p className={`text-[11px] sm:text-xs ${isLightMode ? 'text-slate-700 font-bold' : 'text-slate-300 font-medium'}`}>
                     {isEnded
                       ? 'انتهى الدرس — اضغط لإعادة المشاهدة'
                       : hasStartedOnce
-                      ? 'تم إيقاف الفيديو مؤقتاً — اضغط للمتابعة'
-                      : 'اضغط لبدء تشغيل الفيديو بجودة عالية'}
+                      ? 'تم إيقاف الفيديو مؤقتاً — اضغط للاستمرار'
+                      : 'اضغط لبدء العرض بجودة عالية'}
                   </p>
                 </div>
               )}
@@ -1153,10 +1273,18 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           {isBuffering && isPlaying && !hasError && (
             <div
               data-transparent-overlay="true"
-              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/30"
+              className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center ${
+                isLightMode ? 'bg-slate-900/15 backdrop-blur-[1px]' : 'bg-black/35'
+              }`}
             >
-              <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-slate-900/90 border border-white/15 text-white text-xs font-bold shadow-xl">
-                <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
+              <div
+                className={`flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-bold shadow-xl ${
+                  isLightMode
+                    ? 'bg-white/95 border-slate-200 text-slate-900'
+                    : 'bg-[#0b1120]/95 border-white/15 text-white'
+                }`}
+              >
+                <RefreshCw className={`w-4 h-4 animate-spin ${isLightMode ? 'text-blue-600' : 'text-amber-400'}`} />
                 <span>جاري التحميل...</span>
               </div>
             </div>
@@ -1164,253 +1292,335 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
 
           {/* Error Recovery Screen */}
           {hasError && (
-            <div className="flex flex-col items-center justify-center p-6 text-center space-y-3 z-30 max-w-sm">
-              <AlertCircle className="w-10 h-10 text-amber-400" />
-              <div>
-                <h4 className="text-white font-bold text-sm">تعذر تشغيل هذا الفيديو</h4>
-                <p className="text-slate-400 text-xs mt-1">
-                  يرجى التأكد من اتصال الإنترنت أو الضغط لإعادة التحميل عبر خادم المنصة السريع
-                </p>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap justify-center">
-                {isExternalHttp ? (
-                  <>
+            <div
+              className={`absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-3 z-30 ${
+                isLightMode ? 'bg-slate-50/95' : 'bg-[#060911]/95'
+              }`}
+            >
+              <div className="max-w-sm space-y-3 flex flex-col items-center">
+                <AlertCircle className={`w-10 h-10 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                <div>
+                  <h4 className={`font-bold text-sm ${isLightMode ? 'text-slate-900' : 'text-white'}`}>تعذر تشغيل هذا الفيديو</h4>
+                  <p className={`text-xs mt-1 ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
+                    يرجى التأكد من اتصال الإنترنت أو الضغط لإعادة التحميل عبر خادم المنصة السريع
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap justify-center">
+                  {isExternalHttp ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleRetryViaProxy}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>تشغيل عبر الخادم السريع</span>
+                      </button>
+                      {cleanUrl.startsWith('https://') && !isDirectBrokenSslHost(cleanUrl) && (
+                        <button
+                          type="button"
+                          onClick={handleRetryDirect}
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>تشغيل مباشر</span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      onClick={handleRetryViaProxy}
+                      onClick={handleRetryDirect}
                       className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>تشغيل عبر الخادم السريع</span>
+                      <span>إعادة تحميل الفيديو</span>
                     </button>
-                    {cleanUrl.startsWith('https://') && !isDirectBrokenSslHost(cleanUrl) && (
-                      <button
-                        type="button"
-                        onClick={handleRetryDirect}
-                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        <span>تشغيل مباشر</span>
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleRetryDirect}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>إعادة تحميل الفيديو</span>
-                  </button>
-                )}
-                {isExternalHttp && (
-                  <a
-                    href={cleanUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition"
-                  >
-                    فتح الرابط مباشرة ↗
-                  </a>
-                )}
+                  )}
+                  {isExternalHttp && (
+                    <a
+                      href={cleanUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`px-3 py-2 rounded-xl text-xs font-medium transition ${
+                        isLightMode
+                          ? 'bg-slate-200 hover:bg-slate-300 text-slate-900'
+                          : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                      }`}
+                    >
+                      فتح الرابط مباشرة ↗
+                    </a>
+                  )}
+                </div>
               </div>
             </div>
           )}
 
           {/* Corner badge while controls are auto-hidden */}
           {isPlaying && !controlsVisible && !isFloatingPiP && !hasError && (
-            <div className="pointer-events-none absolute bottom-2 right-2 z-20 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/80 border border-white/10 text-[10px] font-black text-amber-300 shadow">
-              <Zap className="w-3 h-3 text-amber-400" />
+            <div
+              className={`pointer-events-none absolute bottom-3 right-3 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold ${
+                isLightMode
+                  ? 'bg-white/95 border-slate-200 text-slate-900 shadow-md'
+                  : 'bg-[#090d17]/85 border-white/12 text-amber-300 shadow'
+              }`}
+            >
+              <Zap className={`w-3 h-3 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
               <span>أقسام رعد</span>
             </div>
           )}
 
-          {/* Unified Custom Platform Control Bar (Exact match to YouTube custom player + PiP) */}
+          {/* Luxury Floating Dock Control Bar */}
           {!hasError && (
             <div
               data-video-controls-bar="true"
               onClick={(e) => e.stopPropagation()}
-              className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black via-black/92 to-transparent pt-5 pb-2 px-2 sm:px-4 transition-opacity duration-200 ${
-                controlsVisible || !isPlaying || isFloatingPiP ? 'opacity-100' : 'opacity-0 pointer-events-none'
-              }`}
+              className={`absolute inset-x-0 bottom-0 z-30 pt-7 pb-2 px-2 sm:pb-3 sm:px-3 transition-opacity duration-200 ${
+                isLightMode
+                  ? 'bg-gradient-to-t from-slate-200/85 via-slate-100/35 to-transparent'
+                  : 'bg-gradient-to-t from-black/85 via-black/35 to-transparent'
+              } ${controlsVisible || !isPlaying || isFloatingPiP ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
             >
-              {/* Touch-Friendly Gradient Seek Slider */}
-              <div data-transparent-overlay="true" className="relative w-full h-7 sm:h-5 flex items-center group/seek mb-1 touch-none" dir="ltr">
-                <div data-progress-track="true" className="w-full h-1.5 rounded-full bg-white/25 overflow-hidden relative">
+              <div
+                className={`rounded-2xl border px-2.5 py-2 sm:px-3.5 sm:py-2.5 space-y-1.5 ${
+                  isLightMode
+                    ? 'bg-white/95 border-slate-200 shadow-[0_10px_28px_rgba(15,23,42,0.14)] backdrop-blur-md'
+                    : 'bg-[#0a0f1c]/92 border-white/14 shadow-[0_12px_32px_rgba(0,0,0,0.65)]'
+                }`}
+              >
+                {/* Precision Gradient Seek Slider */}
+                <div data-transparent-overlay="true" className="relative w-full h-5 sm:h-4 flex items-center group/seek touch-none" dir="ltr">
+                  <div
+                    data-progress-track="true"
+                    className={`w-full h-1 group-hover/seek:h-1.5 rounded-full overflow-hidden relative transition-all ${
+                      isLightMode ? 'bg-slate-200' : 'bg-white/20'
+                    }`}
+                  >
+                    <div
+                      data-seek-fill="true"
+                      className="h-full bg-gradient-to-r from-blue-500 via-sky-400 to-amber-400 transition-all duration-100"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
                   <div
                     data-seek-fill="true"
-                    className="h-full bg-gradient-to-r from-blue-500 via-cyan-400 to-emerald-400 transition-all duration-100"
-                    style={{ width: `${progressPct}%` }}
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white transition-transform group-hover/seek:scale-125 ${
+                      isLightMode
+                        ? 'shadow-md ring-2 ring-blue-600'
+                        : 'shadow-[0_0_10px_rgba(56,189,248,0.85)] ring-2 ring-sky-400'
+                    }`}
+                    style={{ left: `${progressPct}%` }}
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration || 100}
+                    step={0.5}
+                    value={Math.min(currentTime, duration || 100)}
+                    onChange={(e) => safeSeek(Number(e.target.value))}
+                    aria-label="شريط تقديم الفيديو"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer touch-none"
                   />
                 </div>
-                <div
-                  data-seek-fill="true"
-                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md ring-2 ring-blue-500 transition-transform group-hover/seek:scale-110"
-                  style={{ left: `${progressPct}%` }}
-                />
-                <input
-                  type="range"
-                  min={0}
-                  max={duration || 100}
-                  step={0.5}
-                  value={Math.min(currentTime, duration || 100)}
-                  onChange={(e) => safeSeek(Number(e.target.value))}
-                  aria-label="شريط تقديم الفيديو"
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer touch-none"
-                />
-              </div>
 
-              {/* Control Buttons Row */}
-              <div className="flex items-center justify-between gap-1 sm:gap-2 text-white">
-                {/* Right side (RTL): Play, Skip ±10s, Time, Brand Badge */}
-                <div className="flex items-center gap-1 sm:gap-2 min-w-0">
-                  <button
-                    type="button"
-                    onClick={togglePlay}
-                    className="p-1.5 sm:p-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white transition cursor-pointer shadow shrink-0"
-                    title={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
-                  >
-                    {isPlaying ? <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" />}
-                  </button>
-
-                  {!isFloatingPiP && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => safeSeek(currentTime - 10)}
-                        className="p-1 sm:p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition cursor-pointer shrink-0"
-                        title="ترجيع 10 ثواني"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => safeSeek(currentTime + 10)}
-                        className="p-1 sm:p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition cursor-pointer shrink-0"
-                        title="تقديم 10 ثواني"
-                      >
-                        <RotateCw className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
-
-                  <span className="text-[9px] sm:text-xs font-mono font-bold text-slate-200 px-0.5 sm:px-1 whitespace-nowrap" dir="ltr">
-                    {formatTime(currentTime)} / {formatTime(duration)}
-                  </span>
-
-                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/90 border border-white/15 text-[10px] font-black text-amber-300">
-                    <Zap className="w-3 h-3 text-amber-400" />
-                    <span>أقسام رعد</span>
-                  </span>
-                </div>
-
-                {/* Left side (RTL): Volume, CC Captions, Speed, Animated PiP, Fullscreen */}
-                <div className="flex items-center gap-1 sm:gap-1.5 relative shrink-0">
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition cursor-pointer"
-                    title={isMuted ? 'إلغاء الكتم' : 'كتم الصوت'}
-                  >
-                    {isMuted || volume === 0 ? <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
-                  </button>
-
-                  {!isFloatingPiP && (
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={isMuted ? 0 : volume}
-                      onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                      className="hidden md:block w-14 accent-blue-500 cursor-pointer h-1"
-                      aria-label="مستوى الصوت"
-                    />
-                  )}
-
-                  {/* Captions (CC) Toggle Button */}
-                  <button
-                    type="button"
-                    onClick={handleToggleCaptions}
-                    className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] sm:text-[11px] font-black transition cursor-pointer ${
-                      captionsEnabled
-                        ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow shadow-emerald-500/30'
-                        : 'bg-white/10 hover:bg-white/20 text-slate-200 border-white/15'
-                    }`}
-                    title={
-                      captionsEnabled
-                        ? textTrackCount > 0
-                          ? 'إلغاء الكابشن / الترجمة (C)'
-                          : 'تم تفعيل وضع الكابشن (لا توجد ترجمة مدمجة في هذا الملف)'
-                        : 'تشغيل الكابشن / الترجمة (C)'
-                    }
-                  >
-                    <Captions className="w-3.5 h-3.5" />
-                    <span>CC</span>
-                  </button>
-
-                  {/* Speed selector */}
-                  {!isFloatingPiP && (
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setShowSpeedMenu((s) => !s)}
-                        className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] sm:text-[11px] font-mono font-black text-slate-100 transition cursor-pointer"
-                        title="سرعة التشغيل"
-                      >
-                        {playbackRate}x
-                      </button>
-                      {showSpeedMenu && (
-                        <div className="absolute bottom-full left-0 mb-2 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1 flex flex-col gap-0.5 min-w-[68px] z-40">
-                          {SPEED_OPTIONS.map((spd) => (
-                            <button
-                              key={spd}
-                              type="button"
-                              onClick={() => handleSpeedChange(spd)}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold text-center cursor-pointer transition ${
-                                playbackRate === spd
-                                  ? 'bg-blue-600 text-white'
-                                  : 'text-slate-300 hover:bg-slate-800'
-                              }`}
-                            >
-                              {spd}x
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Animated PiP Button */}
-                  <button
-                    type="button"
-                    onClick={handleTogglePiP}
-                    className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg border text-[10px] sm:text-[11px] font-black transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer ${
-                      isAnyPip
-                        ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/30'
-                        : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/40 animate-pulse'
-                    }`}
-                    title={
-                      isAnyPip
-                        ? 'إعادة الفيديو للوضع الطبيعي'
-                        : 'تشغيل في نافذة عائمة تبقى معك حتى لو دخلت موقعاً آخر (PiP)'
-                    }
-                  >
-                    <PictureInPicture2 className="w-3.5 h-3.5" />
-                    <span>PiP</span>
-                  </button>
-
-                  {/* Fullscreen Button */}
-                  {!isFloatingPiP && (
+                {/* Control Buttons Row */}
+                <div className={`flex items-center justify-between gap-1 sm:gap-2 ${isLightMode ? 'text-slate-900' : 'text-white'}`}>
+                  {/* Right side (RTL): Play, Skip ±10s, Time, Brand Badge */}
+                  <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
                     <button
                       type="button"
-                      onClick={toggleFullscreen}
-                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition cursor-pointer"
-                      title={effectiveFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                      onClick={togglePlay}
+                      className="p-1.5 sm:p-2 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 hover:from-blue-400 hover:to-indigo-500 text-white transition cursor-pointer shadow-md shadow-blue-600/30 shrink-0"
+                      title={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
                     >
-                      {effectiveFullscreen ? <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+                      {isPlaying ? <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" />}
                     </button>
-                  )}
+
+                    {!isFloatingPiP && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => safeSeek(currentTime - 10)}
+                          className={`p-1.5 rounded-xl transition cursor-pointer shrink-0 ${
+                            isLightMode
+                              ? 'bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800'
+                              : 'bg-white/[0.08] hover:bg-white/[0.16] text-slate-200'
+                          }`}
+                          title="ترجيع 10 ثواني"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => safeSeek(currentTime + 10)}
+                          className={`p-1.5 rounded-xl transition cursor-pointer shrink-0 ${
+                            isLightMode
+                              ? 'bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800'
+                              : 'bg-white/[0.08] hover:bg-white/[0.16] text-slate-200'
+                          }`}
+                          title="تقديم 10 ثواني"
+                        >
+                          <RotateCw className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+
+                    <span
+                      className={`text-[10px] sm:text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 rounded-lg whitespace-nowrap ${
+                        isLightMode
+                          ? 'text-slate-900 bg-slate-100 border border-slate-200'
+                          : 'text-slate-100 bg-white/[0.06]'
+                      }`}
+                      dir="ltr"
+                    >
+                      {formatTime(currentTime)} <span className={isLightMode ? 'text-slate-500' : 'text-slate-400'}>/</span> {formatTime(duration)}
+                    </span>
+
+                    <span
+                      className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
+                        isLightMode
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-white/[0.06] border-white/10 text-amber-300'
+                      }`}
+                    >
+                      <Zap className={`w-3 h-3 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                      <span>أقسام رعد</span>
+                    </span>
+                  </div>
+
+                  {/* Left side (RTL): Volume, CC Captions, Speed, PiP, Fullscreen */}
+                  <div className="flex items-center gap-1 sm:gap-1.5 relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      className={`p-1.5 rounded-xl transition cursor-pointer ${
+                        isLightMode
+                          ? 'bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800'
+                          : 'bg-white/[0.08] hover:bg-white/[0.16] text-slate-200'
+                      }`}
+                      title={isMuted ? 'إلغاء الكتم' : 'كتم الصوت'}
+                    >
+                      {isMuted || volume === 0 ? (
+                        <VolumeX className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${isLightMode ? 'text-rose-600' : 'text-rose-400'}`} />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                      )}
+                    </button>
+
+                    {!isFloatingPiP && (
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={isMuted ? 0 : volume}
+                        onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                        className={`hidden md:block w-14 cursor-pointer h-1 ${isLightMode ? 'accent-blue-600' : 'accent-sky-400'}`}
+                        aria-label="مستوى الصوت"
+                      />
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleToggleCaptions}
+                      className={`flex items-center gap-1 px-2 py-1 rounded-xl border text-[10px] sm:text-[11px] font-black transition cursor-pointer ${
+                        captionsEnabled
+                          ? isLightMode
+                            ? 'bg-emerald-600 text-white border-emerald-500 shadow shadow-emerald-600/25'
+                            : 'bg-emerald-500 text-slate-950 border-emerald-300 shadow shadow-emerald-500/30'
+                          : isLightMode
+                          ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-200'
+                          : 'bg-white/[0.08] hover:bg-white/[0.16] text-slate-200 border-white/12'
+                      }`}
+                      title={
+                        captionsEnabled
+                          ? textTrackCount > 0
+                            ? 'إلغاء الكابشن / الترجمة (C)'
+                            : 'تم تفعيل وضع الكابشن (لا توجد ترجمة مدمجة في هذا الملف)'
+                          : 'تشغيل الكابشن / الترجمة (C)'
+                      }
+                    >
+                      <Captions className="w-3.5 h-3.5" />
+                      <span>CC</span>
+                    </button>
+
+                    {!isFloatingPiP && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setShowSpeedMenu((s) => !s)}
+                          className={`px-2 py-1 rounded-xl border text-[10px] sm:text-[11px] font-mono font-bold tabular-nums transition cursor-pointer ${
+                            isLightMode
+                              ? 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-900'
+                              : 'bg-white/[0.08] hover:bg-white/[0.16] border-white/12 text-slate-100'
+                          }`}
+                          title="سرعة التشغيل"
+                        >
+                          {playbackRate}x
+                        </button>
+                        {showSpeedMenu && (
+                          <div
+                            className={`absolute bottom-full left-0 mb-2 border rounded-xl p-1 flex flex-col gap-0.5 min-w-[70px] z-40 ${
+                              isLightMode
+                                ? 'bg-white border-slate-200 shadow-xl'
+                                : 'bg-[#0c1322] border-white/15 shadow-2xl'
+                            }`}
+                          >
+                            {SPEED_OPTIONS.map((spd) => (
+                              <button
+                                key={spd}
+                                type="button"
+                                onClick={() => handleSpeedChange(spd)}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-mono font-bold tabular-nums text-center cursor-pointer transition ${
+                                  playbackRate === spd
+                                    ? 'bg-blue-600 text-white'
+                                    : isLightMode
+                                    ? 'text-slate-800 hover:bg-slate-100'
+                                    : 'text-slate-300 hover:bg-white/10'
+                                }`}
+                              >
+                                {spd}x
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleTogglePiP}
+                      className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-xl border text-[10px] sm:text-[11px] font-bold transition cursor-pointer ${
+                        isAnyPip
+                          ? 'bg-amber-500 text-slate-950 border-amber-300 shadow shadow-amber-500/30'
+                          : isLightMode
+                          ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                          : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-400/35'
+                      }`}
+                      title={
+                        isAnyPip
+                          ? 'إعادة الفيديو للوضع الطبيعي'
+                          : 'تشغيل في نافذة عائمة تبقى معك حتى لو دخلت موقعاً آخر (PiP)'
+                      }
+                    >
+                      <PictureInPicture2 className="w-3.5 h-3.5" />
+                      <span>PiP</span>
+                    </button>
+
+                    {!isFloatingPiP && (
+                      <button
+                        type="button"
+                        onClick={toggleFullscreen}
+                        className={`p-1.5 rounded-xl transition cursor-pointer ${
+                          isLightMode
+                            ? 'bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800'
+                            : 'bg-white/[0.08] hover:bg-white/[0.16] text-slate-200'
+                        }`}
+                        title={effectiveFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                      >
+                        {effectiveFullscreen ? <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
