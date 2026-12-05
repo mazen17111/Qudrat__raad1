@@ -26,6 +26,7 @@ interface PlatformFooterProps {
   onNavigateCourses?: () => void;
   onNavigateHowToUse?: () => void;
   onNavigateSupport?: () => void;
+  surfaceClassName?: string;
 }
 
 function normalizeExternalUrl(raw?: string, fallback?: string): string {
@@ -65,6 +66,7 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
   onNavigateCourses,
   onNavigateHowToUse,
   onNavigateSupport,
+  surfaceClassName,
 }) => {
   const { dialect, setDialect, t } = useDialect();
   const bgSurface = useMemo(
@@ -202,6 +204,8 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
         className={`mt-auto border-t transition-colors ${
           bgSurface
             ? ''
+            : surfaceClassName
+            ? surfaceClassName
             : isDarkMode
             ? 'bg-[#080c14] border-slate-800/90 text-slate-300'
             : 'bg-white border-slate-200 text-slate-700'

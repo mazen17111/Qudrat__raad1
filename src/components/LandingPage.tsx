@@ -40,8 +40,8 @@ const FriendsChallengeIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDar
       width="296"
       height="122"
       rx="10"
-      fill={isDarkMode ? '#0F172A' : '#F8FAFC'}
-      stroke={isDarkMode ? '#1E293B' : '#E2E8F0'}
+      fill={isDarkMode ? '#142645' : '#F4F8FC'}
+      stroke={isDarkMode ? '#27406B' : '#DCE7F3'}
     />
     {/* Right Player Card */}
     <rect
@@ -116,8 +116,8 @@ const DualExamSystemsIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       width="280"
       height="112"
       rx="10"
-      fill={isDarkMode ? '#0F172A' : '#FFFFFF'}
-      stroke={isDarkMode ? '#334155' : '#CBD5E1'}
+      fill={isDarkMode ? '#142645' : '#FFFFFF'}
+      stroke={isDarkMode ? '#2B4470' : '#CBD5E1'}
       strokeWidth="2"
     />
     <rect x="142" y="126" width="36" height="8" fill={isDarkMode ? '#334155' : '#94A3B8'} />
@@ -165,8 +165,8 @@ const LevelAssessmentIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       width="292"
       height="122"
       rx="10"
-      fill={isDarkMode ? '#0F172A' : '#F8FAFC'}
-      stroke={isDarkMode ? '#1E293B' : '#E2E8F0'}
+      fill={isDarkMode ? '#142645' : '#F4F8FC'}
+      stroke={isDarkMode ? '#27406B' : '#DCE7F3'}
     />
     <line x1="36" y1="112" x2="180" y2="112" stroke={isDarkMode ? '#334155' : '#CBD5E1'} strokeWidth="1.5" />
     <line x1="36" y1="34" x2="36" y2="112" stroke={isDarkMode ? '#334155' : '#CBD5E1'} strokeWidth="1.5" />
@@ -239,8 +239,8 @@ const QuestionFoldersIllustration: React.FC<{ isDarkMode: boolean }> = ({ isDark
       width="292"
       height="122"
       rx="10"
-      fill={isDarkMode ? '#0F172A' : '#F8FAFC'}
-      stroke={isDarkMode ? '#1E293B' : '#E2E8F0'}
+      fill={isDarkMode ? '#142645' : '#F4F8FC'}
+      stroke={isDarkMode ? '#27406B' : '#DCE7F3'}
     />
     <path
       d="M32 42C32 38.5 34.5 36 38 36H76L84 44H136C139.5 44 142 46.5 142 50V110C142 113.5 139.5 116 136 116H38C34.5 116 32 113.5 32 110V42Z"
@@ -360,16 +360,224 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   return (
     <div
       dir="rtl"
-      className={`min-h-screen flex flex-col justify-between transition-colors ${
-        isDarkMode ? 'bg-[#080c14] text-slate-100' : 'bg-[#f8fafc] text-slate-900'
+      style={{
+        background: isDarkMode
+          ? 'linear-gradient(155deg, #12213b 0%, #152b47 36%, #133548 70%, #172744 100%)'
+          : 'linear-gradient(155deg, #eef5fb 0%, #eaf6f3 48%, #f1f4fb 100%)',
+      }}
+      className={`relative min-h-screen flex flex-col justify-between transition-colors overflow-x-hidden ${
+        isDarkMode ? 'text-slate-100' : 'text-slate-900'
       }`}
     >
+      {/* Calm Ambient Color Washes & Translucent Academic Vector Artwork */}
+      <div
+        data-transparent-overlay="true"
+        className="pointer-events-none select-none fixed inset-0 z-0 overflow-hidden"
+        aria-hidden="true"
+      >
+        {/* Soft Radial Ambient Color Blooms */}
+        <div
+          className="absolute -top-28 -right-24 w-[36rem] h-[36rem] rounded-full blur-3xl"
+          style={{
+            background: isDarkMode
+              ? 'radial-gradient(circle, rgba(45, 212, 191, 0.14) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(20, 184, 166, 0.13) 0%, transparent 70%)',
+          }}
+        />
+        <div
+          className="absolute top-1/3 -left-28 w-[34rem] h-[34rem] rounded-full blur-3xl"
+          style={{
+            background: isDarkMode
+              ? 'radial-gradient(circle, rgba(96, 165, 250, 0.15) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(56, 189, 248, 0.14) 0%, transparent 70%)',
+          }}
+        />
+        <div
+          className="absolute -bottom-32 right-1/4 w-[38rem] h-[30rem] rounded-full blur-3xl"
+          style={{
+            background: isDarkMode
+              ? 'radial-gradient(circle, rgba(165, 180, 252, 0.12) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(129, 140, 248, 0.10) 0%, transparent 70%)',
+          }}
+        />
+
+        {/* Full-Viewport Translucent Academic & Geometric Line Artwork */}
+        <svg
+          viewBox="0 0 1440 900"
+          fill="none"
+          preserveAspectRatio="xMidYMid slice"
+          className={`w-full h-full ${
+            isDarkMode ? 'text-sky-200/90' : 'text-teal-900/75'
+          }`}
+        >
+          <defs>
+            <radialGradient id="landingArtCenterFade" cx="50%" cy="46%" r="58%">
+              <stop offset="0%" stopColor="white" stopOpacity="0.22" />
+              <stop offset="65%" stopColor="white" stopOpacity="0.72" />
+              <stop offset="100%" stopColor="white" stopOpacity="1" />
+            </radialGradient>
+            <mask id="landingArtMask">
+              <rect width="1440" height="900" fill="url(#landingArtCenterFade)" />
+            </mask>
+          </defs>
+
+          <g mask="url(#landingArtMask)">
+            {/* Subtle Corner Blueprint Dots */}
+            <g opacity={isDarkMode ? '0.14' : '0.11'}>
+              {[64, 92, 120, 148].map((cx) =>
+                [112, 140, 168].map((cy) => (
+                  <circle key={`ltl_${cx}_${cy}`} cx={cx} cy={cy} r="2" fill="currentColor" />
+                ))
+              )}
+              {[1292, 1320, 1348, 1376].map((cx) =>
+                [718, 746, 774].map((cy) => (
+                  <circle key={`lbr_${cx}_${cy}`} cx={cx} cy={cy} r="2" fill="currentColor" />
+                ))
+              )}
+            </g>
+
+            {/* Top-Right Composition: Orbital Compass Rings + Open Study Book */}
+            <g opacity={isDarkMode ? '0.15' : '0.11'}>
+              <circle cx="1295" cy="175" r="158" stroke="currentColor" strokeWidth="1.4" strokeDasharray="8 6" />
+              <circle cx="1295" cy="175" r="116" stroke="currentColor" strokeWidth="1.1" />
+              <circle cx="1295" cy="175" r="74" stroke="currentColor" strokeWidth="1" strokeDasharray="3 6" />
+              <g transform="translate(1202 108) rotate(8)">
+                <path
+                  d="M0 24C0 12 9 4 21 4H66C80 4 88 12 88 26V132C88 122 79 116 66 116H21C9 116 0 108 0 96V24Z"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  fill="currentColor"
+                  fillOpacity="0.08"
+                />
+                <path
+                  d="M176 24C176 12 167 4 155 4H110C96 4 88 12 88 26V132C88 122 97 116 110 116H155C167 116 176 108 176 96V24Z"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  fill="currentColor"
+                  fillOpacity="0.05"
+                />
+                <path d="M18 34H68M18 52H62M18 70H52" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                <rect x="108" y="30" width="46" height="16" rx="4" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M108 64H154M108 82H146" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                <path d="M130 -6V26L138 18L146 26V-6" stroke="currentColor" strokeWidth="1.5" fill="currentColor" fillOpacity="0.18" strokeLinejoin="round" />
+              </g>
+            </g>
+
+            {/* Top-Left Composition: Graduation Cap + Mastery Steps + Sparkles */}
+            <g opacity={isDarkMode ? '0.14' : '0.11'}>
+              <circle cx="155" cy="195" r="140" stroke="currentColor" strokeWidth="1.3" strokeDasharray="6 6" />
+              <circle cx="155" cy="195" r="96" stroke="currentColor" strokeWidth="1.1" />
+              <g transform="translate(88 94) rotate(-10)">
+                <polygon
+                  points="75,6 146,38 75,70 4,38"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  fill="currentColor"
+                  fillOpacity="0.11"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M32 52V84C32 95 51 104 75 104C99 104 118 95 118 84V52"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  fill="currentColor"
+                  fillOpacity="0.06"
+                />
+                <path d="M138 42V80" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                <circle cx="138" cy="84" r="4" fill="currentColor" fillOpacity="0.4" />
+              </g>
+              <rect x="78" y="264" width="16" height="34" rx="4" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.2" />
+              <rect x="102" y="248" width="16" height="50" rx="4" fill="currentColor" fillOpacity="0.19" stroke="currentColor" strokeWidth="1.2" />
+              <rect x="126" y="230" width="16" height="68" rx="4" fill="currentColor" fillOpacity="0.24" stroke="currentColor" strokeWidth="1.2" />
+              <rect x="150" y="208" width="16" height="90" rx="4" fill="currentColor" fillOpacity="0.30" stroke="currentColor" strokeWidth="1.2" />
+              <path d="M250 108L255 122L269 127L255 132L250 146L245 132L231 127L245 122L250 108Z" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.15" />
+            </g>
+
+            {/* Bottom-Left Composition: Sacred Hexagon + Study Sheet + Raad Bolt */}
+            <g opacity={isDarkMode ? '0.14' : '0.11'}>
+              <circle cx="165" cy="705" r="150" stroke="currentColor" strokeWidth="1.3" strokeDasharray="7 5" />
+              <polygon
+                points="165,602 254,653 254,756 165,808 76,756 76,653"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                fill="currentColor"
+                fillOpacity="0.05"
+              />
+              <g transform="translate(86 642) rotate(-9)">
+                <rect x="0" y="0" width="96" height="122" rx="14" stroke="currentColor" strokeWidth="1.6" fill="currentColor" fillOpacity="0.08" />
+                <rect x="16" y="18" width="44" height="8" rx="4" fill="currentColor" fillOpacity="0.24" />
+                <path d="M16 44H80M16 62H72M16 80H56" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </g>
+              <g transform="translate(216 662)">
+                <path
+                  d="M22 0L4 32H20L12 62L40 24H22L22 0Z"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  fill="currentColor"
+                  fillOpacity="0.18"
+                  strokeLinejoin="round"
+                />
+              </g>
+            </g>
+
+            {/* Bottom-Right Composition: Set-Square Triangle & Fountain Pen Nib */}
+            <g opacity={isDarkMode ? '0.14' : '0.11'}>
+              <circle cx="1275" cy="710" r="144" stroke="currentColor" strokeWidth="1.3" strokeDasharray="5 6" />
+              <g transform="translate(1152 624) rotate(12)">
+                <polygon
+                  points="0,124 138,124 0,0"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  fill="currentColor"
+                  fillOpacity="0.07"
+                  strokeLinejoin="round"
+                />
+                <polygon
+                  points="22,102 80,102 22,50"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  fill="none"
+                  strokeLinejoin="round"
+                />
+              </g>
+              <g transform="translate(1292 608) rotate(28)">
+                <path
+                  d="M24 0L46 42L32 70H16L2 42L24 0Z"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  fill="currentColor"
+                  fillOpacity="0.14"
+                  strokeLinejoin="round"
+                />
+                <line x1="24" y1="0" x2="24" y2="36" stroke="currentColor" strokeWidth="1.4" />
+                <circle cx="24" cy="40" r="4" fill="currentColor" />
+              </g>
+            </g>
+
+            {/* Flowing Mid-Canvas Ribbons */}
+            <g opacity={isDarkMode ? '0.10' : '0.08'}>
+              <path
+                d="M-40 475C220 335 460 575 740 435C1020 295 1240 495 1480 385"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeDasharray="8 8"
+              />
+              <path
+                d="M-40 515C240 380 480 610 760 470C1040 330 1250 530 1480 425"
+                stroke="currentColor"
+                strokeWidth="1"
+              />
+            </g>
+          </g>
+        </svg>
+      </div>
+
       {/* ================= CLEAN 3-ZONE EDITORIAL TOP NAVIGATION ================= */}
       <header
         className={`sticky top-0 z-40 border-b backdrop-blur-md transition-colors ${
           isDarkMode
-            ? 'bg-[#080c14]/90 border-slate-800/80 text-white'
-            : 'bg-white/90 border-slate-200/90 text-slate-900'
+            ? 'bg-[#12223d]/80 border-sky-200/15 text-white'
+            : 'bg-white/80 border-sky-200/70 text-slate-900'
         }`}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
@@ -391,30 +599,30 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           {/* Zone 2: Minimal Text Links */}
           <nav
             className={`hidden md:flex items-center gap-7 text-sm font-semibold ${
-              isDarkMode ? 'text-slate-300' : 'text-slate-600'
+              isDarkMode ? 'text-slate-200' : 'text-slate-600'
             }`}
           >
             <a
               href="#hero"
-              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-400 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavHome}
             </a>
             <a
               href="#excellence-100"
-              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-400 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavExcellence}
             </a>
             <a
               href="#platform-tech"
-              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-400 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavTech}
             </a>
             <a
               href="#contact-us"
-              className="hover:text-emerald-500 whitespace-nowrap shrink-0 transition"
+              className="hover:text-emerald-400 whitespace-nowrap shrink-0 transition"
             >
               {t.landingNavContact}
             </a>
@@ -427,8 +635,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               onClick={toggleDarkMode}
               className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                 isDarkMode
-                  ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
-                  : 'bg-slate-100 border-slate-200 text-slate-800 hover:bg-slate-200'
+                  ? 'bg-white/10 border-sky-200/20 text-amber-300 hover:bg-white/15'
+                  : 'bg-white/80 border-sky-200/80 text-slate-800 hover:bg-white'
               }`}
               title={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
               aria-label={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
@@ -452,31 +660,31 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <nav
           className={`md:hidden border-t px-4 py-2 flex items-center justify-around gap-3 text-xs font-semibold overflow-x-auto ${
             isDarkMode
-              ? 'border-slate-800/70 bg-[#0b101b] text-slate-300'
-              : 'border-slate-200/70 bg-slate-50 text-slate-700'
+              ? 'border-sky-200/12 bg-[#112039]/85 text-slate-200'
+              : 'border-sky-200/60 bg-[#f3f8fc]/90 text-slate-700'
           }`}
         >
-          <a href="#hero" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
+          <a href="#hero" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-400">
             {t.landingNavHome}
           </a>
-          <a href="#excellence-100" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
+          <a href="#excellence-100" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-400">
             {t.landingNavExcellence}
           </a>
-          <a href="#platform-tech" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
+          <a href="#platform-tech" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-400">
             {t.landingNavTech}
           </a>
-          <a href="#contact-us" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-500">
+          <a href="#contact-us" className="whitespace-nowrap px-1.5 py-0.5 hover:text-emerald-400">
             {t.landingNavContact}
           </a>
         </nav>
       </header>
 
-      <main className="flex-1">
+      <main className="relative z-10 flex-1">
         {/* ================= 1. ASYMMETRIC ARCHITECTURAL HERO ================= */}
         <section
           id="hero"
           className={`relative border-b ${
-            isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90 bg-white'
+            isDarkMode ? 'border-sky-200/15' : 'border-sky-200/65'
           }`}
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-16 lg:py-20">
@@ -526,8 +734,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     href="#platform-tech"
                     className={`inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border font-bold text-sm sm:text-base transition whitespace-nowrap ${
                       isDarkMode
-                        ? 'border-slate-700 text-slate-200 hover:bg-slate-900'
-                        : 'border-slate-300 text-slate-800 hover:bg-slate-50'
+                        ? 'bg-white/5 border-sky-200/20 text-slate-100 hover:bg-white/10'
+                        : 'bg-white/75 border-sky-200/85 text-slate-800 hover:bg-white'
                     }`}
                   >
                     <Layers className="w-4 h-4 shrink-0 text-emerald-500" />
@@ -538,30 +746,30 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 {/* Unboxed Hairline Metric Strip */}
                 <div
                   className={`pt-6 border-t grid grid-cols-3 gap-4 ${
-                    isDarkMode ? 'border-slate-800/80' : 'border-slate-200'
+                    isDarkMode ? 'border-sky-200/15' : 'border-sky-200/70'
                   }`}
                 >
                   <div>
                     <div className="text-lg sm:text-2xl font-extrabold tabular-nums text-emerald-500">
                       100%
                     </div>
-                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
                       هدف الإتقان الشامل
                     </div>
                   </div>
-                  <div className={`border-r pr-4 ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <div className={`border-r pr-4 ${isDarkMode ? 'border-sky-200/15' : 'border-sky-200/70'}`}>
                     <div className={`text-lg sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                       نمر + الأزرق
                     </div>
-                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
                       محاكاة قياس الحقيقية
                     </div>
                   </div>
-                  <div className={`border-r pr-4 ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                  <div className={`border-r pr-4 ${isDarkMode ? 'border-sky-200/15' : 'border-sky-200/70'}`}>
                     <div className={`text-lg sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                       PDF ذكي
                     </div>
-                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
                       مجلد أخطاء تراكمي
                     </div>
                   </div>
@@ -571,10 +779,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {/* Left Column: Architectural Studio Showcase Frame */}
               <div className="lg:col-span-6">
                 <div
-                  className={`relative rounded-2xl border overflow-hidden ${
+                  className={`relative rounded-2xl border overflow-hidden backdrop-blur-md ${
                     isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 shadow-2xl shadow-black/50'
-                      : 'bg-slate-100 border-slate-200 shadow-xl shadow-slate-200/60'
+                      ? 'bg-[#162949]/75 border-sky-200/20 shadow-2xl shadow-[#091529]/45'
+                      : 'bg-white/80 border-sky-200/80 shadow-xl shadow-sky-900/10'
                   }`}
                 >
                   <div className="aspect-[16/10] w-full relative overflow-hidden">
@@ -587,7 +795,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-950 flex items-center justify-center">
+                      <div className="w-full h-full bg-gradient-to-br from-[#132645] via-[#124852] to-[#172b4d] flex items-center justify-center">
                         <BrandLogo
                           customLogoUrl={effectiveLogoUrl}
                           size="3xl"
@@ -599,7 +807,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       className="absolute inset-0 pointer-events-none"
                       style={{
                         background:
-                          'linear-gradient(to top, rgba(8, 12, 20, 0.88) 0%, rgba(8, 12, 20, 0.25) 50%, transparent 100%)',
+                          'linear-gradient(to top, rgba(16, 33, 61, 0.90) 0%, rgba(16, 33, 61, 0.25) 50%, transparent 100%)',
                       }}
                     />
 
@@ -617,11 +825,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           شروحات مركّزة · بنوك أسئلة · تصحيح فوري
                         </div>
                       </div>
-                      <div className="hidden sm:block text-left shrink-0 border-r border-white/20 pr-4">
+                      <div className="hidden sm:block text-left shrink-0 border-r border-white/25 pr-4">
                         <div className="text-2xl font-extrabold tabular-nums text-white" dir="ltr">
                           100%
                         </div>
-                        <div className="text-[10px] text-slate-300 font-semibold">
+                        <div className="text-[10px] text-sky-100/85 font-semibold">
                           جاهزية الاختبار
                         </div>
                       </div>
@@ -640,7 +848,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         >
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8 sm:mb-10">
             <div className="space-y-2 max-w-2xl">
-              <div className="text-xs font-extrabold tracking-wide text-emerald-500">
+              <div className={`text-xs font-extrabold tracking-wide ${isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>
                 منهجية التفوق الدراسي
               </div>
               <h2
@@ -653,7 +861,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
             <p
               className={`text-xs sm:text-sm max-w-md font-medium leading-relaxed ${
-                isDarkMode ? 'text-slate-400' : 'text-slate-600'
+                isDarkMode ? 'text-slate-300' : 'text-slate-600'
               }`}
             >
               {t.landingExcellenceSubtitle}
@@ -664,7 +872,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {/* Editorial 100% Pillar Card */}
             <div
               data-preserve-colors="true"
-              className="lg:col-span-4 rounded-2xl p-7 sm:p-8 bg-gradient-to-br from-emerald-700 via-teal-800 to-slate-900 text-white flex flex-col justify-between gap-8 border border-emerald-500/30 shadow-xl"
+              className="lg:col-span-4 rounded-2xl p-7 sm:p-8 bg-gradient-to-br from-[#0f766e] via-[#125d70] to-[#1d3c6e] text-white flex flex-col justify-between gap-8 border border-teal-300/25 shadow-xl shadow-[#0b1a33]/35"
             >
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs font-bold text-emerald-200 tracking-wide">
@@ -705,10 +913,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             {/* Clean Architectural 2x2 Grid with Hairline Dividers */}
             <div
-              className={`lg:col-span-8 rounded-2xl border overflow-hidden grid grid-cols-1 sm:grid-cols-2 ${
+              className={`lg:col-span-8 rounded-2xl border overflow-hidden grid grid-cols-1 sm:grid-cols-2 backdrop-blur-md ${
                 isDarkMode
-                  ? 'bg-[#0d1320] border-slate-800 divide-y sm:divide-y-0'
-                  : 'bg-white border-slate-200 shadow-xs'
+                  ? 'bg-[#162949]/68 border-sky-200/18 divide-y sm:divide-y-0'
+                  : 'bg-white/78 border-sky-200/75 shadow-sm'
               }`}
             >
               {excellenceBoxes.map((box, index) => {
@@ -716,27 +924,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 const borderClasses = `${
                   index % 2 === 0
                     ? isDarkMode
-                      ? 'sm:border-l sm:border-slate-800'
-                      : 'sm:border-l sm:border-slate-200'
+                      ? 'sm:border-l sm:border-sky-200/15'
+                      : 'sm:border-l sm:border-sky-200/70'
                     : ''
                 } ${
                   index < 2
                     ? isDarkMode
-                      ? 'sm:border-b sm:border-slate-800'
-                      : 'sm:border-b sm:border-slate-200'
+                      ? 'sm:border-b sm:border-sky-200/15'
+                      : 'sm:border-b sm:border-sky-200/70'
                     : ''
                 }`;
                 return (
                   <div
                     key={box.num}
                     className={`p-6 sm:p-7 flex flex-col justify-between gap-4 transition-colors ${borderClasses} ${
-                      isDarkMode ? 'hover:bg-slate-900/60' : 'hover:bg-slate-50/80'
+                      isDarkMode ? 'hover:bg-white/5' : 'hover:bg-sky-50/70'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3">
                       <span
                         className={`text-xs font-mono font-bold tabular-nums ${
-                          isDarkMode ? 'text-slate-500' : 'text-slate-400'
+                          isDarkMode ? 'text-sky-200/60' : 'text-slate-400'
                         }`}
                       >
                         {box.num}
@@ -753,7 +961,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </h3>
                       <p
                         className={`text-xs sm:text-sm leading-relaxed ${
-                          isDarkMode ? 'text-slate-400' : 'text-slate-600'
+                          isDarkMode ? 'text-slate-300' : 'text-slate-600'
                         }`}
                       >
                         {box.desc}
@@ -769,14 +977,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* ================= 3. PLATFORM TECHNOLOGIES GALLERY ================= */}
         <section
           id="platform-tech"
-          className={`border-y ${
-            isDarkMode ? 'bg-[#0b101b] border-slate-800/80' : 'bg-white border-slate-200'
+          className={`border-y backdrop-blur-[2px] ${
+            isDarkMode
+              ? 'bg-[#101f37]/38 border-sky-200/14'
+              : 'bg-white/42 border-sky-200/65'
           }`}
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-12 sm:py-16">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8 sm:mb-10">
               <div className="space-y-2 max-w-2xl">
-                <div className="text-xs font-extrabold tracking-wide text-blue-500">
+                <div className={`text-xs font-extrabold tracking-wide ${isDarkMode ? 'text-sky-300' : 'text-sky-700'}`}>
                   تقنيات التدريب والتقييم
                 </div>
                 <h2
@@ -789,7 +999,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
               <p
                 className={`text-xs sm:text-sm max-w-md font-medium leading-relaxed ${
-                  isDarkMode ? 'text-slate-400' : 'text-slate-600'
+                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
                 }`}
               >
                 {t.landingTechSubtitle}
@@ -800,10 +1010,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {techCards.map((card) => (
                 <article
                   key={card.num}
-                  className={`raad-card-interactive rounded-2xl border p-5 sm:p-6 flex flex-col gap-4 ${
+                  className={`raad-card-interactive rounded-2xl border p-5 sm:p-6 flex flex-col gap-4 backdrop-blur-md ${
                     isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800'
-                      : 'bg-slate-50/70 border-slate-200'
+                      ? 'bg-[#172b4d]/72 border-sky-200/18'
+                      : 'bg-white/82 border-sky-200/75 shadow-sm'
                   }`}
                 >
                   <div className="overflow-hidden rounded-xl">{card.illustration}</div>
@@ -818,7 +1028,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </h3>
                       <span
                         className={`text-xs font-mono font-bold tabular-nums ${
-                          isDarkMode ? 'text-slate-500' : 'text-slate-400'
+                          isDarkMode ? 'text-sky-200/60' : 'text-slate-400'
                         }`}
                       >
                         {card.num}
@@ -838,10 +1048,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             {/* Sleek Action Strip */}
             <div
-              className={`mt-8 sm:mt-10 rounded-2xl border p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-5 ${
+              className={`mt-8 sm:mt-10 rounded-2xl border p-6 sm:p-8 flex flex-col md:flex-row items-center justify-between gap-5 backdrop-blur-md ${
                 isDarkMode
-                  ? 'bg-[#0f1623] border-slate-800'
-                  : 'bg-slate-50 border-slate-200'
+                  ? 'bg-[#172b4d]/72 border-sky-200/18'
+                  : 'bg-white/82 border-sky-200/75 shadow-sm'
               }`}
             >
               <p
@@ -855,7 +1065,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 type="button"
                 data-preserve-colors="true"
                 onClick={onGoToLogin}
-                className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm sm:text-base transition cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-sm sm:text-base transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 <span>{t.landingDiscoverCta}</span>
                 <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -871,7 +1081,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         >
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
             <div className="space-y-1.5">
-              <div className="text-xs font-extrabold text-emerald-500">قنوات التواصل المباشر</div>
+              <div className={`text-xs font-extrabold ${isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>قنوات التواصل المباشر</div>
               <h2
                 className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${
                   isDarkMode ? 'text-white' : 'text-slate-950'
@@ -882,7 +1092,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
             <p
               className={`text-xs sm:text-sm font-medium max-w-md ${
-                isDarkMode ? 'text-slate-400' : 'text-slate-600'
+                isDarkMode ? 'text-slate-300' : 'text-slate-600'
               }`}
             >
               {t.landingContactSubtitle}
@@ -895,7 +1105,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="raad-card-interactive group rounded-2xl p-5 sm:p-7 bg-[#0F766E] hover:bg-[#0D655E] text-white flex items-center justify-between gap-4"
+              className="raad-card-interactive group rounded-2xl p-5 sm:p-7 bg-[#0F766E]/92 hover:bg-[#0D655E] border border-teal-300/20 text-white flex items-center justify-between gap-4 backdrop-blur-sm"
             >
               <div className="flex items-center gap-4 min-w-0">
                 <div className="w-12 h-12 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
@@ -920,7 +1130,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-preserve-colors="true"
-              className="raad-card-interactive group rounded-2xl p-5 sm:p-7 bg-[#0284C7] hover:bg-[#0369A1] text-white flex items-center justify-between gap-4"
+              className="raad-card-interactive group rounded-2xl p-5 sm:p-7 bg-[#0c7ab0]/92 hover:bg-[#096491] border border-sky-300/20 text-white flex items-center justify-between gap-4 backdrop-blur-sm"
             >
               <div className="flex items-center gap-4 min-w-0">
                 <div className="w-12 h-12 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
@@ -946,6 +1156,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <PlatformFooter
         isDarkMode={isDarkMode}
         systemSettings={systemSettings}
+        surfaceClassName={
+          isDarkMode
+            ? 'bg-[#12223d]/82 backdrop-blur-md border-sky-200/15 text-slate-300'
+            : 'bg-white/78 backdrop-blur-md border-sky-200/70 text-slate-700'
+        }
         onSecretTriggerAdmin={onSecretTriggerAdmin}
         onNavigateHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
         onNavigateCourses={onGoToLogin}

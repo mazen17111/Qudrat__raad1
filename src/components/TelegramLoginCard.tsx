@@ -48,14 +48,14 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
       data-preserve-colors="true"
       className={`w-full rounded-2xl border p-5 sm:p-7 text-right transition-colors duration-200 ${
         isDarkMode
-          ? 'bg-[#0f1623] border-slate-800 text-slate-100'
-          : 'bg-white border-slate-200 text-slate-900 shadow-sm'
+          ? 'bg-[#10244e]/82 backdrop-blur-xl border-sky-300/20 text-slate-100 shadow-xl shadow-slate-950/25'
+          : 'bg-white/90 backdrop-blur-xl border-sky-200/80 text-slate-900 shadow-md shadow-sky-900/5'
       }`}
     >
       {/* Header */}
       <div
         className={`flex items-center gap-3.5 pb-5 border-b ${
-          isDarkMode ? 'border-slate-800' : 'border-slate-200'
+          isDarkMode ? 'border-sky-300/15' : 'border-slate-200'
         }`}
       >
         <div className="w-12 h-12 rounded-xl bg-sky-600 flex items-center justify-center shrink-0">
@@ -96,8 +96,8 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
                 onClick={() => onLogin?.(acc)}
                 className={`raad-card-interactive w-full p-3.5 rounded-xl border flex items-center justify-between gap-3 transition cursor-pointer disabled:opacity-60 ${
                   isDarkMode
-                    ? 'bg-slate-900/90 border-slate-800 hover:border-sky-500/60'
-                    : 'bg-slate-50 border-slate-200 hover:border-sky-500/60'
+                    ? 'bg-[#0d1e42]/85 border-sky-300/20 hover:border-sky-400/60'
+                    : 'bg-slate-50/90 border-slate-200 hover:border-sky-500/60'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -134,7 +134,7 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
               onClick={onUseAnotherAccount}
               className={`w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
                 isDarkMode
-                  ? 'bg-slate-900/60 border-slate-800 text-sky-400 hover:bg-slate-800'
+                  ? 'bg-[#0d1e42]/75 border-sky-300/20 text-sky-300 hover:bg-[#152d61]'
                   : 'bg-slate-50 border-slate-200 text-sky-700 hover:bg-slate-100'
               }`}
             >
@@ -162,8 +162,8 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
           <div
             className={`p-5 rounded-xl border flex justify-center items-center min-h-[76px] w-full ${
               isDarkMode
-                ? 'bg-slate-900/80 border-slate-800'
-                : 'bg-slate-50 border-slate-200'
+                ? 'bg-[#0d1e42]/80 border-sky-300/20'
+                : 'bg-slate-50/90 border-slate-200'
             }`}
           >
             {widgetNode}
@@ -175,7 +175,7 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
       {onSwitchToEmail && (
         <div
           className={`pt-4 border-t text-center ${
-            isDarkMode ? 'border-slate-800' : 'border-slate-200'
+            isDarkMode ? 'border-sky-300/15' : 'border-slate-200'
           }`}
         >
           <button

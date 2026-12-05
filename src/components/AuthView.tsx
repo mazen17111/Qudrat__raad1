@@ -1039,10 +1039,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   return (
     <div
-      className={`relative min-h-screen flex flex-col justify-between transition-colors duration-300 text-right ${
-        isDarkMode ? 'bg-[#080c14] text-slate-100' : 'bg-[#f8fafc] text-slate-900'
+      style={{
+        background: isDarkMode
+          ? 'linear-gradient(135deg, #0f2557 0%, #12366b 38%, #0e3f5c 72%, #162e63 100%)'
+          : 'linear-gradient(135deg, #e7f0ff 0%, #e3f7f4 46%, #eef2ff 100%)',
+      }}
+      className={`relative min-h-screen flex flex-col justify-between transition-colors duration-300 text-right overflow-hidden ${
+        isDarkMode ? 'text-slate-100' : 'text-slate-900'
       }`}
     >
+      {/* Optional Admin Custom Background Image with Soft Colored Scrim */}
       {effectiveAuthBgUrl && (
         <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
           <img
@@ -1052,17 +1058,246 @@ export const AuthView: React.FC<AuthViewProps> = ({
             className="w-full h-full object-cover"
           />
           <div
-            className={`absolute inset-0 ${
-              isDarkMode ? 'bg-[#080c14]/82 backdrop-blur-[2px]' : 'bg-[#f8fafc]/86 backdrop-blur-[2px]'
+            className={`absolute inset-0 backdrop-blur-[2px] ${
+              isDarkMode ? 'bg-[#0f2557]/78' : 'bg-[#eaf2ff]/82'
             }`}
           />
         </div>
       )}
 
+      {/* Ambient Translucent Color Washes & Academic Vector Artwork */}
+      <div
+        data-transparent-overlay="true"
+        className="pointer-events-none select-none fixed inset-0 z-0 overflow-hidden"
+        aria-hidden="true"
+      >
+        {/* Soft Radial Ambient Color Blooms */}
+        <div
+          className="absolute -top-28 -right-24 w-[34rem] h-[34rem] rounded-full blur-3xl"
+          style={{
+            background: isDarkMode
+              ? 'radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(14, 165, 233, 0.20) 0%, transparent 70%)',
+          }}
+        />
+        <div
+          className="absolute top-1/3 -left-28 w-[32rem] h-[32rem] rounded-full blur-3xl"
+          style={{
+            background: isDarkMode
+              ? 'radial-gradient(circle, rgba(16, 185, 129, 0.20) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(16, 185, 129, 0.16) 0%, transparent 70%)',
+          }}
+        />
+        <div
+          className="absolute -bottom-32 right-1/4 w-[36rem] h-[28rem] rounded-full blur-3xl"
+          style={{
+            background: isDarkMode
+              ? 'radial-gradient(circle, rgba(129, 140, 248, 0.22) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(99, 102, 241, 0.14) 0%, transparent 70%)',
+          }}
+        />
+
+        {/* Full-Viewport Translucent Academic & Geometric Line Artwork */}
+        <svg
+          viewBox="0 0 1440 900"
+          fill="none"
+          preserveAspectRatio="xMidYMid slice"
+          className={`w-full h-full ${
+            isDarkMode ? 'text-sky-200' : 'text-sky-900'
+          }`}
+        >
+          <defs>
+            <radialGradient id="authArtCenterFade" cx="50%" cy="50%" r="55%">
+              <stop offset="0%" stopColor="white" stopOpacity="0.28" />
+              <stop offset="65%" stopColor="white" stopOpacity="0.78" />
+              <stop offset="100%" stopColor="white" stopOpacity="1" />
+            </radialGradient>
+            <mask id="authArtMask">
+              <rect width="1440" height="900" fill="url(#authArtCenterFade)" />
+            </mask>
+          </defs>
+
+          <g mask="url(#authArtMask)">
+            {/* Subtle Corner Blueprint Dots */}
+            <g opacity={isDarkMode ? '0.20' : '0.16'}>
+              {[60, 88, 116, 144].map((cx) =>
+                [110, 138, 166].map((cy) => (
+                  <circle key={`tl_${cx}_${cy}`} cx={cx} cy={cy} r="2" fill="currentColor" />
+                ))
+              )}
+              {[1296, 1324, 1352, 1380].map((cx) =>
+                [720, 748, 776].map((cy) => (
+                  <circle key={`br_${cx}_${cy}`} cx={cx} cy={cy} r="2" fill="currentColor" />
+                ))
+              )}
+            </g>
+
+            {/* Top-Right Composition: Orbital Compass Rings + Open Study Book */}
+            <g opacity={isDarkMode ? '0.20' : '0.14'}>
+              <circle cx="1290" cy="175" r="158" stroke="currentColor" strokeWidth="1.5" strokeDasharray="8 6" />
+              <circle cx="1290" cy="175" r="118" stroke="currentColor" strokeWidth="1.2" />
+              <circle cx="1290" cy="175" r="76" stroke="currentColor" strokeWidth="1.1" strokeDasharray="3 6" />
+              <path d="M1290 6V26M1290 324V344M1120 175H1140M1440 175H1420" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+
+              {/* Open Book Spread */}
+              <g transform="translate(1196 105) rotate(8)">
+                <path
+                  d="M0 24C0 12 9 4 21 4H66C80 4 88 12 88 26V132C88 122 79 116 66 116H21C9 116 0 108 0 96V24Z"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  fill="currentColor"
+                  fillOpacity="0.10"
+                />
+                <path
+                  d="M176 24C176 12 167 4 155 4H110C96 4 88 12 88 26V132C88 122 97 116 110 116H155C167 116 176 108 176 96V24Z"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  fill="currentColor"
+                  fillOpacity="0.06"
+                />
+                <path d="M18 32H68M18 50H64M18 68H54M18 86H48" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                <rect x="108" y="28" width="48" height="18" rx="4" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M108 64H156M108 82H148M108 100H138" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                <path d="M130 -8V26L138 18L146 26V-8" stroke="currentColor" strokeWidth="1.7" fill="currentColor" fillOpacity="0.22" strokeLinejoin="round" />
+              </g>
+            </g>
+
+            {/* Top-Left Composition: Graduation Cap + Rising Mastery Bars + Stars */}
+            <g opacity={isDarkMode ? '0.19' : '0.14'}>
+              <circle cx="155" cy="195" r="142" stroke="currentColor" strokeWidth="1.4" strokeDasharray="6 6" />
+              <circle cx="155" cy="195" r="98" stroke="currentColor" strokeWidth="1.2" />
+
+              {/* Graduation Mortarboard */}
+              <g transform="translate(88 92) rotate(-10)">
+                <polygon
+                  points="75,6 146,38 75,70 4,38"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  fill="currentColor"
+                  fillOpacity="0.14"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M32 52V84C32 95 51 104 75 104C99 104 118 95 118 84V52"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  fill="currentColor"
+                  fillOpacity="0.08"
+                />
+                <path d="M138 42V82" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                <circle cx="138" cy="86" r="4.5" fill="currentColor" fillOpacity="0.45" />
+              </g>
+
+              {/* Stepped Mastery Bars */}
+              <rect x="78" y="264" width="16" height="34" rx="4" fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="102" y="248" width="16" height="50" rx="4" fill="currentColor" fillOpacity="0.24" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="126" y="230" width="16" height="68" rx="4" fill="currentColor" fillOpacity="0.30" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="150" y="208" width="16" height="90" rx="4" fill="currentColor" fillOpacity="0.36" stroke="currentColor" strokeWidth="1.4" />
+
+              {/* Sparkling 4-Point Knowledge Stars */}
+              <path d="M250 105L255 120L270 125L255 130L250 145L245 130L230 125L245 120L250 105Z" stroke="currentColor" strokeWidth="1.5" fill="currentColor" fillOpacity="0.18" />
+              <path d="M312 214L315 224L325 227L315 230L312 240L309 230L299 227L309 224L312 214Z" stroke="currentColor" strokeWidth="1.3" fill="currentColor" fillOpacity="0.20" />
+            </g>
+
+            {/* Bottom-Left Composition: Sacred Geometry Hexagon + Raad Lightning Crest + Quiz Sheet */}
+            <g opacity={isDarkMode ? '0.19' : '0.14'}>
+              <circle cx="165" cy="705" r="154" stroke="currentColor" strokeWidth="1.4" strokeDasharray="7 5" />
+              <polygon
+                points="165,600 256,652 256,757 165,810 74,757 74,652"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                fill="currentColor"
+                fillOpacity="0.06"
+              />
+              {/* Tilted Study Card */}
+              <g transform="translate(86 640) rotate(-9)">
+                <rect x="0" y="0" width="96" height="122" rx="14" stroke="currentColor" strokeWidth="1.8" fill="currentColor" fillOpacity="0.09" />
+                <rect x="16" y="18" width="44" height="8" rx="4" fill="currentColor" fillOpacity="0.30" />
+                <path d="M16 44H80M16 62H72M16 80H56" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                <circle cx="22" cy="100" r="5" fill="currentColor" fillOpacity="0.35" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M34 100H76" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </g>
+              {/* Raad Lightning Bolt */}
+              <g transform="translate(216 660)">
+                <path
+                  d="M24 0L4 34H22L14 66L44 26H24L24 0Z"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  fill="currentColor"
+                  fillOpacity="0.22"
+                  strokeLinejoin="round"
+                />
+              </g>
+            </g>
+
+            {/* Bottom-Right Composition: Set-Square Triangle, Protractor & Fountain Pen Nib */}
+            <g opacity={isDarkMode ? '0.19' : '0.14'}>
+              <circle cx="1275" cy="710" r="146" stroke="currentColor" strokeWidth="1.4" strokeDasharray="5 6" />
+              {/* Set-Square Geometry Ruler */}
+              <g transform="translate(1152 622) rotate(12)">
+                <polygon
+                  points="0,126 140,126 0,0"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  fill="currentColor"
+                  fillOpacity="0.08"
+                  strokeLinejoin="round"
+                />
+                <polygon
+                  points="22,104 82,104 22,50"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  fill="none"
+                  strokeLinejoin="round"
+                />
+                <path d="M18 126V117M38 126V117M58 126V117M78 126V117M98 126V117M118 126V117" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </g>
+
+              {/* Fountain Pen Nib */}
+              <g transform="translate(1292 606) rotate(28)">
+                <path
+                  d="M24 0L46 42L32 70H16L2 42L24 0Z"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  fill="currentColor"
+                  fillOpacity="0.16"
+                  strokeLinejoin="round"
+                />
+                <line x1="24" y1="0" x2="24" y2="36" stroke="currentColor" strokeWidth="1.5" />
+                <circle cx="24" cy="40" r="4" fill="currentColor" />
+              </g>
+
+              {/* Floating Geometric Accents */}
+              <polygon points="1095,770 1113,800 1077,800" stroke="currentColor" strokeWidth="1.5" fill="currentColor" fillOpacity="0.10" />
+              <circle cx="1148" cy="542" r="18" stroke="currentColor" strokeWidth="1.4" strokeDasharray="3 4" />
+            </g>
+
+            {/* Subtle Mid-Canvas Orbital Ribbon & Academic Sparkles */}
+            <g opacity={isDarkMode ? '0.13' : '0.10'}>
+              <path
+                d="M-40 480C220 340 460 580 740 440C1020 300 1240 500 1480 390"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeDasharray="8 8"
+              />
+              <path
+                d="M-40 520C240 385 480 615 760 475C1040 335 1250 535 1480 430"
+                stroke="currentColor"
+                strokeWidth="1.1"
+              />
+              <circle cx="485" cy="110" r="24" stroke="currentColor" strokeWidth="1.3" strokeDasharray="4 4" />
+              <polygon points="945,765 968,778 968,804 945,817 922,804 922,778" stroke="currentColor" strokeWidth="1.4" fill="currentColor" fillOpacity="0.09" />
+            </g>
+          </g>
+        </svg>
+      </div>
+
       {/* Clean 3-Zone Top Header */}
       <header
-        className={`border-b sticky top-0 z-30 backdrop-blur-md ${
-          isDarkMode ? 'bg-[#080c14]/90 border-slate-800/80' : 'bg-white/90 border-slate-200'
+        className={`border-b sticky top-0 z-30 backdrop-blur-md transition-colors ${
+          isDarkMode
+            ? 'bg-[#10244e]/78 border-sky-300/20'
+            : 'bg-white/80 border-sky-200/80'
         }`}
       >
         <div className="px-4 sm:px-6 md:px-10 h-16 flex items-center justify-between gap-3 max-w-7xl mx-auto w-full">
@@ -1074,7 +1309,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             />
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-extrabold truncate">منصة أقسام رعد</h1>
-              <p className={`hidden sm:block text-[11px] truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-semibold'}`}>
+              <p className={`hidden sm:block text-[11px] truncate ${isDarkMode ? 'text-sky-200/80' : 'text-slate-600 font-semibold'}`}>
                 {t.authGateSubtitle}
               </p>
             </div>
@@ -1089,8 +1324,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
               }}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                 isDarkMode
-                  ? 'bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800'
-                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                  ? 'bg-[#152e63]/85 border-sky-300/25 text-slate-100 hover:bg-[#1c3b7d]'
+                  : 'bg-white/90 border-sky-200 text-slate-800 hover:bg-sky-50'
               }`}
             >
               <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -1102,8 +1337,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
               onClick={toggleDarkMode}
               className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                 isDarkMode
-                  ? 'bg-slate-900 border-slate-800 text-amber-300 hover:bg-slate-800'
-                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                  ? 'bg-[#152e63]/85 border-sky-300/25 text-amber-300 hover:bg-[#1c3b7d]'
+                  : 'bg-white/90 border-sky-200 text-slate-800 hover:bg-sky-50'
               }`}
               title={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
               aria-label={isDarkMode ? 'تفعيل الوضع الفاتح' : 'تفعيل الوضع الليلي'}
@@ -1122,7 +1357,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {effectiveCardBannerUrl && (
               <div
                 className={`rounded-2xl overflow-hidden border h-32 sm:h-40 w-full ${
-                  isDarkMode ? 'border-slate-800 bg-[#0f1623]' : 'border-slate-200 bg-white shadow-xs'
+                  isDarkMode ? 'border-sky-300/20 bg-[#10244e]/82' : 'border-sky-200/80 bg-white shadow-xs'
                 }`}
               >
                 <img
@@ -1136,7 +1371,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
             {/* Crisp Segmented Method Switcher */}
             <div
               className={`grid grid-cols-2 gap-1.5 p-1.5 rounded-xl border ${
-                isDarkMode ? 'bg-[#0f1623] border-slate-800' : 'bg-white border-slate-200 shadow-xs'
+                isDarkMode
+                  ? 'bg-[#10244e]/80 backdrop-blur-xl border-sky-300/20 shadow-lg shadow-slate-950/20'
+                  : 'bg-white/88 backdrop-blur-xl border-sky-200/80 shadow-xs'
               }`}
             >
               <button
@@ -1209,13 +1446,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <div
                 className={`w-full p-5 sm:p-8 rounded-2xl border transition-all ${
                   isDarkMode
-                    ? 'bg-[#0f1623] border-slate-800'
-                    : 'bg-white border-slate-200 shadow-sm'
+                    ? 'bg-[#10244e]/82 backdrop-blur-xl border-sky-300/20 shadow-xl shadow-slate-950/25'
+                    : 'bg-white/90 backdrop-blur-xl border-sky-200/80 shadow-md shadow-sky-900/5'
                 }`}
               >
                 <div
                   className={`flex items-center gap-3.5 pb-5 mb-5 border-b ${
-                    isDarkMode ? 'border-slate-800' : 'border-slate-200'
+                    isDarkMode ? 'border-sky-300/15' : 'border-slate-200'
                   }`}
                 >
                   <BrandLogo
@@ -1227,7 +1464,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     <h2 className={`text-xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                       {isSignUp ? t.authSignupTitle : t.authLoginTitle}
                     </h2>
-                    <p className={`text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                    <p className={`text-xs font-medium mt-0.5 ${isDarkMode ? 'text-sky-200/80' : 'text-slate-600'}`}>
                       {isSignUp ? t.authSignupSub : t.authLoginSub}
                     </p>
                   </div>
@@ -1236,11 +1473,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <form onSubmit={handleSubmit} className="space-y-4">
                   {isSignUp && (
                     <div>
-                      <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
+                      <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
                         الاسم الكامل
                       </label>
                       <div className="relative">
-                        <User className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
+                        <User className="w-4 h-4 text-slate-400 absolute top-3.5 right-3.5" />
                         <input
                           type="text"
                           required
@@ -1249,7 +1486,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                           onChange={(e) => setName(e.target.value)}
                           className={`w-full pr-10 pl-4 py-2.5 text-xs sm:text-sm rounded-xl border focus:outline-none focus:ring-1 ${
                             isDarkMode
-                              ? 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                              ? 'bg-[#0d1d40]/85 border-sky-300/25 text-white focus:border-emerald-400'
                               : 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
                           }`}
                         />
@@ -1258,11 +1495,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   )}
 
                   <div>
-                    <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
+                    <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
                       البريد الإلكتروني
                     </label>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
+                      <Mail className="w-4 h-4 text-slate-400 absolute top-3.5 right-3.5" />
                       <input
                         type="email"
                         required
@@ -1271,7 +1508,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                         onChange={(e) => setEmail(e.target.value)}
                         className={`w-full pr-10 pl-4 py-2.5 text-xs sm:text-sm rounded-xl border focus:outline-none focus:ring-1 ${
                           isDarkMode
-                            ? 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                            ? 'bg-[#0d1d40]/85 border-sky-300/25 text-white focus:border-emerald-400'
                             : 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
                         }`}
                       />
@@ -1279,11 +1516,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   </div>
 
                   <div>
-                    <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-800'}`}>
+                    <label className={`block text-xs font-bold mb-1.5 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
                       كلمة المرور
                     </label>
                     <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-500 absolute top-3.5 right-3.5" />
+                      <Lock className="w-4 h-4 text-slate-400 absolute top-3.5 right-3.5" />
                       <input
                         type="password"
                         required
@@ -1292,7 +1529,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                         onChange={(e) => setPassword(e.target.value)}
                         className={`w-full pr-10 pl-4 py-2.5 text-xs sm:text-sm rounded-xl border focus:outline-none focus:ring-1 ${
                           isDarkMode
-                            ? 'bg-slate-900 border-slate-700 text-white focus:border-emerald-500'
+                            ? 'bg-[#0d1d40]/85 border-sky-300/25 text-white focus:border-emerald-400'
                             : 'bg-white border-slate-300 text-slate-900 focus:border-emerald-500'
                         }`}
                       />
@@ -1357,12 +1594,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
             <div
               className={`p-3.5 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
                 isDarkMode
-                  ? 'bg-[#0f1623] border-slate-800 text-slate-300'
-                  : 'bg-blue-50/70 border-blue-200 text-slate-700'
+                  ? 'bg-[#10244e]/78 backdrop-blur-xl border-sky-300/20 text-slate-200'
+                  : 'bg-white/85 backdrop-blur-xl border-sky-200/80 text-slate-700 shadow-xs'
               }`}
             >
               <div className="flex items-start gap-2.5 text-xs leading-relaxed">
-                <Info className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
+                <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                 <span>
                   في حال لم يعمل تسجيل الدخول بتليجرام، يمكنك إنشاء حساب أو الدخول بالبريد الإلكتروني مباشرة.
                 </span>
@@ -1390,7 +1627,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   }}
                   className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                     isDarkMode
-                      ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                      ? 'bg-[#152e63] hover:bg-[#1c3b7d] border-sky-300/25 text-slate-100'
                       : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
                   }`}
                 >
@@ -1405,7 +1642,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           <div className="lg:col-span-5 hidden lg:flex flex-col">
             <div
               className={`flex-1 rounded-2xl border overflow-hidden flex flex-col justify-between ${
-                isDarkMode ? 'bg-[#0f1623] border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+                isDarkMode
+                  ? 'bg-[#10244e]/82 backdrop-blur-xl border-sky-300/20 shadow-xl shadow-slate-950/25'
+                  : 'bg-white/90 backdrop-blur-xl border-sky-200/80 shadow-md shadow-sky-900/5'
               }`}
             >
               <div className="relative h-64 w-full overflow-hidden">
@@ -1418,7 +1657,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-950 flex items-center justify-center">
+                  <div className="w-full h-full bg-gradient-to-br from-[#0f2557] via-[#0f4c5c] to-[#12366b] flex items-center justify-center">
                     <BrandLogo
                       customLogoUrl={effectiveAuthLogo}
                       size="2xl"
@@ -1429,7 +1668,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <div
                   className="absolute inset-0 pointer-events-none"
                   style={{
-                    background: 'linear-gradient(to top, rgba(15, 22, 35, 0.95) 0%, transparent 60%)',
+                    background: 'linear-gradient(to top, rgba(16, 36, 78, 0.94) 0%, transparent 60%)',
                   }}
                 />
                 <div data-preserve-colors="true" className="absolute bottom-4 right-5 left-5 text-white">
@@ -1446,20 +1685,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <div className="p-6 space-y-4 flex-1 flex flex-col justify-between">
                 <ul className="space-y-3 text-xs sm:text-sm font-medium">
                   <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                    <span className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <span className={isDarkMode ? 'text-slate-200' : 'text-slate-700'}>
                       دخول موحّد يحفظ تقدمك ومجلدات أخطائك وإحصائياتك بدقة.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                    <span className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <span className={isDarkMode ? 'text-slate-200' : 'text-slate-700'}>
                       اختبارات محاكية لقياس بنظام نمر والنظام الأزرق المحوسب.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                    <span className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <span className={isDarkMode ? 'text-slate-200' : 'text-slate-700'}>
                       إمكانية التبديل السريع بين تليجرام أو البريد الإلكتروني.
                     </span>
                   </li>
@@ -1467,11 +1706,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
                 <div
                   className={`pt-4 border-t text-[11px] font-bold flex items-center justify-between ${
-                    isDarkMode ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'
+                    isDarkMode ? 'border-sky-300/15 text-sky-200/80' : 'border-slate-200 text-slate-600'
                   }`}
                 >
                   <span>منصة أقسام رعد للقدرات</span>
-                  <span className="tabular-nums text-emerald-500">100% بإذن الله</span>
+                  <span className="tabular-nums text-emerald-400">100% بإذن الله</span>
                 </div>
               </div>
             </div>
@@ -1482,6 +1721,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
       <PlatformFooter
         isDarkMode={isDarkMode}
         systemSettings={systemSettings}
+        surfaceClassName={
+          isDarkMode
+            ? 'bg-[#0e214a]/78 backdrop-blur-md border-sky-300/20 text-slate-200'
+            : 'bg-white/82 backdrop-blur-md border-sky-200/80 text-slate-700'
+        }
         onSecretTriggerAdmin={onSecretTriggerAdmin}
         onNavigateHome={() => {
           setError('');
