@@ -362,8 +362,8 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
   const displayedTime =
     mode === 'countdown' ? formatTime(secondsLeft) : formatTime(elapsedSeconds);
 
-  // Circular SVG ring math
-  const radius = 50;
+  // Compact SVG ring math
+  const radius = 10;
   const circumference = 2 * Math.PI * radius;
   const totalCountdownSeconds = Math.max(1, selectedMinutes * 60);
 
@@ -386,198 +386,43 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
       ? secondsLeft < totalCountdownSeconds && secondsLeft > 0
       : elapsedSeconds > 0;
 
-  const statusText = isCompleted
-    ? 'انتهى الوقت!'
-    : isRunning
-    ? mode === 'countdown'
-      ? 'العد التنازلي يعمل'
-      : 'يحسب من البداية'
-    : hasStarted
-    ? 'متوقف مؤقتاً'
-    : mode === 'countdown'
-    ? 'جاهز للبدء'
-    : 'ابدأ من الصفر';
-
   return (
-    <div className="my-2.5 flex justify-center">
+    <div className="my-0">
       <div
-        className={`w-full max-w-2xl rounded-3xl border shadow-md relative overflow-hidden transition-colors ${
+        className={`w-full rounded-xl border px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 transition-colors ${
           isDarkMode
-            ? 'bg-slate-900/90 border-slate-700/80 shadow-black/30'
-            : 'bg-gradient-to-br from-white via-slate-50/70 to-white border-slate-200 shadow-slate-200/70'
+            ? 'bg-slate-900/80 border-slate-800'
+            : 'bg-slate-50/90 border-slate-200/90'
         }`}
       >
-        {/* Decorative subtle transparent corner line-art */}
-        <div
-          data-transparent-overlay="true"
-          className="pointer-events-none select-none absolute inset-0 overflow-hidden"
-          aria-hidden="true"
-        >
-          <svg
-            viewBox="0 0 220 180"
-            fill="none"
-            className={`absolute -left-6 -bottom-6 w-36 h-28 ${
-              isDarkMode ? 'text-white opacity-[0.045]' : 'text-slate-900 opacity-[0.045]'
-            }`}
-          >
-            <circle cx="95" cy="95" r="68" stroke="currentColor" strokeWidth="1.5" strokeDasharray="6 6" />
-            <circle cx="95" cy="95" r="46" stroke="currentColor" strokeWidth="1.25" />
-            <path d="M95 55V95L122 110" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M95 20V28M95 162V170M20 95H28M162 95H170" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-        </div>
-
-        <div className="relative z-10 p-3 sm:p-3.5 space-y-2.5">
-          {/* Header Row + Mode Switcher */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center justify-between sm:justify-start gap-2">
-              <div className="flex items-center gap-2">
-                <div
-                  data-keep-circle="true"
-                  data-preserve-colors="true"
-                  className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-sm"
-                  style={{
-                    backgroundColor: primaryColor,
-                  }}
-                >
-                  <Timer className="w-4 h-4 text-white" />
-                </div>
-                <div>
-                  <h3
-                    className={`text-xs sm:text-sm font-black leading-tight ${
-                      isDarkMode ? 'text-white' : 'text-slate-950'
-                    }`}
-                  >
-                    مؤقت التركيز والمذاكرة
-                  </h3>
-                  <p
-                    className={`text-[10px] font-bold leading-tight ${
-                      isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                    }`}
-                  >
-                    {mode === 'countdown'
-                      ? 'حدد مدة الجلسة واضغط بدء'
-                      : 'مؤقت تصاعدي يبدأ من 00:00'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Sound toggle on mobile header */}
-              <button
-                type="button"
-                onClick={() => setSoundEnabled((prev) => !prev)}
-                data-keep-circle="true"
-                title={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
-                aria-label={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
-                className={`sm:hidden w-8 h-8 rounded-full border flex items-center justify-center transition cursor-pointer ${
-                  isDarkMode
-                    ? 'bg-slate-800/90 border-slate-700 text-slate-300 hover:bg-slate-800'
-                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-
-            {/* Segmented Mode Toggle + Desktop Sound Toggle */}
-            <div className="flex items-center gap-1.5">
-              <div
-                className={`flex-1 sm:flex-none grid grid-cols-2 p-0.5 rounded-xl border ${
-                  isDarkMode
-                    ? 'bg-slate-950/80 border-slate-800'
-                    : 'bg-slate-100 border-slate-200'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => handleModeSwitch('countdown')}
-                  data-preserve-colors={mode === 'countdown' ? 'true' : undefined}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
-                    mode === 'countdown'
-                      ? 'text-white shadow-sm'
-                      : isDarkMode
-                      ? 'text-slate-400 hover:text-white'
-                      : 'text-slate-700 hover:text-slate-950'
-                  }`}
-                  style={mode === 'countdown' ? { backgroundColor: primaryColor } : undefined}
-                >
-                  <Timer className="w-3 h-3 shrink-0" />
-                  <span>تحديد وقت</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleModeSwitch('stopwatch')}
-                  data-preserve-colors={mode === 'stopwatch' ? 'true' : undefined}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
-                    mode === 'stopwatch'
-                      ? 'text-white shadow-sm'
-                      : isDarkMode
-                      ? 'text-slate-400 hover:text-white'
-                      : 'text-slate-700 hover:text-slate-950'
-                  }`}
-                  style={mode === 'stopwatch' ? { backgroundColor: primaryColor } : undefined}
-                >
-                  <Clock className="w-3 h-3 shrink-0" />
-                  <span>من البداية</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSoundEnabled((prev) => !prev)}
-                data-keep-circle="true"
-                title={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
-                aria-label={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
-                className={`hidden sm:flex w-8 h-8 rounded-full border items-center justify-center transition shrink-0 cursor-pointer ${
-                  isDarkMode
-                    ? 'bg-slate-800/90 border-slate-700 text-slate-300 hover:bg-slate-800'
-                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-          </div>
-
-          {/* Main Timer Body: Compact Circular Dial + Controls */}
-          <div className="flex flex-col sm:flex-row items-center gap-3.5 sm:gap-4">
-            {/* Circular Progress Ring */}
+        {/* Left / Start: Tiny Progress Ring + Live Time + Mode Switch */}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
             <div
               data-keep-circle="true"
-              className="relative w-24 h-24 sm:w-28 sm:h-28 shrink-0 flex items-center justify-center"
+              className="relative w-6 h-6 shrink-0 flex items-center justify-center"
+              title="مؤقت المذاكرة"
             >
               <svg
-                className="w-full h-full -rotate-90"
-                viewBox="0 0 120 120"
+                className="w-6 h-6 -rotate-90"
+                viewBox="0 0 24 24"
                 aria-hidden="true"
               >
-                {/* Background Ring Track */}
                 <circle
-                  cx="60"
-                  cy="60"
+                  cx="12"
+                  cy="12"
                   r={radius}
                   fill="none"
-                  stroke={isDarkMode ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)'}
-                  strokeWidth="8"
+                  stroke={isDarkMode ? 'rgba(148, 163, 184, 0.2)' : 'rgba(15, 23, 42, 0.1)'}
+                  strokeWidth="2.5"
                 />
-                {/* Subtle Dashed Inner Ring */}
                 <circle
-                  cx="60"
-                  cy="60"
-                  r={radius - 9}
-                  fill="none"
-                  stroke={isDarkMode ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.07)'}
-                  strokeWidth="1"
-                  strokeDasharray="2 5"
-                />
-                {/* Active Progress Arc */}
-                <circle
-                  cx="60"
-                  cy="60"
+                  cx="12"
+                  cy="12"
                   r={radius}
                   fill="none"
                   stroke={ringColor}
-                  strokeWidth="8"
+                  strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeDasharray={circumference}
                   strokeDashoffset={strokeDashoffset}
@@ -586,213 +431,222 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
                   }}
                 />
               </svg>
+              <Timer
+                className="w-2.5 h-2.5 absolute"
+                style={{ color: isCompleted ? '#10b981' : primaryColor }}
+              />
+            </div>
 
-              {/* Center Readout */}
-              <div
-                data-transparent-overlay="true"
-                className="absolute inset-0 flex flex-col items-center justify-center text-center px-1.5"
+            <span
+              dir="ltr"
+              className={`font-mono tabular-nums text-xs sm:text-sm font-black tracking-tight leading-none ${
+                isCompleted
+                  ? 'text-emerald-500'
+                  : isLowTime
+                  ? 'text-amber-500'
+                  : isDarkMode
+                  ? 'text-white'
+                  : 'text-slate-950'
+              }`}
+            >
+              {displayedTime}
+            </span>
+
+            {isCompleted && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-500 whitespace-nowrap"
               >
-                <span
-                  dir="ltr"
-                  className={`font-mono tabular-nums text-xl sm:text-2xl font-black tracking-tight leading-none ${
-                    isCompleted
-                      ? 'text-emerald-500'
-                      : isDarkMode
-                      ? 'text-white'
-                      : 'text-slate-950'
-                  }`}
-                >
-                  {displayedTime}
-                </span>
-                <span
-                  className={`mt-1 text-[9px] font-black leading-none ${
-                    isCompleted
-                      ? 'text-emerald-500'
-                      : isRunning
-                      ? isDarkMode
-                        ? 'text-slate-300'
-                        : 'text-slate-700'
-                      : isDarkMode
-                      ? 'text-slate-400'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  {statusText}
-                </span>
-              </div>
-            </div>
-
-            {/* Right / Bottom Controls Area */}
-            <div className="flex-1 w-full space-y-2">
-              {mode === 'countdown' ? (
-                <div className="space-y-2">
-                  {/* Preset Minute Pills */}
-                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5">
-                    {PRESET_MINUTES.map((mins) => {
-                      const isActivePreset = selectedMinutes === mins;
-                      return (
-                        <button
-                          key={mins}
-                          type="button"
-                          onClick={() => applyMinutes(mins)}
-                          data-preserve-colors={isActivePreset ? 'true' : undefined}
-                          className={`px-2.5 py-1 rounded-xl text-[11px] font-black border transition cursor-pointer tabular-nums ${
-                            isActivePreset
-                              ? 'text-white border-transparent shadow-sm'
-                              : isDarkMode
-                              ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
-                              : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400 hover:text-slate-950'
-                          }`}
-                          style={
-                            isActivePreset
-                              ? { backgroundColor: primaryColor, borderColor: accentColor }
-                              : undefined
-                          }
-                        >
-                          {mins} د
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Custom Minutes Input + Stepper */}
-                  <div
-                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-2xl border ${
-                      isDarkMode
-                        ? 'bg-slate-950/60 border-slate-800'
-                        : 'bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <span
-                      className={`text-[11px] font-bold whitespace-nowrap ${
-                        isDarkMode ? 'text-slate-300' : 'text-slate-700'
-                      }`}
-                    >
-                      تخصيص الدقائق:
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => applyMinutes(selectedMinutes - 1)}
-                        disabled={selectedMinutes <= 1}
-                        aria-label="إنقاص دقيقة"
-                        className={`w-7 h-7 rounded-lg border flex items-center justify-center transition cursor-pointer disabled:opacity-40 ${
-                          isDarkMode
-                            ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Minus className="w-3 h-3" />
-                      </button>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        dir="ltr"
-                        value={customInput}
-                        onChange={(e) => handleCustomInputChange(e.target.value)}
-                        onBlur={handleCustomInputBlur}
-                        aria-label="عدد الدقائق المخصص"
-                        className={`w-12 h-7 text-center font-mono tabular-nums text-xs font-black rounded-lg border outline-none transition ${
-                          isDarkMode
-                            ? 'bg-slate-900 border-slate-700 text-white focus:border-slate-500'
-                            : 'bg-white border-slate-300 text-slate-950 focus:border-slate-500'
-                        }`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => applyMinutes(selectedMinutes + 1)}
-                        disabled={selectedMinutes >= 180}
-                        aria-label="زيادة دقيقة"
-                        className={`w-7 h-7 rounded-lg border flex items-center justify-center transition cursor-pointer disabled:opacity-40 ${
-                          isDarkMode
-                            ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
-                        }`}
-                      >
-                        <Plus className="w-3 h-3" />
-                      </button>
-                      <span
-                        className={`text-[10px] font-bold ${
-                          isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                        }`}
-                      >
-                        دقيقة
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  className={`px-3 py-2 rounded-xl border text-[11px] leading-relaxed font-bold ${
-                    isDarkMode
-                      ? 'bg-slate-950/60 border-slate-800 text-slate-300'
-                      : 'bg-slate-50 border-slate-200 text-slate-700'
-                  }`}
-                >
-                  يحسب الوقت الفعلي المنقضي منذ بداية الجلسة لقياس سرعة استيعابك.
-                </div>
-              )}
-
-              {/* Completion Inline Banner */}
-              {isCompleted && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] font-black ${
-                    isDarkMode
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                      : 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-                  <span>أحسنت! أتممت مدة الجلسة المحددة بنجاح.</span>
-                </div>
-              )}
-
-              {/* Primary Action Buttons */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleToggleRun}
-                  data-preserve-colors="true"
-                  className="flex-1 py-2 px-3.5 rounded-xl text-white font-black text-xs shadow-sm hover:brightness-110 active:scale-[0.99] transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  style={{ backgroundColor: primaryColor }}
-                >
-                  {isRunning ? (
-                    <>
-                      <Pause className="w-3.5 h-3.5 shrink-0" />
-                      <span>إيقاف مؤقت</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {mode === 'countdown' && secondsLeft === 0
-                          ? 'تشغيل مجدداً'
-                          : hasStarted
-                          ? 'استئناف'
-                          : 'بدء المؤقت'}
-                      </span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className={`py-2 px-3.5 rounded-xl border font-black text-xs transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                    isDarkMode
-                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                      : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
-                  }`}
-                  title="إعادة ضبط المؤقت"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>إعادة</span>
-                </button>
-              </div>
-            </div>
+                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                <span>انتهى!</span>
+              </span>
+            )}
           </div>
+
+          {/* Ultra-Compact Mode Toggle */}
+          <div
+            className={`inline-flex p-0.5 rounded-lg border ${
+              isDarkMode ? 'bg-slate-950/80 border-slate-800' : 'bg-white border-slate-200'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('countdown')}
+              data-preserve-colors={mode === 'countdown' ? 'true' : undefined}
+              className={`h-5 px-2 rounded-md text-[10px] font-black transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                mode === 'countdown'
+                  ? 'text-white shadow-xs'
+                  : isDarkMode
+                  ? 'text-slate-400 hover:text-white'
+                  : 'text-slate-600 hover:text-slate-950'
+              }`}
+              style={mode === 'countdown' ? { backgroundColor: primaryColor } : undefined}
+            >
+              <Timer className="w-2.5 h-2.5 shrink-0" />
+              <span>تحديد</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('stopwatch')}
+              data-preserve-colors={mode === 'stopwatch' ? 'true' : undefined}
+              className={`h-5 px-2 rounded-md text-[10px] font-black transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                mode === 'stopwatch'
+                  ? 'text-white shadow-xs'
+                  : isDarkMode
+                  ? 'text-slate-400 hover:text-white'
+                  : 'text-slate-600 hover:text-slate-950'
+              }`}
+              style={mode === 'stopwatch' ? { backgroundColor: primaryColor } : undefined}
+            >
+              <Clock className="w-2.5 h-2.5 shrink-0" />
+              <span>تصاعدي</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Right / End: Inline Countdown Minutes + Action Controls */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {mode === 'countdown' && (
+            <div className="flex items-center gap-1">
+              {/* Quick Presets (hidden on extra-small to stay ultra compact, visible sm+) */}
+              <div className="hidden md:flex items-center gap-1">
+                {PRESET_MINUTES.map((mins) => {
+                  const isActivePreset = selectedMinutes === mins;
+                  return (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => applyMinutes(mins)}
+                      data-preserve-colors={isActivePreset ? 'true' : undefined}
+                      className={`h-6 px-1.5 rounded-md text-[10px] font-black border transition cursor-pointer tabular-nums whitespace-nowrap ${
+                        isActivePreset
+                          ? 'text-white border-transparent'
+                          : isDarkMode
+                          ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
+                          : 'bg-white border-slate-200 text-slate-700 hover:text-slate-950'
+                      }`}
+                      style={
+                        isActivePreset
+                          ? { backgroundColor: primaryColor, borderColor: accentColor }
+                          : undefined
+                      }
+                    >
+                      {mins}د
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Compact Stepper + Minute Input */}
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => applyMinutes(selectedMinutes - 1)}
+                  disabled={selectedMinutes <= 1}
+                  aria-label="إنقاص دقيقة"
+                  className={`w-6 h-6 rounded-md border flex items-center justify-center transition cursor-pointer disabled:opacity-40 ${
+                    isDarkMode
+                      ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                      : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <Minus className="w-2.5 h-2.5" />
+                </button>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={customInput}
+                  onChange={(e) => handleCustomInputChange(e.target.value)}
+                  onBlur={handleCustomInputBlur}
+                  aria-label="عدد الدقائق المخصص"
+                  className={`w-9 h-6 text-center font-mono tabular-nums text-[11px] font-black rounded-md border outline-none transition ${
+                    isDarkMode
+                      ? 'bg-slate-950 border-slate-700 text-white focus:border-slate-500'
+                      : 'bg-white border-slate-300 text-slate-950 focus:border-slate-500'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => applyMinutes(selectedMinutes + 1)}
+                  disabled={selectedMinutes >= 180}
+                  aria-label="زيادة دقيقة"
+                  className={`w-6 h-6 rounded-md border flex items-center justify-center transition cursor-pointer disabled:opacity-40 ${
+                    isDarkMode
+                      ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                      : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <Plus className="w-2.5 h-2.5" />
+                </button>
+                <span
+                  className={`text-[10px] font-bold px-0.5 ${
+                    isDarkMode ? 'text-slate-400' : 'text-slate-600'
+                  }`}
+                >
+                  د
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Start / Pause */}
+          <button
+            type="button"
+            onClick={handleToggleRun}
+            data-preserve-colors="true"
+            className="h-6 px-2.5 rounded-lg text-white font-black text-[11px] shadow-xs hover:brightness-110 active:scale-[0.98] transition flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+            style={{ backgroundColor: primaryColor }}
+          >
+            {isRunning ? (
+              <>
+                <Pause className="w-3 h-3 shrink-0" />
+                <span>إيقاف</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3 h-3 shrink-0" />
+                <span>
+                  {mode === 'countdown' && secondsLeft === 0
+                    ? 'مجدداً'
+                    : hasStarted
+                    ? 'استئناف'
+                    : 'بدء'}
+                </span>
+              </>
+            )}
+          </button>
+
+          {/* Reset */}
+          <button
+            type="button"
+            onClick={handleReset}
+            aria-label="إعادة ضبط المؤقت"
+            title="إعادة ضبط المؤقت"
+            className={`w-6 h-6 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+              isDarkMode
+                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800'
+            }`}
+          >
+            <RotateCcw className="w-3 h-3" />
+          </button>
+
+          {/* Sound Toggle */}
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((prev) => !prev)}
+            title={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
+            aria-label={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
+            className={`w-6 h-6 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+              isDarkMode
+                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+            }`}
+          >
+            {soundEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+          </button>
         </div>
       </div>
     </div>

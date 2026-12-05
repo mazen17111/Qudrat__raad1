@@ -2653,7 +2653,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             }
                           : undefined
                       }
-                      className={`rounded-2xl border overflow-hidden p-4 md:p-5 space-y-4 transition-all ${
+                      className={`rounded-2xl border overflow-hidden p-3.5 md:p-4 space-y-2 transition-all ${
                         bgSurface
                           ? ''
                           : isDarkMode
@@ -2795,9 +2795,9 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </div>
 
                   {/* Video Info & Description */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h2 className={`text-lg sm:text-xl font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                      <h2 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                         {activeVideoItem.title}
                       </h2>
                       {isWatched && (
@@ -2814,7 +2814,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       </p>
                     )}
 
-                    <div className={`pt-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                    <div className={`pt-1.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
                       isDarkMode ? 'border-slate-800/70 text-slate-400' : 'border-slate-200 text-slate-600 font-semibold'
                     }`}>
                       <span>المصدر: {selectedResourceObj?.title || 'عام'}</span>
@@ -2825,7 +2825,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </div>
 
                   {/* ================= مؤقت المذاكرة المركزي بين الفيديو والملحقات ================= */}
-                  <div className={`pt-2 border-t ${
+                  <div className={`pt-1.5 border-t ${
                     isDarkMode ? 'border-slate-800/70' : 'border-slate-200/80'
                   }`}>
                     <LessonStudyTimer
@@ -2839,27 +2839,27 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   {/* ================= الملحقات المربوطة بالفيديو — واجهة عرض سينمائية برسومات شفافة ================= */}
                   {(linkedExams.length > 0 || linkedFiles.length > 0) && (
                     <div
-                      className={`pt-6 mt-2 border-t space-y-5 ${
+                      className={`pt-3 mt-0.5 border-t space-y-3 ${
                         isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90'
                       }`}
                     >
                       {/* Clean Unboxed Section Header */}
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-3">
                           <div
                             data-preserve-colors="true"
-                            className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-lg ring-1 ring-white/25"
+                            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-md ring-1 ring-white/25"
                             style={{
                               background: `linear-gradient(135deg, ${activeTheme?.primary || '#2563eb'}, ${
                                 activeTheme?.secondary || activeTheme?.primary || '#1d4ed8'
                               })`,
                             }}
                           >
-                            <Layers className="w-5 h-5 text-white" />
+                            <Layers className="w-4 h-4 text-white" />
                           </div>
                           <div>
                             <h3
-                              className={`text-base sm:text-lg font-black tracking-tight leading-snug ${
+                              className={`text-sm sm:text-base font-black tracking-tight leading-snug ${
                                 isDarkMode ? 'text-white' : 'text-slate-950'
                               }`}
                             >
@@ -2911,7 +2911,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       </div>
 
                       {/* Wide Sculpted Landscape Showcase Panels */}
-                      <div className="space-y-4">
+                      <div className="space-y-3">
                         {/* ================= بطاقات الاختبارات المربوطة ================= */}
                         {linkedExams.map((linkedEx) => {
                           const needsLightCtaText = !linkedExamTheme.button.includes('text-slate-950');
@@ -3042,7 +3042,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               </div>
 
                               {/* Content & Action Split Row */}
-                              <div className="relative z-10 p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-5 sm:gap-6">
+                              <div className="relative z-10 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-5">
                                 {/* Right Side (RTL Primary Info) */}
                                 <div className="flex items-start gap-4 min-w-0 flex-1">
                                   <div
@@ -3268,7 +3268,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               </div>
 
                               {/* Content & Action Split Row */}
-                              <div className="relative z-10 p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-5 sm:gap-6">
+                              <div className="relative z-10 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-5">
                                 {/* Right Side (RTL Primary Info) */}
                                 <div className="flex items-start gap-4 min-w-0 flex-1">
                                   <div

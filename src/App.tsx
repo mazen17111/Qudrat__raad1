@@ -62,6 +62,10 @@ import { AdminPasswordModal } from './components/AdminPasswordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
 import {
+  PlatformAccessLockScreen,
+  getStudentAccessLockState,
+} from './components/PlatformAccessLockScreen';
+import {
   BorderRadiusStyle,
   BORDER_RADIUS_STORAGE_KEY,
   applyBorderRadiusStyleToDocument,
@@ -1536,63 +1540,78 @@ export default function App() {
           }}
         />
       ) : currentUser ? (
-        !activeCourse ? (
-          /* Student Courses Portal (واجهة الكورسات) */
-          <ErrorBoundary fallbackTitle="واجهة الكورسات">
-            <CoursesPortal
-              currentUser={currentUser}
-              courses={courses}
-              systemSettings={systemSettings}
-              isDarkMode={isDarkMode}
-              toggleDarkMode={toggleDarkMode}
-              onLogout={handleStudentLogout}
-              onSecretTriggerAdmin={handleSecretTriggerAdmin}
-              onActivateCourse={handleActivateCourse}
-              onSelectCourse={handleSelectCourse}
-              currentThemeColor={courseThemeColor}
-              onSelectThemeColor={handleSelectCourseThemeColor}
-              customThemeHex={customThemeHex}
-              onSelectCustomThemeHex={handleSelectCustomThemeHex}
-              borderRadiusStyle={borderRadiusStyle}
-              onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
-              backgroundTheme={backgroundTheme}
-              onSelectBackgroundTheme={handleSelectBackgroundTheme}
-              customBackgroundHex={customBackgroundHex}
-              onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
-            />
-          </ErrorBoundary>
-        ) : (
-          /* Student Main Course Platform */
-          <ErrorBoundary fallbackTitle="تنبيه في المنصة">
-            <StudentHome
-              currentUser={currentUser}
-              onLogout={handleStudentLogout}
-              systemSettings={systemSettings}
-              isDarkMode={isDarkMode}
-              toggleDarkMode={toggleDarkMode}
-              onSecretTriggerAdmin={handleSecretTriggerAdmin}
-              activeCourse={activeCourse}
-              onBackToCourses={() => {
-                setActiveCourseId(null);
-                try {
-                  sessionStorage.removeItem(ACTIVE_COURSE_STORAGE_KEY);
-                } catch {}
-                navigateTo('/courses');
-              }}
-              currentThemeColor={courseThemeColor}
-              onSelectThemeColor={handleSelectCourseThemeColor}
-              customThemeHex={customThemeHex}
-              onSelectCustomThemeHex={handleSelectCustomThemeHex}
-              borderRadiusStyle={borderRadiusStyle}
-              onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
-              backgroundTheme={backgroundTheme}
-              customBackgroundHex={customBackgroundHex}
-              preloadedSections={sections}
-              preloadedResources={resources}
-              preloadedContentItems={contentItems}
-            />
-          </ErrorBoundary>
-        )
+        (() => {
+          const accessLock = getStudentAccessLockState(currentUser, systemSettings);
+          if (accessLock) {
+            return (
+              <PlatformAccessLockScreen
+                lockState={accessLock}
+                currentUser={currentUser}
+                systemSettings={systemSettings}
+                isDarkMode={isDarkMode}
+                onLogout={handleStudentLogout}
+                onSecretTriggerAdmin={handleSecretTriggerAdmin}
+              />
+            );
+          }
+          return !activeCourse ? (
+            /* Student Courses Portal (واجهة الكورسات) */
+            <ErrorBoundary fallbackTitle="واجهة الكورسات">
+              <CoursesPortal
+                currentUser={currentUser}
+                courses={courses}
+                systemSettings={systemSettings}
+                isDarkMode={isDarkMode}
+                toggleDarkMode={toggleDarkMode}
+                onLogout={handleStudentLogout}
+                onSecretTriggerAdmin={handleSecretTriggerAdmin}
+                onActivateCourse={handleActivateCourse}
+                onSelectCourse={handleSelectCourse}
+                currentThemeColor={courseThemeColor}
+                onSelectThemeColor={handleSelectCourseThemeColor}
+                customThemeHex={customThemeHex}
+                onSelectCustomThemeHex={handleSelectCustomThemeHex}
+                borderRadiusStyle={borderRadiusStyle}
+                onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
+                backgroundTheme={backgroundTheme}
+                onSelectBackgroundTheme={handleSelectBackgroundTheme}
+                customBackgroundHex={customBackgroundHex}
+                onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
+              />
+            </ErrorBoundary>
+          ) : (
+            /* Student Main Course Platform */
+            <ErrorBoundary fallbackTitle="تنبيه في المنصة">
+              <StudentHome
+                currentUser={currentUser}
+                onLogout={handleStudentLogout}
+                systemSettings={systemSettings}
+                isDarkMode={isDarkMode}
+                toggleDarkMode={toggleDarkMode}
+                onSecretTriggerAdmin={handleSecretTriggerAdmin}
+                activeCourse={activeCourse}
+                onBackToCourses={() => {
+                  setActiveCourseId(null);
+                  try {
+                    sessionStorage.removeItem(ACTIVE_COURSE_STORAGE_KEY);
+                  } catch {}
+                  navigateTo('/courses');
+                }}
+                currentThemeColor={courseThemeColor}
+                onSelectThemeColor={handleSelectCourseThemeColor}
+                customThemeHex={customThemeHex}
+                onSelectCustomThemeHex={handleSelectCustomThemeHex}
+                borderRadiusStyle={borderRadiusStyle}
+                onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
+                backgroundTheme={backgroundTheme}
+                customBackgroundHex={customBackgroundHex}
+                preloadedSections={sections}
+                preloadedResources={resources}
+                preloadedContentItems={contentItems}
+              />
+            </ErrorBoundary>
+          );
+        })()
       ) : (
         /* If not logged in: Login and Sign Up View */
         <AuthView
