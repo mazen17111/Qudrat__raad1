@@ -1401,22 +1401,25 @@ export default function App() {
       const username = tgPayload.username ? String(tgPayload.username).trim() : '';
       const photoUrl = tgPayload.photo_url ? String(tgPayload.photo_url).trim() : '';
 
-      const lifecycle = await checkStudentLifecycle({ telegramId: tgIdStr });
-      if (lifecycle.status === 'permanently_banned') {
+      const localLifecycle = checkLocalStudentLifecycle({ telegramId: tgIdStr });
+      if (localLifecycle.status === 'permanently_banned') {
         await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
         return;
       }
-      const isNormalDeleted = lifecycle.status === 'normal_deleted';
-      if (isNormalDeleted) {
+      const isLocalNormalDeleted = localLifecycle.status === 'normal_deleted';
+      if (isLocalNormalDeleted) {
         await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
       }
 
       if (tgPayload.hash && tgPayload.auth_date) {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 2800);
         try {
           const resp = await fetch('/api/telegram/verify-widget', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(tgPayload),
+            signal: controller.signal,
           });
           const data = await resp.json().catch(() => ({}));
           if (resp.ok && data?.ok && data?.verified && data?.user) {
@@ -1427,7 +1430,25 @@ export default function App() {
           if (resp.status === 403 || (resp.status === 401 && data?.reason === 'signature_mismatch')) {
             return;
           }
-        } catch {}
+        } catch {
+        } finally {
+          window.clearTimeout(timer);
+        }
+      }
+
+      const lifecycle = await Promise.race([
+        checkStudentLifecycle({ telegramId: tgIdStr }),
+        new Promise<typeof localLifecycle>((resolve) =>
+          window.setTimeout(() => resolve(localLifecycle), 600)
+        ),
+      ]);
+      if (lifecycle.status === 'permanently_banned') {
+        await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
+        return;
+      }
+      const isNormalDeleted = lifecycle.status === 'normal_deleted';
+      if (isNormalDeleted) {
+        await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
       }
 
       // Fallback immediately with received Telegram fields + localStorage session

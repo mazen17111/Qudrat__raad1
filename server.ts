@@ -1810,7 +1810,8 @@ function persistTelegramUserEntry(user: any) {
 
 loadLocalTelegramUsersCache();
 
-// Helper to resolve bot token from env or Firestore
+// Helper to resolve bot token from env or Firestore (parallelized & deduplicated)
+let botTokenLookupPromise: Promise<string | null> | null = null;
 async function getTelegramBotToken(): Promise<string | null> {
   if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_BOT_TOKEN.trim()) {
     cachedBotToken = process.env.TELEGRAM_BOT_TOKEN.trim();
@@ -1821,24 +1822,34 @@ async function getTelegramBotToken(): Promise<string | null> {
   if (Date.now() - lastBotTokenLookupAt < BOT_TOKEN_NEGATIVE_TTL_MS) {
     return null;
   }
-  lastBotTokenLookupAt = Date.now();
-  if (telegramDb) {
-    try {
-      const snap = await serverWithTimeout(getDoc(doc(telegramDb, 'system_settings', 'telegram_bot')), 2500);
-      if (snap.exists() && snap.data().token) {
-        cachedBotToken = snap.data().token;
-        return cachedBotToken;
-      }
-      const globSnap = await serverWithTimeout(getDoc(doc(telegramDb, 'system_settings', 'global')), 2500);
-      if (globSnap.exists() && globSnap.data().telegramBotToken) {
-        cachedBotToken = globSnap.data().telegramBotToken;
-        return cachedBotToken;
-      }
-    } catch (e) {
-      noteServerFirestoreError(e);
-    }
+  if (botTokenLookupPromise) {
+    return botTokenLookupPromise;
   }
-  return null;
+  lastBotTokenLookupAt = Date.now();
+  botTokenLookupPromise = (async () => {
+    if (telegramDb) {
+      try {
+        const [botSnap, globSnap] = await Promise.all([
+          serverWithTimeout(getDoc(doc(telegramDb, 'system_settings', 'telegram_bot')), 1200).catch(() => null),
+          serverWithTimeout(getDoc(doc(telegramDb, 'system_settings', 'global')), 1200).catch(() => null),
+        ]);
+        if (botSnap && botSnap.exists() && botSnap.data().token) {
+          cachedBotToken = String(botSnap.data().token).trim();
+          return cachedBotToken;
+        }
+        if (globSnap && globSnap.exists() && globSnap.data().telegramBotToken) {
+          cachedBotToken = String(globSnap.data().telegramBotToken).trim();
+          return cachedBotToken;
+        }
+      } catch (e) {
+        noteServerFirestoreError(e);
+      }
+    }
+    return null;
+  })().finally(() => {
+    botTokenLookupPromise = null;
+  });
+  return botTokenLookupPromise;
 }
 
 // Verify official Telegram Login Widget HMAC-SHA256 signature using Bot Token
@@ -1956,25 +1967,37 @@ async function resolveOrCreateTelegramStudent(params: {
     }
   }
 
-  // 2. Cache miss -> single Firestore lookup (if available and not quota-backed off)
+  // 2. Cache miss -> single parallel Firestore lookup batch (if available and not quota-backed off)
   if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
     try {
-      const banSnap = await serverWithTimeout(getDoc(doc(telegramDb, 'banned_emails', `tg_${telegramIdStr}`)), 2000).catch(() => null);
+      const isNumericTgId = /^\d+$/.test(telegramIdStr);
+      const qStr = query(collection(telegramDb, 'users'), where('telegramId', '==', telegramIdStr));
+      const qNum = isNumericTgId
+        ? query(collection(telegramDb, 'users'), where('telegramId', '==', Number(telegramIdStr)))
+        : null;
+
+      const [banSnap, snapStr, snapNum] = await Promise.all([
+        serverWithTimeout(getDoc(doc(telegramDb, 'banned_emails', `tg_${telegramIdStr}`)), 1200).catch(() => null),
+        serverWithTimeout(getDocs(qStr), 1200).catch(() => null),
+        qNum ? serverWithTimeout(getDocs(qNum), 1200).catch(() => null) : Promise.resolve(null),
+      ]);
+
       if (banSnap && banSnap.exists()) {
         studentLifecycleRegistry.permanentBans.telegramIds[telegramIdStr] = Date.now();
         saveStudentLifecycleRegistry();
         return { user: { telegramId: telegramIdStr, isDeleted: true }, blocked: true, permanent: true };
       }
 
-      let userDoc: any = null;
-      const qStr = query(collection(telegramDb, 'users'), where('telegramId', '==', telegramIdStr));
-      let userSnap = await serverWithTimeout(getDocs(qStr), 2500);
-      if (userSnap.empty && /^\d+$/.test(telegramIdStr)) {
-        const qNum = query(collection(telegramDb, 'users'), where('telegramId', '==', Number(telegramIdStr)));
-        userSnap = await serverWithTimeout(getDocs(qNum), 2500);
-      }
+      const combinedDocs = [
+        ...(snapStr?.docs || []),
+        ...(snapNum?.docs || []),
+      ];
+      const seenDocIds = new Set<string>();
 
-      for (const d of userSnap.docs) {
+      let userDoc: any = null;
+      for (const d of combinedDocs) {
+        if (seenDocIds.has(d.id)) continue;
+        seenDocIds.add(d.id);
         const data = d.data();
         if (data.isDeleted) {
           const deletedUser = { ...data, id: d.id };
@@ -2030,7 +2053,8 @@ async function resolveOrCreateTelegramStudent(params: {
 
         if (Object.keys(updatePayload).length > 0) {
           updatePayload.lastLoginAt = nowIso;
-          await serverWithTimeout(updateDoc(doc(telegramDb, 'users', userDoc.id), updatePayload), 2000).catch((e) =>
+          // Non-blocking profile sync so Telegram login returns immediately
+          updateDoc(doc(telegramDb, 'users', userDoc.id), updatePayload).catch((e) =>
             noteServerFirestoreError(e)
           );
         }
@@ -2039,7 +2063,7 @@ async function resolveOrCreateTelegramStudent(params: {
         return { user: resolvedUser };
       }
 
-      // Create new student in Firestore once
+      // Create new student in Firestore without blocking login on slow writes or folder creation
       const newUserData = {
         name: fullName,
         email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${telegramIdStr}@raad.platform`,
@@ -2067,20 +2091,19 @@ async function resolveOrCreateTelegramStudent(params: {
         lastLoginAt: nowIso,
       };
       const newDocRef = doc(collection(telegramDb, 'users'));
-      await serverWithTimeout(setDoc(newDocRef, newUserData), 2500);
+      const setUserPromise = setDoc(newDocRef, newUserData).catch((e) => noteServerFirestoreError(e));
+      await Promise.race([
+        setUserPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 650)),
+      ]);
 
-      try {
-        await serverWithTimeout(
-          addDoc(collection(telegramDb, 'folders'), {
-            userId: newDocRef.id,
-            courseId: 'course_default_1',
-            title: 'مجلد الاخطاء',
-            isDefaultMistakesFolder: true,
-            createdAt: nowIso,
-          }),
-          2000
-        );
-      } catch {}
+      addDoc(collection(telegramDb, 'folders'), {
+        userId: newDocRef.id,
+        courseId: 'course_default_1',
+        title: 'مجلد الاخطاء',
+        isDefaultMistakesFolder: true,
+        createdAt: nowIso,
+      }).catch((e) => noteServerFirestoreError(e));
 
       const createdUser = { ...newUserData, id: newDocRef.id };
       persistTelegramUserEntry(createdUser);
@@ -2268,10 +2291,24 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
     }
   }
 
-  // Try Firestore only if not quota backed off
+  // Try Firestore in parallel with tight timeout only if not quota backed off
   if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
     try {
-      const banSnap = await serverWithTimeout(getDoc(doc(telegramDb, 'banned_emails', `tg_${tgIdStr}`)), 2000).catch(() => null);
+      const isNumericTgId = /^\d+$/.test(tgIdStr);
+      const [banSnap, snapStr, snapNum] = await Promise.all([
+        serverWithTimeout(getDoc(doc(telegramDb, 'banned_emails', `tg_${tgIdStr}`)), 1200).catch(() => null),
+        serverWithTimeout(
+          getDocs(query(collection(telegramDb, 'users'), where('telegramId', '==', tgIdStr))),
+          1200
+        ).catch(() => null),
+        isNumericTgId
+          ? serverWithTimeout(
+              getDocs(query(collection(telegramDb, 'users'), where('telegramId', '==', Number(tgIdStr)))),
+              1200
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
       if (banSnap && banSnap.exists()) {
         studentLifecycleRegistry.permanentBans.telegramIds[tgIdStr] = Date.now();
         saveStudentLifecycleRegistry();
@@ -2284,18 +2321,12 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
         return;
       }
 
-      let snap = await serverWithTimeout(
-        getDocs(query(collection(telegramDb, 'users'), where('telegramId', '==', tgIdStr))),
-        2500
-      );
-      if (snap.empty && /^\d+$/.test(tgIdStr)) {
-        snap = await serverWithTimeout(
-          getDocs(query(collection(telegramDb, 'users'), where('telegramId', '==', Number(tgIdStr)))),
-          2500
-        );
-      }
+      const combinedDocs = [...(snapStr?.docs || []), ...(snapNum?.docs || [])];
+      const seenDocIds = new Set<string>();
 
-      for (const d of snap.docs) {
+      for (const d of combinedDocs) {
+        if (seenDocIds.has(d.id)) continue;
+        seenDocIds.add(d.id);
         const data = d.data();
         if (data.isDeleted) {
           studentLifecycleRegistry.permanentBans.telegramIds[tgIdStr] = Date.now();
@@ -2497,6 +2528,8 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running at http://0.0.0.0:${PORT}`);
+    // Pre-warm Telegram bot token cache so first Telegram login executes in milliseconds
+    void getTelegramBotToken().catch(() => {});
   });
 }
 

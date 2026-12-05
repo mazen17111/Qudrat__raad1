@@ -71,6 +71,10 @@ interface AuthViewProps {
 const AUTH_QUERY_TIMEOUT_MS = 5500;
 const AUTH_WRITE_FAST_WAIT_MS = 1200;
 const AUTH_FETCH_TIMEOUT_MS = 5000;
+const TG_VERIFY_TIMEOUT_MS = 2600;
+const TG_FALLBACK_QUERY_TIMEOUT_MS = 1600;
+const TG_RESOLVE_TIMEOUT_MS = 1800;
+const TG_LIFECYCLE_FAST_TIMEOUT_MS = 600;
 
 class AuthTimeoutError extends Error {
   constructor(operation = 'auth-operation') {
@@ -229,10 +233,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
     photoUrl?: string;
     deletedAt?: number;
     forceFresh?: boolean;
+    skipLifecycleCheck?: boolean;
   }): Promise<{ user: StudentUser; blocked?: boolean }> => {
-    const { telegramIdStr, name, username, photoUrl, deletedAt = 0, forceFresh = false } = params;
+    const {
+      telegramIdStr,
+      name,
+      username,
+      photoUrl,
+      deletedAt = 0,
+      forceFresh = false,
+      skipLifecycleCheck = false,
+    } = params;
 
-    const lifecycle = await checkStudentLifecycle({ telegramId: telegramIdStr });
+    const lifecycle = skipLifecycleCheck
+      ? checkLocalStudentLifecycle({ telegramId: telegramIdStr })
+      : await Promise.race([
+          checkStudentLifecycle({ telegramId: telegramIdStr }),
+          new Promise<{ status: 'ok' | 'permanently_banned' | 'normal_deleted'; deletedAt?: number }>((resolve) =>
+            window.setTimeout(() => resolve(checkLocalStudentLifecycle({ telegramId: telegramIdStr })), TG_LIFECYCLE_FAST_TIMEOUT_MS)
+          ),
+        ]);
     if (lifecycle.status === 'permanently_banned') {
       return { user: { id: '', isDeleted: true } as StudentUser, blocked: true };
     }
@@ -296,7 +316,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           username,
           photoUrl,
         }),
-      }, 4000);
+      }, TG_RESOLVE_TIMEOUT_MS);
       if (resp.status === 403) {
         return { user: { id: '', isDeleted: true } as StudentUser, blocked: true };
       }
@@ -343,7 +363,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
     return { user: freshUser };
   };
 
-  const finalizeTelegramLogin = (authenticatedUser: StudentUser) => {
+  const finalizeTelegramLogin = (
+    authenticatedUser: StudentUser,
+    options?: { skipServerSync?: boolean }
+  ) => {
     try {
       localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
       localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
@@ -354,14 +377,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
       setSavedTelegramAccounts(updatedAccounts);
     }
 
-    fetch('/api/telegram/resolve-user', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        telegramId: authenticatedUser.telegramId,
-        user: authenticatedUser,
-      }),
-    }).catch(() => {});
+    if (!options?.skipServerSync) {
+      fetch('/api/telegram/resolve-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegramId: authenticatedUser.telegramId,
+          user: authenticatedUser,
+        }),
+      }).catch(() => {});
+    }
 
     setIsAddingNewTelegram(false);
     onSuccessAuth(authenticatedUser);
@@ -383,18 +408,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const photoUrl = tgUser.photo_url ? String(tgUser.photo_url).trim() : '';
 
     try {
-      const lifecycle = await checkStudentLifecycle({ telegramId: tgIdStr });
-      if (lifecycle.status === 'permanently_banned') {
+      // 0ms synchronous local ban/delete check before touching network
+      const localLifecycle = checkLocalStudentLifecycle({ telegramId: tgIdStr });
+      if (localLifecycle.status === 'permanently_banned') {
         const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
         setSavedTelegramAccounts(cleanedAccounts);
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
-      const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
+      let deletedAt = localLifecycle.status === 'normal_deleted' ? localLifecycle.deletedAt || 0 : 0;
       if (deletedAt > 0) {
         await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
       }
 
+      // Primary authoritative path: server HMAC verification + cache-first user resolution (checks lifecycle on server too)
       if (tgUser.hash && tgUser.auth_date) {
         try {
           const resp = await fetchWithTimeout('/api/telegram/verify-widget', {
@@ -409,12 +436,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
               auth_date: tgUser.auth_date,
               hash: tgUser.hash,
             }),
-          }, AUTH_FETCH_TIMEOUT_MS);
+          }, TG_VERIFY_TIMEOUT_MS);
           const data = await resp.json().catch(() => ({}));
 
           if (resp.ok && data?.ok && data?.verified && data?.user) {
             clearTelegramUserPendingSync(tgIdStr);
-            finalizeTelegramLogin(data.user as StudentUser);
+            finalizeTelegramLogin(data.user as StudentUser, { skipServerSync: true });
             return;
           }
 
@@ -430,7 +457,47 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
         } catch (verifyErr) {
-          console.warn('Telegram widget server verify skipped, continuing with Firestore/local fallback:', verifyErr);
+          console.warn('Telegram widget server verify skipped, continuing with fast fallback:', verifyErr);
+        }
+      }
+
+      // Fast lifecycle check (capped at 600ms) only if server verify did not handle the request
+      const remoteLifecycle = await Promise.race([
+        checkStudentLifecycle({ telegramId: tgIdStr }),
+        new Promise<typeof localLifecycle>((resolve) =>
+          window.setTimeout(() => resolve(localLifecycle), TG_LIFECYCLE_FAST_TIMEOUT_MS)
+        ),
+      ]);
+      if (remoteLifecycle.status === 'permanently_banned') {
+        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
+        setSavedTelegramAccounts(cleanedAccounts);
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+        return;
+      }
+      if (remoteLifecycle.status === 'normal_deleted' && (remoteLifecycle.deletedAt || 0) > deletedAt) {
+        deletedAt = remoteLifecycle.deletedAt || 0;
+        await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
+      }
+
+      // Check 0ms local cached profile immediately before waiting on network Firestore
+      if (deletedAt === 0) {
+        const localCached = getCachedTelegramUser(tgIdStr);
+        if (localCached) {
+          if (localCached.isDeleted) {
+            const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
+            setSavedTelegramAccounts(cleanedAccounts);
+            setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+            return;
+          }
+          const updatedLocal = buildFallbackTelegramUser({
+            telegramId: tgIdStr,
+            name: fullName,
+            username,
+            photoUrl,
+            existing: localCached,
+          });
+          finalizeTelegramLogin(updatedLocal);
+          return;
         }
       }
 
@@ -438,20 +505,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
       let isAccountBlocked = false;
       try {
         if (!isQuotaExceededActive()) {
-          const bannedRes = await queryWithTimeoutAndCacheFallback(
-            query(collection(db, 'banned_emails'), where('telegramId', '==', tgIdStr)),
-            3000,
-            'tg-banned-check'
-          ).catch(() => ({ snap: { empty: true, docs: [] } as any }));
+          const bannedQ = query(collection(db, 'banned_emails'), where('telegramId', '==', tgIdStr));
+          const userQ = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
+
+          // Run banned_emails + users queries IN PARALLEL with tight timeout (1.6s instead of 8.5s sequential)
+          const [bannedRes, userRes] = await Promise.all([
+            queryWithTimeoutAndCacheFallback(bannedQ, TG_FALLBACK_QUERY_TIMEOUT_MS, 'tg-banned-check').catch(
+              () => ({ snap: { empty: true, docs: [] } as any, fromCache: true, timedOut: true })
+            ),
+            queryWithTimeoutAndCacheFallback(userQ, TG_FALLBACK_QUERY_TIMEOUT_MS, 'tg-user-lookup').catch(
+              () => ({ snap: { empty: true, docs: [] } as any, fromCache: true, timedOut: true })
+            ),
+          ]);
+
           if (!bannedRes.snap.empty) {
             isAccountBlocked = true;
           } else {
-            const qStr = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
-            const { snap: userSnap } = await queryWithTimeoutAndCacheFallback(qStr, AUTH_QUERY_TIMEOUT_MS, 'tg-user-lookup');
             const nowIso = new Date().toISOString();
-
             let activeUserDoc: any = null;
-            for (const d of userSnap.docs) {
+            for (const d of userRes.snap.docs) {
               const existingData = d.data() as Partial<StudentUser>;
               if (existingData.isDeleted) {
                 isAccountBlocked = true;
@@ -499,7 +571,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   1200
                 );
                 firestoreResolvedUser = mergedUser;
-              } else {
+              } else if (!userRes.timedOut) {
                 const newDocRef = doc(collection(db, 'users'));
                 const newUser: StudentUser = {
                   id: newDocRef.id,
@@ -527,7 +599,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   createdAt: nowIso,
                   lastLoginAt: nowIso,
                 };
-                await runResilientFirestoreWrite(
+                // Fire Firestore creation in background so login opens immediately
+                void runResilientFirestoreWrite(
                   () => setDoc(newDocRef, newUser),
                   OperationType.CREATE,
                   `users/${newDocRef.id}`,
@@ -567,6 +640,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         photoUrl,
         deletedAt,
         forceFresh: deletedAt > 0,
+        skipLifecycleCheck: true,
       });
       if (fallbackResult.blocked || fallbackResult.user.isDeleted) {
         const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
@@ -575,7 +649,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         return;
       }
       markTelegramUserPendingSync(fallbackResult.user);
-      finalizeTelegramLogin(fallbackResult.user);
+      finalizeTelegramLogin(fallbackResult.user, { skipServerSync: true });
     } finally {
       setTelegramLoading(false);
     }
@@ -587,7 +661,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
     const telegramIdStr = String(account.id);
 
     try {
-      const lifecycle = await checkStudentLifecycle({ telegramId: telegramIdStr });
+      const localLifecycle = checkLocalStudentLifecycle({ telegramId: telegramIdStr });
+      if (localLifecycle.status === 'permanently_banned') {
+        const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
+        setSavedTelegramAccounts(cleanedAccounts);
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+        return;
+      }
+
+      const lifecycle = await Promise.race([
+        checkStudentLifecycle({ telegramId: telegramIdStr }),
+        new Promise<typeof localLifecycle>((resolve) =>
+          window.setTimeout(() => resolve(localLifecycle), TG_LIFECYCLE_FAST_TIMEOUT_MS)
+        ),
+      ]);
       if (lifecycle.status === 'permanently_banned') {
         const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
         setSavedTelegramAccounts(cleanedAccounts);
@@ -633,6 +720,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         photoUrl: account.photoUrl || '',
         deletedAt,
         forceFresh: deletedAt > 0,
+        skipLifecycleCheck: true,
       });
       if (resolved.blocked || resolved.user.isDeleted) {
         const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
@@ -640,7 +728,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
-      finalizeTelegramLogin(resolved.user);
+      finalizeTelegramLogin(resolved.user, { skipServerSync: true });
     } catch {
       setIsAddingNewTelegram(true);
       setError('تعذر استرجاع الجلسة المحفوظة، يرجى تسجيل الدخول عبر تليجرام.');
