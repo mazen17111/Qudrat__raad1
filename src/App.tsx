@@ -172,6 +172,23 @@ function extractPendingTelegramRedirectPayload(): TelegramRedirectPayload | null
   return null;
 }
 
+function extractPendingBotSessionToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('tg_bot_session') || params.get('tg_login_token');
+    if (token && /^[a-zA-Z0-9_-]{8,64}$/.test(token.trim())) {
+      params.delete('tg_bot_session');
+      params.delete('tg_login_token');
+      const remaining = params.toString();
+      const cleanPath = `${window.location.pathname || '/'}${remaining ? `?${remaining}` : ''}`;
+      window.history.replaceState({}, document.title, cleanPath);
+      return token.trim();
+    }
+  } catch {}
+  return null;
+}
+
 function isSessionStaleOrBanned(user: Partial<StudentUser> | null): boolean {
   if (!user || typeof user !== 'object' || !user.id) return true;
   if (user.isDeleted) return true;
@@ -207,6 +224,7 @@ function hasValidStoredStudentSession(): boolean {
 
 export default function App() {
   const pendingTelegramRedirectRef = useRef<TelegramRedirectPayload | null>(extractPendingTelegramRedirectPayload());
+  const pendingBotSessionRef = useRef<string | null>(extractPendingBotSessionToken());
 
   const [currentUser, setCurrentUser] = useState<StudentUser | null>(() => {
     // Saved session in localStorage (0 Firestore reads on page reload)
@@ -1487,10 +1505,70 @@ export default function App() {
       handleStudentLoginSuccess(fallbackUser);
     };
 
+    const resolveBotSessionAndLogin = async (botTokenId: string) => {
+      try {
+        let verifiedData: any = null;
+        try {
+          const resp = await fetch(`/api/telegram/bot-login/status?token=${encodeURIComponent(botTokenId)}`);
+          const ct = resp.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const parsed = await resp.json().catch(() => null);
+            if (parsed?.status === 'verified' && parsed?.user) {
+              verifiedData = parsed;
+            }
+          }
+        } catch {}
+
+        if (!verifiedData && !isQuotaExceededActive()) {
+          try {
+            const snap = await getDoc(doc(db, 'telegram_login_sessions', botTokenId));
+            if (snap.exists()) {
+              const s = snap.data() as any;
+              if (s?.status === 'verified' && s?.user) {
+                verifiedData = s;
+              }
+            }
+          } catch {}
+        }
+
+        if (!verifiedData?.user) return;
+        const user = verifiedData.user as StudentUser;
+        const tgIdStr = user.telegramId ? String(user.telegramId).trim() : '';
+        const localLifecycle = checkLocalStudentLifecycle({
+          userId: user.id,
+          email: user.email,
+          telegramId: tgIdStr,
+        });
+        if (localLifecycle.status === 'permanently_banned' || user.isDeleted) {
+          await wipeAllClientDataForDeletedStudent({ id: user.id, email: user.email, telegramId: tgIdStr });
+          return;
+        }
+        if (tgIdStr && typeof verifiedData?.sessionProof === 'string' && verifiedData.sessionProof) {
+          try {
+            const raw = localStorage.getItem('raad_tg_session_proofs');
+            const map = raw ? JSON.parse(raw) : {};
+            map[tgIdStr] = verifiedData.sessionProof;
+            localStorage.setItem('raad_tg_session_proofs', JSON.stringify(map));
+          } catch {}
+        }
+        if (tgIdStr) {
+          clearTelegramUserPendingSync(tgIdStr);
+          saveCachedTelegramUser(user);
+        }
+        handleStudentLoginSuccess(user);
+      } catch {}
+    };
+
     if (pendingTelegramRedirectRef.current) {
       const payload = pendingTelegramRedirectRef.current;
       pendingTelegramRedirectRef.current = null;
       void verifyAndLogin(payload);
+    }
+
+    if (pendingBotSessionRef.current) {
+      const botSessToken = pendingBotSessionRef.current;
+      pendingBotSessionRef.current = null;
+      void resolveBotSessionAndLogin(botSessToken);
     }
 
     (window as any).onTelegramAuth = (tgUser: any) => {

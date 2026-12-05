@@ -2023,9 +2023,53 @@ function purgePhoneLinksForUser(telegramId?: string | null, userId?: string | nu
 
 loadTelegramPhoneIndex();
 
+function sanitizeAllowedReturnOrigin(rawOrigin?: unknown, req?: Request): string {
+  const candidates: string[] = [];
+  if (typeof rawOrigin === 'string' && rawOrigin.trim()) {
+    candidates.push(rawOrigin.trim());
+  }
+  const headerOrigin = typeof req?.headers?.origin === 'string' ? req.headers.origin.trim() : '';
+  if (headerOrigin) candidates.push(headerOrigin);
+  const forwardedHost = String(
+    req?.headers?.['x-forwarded-host'] || req?.headers?.host || ''
+  ).trim();
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || 'https')
+    .split(',')[0]
+    .trim();
+  if (forwardedHost) {
+    candidates.push(`${forwardedProto === 'http' ? 'http' : 'https'}://${forwardedHost}`);
+  }
+
+  for (const cand of candidates) {
+    try {
+      const parsed = new URL(cand);
+      const host = parsed.hostname.toLowerCase();
+      const isLocal = host === 'localhost' || host === '127.0.0.1';
+      if (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) {
+        continue;
+      }
+      const isAllowed =
+        host === 'qudrat-raad1.vercel.app' ||
+        host.endsWith('.vercel.app') ||
+        host.endsWith('.run.app') ||
+        isLocal ||
+        (forwardedHost && host === forwardedHost.split(':')[0].toLowerCase());
+      if (isAllowed) {
+        return parsed.origin;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function getEffectiveSigningKey(): string {
+  const base = process.env.SESSION_SECRET || cachedBotToken || TELEGRAM_SESSION_SIGNING_KEY;
+  return crypto.createHash('sha256').update(`raad_tg_proof:${base}`).digest('hex');
+}
+
 function signTelegramSessionProof(userId: string, telegramId: string): string {
   return crypto
-    .createHmac('sha256', TELEGRAM_SESSION_SIGNING_KEY)
+    .createHmac('sha256', getEffectiveSigningKey())
     .update(`${userId}:${telegramId}`)
     .digest('hex');
 }
@@ -2087,7 +2131,12 @@ const recentWelcomeSentMap = new Map<string, number>();
 async function sendTelegramWelcomeMessage(
   botToken: string,
   chatId: string | number,
-  extraOptions?: { removeKeyboard?: boolean; force?: boolean }
+  extraOptions?: {
+    removeKeyboard?: boolean;
+    force?: boolean;
+    returnOrigin?: string;
+    sessionToken?: string;
+  }
 ): Promise<boolean> {
   const cid = String(chatId || '').trim();
   if (!botToken || !cid) return false;
@@ -2106,7 +2155,18 @@ async function sendTelegramWelcomeMessage(
     chat_id: cid,
     text: TELEGRAM_WELCOME_MESSAGE,
   };
-  if (extraOptions?.removeKeyboard) {
+  if (extraOptions?.returnOrigin && extraOptions?.sessionToken) {
+    payload.reply_markup = {
+      inline_keyboard: [
+        [
+          {
+            text: '🚀 العودة للمنصة وإكمال الدخول',
+            url: `${extraOptions.returnOrigin}/?tg_bot_session=${encodeURIComponent(extraOptions.sessionToken)}`,
+          },
+        ],
+      ],
+    };
+  } else if (extraOptions?.removeKeyboard) {
     payload.reply_markup = { remove_keyboard: true };
   }
   const res = await telegramBotApi(botToken, 'sendMessage', payload);
@@ -2423,6 +2483,7 @@ async function resolveOrCreateTelegramStudent(params: {
 interface TelegramLoginSession {
   token: string;
   phone?: string;
+  returnOrigin?: string;
   expectedTelegramId?: string;
   status: 'pending' | 'verified' | 'blocked' | 'expired';
   createdAt: number;
@@ -2431,6 +2492,26 @@ interface TelegramLoginSession {
   user?: any;
   sessionProof?: string;
   error?: string;
+}
+
+function syncLoginSessionToFirestore(session: TelegramLoginSession) {
+  if (!telegramDb || isServerFirestoreQuotaBackedOff() || !session?.token) return;
+  const payload: Record<string, any> = {
+    token: session.token,
+    phone: session.phone || '',
+    returnOrigin: session.returnOrigin || '',
+    expectedTelegramId: session.expectedTelegramId || '',
+    status: session.status,
+    createdAt: session.createdAt,
+    expiresAt: session.expiresAt,
+    directMessageSent: Boolean(session.directMessageSent),
+  };
+  if (session.user) payload.user = session.user;
+  if (session.sessionProof) payload.sessionProof = session.sessionProof;
+  if (session.error) payload.error = session.error;
+  setDoc(doc(telegramDb, 'telegram_login_sessions', session.token), payload, { merge: true }).catch(
+    (e) => noteServerFirestoreError(e)
+  );
 }
 
 const telegramLoginSessions = new Map<string, TelegramLoginSession>();
@@ -2594,12 +2675,17 @@ async function handleTelegramBotUpdate(update: any, botToken: string) {
         String(resolved.user.id || ''),
         String(resolved.user.telegramId || from.id)
       );
+      syncLoginSessionToFirestore(session);
 
       await telegramBotApi(botToken, 'answerCallbackQuery', {
         callback_query_id: cq.id,
         text: 'تم تأكيد الدخول بنجاح ✅',
       });
-      await sendTelegramWelcomeMessage(botToken, chatId, { force: true });
+      await sendTelegramWelcomeMessage(botToken, chatId, {
+        force: true,
+        returnOrigin: session.returnOrigin,
+        sessionToken: token,
+      });
     }
     return;
   }
@@ -2659,9 +2745,15 @@ async function handleTelegramBotUpdate(update: any, botToken: string) {
         String(resolved.user.id || ''),
         String(resolved.user.telegramId || from.id)
       );
+      syncLoginSessionToFirestore(matchedSession);
     }
 
-    await sendTelegramWelcomeMessage(botToken, chatId, { removeKeyboard: true, force: true });
+    await sendTelegramWelcomeMessage(botToken, chatId, {
+      removeKeyboard: true,
+      force: true,
+      returnOrigin: matchedSession?.returnOrigin,
+      sessionToken: matchedSession?.token,
+    });
     return;
   }
 
@@ -2691,6 +2783,7 @@ async function handleTelegramBotUpdate(update: any, botToken: string) {
       if (resolved.blocked) {
         session.status = 'blocked';
         session.error = 'هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.';
+        syncLoginSessionToFirestore(session);
         await telegramBotApi(botToken, 'sendMessage', {
           chat_id: chatId,
           text: session.error,
@@ -2704,8 +2797,14 @@ async function handleTelegramBotUpdate(update: any, botToken: string) {
         String(resolved.user.id || ''),
         String(resolved.user.telegramId || from.id)
       );
+      syncLoginSessionToFirestore(session);
 
-      await sendTelegramWelcomeMessage(botToken, chatId, { removeKeyboard: true, force: true });
+      await sendTelegramWelcomeMessage(botToken, chatId, {
+        removeKeyboard: true,
+        force: true,
+        returnOrigin: session.returnOrigin,
+        sessionToken: token,
+      });
       return;
     }
 
@@ -2854,6 +2953,7 @@ app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) =>
       return;
     }
 
+    const returnOrigin = sanitizeAllowedReturnOrigin(req.body?.origin, req);
     const activeBotUsername =
       resolvedBotUsername || (await refreshResolvedBotUsername(botToken)) || TELEGRAM_BOT_USERNAME;
     const token = crypto.randomBytes(12).toString('hex');
@@ -2861,6 +2961,7 @@ app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) =>
     const session: TelegramLoginSession = {
       token,
       phone: normalizedPhone,
+      returnOrigin,
       status: 'pending',
       createdAt: now,
       expiresAt: now + 10 * 60 * 1000,
@@ -2897,6 +2998,7 @@ app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) =>
     }
 
     telegramLoginSessions.set(token, session);
+    syncLoginSessionToFirestore(session);
     triggerBotPollingWorker(true);
 
     res.json({
@@ -2922,14 +3024,25 @@ app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) =>
 });
 
 // Poll status of a pending Phone / Bot login session
-app.get('/api/telegram/bot-login/status', (req: Request, res: Response) => {
+app.get('/api/telegram/bot-login/status', async (req: Request, res: Response) => {
   cleanupExpiredTelegramLoginSessions();
   const token = String(req.query?.token || '').trim();
   if (!token) {
     res.status(400).json({ ok: false, error: 'Missing token' });
     return;
   }
-  const session = telegramLoginSessions.get(token);
+  let session: TelegramLoginSession | undefined = telegramLoginSessions.get(token);
+  if (!session && telegramDb && !isServerFirestoreQuotaBackedOff()) {
+    try {
+      const snap = await serverWithTimeout(getDoc(doc(telegramDb, 'telegram_login_sessions', token)), 1200);
+      if (snap.exists()) {
+        session = snap.data() as TelegramLoginSession;
+        telegramLoginSessions.set(token, session);
+      }
+    } catch (e) {
+      noteServerFirestoreError(e);
+    }
+  }
   if (!session) {
     res.status(404).json({ ok: false, status: 'expired', error: 'انتهت صلاحية الجلسة.' });
     return;

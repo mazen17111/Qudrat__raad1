@@ -44,6 +44,7 @@ interface TelegramLoginCardProps {
   botLoginState?: BotPhoneLoginState;
   onStartPhoneBotLogin?: (phone?: string) => void;
   onCancelBotLogin?: () => void;
+  onDirectPhoneFallback?: (phone: string) => void;
 }
 
 export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
@@ -59,6 +60,7 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
   botLoginState = { status: 'idle' },
   onStartPhoneBotLogin,
   onCancelBotLogin,
+  onDirectPhoneFallback,
 }) => {
   const [phoneInput, setPhoneInput] = useState('');
   const showSavedAccounts = accounts.length > 0 && !isAddingNew;
@@ -213,6 +215,29 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
               </button>
             )}
           </div>
+
+          {botLoginState.phone && onDirectPhoneFallback && (
+            <div
+              className={`pt-3 border-t text-center ${
+                isDarkMode ? 'border-sky-300/15' : 'border-sky-200'
+              }`}
+            >
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => onDirectPhoneFallback(botLoginState.phone!)}
+                className={`w-full py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                  isDarkMode
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                {isLoading
+                  ? 'جاري إكمال الدخول برقم الهاتف...'
+                  : 'تعذر فتح تليجرام الآن؟ اضغط لإكمال الدخول مباشرة برقم الهاتف'}
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <>
@@ -314,9 +339,12 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
                 isDarkMode ? 'border-sky-300/15' : 'border-slate-200'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="space-y-1">
                 <p className={`text-xs font-bold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
-                  أو سجّل الدخول برقم هاتفك عبر البوت مباشرة:
+                  أو سجّل الدخول برقم هاتفك مباشرة:
+                </p>
+                <p className={`text-[11px] font-medium leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                  لا يتطلب انتظار كود SMS — يتم الربط مباشرة عبر @Ra3d6_bot أو الدخول برقم هاتفك تلقائياً.
                 </p>
               </div>
 

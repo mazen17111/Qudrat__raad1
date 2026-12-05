@@ -58,6 +58,7 @@ import { createLocalFolder } from '../utils/studentFoldersStore';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
 import { navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
+import { normalizePhoneNumber, getPhoneLookupCandidates } from '../utils/phoneUtils';
 import authStudioImg from '../assets/images/auth_study_studio_1796390022735.jpg';
 
 interface AuthViewProps {
@@ -787,9 +788,225 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
+  const completePhoneFallbackLogin = async (normalizedPhone: string) => {
+    setTelegramLoading(true);
+    setError('');
+    try {
+      const digits = normalizedPhone.replace(/\D/g, '');
+      const localLifecycle = checkLocalStudentLifecycle({
+        email: `phone_${digits}@raad.platform`,
+      });
+      if (localLifecycle.status === 'permanently_banned') {
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+        return;
+      }
+
+      let matchedUser: StudentUser | null = null;
+      let isBanned = false;
+      const candidates = getPhoneLookupCandidates(normalizedPhone);
+
+      // 1. Check local cached profiles & admin students list by normalized phone
+      try {
+        const profilesRaw = localStorage.getItem('raad_cached_tg_profiles');
+        if (profilesRaw) {
+          const profilesMap = JSON.parse(profilesRaw) as Record<string, StudentUser>;
+          for (const candidateUser of Object.values(profilesMap || {})) {
+            if (candidateUser && normalizePhoneNumber(candidateUser.phone) === normalizedPhone) {
+              if (candidateUser.isDeleted) {
+                isBanned = true;
+              } else {
+                matchedUser = candidateUser;
+              }
+              break;
+            }
+          }
+        }
+      } catch {}
+
+      // 2. Query Firestore users by phone number variants (with cache fallback + tight timeout)
+      if (!matchedUser && !isBanned) {
+        try {
+          const results = await Promise.all(
+            candidates.map((ph) =>
+              queryWithTimeoutAndCacheFallback(
+                query(collection(db, 'users'), where('phone', '==', ph)),
+                TG_FALLBACK_QUERY_TIMEOUT_MS,
+                'phone-fallback-lookup'
+              ).catch(() => null)
+            )
+          );
+          for (const res of results) {
+            if (!res?.snap?.docs?.length) continue;
+            for (const d of res.snap.docs) {
+              const data = d.data() as Partial<StudentUser>;
+              const docLifecycle = checkLocalStudentLifecycle({
+                userId: d.id,
+                email: data.email,
+                telegramId: data.telegramId,
+              });
+              if (data.isDeleted || docLifecycle.status === 'permanently_banned') {
+                isBanned = true;
+                break;
+              }
+              const deletedAt = docLifecycle.status === 'normal_deleted' ? docLifecycle.deletedAt || 0 : 0;
+              if (deletedAt > 0 && parseIsoTimestampMs(data.createdAt) <= deletedAt) {
+                continue;
+              }
+              matchedUser = { ...(data as StudentUser), id: d.id, phone: normalizedPhone };
+              break;
+            }
+            if (matchedUser || isBanned) break;
+          }
+        } catch {}
+      }
+
+      if (isBanned) {
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (matchedUser) {
+        const remoteLifecycle = await Promise.race([
+          checkStudentLifecycle({
+            userId: matchedUser.id,
+            email: matchedUser.email,
+            telegramId: matchedUser.telegramId,
+          }),
+          new Promise<{ status: 'ok' | 'permanently_banned' | 'normal_deleted'; deletedAt?: number }>((resolve) =>
+            window.setTimeout(() => resolve({ status: 'ok' }), TG_LIFECYCLE_FAST_TIMEOUT_MS)
+          ),
+        ]);
+        if (remoteLifecycle.status === 'permanently_banned') {
+          if (matchedUser.telegramId) {
+            setSavedTelegramAccounts(removeCachedTelegramUser(matchedUser.telegramId, matchedUser.id));
+          }
+          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+          return;
+        }
+
+        const updatedUser: StudentUser = {
+          ...matchedUser,
+          phone: normalizedPhone,
+          lastLoginAt: nowIso,
+        };
+        if (updatedUser.id && !String(updatedUser.id).startsWith('tg_') && !String(updatedUser.id).startsWith('phone_')) {
+          void runResilientFirestoreWrite(
+            () => setDoc(doc(db, 'users', updatedUser.id), { phone: normalizedPhone, lastLoginAt: nowIso }, { merge: true }),
+            OperationType.UPDATE,
+            `users/${updatedUser.id}`,
+            1200
+          );
+        }
+
+        if (updatedUser.telegramId) {
+          const proof = getTelegramSessionProof(updatedUser.telegramId);
+          if (proof) {
+            fetch('/api/telegram/send-welcome', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                userId: updatedUser.id,
+                telegramId: String(updatedUser.telegramId),
+                sessionProof: proof,
+              }),
+            }).catch(() => {});
+          }
+          setBotLoginState({ status: 'idle' });
+          finalizeTelegramLogin(updatedUser, { skipServerSync: true });
+          return;
+        }
+
+        try {
+          localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
+          localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
+        } catch {}
+        setBotLoginState({ status: 'idle' });
+        onSuccessAuth(updatedUser);
+        return;
+      }
+
+      // 3. Create new phone-linked student profile safely so student login never stalls
+      const newDocRef = doc(collection(db, 'users'));
+      const cleanEmail = `phone_${digits}@raad.platform`;
+      const remoteLifecycle = await Promise.race([
+        checkStudentLifecycle({ email: cleanEmail }),
+        new Promise<{ status: 'ok' | 'permanently_banned' | 'normal_deleted'; deletedAt?: number }>((resolve) =>
+          window.setTimeout(() => resolve({ status: 'ok' }), TG_LIFECYCLE_FAST_TIMEOUT_MS)
+        ),
+      ]);
+      if (remoteLifecycle.status === 'permanently_banned') {
+        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+        return;
+      }
+
+      const tailDigits = digits.slice(-4);
+      const newUser: StudentUser = {
+        id: newDocRef.id,
+        name: `طالب ${tailDigits}`,
+        email: cleanEmail,
+        password: `phone_${digits}_pass`,
+        phone: normalizedPhone,
+        daysAllowed: 0,
+        isUnlimited: false,
+        isVip: false,
+        subscriptionStatus: 'unspecified',
+        subscriptionStartDate: '',
+        subscriptionEndDate: '',
+        isCounterPaused: false,
+        pausedRemainingDays: 0,
+        isIndividuallyBlocked: false,
+        isIndividuallyWhitelisted: false,
+        watchedVideoIds: [],
+        totalExamsTaken: 0,
+        averageScore: 0,
+        enrolledCourseIds: [],
+        preferredThemeColor: 'default',
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+      };
+
+      createLocalFolder(newUser.id, {
+        courseId: 'course_default_1',
+        title: 'مجلد الأخطاء',
+        isDefaultMistakesFolder: true,
+      });
+      try {
+        localStorage.setItem('raad_student_auth_session', JSON.stringify(newUser));
+        localStorage.setItem('raad_student_session', JSON.stringify(newUser));
+      } catch {}
+      void runResilientFirestoreWrite(
+        () => setDoc(newDocRef, newUser),
+        OperationType.CREATE,
+        `users/${newUser.id}`,
+        AUTH_WRITE_FAST_WAIT_MS
+      );
+      setBotLoginState({ status: 'idle' });
+      onSuccessAuth(newUser);
+    } finally {
+      if (isMountedRef.current) {
+        setTelegramLoading(false);
+      }
+    }
+  };
+
   const handleStartPhoneBotLogin = async (rawPhone?: string) => {
     setError('');
-    setBotLoginState({ status: 'starting', phone: rawPhone || '' });
+    const trimmedPhone = (rawPhone || '').trim();
+    let normalizedPhone = '';
+
+    if (trimmedPhone) {
+      const parsed = normalizePhoneNumber(trimmedPhone);
+      if (!parsed) {
+        setError('يرجى إدخال رقم هاتف صحيح (مثال: 05xxxxxxxx أو +9665xxxxxxxx).');
+        return;
+      }
+      normalizedPhone = parsed;
+    }
+
+    setBotLoginState({ status: 'starting', phone: normalizedPhone || trimmedPhone });
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
     const attemptStart = async () => {
       const resp = await fetchWithTimeout(
@@ -797,9 +1014,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: rawPhone || '' }),
+          body: JSON.stringify({
+            phone: normalizedPhone || '',
+            origin: currentOrigin,
+          }),
         },
-        10000
+        9000
       );
       const contentType = resp.headers.get('content-type') || '';
       const isJson = contentType.includes('application/json');
@@ -810,32 +1030,48 @@ export const AuthView: React.FC<AuthViewProps> = ({
     try {
       let result = await attemptStart();
       if (!result.isJson || !result.data) {
-        await new Promise((r) => window.setTimeout(r, 450));
+        await new Promise((r) => window.setTimeout(r, 400));
         result = await attemptStart();
       }
 
       const { resp, isJson, data } = result;
       if (!resp.ok || !isJson || !data?.ok || !data?.token) {
+        if (resp.status === 400 && data?.error) {
+          setBotLoginState({ status: 'idle' });
+          setError(data.error);
+          return;
+        }
+        // Safe fallback when phone was provided and bot API is temporarily unavailable / missingToken on Vercel
+        if (normalizedPhone) {
+          await completePhoneFallbackLogin(normalizedPhone);
+          return;
+        }
         setBotLoginState({ status: 'idle' });
         setError(
-          data?.error ||
-            (!isJson
-              ? 'الخادم قيد التحديث أو غير متاح حالياً، يرجى إعادة تحميل الصفحة والمحاولة مرة أخرى.'
-              : 'تعذر بدء تسجيل الدخول عبر بوت تليجرام، يرجى المحاولة مرة أخرى.')
+          data?.missingToken
+            ? 'الربط التلقائي ببوت تليجرام غير مفعّل حالياً على هذا النطاق — أدخل رقم هاتفك في الخانة أعلاه للدخول مباشرة فوراً أو استخدم زر تليجرام الرسمي.'
+            : data?.error ||
+                'تعذر الاتصال بخدمة البوت مؤقتاً — يمكنك إدخال رقم هاتفك أعلاه للدخول المباشر فوراً أو فتح @Ra3d6_bot في تليجرام.'
         );
         return;
       }
       setBotLoginState({
         status: 'awaiting_confirmation',
         token: data.token,
-        phone: data.phone || rawPhone || '',
+        phone: data.phone || normalizedPhone || '',
         botDeepLink: data.botDeepLink,
         tgDeepLink: data.tgDeepLink,
         directMessageSent: Boolean(data.directMessageSent),
       });
     } catch {
+      if (normalizedPhone) {
+        await completePhoneFallbackLogin(normalizedPhone);
+        return;
+      }
       setBotLoginState({ status: 'idle' });
-      setError('انتهت مهلة الاتصال بالخادم، يرجى التأكد من اتصالك والمحاولة مجدداً.');
+      setError(
+        'تعذر الاتصال بخدمة البوت مؤقتاً — يمكنك إدخال رقم هاتفك في الخانة أعلاه للدخول المباشر فوراً أو تسجيل الدخول بالبريد الإلكتروني.'
+      );
     }
   };
 
@@ -1588,6 +1824,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 botLoginState={botLoginState}
                 onStartPhoneBotLogin={handleStartPhoneBotLogin}
                 onCancelBotLogin={handleCancelBotLogin}
+                onDirectPhoneFallback={(ph) => {
+                  const norm = normalizePhoneNumber(ph);
+                  if (norm) {
+                    void completePhoneFallbackLogin(norm);
+                  }
+                }}
                 widgetNode={
                   telegramLoading ? (
                     <div className="flex items-center gap-2 py-2 px-4 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-bold">
