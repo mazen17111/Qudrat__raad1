@@ -237,6 +237,8 @@ export async function wipeAllClientDataForDeletedStudent(target: {
       try {
         localStorage.removeItem(`raad_lesson_progress_${candidateId}`);
         localStorage.removeItem(`raad_exam_date_${candidateId}`);
+        localStorage.removeItem(`raad_student_exam_date_${candidateId}`);
+        localStorage.removeItem(`raad_student_exam_start_${candidateId}`);
         localStorage.removeItem(`raad_student_course_theme_${candidateId}`);
         localStorage.removeItem(`${CUSTOM_THEME_HEX_STORAGE_KEY}_${candidateId}`);
         localStorage.removeItem(`${PORTAL_BACKGROUND_STORAGE_KEY}_${candidateId}`);
@@ -290,6 +292,8 @@ export async function wipeAllClientDataForDeletedStudent(target: {
       localStorage.removeItem(BORDER_RADIUS_STORAGE_KEY);
       localStorage.removeItem('raad_exam_theme_manual_mode');
       localStorage.removeItem('raad_exam_date');
+      localStorage.removeItem('raad_student_exam_date');
+      localStorage.removeItem('raad_student_exam_start');
       localStorage.removeItem('raad_cached_selected_resource_id');
     } catch {}
   }

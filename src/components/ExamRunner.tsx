@@ -688,7 +688,6 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   courseId,
   courseTitle,
   resultDisplayMode = 'immediate',
-  onOpenMyResults,
 }) => {
   const currentCourseId = courseId || 'course_default_1';
   // Normalize and guard questions to completely eliminate any possibility of an empty or broken screen
@@ -1473,19 +1472,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center justify-center gap-2.5 sm:gap-3 pt-1">
-                {onOpenMyResults && (
-                  <button
-                    type="button"
-                    data-preserve-colors="true"
-                    onClick={onOpenMyResults}
-                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-[#006837] hover:bg-[#00552d] text-white font-black text-xs sm:text-sm shadow-lg shadow-emerald-900/30 transition cursor-pointer"
-                  >
-                    <Trophy className="w-4 h-4 text-amber-300" />
-                    <span>عرض نتيجتي في قسم «نتائجي»</span>
-                  </button>
-                )}
-
+              <div className="grid grid-cols-1 sm:grid-cols-2 max-w-md mx-auto gap-3 pt-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1498,7 +1485,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     setExamStartTime(Date.now());
                     setTimeSpentSeconds(0);
                   }}
-                  className={`w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl font-black text-xs sm:text-sm transition border cursor-pointer ${
+                  className={`w-full flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl font-black text-xs sm:text-sm transition border cursor-pointer ${
                     isDarkMode
                       ? 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-900 border-slate-300'
@@ -1512,7 +1499,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   type="button"
                   data-preserve-colors="true"
                   onClick={handleRequestExit}
-                  className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs sm:text-sm transition shadow-lg shadow-blue-600/25 cursor-pointer"
+                  className="w-full flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs sm:text-sm transition shadow-lg shadow-blue-600/25 cursor-pointer"
                 >
                   <Home className="w-4 h-4" />
                   <span>العودة للمنصة</span>

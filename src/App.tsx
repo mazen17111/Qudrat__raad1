@@ -730,6 +730,9 @@ export default function App() {
           localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updated));
           localStorage.setItem('raad_student_session', JSON.stringify(updated));
         } catch {}
+        if (updated.telegramId) {
+          saveCachedTelegramUser(updated);
+        }
       }
     };
     const handleLocalSettingsUpdate = (ev: Event) => {
@@ -1022,6 +1025,8 @@ export default function App() {
       'raad_folders_meta_',
       'raad_mistakes_folder_map_',
       'raad_exam_date_',
+      'raad_student_exam_date_',
+      'raad_student_exam_start_',
       'raad_student_course_theme_',
       'raad_student_custom_theme_hex_',
       'raad_platform_background_theme_',

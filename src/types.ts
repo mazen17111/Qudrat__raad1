@@ -58,6 +58,8 @@ export interface StudentUser {
   preferredCustomThemeHex?: string; // اللون المخصص الذي يختاره الطالب بحرية
   passedLessonIds?: string[]; // معرّفات الدروس التي حقق فيها الطالب 100% في اختبارها
   unlockedLessonIds?: string[]; // معرّفات الدروس المفتوحة بالتسلسل
+  examCountdownDate?: string | null; // تاريخ موعد الاختبار المحدد من الطالب
+  examCountdownStartDate?: string | null; // تاريخ بدء العد التنازلي للاختبار
 }
 
 export type CourseThemeColor = 'default' | 'red' | 'green' | 'blue' | 'purple' | 'pink' | 'orange' | 'black' | 'custom';

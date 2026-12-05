@@ -24,6 +24,8 @@
         "unlockedLessonIds": { "type": "array" },
         "totalExamsTaken": { "type": "number" },
         "averageScore": { "type": "number" },
+        "examCountdownDate": { "type": "string" },
+        "examCountdownStartDate": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
