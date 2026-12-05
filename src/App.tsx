@@ -1424,6 +1424,14 @@ export default function App() {
           const data = await resp.json().catch(() => ({}));
           if (resp.ok && data?.ok && data?.verified && data?.user) {
             clearTelegramUserPendingSync(tgIdStr);
+            if (typeof data?.sessionProof === 'string' && data.sessionProof) {
+              try {
+                const raw = localStorage.getItem('raad_tg_session_proofs');
+                const map = raw ? JSON.parse(raw) : {};
+                map[tgIdStr] = data.sessionProof;
+                localStorage.setItem('raad_tg_session_proofs', JSON.stringify(map));
+              } catch {}
+            }
             handleStudentLoginSuccess(data.user as StudentUser);
             return;
           }

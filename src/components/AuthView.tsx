@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { StudentUser, SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
-import { TelegramLoginCard, TelegramAccount } from './TelegramLoginCard';
+import { TelegramLoginCard, TelegramAccount, BotPhoneLoginState } from './TelegramLoginCard';
 import { LandingPage } from './LandingPage';
 import {
   db,
@@ -75,6 +75,28 @@ const TG_VERIFY_TIMEOUT_MS = 2600;
 const TG_FALLBACK_QUERY_TIMEOUT_MS = 1600;
 const TG_RESOLVE_TIMEOUT_MS = 1800;
 const TG_LIFECYCLE_FAST_TIMEOUT_MS = 600;
+const TG_SESSION_PROOFS_KEY = 'raad_tg_session_proofs';
+
+function saveTelegramSessionProof(telegramId: string | number | undefined, proof?: string) {
+  if (!telegramId || !proof || typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(TG_SESSION_PROOFS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[String(telegramId).trim()] = proof;
+    localStorage.setItem(TG_SESSION_PROOFS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function getTelegramSessionProof(telegramId: string | number | undefined): string {
+  if (!telegramId || typeof window === 'undefined') return '';
+  try {
+    const raw = localStorage.getItem(TG_SESSION_PROOFS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    return typeof map[String(telegramId).trim()] === 'string' ? map[String(telegramId).trim()] : '';
+  } catch {
+    return '';
+  }
+}
 
 class AuthTimeoutError extends Error {
   constructor(operation = 'auth-operation') {
@@ -213,6 +235,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [telegramLoading, setTelegramLoading] = useState(false);
+  const [botLoginState, setBotLoginState] = useState<BotPhoneLoginState>({ status: 'idle' });
   const [error, setError] = useState('');
   const [showUnderDevModal, setShowUnderDevModal] = useState(false);
   const telegramContainerRef = useRef<HTMLDivElement>(null);
@@ -440,6 +463,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
           const data = await resp.json().catch(() => ({}));
 
           if (resp.ok && data?.ok && data?.verified && data?.user) {
+            if (data?.sessionProof) {
+              saveTelegramSessionProof(tgIdStr, data.sessionProof);
+            }
             clearTelegramUserPendingSync(tgIdStr);
             finalizeTelegramLogin(data.user as StudentUser, { skipServerSync: true });
             return;
@@ -695,6 +721,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
         const isStaleFromNormalDelete =
           deletedAt > 0 && parseIsoTimestampMs(localCached.createdAt) <= deletedAt;
         if (!isStaleFromNormalDelete) {
+          const proof = getTelegramSessionProof(telegramIdStr);
+          if (proof) {
+            fetch('/api/telegram/send-welcome', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                userId: localCached.id,
+                telegramId: telegramIdStr,
+                sessionProof: proof,
+              }),
+            }).catch(() => {});
+          }
           finalizeTelegramLogin(
             buildFallbackTelegramUser({
               telegramId: telegramIdStr,
@@ -728,6 +766,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
+      const proof = getTelegramSessionProof(telegramIdStr);
+      if (proof) {
+        fetch('/api/telegram/send-welcome', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: resolved.user.id,
+            telegramId: telegramIdStr,
+            sessionProof: proof,
+          }),
+        }).catch(() => {});
+      }
       finalizeTelegramLogin(resolved.user, { skipServerSync: true });
     } catch {
       setIsAddingNewTelegram(true);
@@ -737,11 +787,100 @@ export const AuthView: React.FC<AuthViewProps> = ({
     }
   };
 
+  const handleStartPhoneBotLogin = async (rawPhone?: string) => {
+    setError('');
+    setBotLoginState({ status: 'starting', phone: rawPhone || '' });
+    try {
+      const resp = await fetchWithTimeout(
+        '/api/telegram/bot-login/start',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: rawPhone || '' }),
+        },
+        AUTH_FETCH_TIMEOUT_MS
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok || !data?.token) {
+        setBotLoginState({ status: 'idle' });
+        setError(data?.error || 'تعذر بدء تسجيل الدخول عبر بوت تليجرام، يرجى المحاولة مرة أخرى.');
+        return;
+      }
+      setBotLoginState({
+        status: 'awaiting_confirmation',
+        token: data.token,
+        phone: data.phone || rawPhone || '',
+        botDeepLink: data.botDeepLink,
+        directMessageSent: Boolean(data.directMessageSent),
+      });
+    } catch {
+      setBotLoginState({ status: 'idle' });
+      setError('انتهت مهلة الاتصال بالخادم، يرجى التأكد من اتصالك والمحاولة مجدداً.');
+    }
+  };
+
+  const handleCancelBotLogin = () => {
+    setBotLoginState({ status: 'idle' });
+    setError('');
+  };
+
+  // Poll pending Phone / Bot login session until student confirms in @Ra3d6_bot
   useEffect(() => {
-    if (viewMode !== 'login' || authMode !== 'telegram' || telegramLoading) return;
+    if (botLoginState.status !== 'awaiting_confirmation' || !botLoginState.token) return;
+    let cancelled = false;
+    const activeToken = botLoginState.token;
+
+    const pollOnce = async () => {
+      try {
+        const resp = await fetchWithTimeout(
+          `/api/telegram/bot-login/status?token=${encodeURIComponent(activeToken)}`,
+          {},
+          3500
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (cancelled || !isMountedRef.current) return;
+
+        if (data?.status === 'verified' && data?.user) {
+          const verifiedUser = data.user as StudentUser;
+          if (data.sessionProof && verifiedUser.telegramId) {
+            saveTelegramSessionProof(verifiedUser.telegramId, data.sessionProof);
+          }
+          if (verifiedUser.telegramId) {
+            clearTelegramUserPendingSync(String(verifiedUser.telegramId));
+          }
+          setBotLoginState({ status: 'idle' });
+          finalizeTelegramLogin(verifiedUser, { skipServerSync: true });
+          return;
+        }
+
+        if (data?.status === 'blocked' || data?.status === 'expired' || resp.status === 404) {
+          setBotLoginState({ status: 'idle' });
+          setError(data?.error || 'انتهت صلاحية الجلسة، يرجى المحاولة مرة أخرى.');
+        }
+      } catch {}
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollOnce();
+    }, 1200);
+    void pollOnce();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [botLoginState.status, botLoginState.token]);
+
+  const onTelegramAuthRef = useRef(handleTelegramAuthSuccess);
+  onTelegramAuthRef.current = handleTelegramAuthSuccess;
+
+  useEffect(() => {
+    if (viewMode !== 'login' || authMode !== 'telegram' || telegramLoading || botLoginState.status === 'awaiting_confirmation') {
+      return;
+    }
 
     (window as any).onTelegramAuth = (user: any) => {
-      handleTelegramAuthSuccess(user);
+      onTelegramAuthRef.current(user);
     };
 
     if (telegramContainerRef.current) {
@@ -757,7 +896,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       script.async = true;
       telegramContainerRef.current.appendChild(script);
     }
-  }, [viewMode, isSignUp, authMode, isAddingNewTelegram, telegramLoading]);
+  }, [viewMode, authMode, isAddingNewTelegram, telegramLoading, botLoginState.status, savedTelegramAccounts.length]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1424,6 +1563,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 isLoading={telegramLoading}
                 errorMessage={error}
                 isDarkMode={isDarkMode}
+                botLoginState={botLoginState}
+                onStartPhoneBotLogin={handleStartPhoneBotLogin}
+                onCancelBotLogin={handleCancelBotLogin}
                 widgetNode={
                   telegramLoading ? (
                     <div className="flex items-center gap-2 py-2 px-4 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-bold">
@@ -1438,6 +1580,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   )
                 }
                 onSwitchToEmail={() => {
+                  setBotLoginState({ status: 'idle' });
                   setAuthMode('email');
                   setError('');
                 }}

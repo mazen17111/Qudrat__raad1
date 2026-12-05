@@ -1757,6 +1757,8 @@ function purgeTelegramUserFromServerCache(telegramId?: string | number | null, u
     }
   }
 
+  purgePhoneLinksForUser(tgIdStr || null, targetUserId || null);
+
   if (changed) {
     try {
       const obj: Record<string, any> = {};
@@ -1895,6 +1897,224 @@ function verifyTelegramWidgetHash(
   return { valid: true };
 }
 
+// ================= TELEGRAM BOT MESSAGING, PHONE LINKING & LOGIN SESSIONS =================
+
+const TELEGRAM_BOT_USERNAME = 'Ra3d6_bot';
+const TELEGRAM_WELCOME_MESSAGE =
+  'تم تسجيل دخولك بنجاح لمنصة أقسام رعد طريقك للمئوية بإذن الله 🌹';
+const TELEGRAM_SESSION_SIGNING_KEY =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+function normalizePhoneNumber(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  let s = String(raw)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[\s\-().]/g, '')
+    .trim();
+  if (!s) return null;
+  if (s.startsWith('00')) {
+    s = '+' + s.slice(2);
+  }
+  if (!s.startsWith('+')) {
+    if (/^05\d{8}$/.test(s)) {
+      s = '+966' + s.slice(1);
+    } else if (/^5\d{8}$/.test(s)) {
+      s = '+966' + s;
+    } else if (/^9665\d{8}$/.test(s)) {
+      s = '+' + s;
+    } else if (/^01[0125]\d{8}$/.test(s)) {
+      s = '+20' + s.slice(1);
+    } else if (/^201[0125]\d{8}$/.test(s)) {
+      s = '+' + s;
+    } else if (/^\d{8,15}$/.test(s)) {
+      s = '+' + s;
+    }
+  }
+  const digits = s.startsWith('+') ? s.slice(1) : s;
+  if (!/^\d{8,15}$/.test(digits)) return null;
+  return '+' + digits;
+}
+
+interface TelegramPhoneLink {
+  phone: string;
+  telegramId: string;
+  chatId: string;
+  userId?: string;
+  name?: string;
+  username?: string;
+  updatedAt: string;
+}
+
+const telegramPhoneIndexPath = path.join(uploadBaseDir, '.telegram-phone-index.json');
+const telegramPhoneIndex = new Map<string, TelegramPhoneLink>();
+
+function loadTelegramPhoneIndex() {
+  try {
+    if (fs.existsSync(telegramPhoneIndexPath)) {
+      const parsed = JSON.parse(fs.readFileSync(telegramPhoneIndexPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v === 'object' && (v as any).telegramId) {
+            telegramPhoneIndex.set(k, v as TelegramPhoneLink);
+          }
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Telegram Phone Index] Could not load:', err.message);
+  }
+}
+
+function saveTelegramPhoneIndex() {
+  try {
+    const obj: Record<string, TelegramPhoneLink> = {};
+    telegramPhoneIndex.forEach((val, key) => {
+      obj[key] = val;
+    });
+    const tmpPath = `${telegramPhoneIndexPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(obj), 'utf8');
+    fs.renameSync(tmpPath, telegramPhoneIndexPath);
+  } catch (err: any) {
+    console.warn('[Telegram Phone Index] Could not save:', err.message);
+  }
+}
+
+function recordTelegramPhoneLink(entry: {
+  phone?: string | null;
+  telegramId: string | number;
+  chatId?: string | number;
+  userId?: string;
+  name?: string;
+  username?: string;
+}) {
+  const norm = normalizePhoneNumber(entry.phone);
+  const tgId = String(entry.telegramId || '').trim();
+  const chatId = String(entry.chatId || tgId).trim();
+  if (!norm || !tgId || !chatId) return;
+  telegramPhoneIndex.set(norm, {
+    phone: norm,
+    telegramId: tgId,
+    chatId,
+    userId: entry.userId,
+    name: entry.name,
+    username: entry.username,
+    updatedAt: new Date().toISOString(),
+  });
+  saveTelegramPhoneIndex();
+}
+
+function purgePhoneLinksForUser(telegramId?: string | null, userId?: string | null) {
+  let changed = false;
+  for (const [phoneKey, entry] of telegramPhoneIndex.entries()) {
+    if (
+      (telegramId && entry.telegramId === telegramId) ||
+      (userId && entry.userId === userId)
+    ) {
+      telegramPhoneIndex.delete(phoneKey);
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveTelegramPhoneIndex();
+  }
+}
+
+loadTelegramPhoneIndex();
+
+function signTelegramSessionProof(userId: string, telegramId: string): string {
+  return crypto
+    .createHmac('sha256', TELEGRAM_SESSION_SIGNING_KEY)
+    .update(`${userId}:${telegramId}`)
+    .digest('hex');
+}
+
+function verifyTelegramSessionProof(userId: string, telegramId: string, proof: string): boolean {
+  if (!userId || !telegramId || !proof || !/^[a-f0-9]{64}$/i.test(proof)) return false;
+  const expected = signTelegramSessionProof(userId, telegramId);
+  const a = Buffer.from(expected, 'hex');
+  const b = Buffer.from(proof.toLowerCase(), 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function telegramBotApi<T = any>(
+  botToken: string,
+  method: string,
+  payload?: Record<string, any>,
+  timeoutMs = 5500
+): Promise<{ ok: boolean; result?: T; error_code?: number; description?: string }> {
+  return new Promise((resolve) => {
+    const bodyStr = payload ? JSON.stringify(payload) : '{}';
+    const req = https.request(
+      {
+        hostname: 'api.telegram.org',
+        port: 443,
+        path: `/bot${botToken}/${method}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+        },
+        timeout: timeoutMs,
+      },
+      (resp) => {
+        const chunks: Buffer[] = [];
+        resp.on('data', (c: Buffer) => chunks.push(c));
+        resp.on('end', () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            resolve(parsed);
+          } catch {
+            resolve({ ok: false, error_code: resp.statusCode || 500, description: 'Invalid JSON response' });
+          }
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Telegram API timeout'));
+    });
+    req.on('error', (err) => {
+      resolve({ ok: false, error_code: 500, description: err?.message || 'Network error' });
+    });
+    req.write(bodyStr);
+    req.end();
+  });
+}
+
+const recentWelcomeSentMap = new Map<string, number>();
+
+async function sendTelegramWelcomeMessage(
+  botToken: string,
+  chatId: string | number,
+  extraOptions?: { removeKeyboard?: boolean; force?: boolean }
+): Promise<boolean> {
+  const cid = String(chatId || '').trim();
+  if (!botToken || !cid) return false;
+  const now = Date.now();
+  const prev = recentWelcomeSentMap.get(cid) || 0;
+  if (!extraOptions?.force && now - prev < 5000) {
+    return true;
+  }
+  recentWelcomeSentMap.set(cid, now);
+  if (recentWelcomeSentMap.size > 1000) {
+    for (const [k, ts] of recentWelcomeSentMap.entries()) {
+      if (now - ts > 60000) recentWelcomeSentMap.delete(k);
+    }
+  }
+  const payload: Record<string, any> = {
+    chat_id: cid,
+    text: TELEGRAM_WELCOME_MESSAGE,
+  };
+  if (extraOptions?.removeKeyboard) {
+    payload.reply_markup = { remove_keyboard: true };
+  }
+  const res = await telegramBotApi(botToken, 'sendMessage', payload);
+  if (!res.ok) {
+    console.warn(`[Telegram Bot] sendWelcome failed for ${cid}:`, res.error_code, res.description);
+  }
+  return Boolean(res.ok);
+}
+
 // Resolve or provision a Telegram student (Cache-first: 0 repeated Firestore reads for known users)
 async function resolveOrCreateTelegramStudent(params: {
   telegramId: string | number;
@@ -1903,6 +2123,7 @@ async function resolveOrCreateTelegramStudent(params: {
   username?: string;
   photoUrl?: string;
   chatId?: string | number;
+  phone?: string;
 }): Promise<{ user: any; blocked?: boolean; permanent?: boolean }> {
   const telegramIdStr = String(params.telegramId).trim();
   const firstName = (params.firstName || '').trim();
@@ -1910,6 +2131,7 @@ async function resolveOrCreateTelegramStudent(params: {
   const username = (params.username || '').trim();
   const photoUrl = (params.photoUrl || '').trim();
   const resolvedChatId = params.chatId ? String(params.chatId).trim() : '';
+  const resolvedPhone = normalizePhoneNumber(params.phone) || '';
   const fullName = [firstName, lastName].filter(Boolean).join(' ') || username || `طالب_${telegramIdStr}`;
   const nowIso = new Date().toISOString();
 
@@ -1936,6 +2158,7 @@ async function resolveOrCreateTelegramStudent(params: {
         telegramUsername: username || cached.telegramUsername || '',
         photoUrl: photoUrl || cached.photoUrl || '',
         telegramChatId: resolvedChatId || cached.telegramChatId || '',
+        phone: resolvedPhone || cached.phone || '',
         lastLoginAt: nowIso,
       };
 
@@ -1955,6 +2178,9 @@ async function resolveOrCreateTelegramStudent(params: {
         if (resolvedChatId && resolvedChatId !== String(cached.telegramChatId || '')) {
           diffPayload.telegramChatId = resolvedChatId;
         }
+        if (resolvedPhone && resolvedPhone !== String(cached.phone || '')) {
+          diffPayload.phone = resolvedPhone;
+        }
         if (Object.keys(diffPayload).length > 0) {
           diffPayload.lastLoginAt = nowIso;
           updateDoc(doc(telegramDb, 'users', String(cached.id)), diffPayload)
@@ -1963,6 +2189,16 @@ async function resolveOrCreateTelegramStudent(params: {
       }
 
       persistTelegramUserEntry(updatedCached);
+      if (updatedCached.phone && (resolvedChatId || updatedCached.telegramChatId)) {
+        recordTelegramPhoneLink({
+          phone: updatedCached.phone,
+          telegramId: telegramIdStr,
+          chatId: resolvedChatId || updatedCached.telegramChatId,
+          userId: updatedCached.id,
+          name: updatedCached.name,
+          username: updatedCached.telegramUsername,
+        });
+      }
       return { user: updatedCached };
     }
   }
@@ -2034,6 +2270,7 @@ async function resolveOrCreateTelegramStudent(params: {
           telegramUsername: username || existingData.telegramUsername || '',
           photoUrl: photoUrl || existingData.photoUrl || '',
           telegramChatId: resolvedChatId || existingData.telegramChatId || '',
+          phone: resolvedPhone || existingData.phone || '',
           lastLoginAt: nowIso,
         };
 
@@ -2050,6 +2287,9 @@ async function resolveOrCreateTelegramStudent(params: {
         if (resolvedChatId && resolvedChatId !== String(existingData.telegramChatId || '')) {
           updatePayload.telegramChatId = resolvedChatId;
         }
+        if (resolvedPhone && resolvedPhone !== String(existingData.phone || '')) {
+          updatePayload.phone = resolvedPhone;
+        }
 
         if (Object.keys(updatePayload).length > 0) {
           updatePayload.lastLoginAt = nowIso;
@@ -2060,6 +2300,16 @@ async function resolveOrCreateTelegramStudent(params: {
         }
 
         persistTelegramUserEntry(resolvedUser);
+        if (resolvedUser.phone && (resolvedChatId || resolvedUser.telegramChatId)) {
+          recordTelegramPhoneLink({
+            phone: resolvedUser.phone,
+            telegramId: telegramIdStr,
+            chatId: resolvedChatId || resolvedUser.telegramChatId,
+            userId: resolvedUser.id,
+            name: resolvedUser.name,
+            username: resolvedUser.telegramUsername,
+          });
+        }
         return { user: resolvedUser };
       }
 
@@ -2086,6 +2336,7 @@ async function resolveOrCreateTelegramStudent(params: {
         telegramId: telegramIdStr,
         telegramChatId: resolvedChatId,
         telegramUsername: username,
+        phone: resolvedPhone,
         photoUrl,
         createdAt: nowIso,
         lastLoginAt: nowIso,
@@ -2107,6 +2358,16 @@ async function resolveOrCreateTelegramStudent(params: {
 
       const createdUser = { ...newUserData, id: newDocRef.id };
       persistTelegramUserEntry(createdUser);
+      if (resolvedPhone && resolvedChatId) {
+        recordTelegramPhoneLink({
+          phone: resolvedPhone,
+          telegramId: telegramIdStr,
+          chatId: resolvedChatId,
+          userId: createdUser.id,
+          name: createdUser.name,
+          username: createdUser.telegramUsername,
+        });
+      }
       return { user: createdUser };
     } catch (dbErr) {
       noteServerFirestoreError(dbErr);
@@ -2139,13 +2400,581 @@ async function resolveOrCreateTelegramStudent(params: {
     telegramId: telegramIdStr,
     telegramChatId: resolvedChatId,
     telegramUsername: username,
+    phone: resolvedPhone,
     photoUrl,
     createdAt: nowIso,
     lastLoginAt: nowIso,
   };
   persistTelegramUserEntry(fallbackUser);
+  if (resolvedPhone && resolvedChatId) {
+    recordTelegramPhoneLink({
+      phone: resolvedPhone,
+      telegramId: telegramIdStr,
+      chatId: resolvedChatId,
+      userId: fallbackUser.id,
+      name: fallbackUser.name,
+      username: fallbackUser.telegramUsername,
+    });
+  }
   return { user: fallbackUser };
 }
+
+interface TelegramLoginSession {
+  token: string;
+  phone?: string;
+  expectedTelegramId?: string;
+  status: 'pending' | 'verified' | 'blocked' | 'expired';
+  createdAt: number;
+  expiresAt: number;
+  directMessageSent?: boolean;
+  user?: any;
+  sessionProof?: string;
+  error?: string;
+}
+
+const telegramLoginSessions = new Map<string, TelegramLoginSession>();
+let botPollOffset = 0;
+let botPollingActive = false;
+let botPollingIdleUntil = 0;
+let botWebhookCheckedOnce = false;
+
+function cleanupExpiredTelegramLoginSessions() {
+  const now = Date.now();
+  for (const [tok, sess] of telegramLoginSessions.entries()) {
+    if (now > sess.expiresAt + 5 * 60 * 1000) {
+      telegramLoginSessions.delete(tok);
+    } else if (sess.status === 'pending' && now > sess.expiresAt) {
+      sess.status = 'expired';
+    }
+  }
+}
+
+async function findLinkedTelegramByPhone(normalizedPhone: string): Promise<TelegramPhoneLink | null> {
+  const indexed = telegramPhoneIndex.get(normalizedPhone);
+  if (indexed) {
+    const lifecycle = checkStudentLifecycleStatus({
+      userId: indexed.userId,
+      telegramId: indexed.telegramId,
+    });
+    if (lifecycle.status === 'ok') {
+      return indexed;
+    }
+  }
+
+  for (const cached of telegramUsersCache.values()) {
+    if (!cached || cached.isDeleted) continue;
+    const cachedLifecycle = checkStudentLifecycleStatus({
+      userId: cached.id,
+      email: cached.email,
+      telegramId: cached.telegramId,
+    });
+    if (cachedLifecycle.status !== 'ok') continue;
+    if (normalizePhoneNumber(cached.phone) === normalizedPhone && (cached.telegramChatId || cached.telegramId)) {
+      const link: TelegramPhoneLink = {
+        phone: normalizedPhone,
+        telegramId: String(cached.telegramId),
+        chatId: String(cached.telegramChatId || cached.telegramId),
+        userId: cached.id,
+        name: cached.name,
+        username: cached.telegramUsername,
+        updatedAt: new Date().toISOString(),
+      };
+      telegramPhoneIndex.set(normalizedPhone, link);
+      saveTelegramPhoneIndex();
+      return link;
+    }
+  }
+
+  if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
+    try {
+      const candidates = [normalizedPhone];
+      if (normalizedPhone.startsWith('+9665') && normalizedPhone.length === 13) {
+        candidates.push('0' + normalizedPhone.slice(4));
+      }
+      const snaps = await Promise.all(
+        candidates.map((ph) =>
+          serverWithTimeout(
+            getDocs(query(collection(telegramDb, 'users'), where('phone', '==', ph))),
+            1200
+          ).catch(() => null)
+        )
+      );
+      for (const snap of snaps) {
+        if (!snap) continue;
+        for (const d of snap.docs) {
+          const data = d.data();
+          if (data?.isDeleted || !data?.telegramId) continue;
+          const lifecycle = checkStudentLifecycleStatus({
+            userId: d.id,
+            email: data.email,
+            telegramId: data.telegramId,
+          });
+          if (lifecycle.status !== 'ok') continue;
+          const link: TelegramPhoneLink = {
+            phone: normalizedPhone,
+            telegramId: String(data.telegramId),
+            chatId: String(data.telegramChatId || data.telegramId),
+            userId: d.id,
+            name: data.name,
+            username: data.telegramUsername,
+            updatedAt: new Date().toISOString(),
+          };
+          telegramPhoneIndex.set(normalizedPhone, link);
+          saveTelegramPhoneIndex();
+          return link;
+        }
+      }
+    } catch (err) {
+      noteServerFirestoreError(err);
+    }
+  }
+
+  return null;
+}
+
+async function handleTelegramBotUpdate(update: any, botToken: string) {
+  if (!update || typeof update !== 'object') return;
+
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const data = String(cq.data || '').trim();
+    const from = cq.from;
+    const chatId = String(cq.message?.chat?.id || from?.id || '').trim();
+    if (data.startsWith('confirm_login:')) {
+      const token = data.slice('confirm_login:'.length).trim();
+      const session = telegramLoginSessions.get(token);
+      if (!session || Date.now() > session.expiresAt) {
+        await telegramBotApi(botToken, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: 'انتهت صلاحية هذا الطلب، يرجى إعادة المحاولة من الموقع.',
+          show_alert: true,
+        });
+        return;
+      }
+      if (session.expectedTelegramId && from?.id && String(from.id) !== session.expectedTelegramId) {
+        await telegramBotApi(botToken, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: 'هذا الطلب يخص حساباً آخر.',
+          show_alert: true,
+        });
+        return;
+      }
+      if (session.status === 'verified') {
+        await telegramBotApi(botToken, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: 'تم تسجيل دخولك بنجاح بالفعل ✅',
+        });
+        return;
+      }
+
+      const resolved = await resolveOrCreateTelegramStudent({
+        telegramId: from.id,
+        firstName: from.first_name,
+        lastName: from.last_name,
+        username: from.username,
+        chatId,
+        phone: session.phone,
+      });
+
+      if (resolved.blocked) {
+        session.status = 'blocked';
+        session.error = 'هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.';
+        await telegramBotApi(botToken, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: 'هذا الحساب محظور من الإدارة.',
+          show_alert: true,
+        });
+        return;
+      }
+
+      session.status = 'verified';
+      session.user = resolved.user;
+      session.sessionProof = signTelegramSessionProof(
+        String(resolved.user.id || ''),
+        String(resolved.user.telegramId || from.id)
+      );
+
+      await telegramBotApi(botToken, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: 'تم تأكيد الدخول بنجاح ✅',
+      });
+      await sendTelegramWelcomeMessage(botToken, chatId, { force: true });
+    }
+    return;
+  }
+
+  const msg = update.message;
+  if (!msg || !msg.from) return;
+  const from = msg.from;
+  const chatId = String(msg.chat?.id || from.id).trim();
+  const text = String(msg.text || '').trim();
+
+  // 1. Handle shared contact phone number inside Telegram Bot
+  if (msg.contact && msg.contact.phone_number) {
+    if (msg.contact.user_id && String(msg.contact.user_id) !== String(from.id)) {
+      await telegramBotApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: 'يرجى مشاركة رقم هاتفك الشخصي عبر الزر المخصص.',
+      });
+      return;
+    }
+    const normPhone = normalizePhoneNumber(msg.contact.phone_number);
+    if (!normPhone) return;
+
+    const resolved = await resolveOrCreateTelegramStudent({
+      telegramId: from.id,
+      firstName: from.first_name,
+      lastName: from.last_name,
+      username: from.username,
+      chatId,
+      phone: normPhone,
+    });
+
+    if (resolved.blocked) {
+      await telegramBotApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: 'هذا الحساب تم حظره نهائياً من قبل الإدارة.',
+        reply_markup: { remove_keyboard: true },
+      });
+      return;
+    }
+
+    // Complete any pending browser login session waiting for this phone number
+    let matchedSession: TelegramLoginSession | null = null;
+    for (const sess of telegramLoginSessions.values()) {
+      if (
+        sess.status === 'pending' &&
+        Date.now() <= sess.expiresAt &&
+        sess.phone === normPhone &&
+        (!matchedSession || sess.createdAt > matchedSession.createdAt)
+      ) {
+        matchedSession = sess;
+      }
+    }
+    if (matchedSession) {
+      matchedSession.status = 'verified';
+      matchedSession.user = resolved.user;
+      matchedSession.sessionProof = signTelegramSessionProof(
+        String(resolved.user.id || ''),
+        String(resolved.user.telegramId || from.id)
+      );
+    }
+
+    await sendTelegramWelcomeMessage(botToken, chatId, { removeKeyboard: true, force: true });
+    return;
+  }
+
+  // 2. Handle /start login_<token> deep-link confirmation
+  const startMatch = /^\/start(?:@\w+)?(?:\s+login_([a-zA-Z0-9_-]{8,64}))?$/i.exec(text);
+  if (startMatch) {
+    const token = startMatch[1];
+    if (token) {
+      const session = telegramLoginSessions.get(token);
+      if (!session || Date.now() > session.expiresAt) {
+        await telegramBotApi(botToken, 'sendMessage', {
+          chat_id: chatId,
+          text: 'انتهت صلاحية رابط الدخول، يرجى العودة للمنصة وإعادة المحاولة.',
+        });
+        return;
+      }
+
+      const resolved = await resolveOrCreateTelegramStudent({
+        telegramId: from.id,
+        firstName: from.first_name,
+        lastName: from.last_name,
+        username: from.username,
+        chatId,
+        phone: session.phone,
+      });
+
+      if (resolved.blocked) {
+        session.status = 'blocked';
+        session.error = 'هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.';
+        await telegramBotApi(botToken, 'sendMessage', {
+          chat_id: chatId,
+          text: session.error,
+        });
+        return;
+      }
+
+      session.status = 'verified';
+      session.user = resolved.user;
+      session.sessionProof = signTelegramSessionProof(
+        String(resolved.user.id || ''),
+        String(resolved.user.telegramId || from.id)
+      );
+
+      await sendTelegramWelcomeMessage(botToken, chatId, { removeKeyboard: true, force: true });
+      return;
+    }
+
+    // Plain /start with no token -> offer 1-tap Share Phone Contact button so phone login works directly
+    await telegramBotApi(botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: 'أهلاً بك في منصة أقسام رعد! 🌹\nاضغط على الزر بالأسفل لمشاركة رقم هاتفك وإتمام تسجيل الدخول:',
+      reply_markup: {
+        keyboard: [[{ text: '📱 مشاركة رقم هاتفي لتسجيل الدخول', request_contact: true }]],
+        resize_keyboard: true,
+        one_time_keyboard: true,
+      },
+    });
+  }
+}
+
+async function ensureTelegramPollingReady(botToken: string) {
+  if (botWebhookCheckedOnce) return;
+  botWebhookCheckedOnce = true;
+  try {
+    const info = await telegramBotApi<any>(botToken, 'getWebhookInfo', {});
+    const url = String(info?.result?.url || '').trim();
+    const hasError = Boolean(info?.result?.last_error_message);
+    const appUrl = (process.env.APP_URL || '').trim();
+    const isForeignOrPreviewWebhook =
+      Boolean(url) &&
+      (hasError ||
+        url.includes('ais-dev-') ||
+        url.includes('ais-pre-') ||
+        (appUrl && !url.startsWith(appUrl)));
+    if (isForeignOrPreviewWebhook) {
+      await telegramBotApi(botToken, 'deleteWebhook', { drop_pending_updates: false });
+    }
+  } catch {}
+}
+
+function triggerBotPollingWorker() {
+  botPollingIdleUntil = Math.max(botPollingIdleUntil, Date.now() + 3 * 60 * 1000);
+  if (botPollingActive) return;
+  botPollingActive = true;
+
+  (async () => {
+    try {
+      while (Date.now() < botPollingIdleUntil) {
+        cleanupExpiredTelegramLoginSessions();
+        const hasPending = Array.from(telegramLoginSessions.values()).some(
+          (s) => s.status === 'pending' && Date.now() <= s.expiresAt
+        );
+        if (!hasPending && Date.now() > botPollingIdleUntil - 90 * 1000) {
+          break;
+        }
+        const botToken = await getTelegramBotToken();
+        if (!botToken) break;
+
+        await ensureTelegramPollingReady(botToken);
+        const resp = await telegramBotApi<any[]>(
+          botToken,
+          'getUpdates',
+          {
+            offset: botPollOffset,
+            timeout: 2,
+            allowed_updates: ['message', 'callback_query'],
+          },
+          4500
+        );
+
+        if (resp.ok && Array.isArray(resp.result)) {
+          for (const upd of resp.result) {
+            if (typeof upd?.update_id === 'number' && upd.update_id >= botPollOffset) {
+              botPollOffset = upd.update_id + 1;
+            }
+            await handleTelegramBotUpdate(upd, botToken).catch((e) =>
+              console.warn('[Telegram Poll Update Error]:', e?.message || e)
+            );
+          }
+        } else if (resp.error_code === 409) {
+          const info = await telegramBotApi<any>(botToken, 'getWebhookInfo', {});
+          if (info?.result?.url) {
+            await telegramBotApi(botToken, 'deleteWebhook', { drop_pending_updates: false });
+          } else {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
+
+        await new Promise((r) => setTimeout(r, hasPending ? 450 : 1200));
+      }
+    } catch (err: any) {
+      console.warn('[Telegram Polling Loop] Notice:', err?.message || err);
+    } finally {
+      botPollingActive = false;
+    }
+  })();
+}
+
+// Bot configuration status (never exposes token)
+app.get('/api/telegram/status', async (_req: Request, res: Response) => {
+  const botToken = await getTelegramBotToken();
+  res.json({
+    ok: true,
+    configured: Boolean(botToken),
+    botUsername: TELEGRAM_BOT_USERNAME,
+  });
+});
+
+// Start Phone / Direct Bot Login session
+app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) => {
+  try {
+    cleanupExpiredTelegramLoginSessions();
+    const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    let normalizedPhone: string | undefined;
+
+    if (rawPhone) {
+      const parsed = normalizePhoneNumber(rawPhone);
+      if (!parsed) {
+        res.status(400).json({
+          ok: false,
+          error: 'يرجى إدخال رقم هاتف صحيح (مثال: 05xxxxxxxx أو +9665xxxxxxxx).',
+        });
+        return;
+      }
+      normalizedPhone = parsed;
+    }
+
+    const botToken = await getTelegramBotToken();
+    if (!botToken) {
+      res.status(503).json({
+        ok: false,
+        missingToken: true,
+        error:
+          'البوت غير مهيأ على الخادم حالياً: يرجى إضافة TELEGRAM_BOT_TOKEN في إعدادات الأسرار (Secrets) ليتمكن البوت من إرسال رسائل التأكيد والترحيب.',
+      });
+      return;
+    }
+
+    const token = crypto.randomBytes(12).toString('hex');
+    const now = Date.now();
+    const session: TelegramLoginSession = {
+      token,
+      phone: normalizedPhone,
+      status: 'pending',
+      createdAt: now,
+      expiresAt: now + 10 * 60 * 1000,
+    };
+
+    let directMessageSent = false;
+
+    if (normalizedPhone) {
+      const linked = await findLinkedTelegramByPhone(normalizedPhone);
+      if (linked) {
+        session.expectedTelegramId = linked.telegramId;
+        const sentRes = await telegramBotApi(botToken, 'sendMessage', {
+          chat_id: linked.chatId,
+          text: 'تم طلب تسجيل الدخول لحسابك في منصة أقسام رعد 📱\nاضغط على الزر بالأسفل لتأكيد دخولك الآن:',
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: '✅ تأكيد تسجيل الدخول الآن', callback_data: `confirm_login:${token}` }],
+            ],
+          },
+        });
+        if (sentRes.ok) {
+          directMessageSent = true;
+          session.directMessageSent = true;
+        }
+      }
+    }
+
+    telegramLoginSessions.set(token, session);
+    triggerBotPollingWorker();
+
+    res.json({
+      ok: true,
+      token,
+      phone: normalizedPhone || '',
+      directMessageSent,
+      botUsername: TELEGRAM_BOT_USERNAME,
+      botDeepLink: directMessageSent
+        ? `https://t.me/${TELEGRAM_BOT_USERNAME}`
+        : `https://t.me/${TELEGRAM_BOT_USERNAME}?start=login_${token}`,
+    });
+  } catch (err: any) {
+    console.error('[Telegram Bot Login Start] Error:', err?.message || err);
+    res.status(500).json({
+      ok: false,
+      error: 'حدث خطأ أثناء بدء تسجيل الدخول عبر البوت.',
+    });
+  }
+});
+
+// Poll status of a pending Phone / Bot login session
+app.get('/api/telegram/bot-login/status', (req: Request, res: Response) => {
+  cleanupExpiredTelegramLoginSessions();
+  const token = String(req.query?.token || '').trim();
+  if (!token) {
+    res.status(400).json({ ok: false, error: 'Missing token' });
+    return;
+  }
+  const session = telegramLoginSessions.get(token);
+  if (!session) {
+    res.status(404).json({ ok: false, status: 'expired', error: 'انتهت صلاحية الجلسة.' });
+    return;
+  }
+  if (session.status === 'blocked') {
+    res.json({
+      ok: false,
+      status: 'blocked',
+      error: session.error || 'هذا الحساب محظور من الإدارة.',
+    });
+    return;
+  }
+  if (session.status === 'verified' && session.user) {
+    res.json({
+      ok: true,
+      status: 'verified',
+      user: session.user,
+      sessionProof: session.sessionProof || '',
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    status: session.status,
+    directMessageSent: Boolean(session.directMessageSent),
+  });
+});
+
+// Optional Telegram Webhook endpoint (handles updates when server has direct public HTTPS access)
+app.post('/api/telegram/webhook', async (req: Request, res: Response) => {
+  try {
+    const botToken = await getTelegramBotToken();
+    if (!botToken) {
+      res.status(200).json({ ok: true });
+      return;
+    }
+    const secretHeader = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+    const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET || '';
+    if (expectedSecret) {
+      const a = crypto.createHash('sha256').update(secretHeader).digest();
+      const b = crypto.createHash('sha256').update(expectedSecret).digest();
+      if (!crypto.timingSafeEqual(a, b)) {
+        res.status(403).json({ ok: false });
+        return;
+      }
+    }
+    await handleTelegramBotUpdate(req.body, botToken);
+    res.json({ ok: true });
+  } catch (err: any) {
+    console.warn('[Telegram Webhook] Notice:', err?.message || err);
+    res.status(200).json({ ok: true });
+  }
+});
+
+// Trigger welcome message on saved-account re-login (verified via server-issued HMAC proof)
+app.post('/api/telegram/send-welcome', async (req: Request, res: Response) => {
+  const userId = String(req.body?.userId || '').trim();
+  const telegramId = String(req.body?.telegramId || '').trim();
+  const sessionProof = String(req.body?.sessionProof || '').trim();
+  if (!userId || !telegramId || !verifyTelegramSessionProof(userId, telegramId, sessionProof)) {
+    res.status(403).json({ ok: false });
+    return;
+  }
+  const botToken = await getTelegramBotToken();
+  if (!botToken) {
+    res.status(503).json({ ok: false, missingToken: true });
+    return;
+  }
+  const cached = telegramUsersCache.get(telegramId);
+  const chatId = cached?.telegramChatId || telegramId;
+  const sent = await sendTelegramWelcomeMessage(botToken, chatId);
+  res.json({ ok: sent });
+});
 
 // Verify official Telegram Login Widget payload (HMAC-SHA256 hash) & return authenticated StudentUser
 app.post('/api/telegram/verify-widget', async (req: Request, res: Response) => {
@@ -2188,6 +3017,7 @@ app.post('/api/telegram/verify-widget', async (req: Request, res: Response) => {
       lastName: payload.last_name,
       username: payload.username,
       photoUrl: payload.photo_url,
+      chatId: payload.id,
     });
 
     if (resolved.blocked) {
@@ -2201,10 +3031,19 @@ app.post('/api/telegram/verify-widget', async (req: Request, res: Response) => {
       return;
     }
 
+    // Send Telegram bot welcome message in background (requires write access granted by widget)
+    void sendTelegramWelcomeMessage(botToken, payload.id).catch(() => {});
+
+    const sessionProof = signTelegramSessionProof(
+      String(resolved.user?.id || ''),
+      String(resolved.user?.telegramId || payload.id)
+    );
+
     res.json({
       ok: true,
       verified: true,
       user: resolved.user,
+      sessionProof,
     });
   } catch (err: any) {
     console.error('[Telegram Verify Widget] Error:', err?.message || err);
