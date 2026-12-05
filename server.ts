@@ -1900,6 +1900,7 @@ function verifyTelegramWidgetHash(
 // ================= TELEGRAM BOT MESSAGING, PHONE LINKING & LOGIN SESSIONS =================
 
 const TELEGRAM_BOT_USERNAME = 'Ra3d6_bot';
+let resolvedBotUsername = TELEGRAM_BOT_USERNAME;
 const TELEGRAM_WELCOME_MESSAGE =
   'تم تسجيل دخولك بنجاح لمنصة أقسام رعد طريقك للمئوية بإذن الله 🌹';
 const TELEGRAM_SESSION_SIGNING_KEY =
@@ -2721,11 +2722,22 @@ async function handleTelegramBotUpdate(update: any, botToken: string) {
   }
 }
 
+async function refreshResolvedBotUsername(botToken: string): Promise<string> {
+  try {
+    const me = await telegramBotApi<any>(botToken, 'getMe', {}, 2500);
+    if (me?.ok && me?.result?.username) {
+      resolvedBotUsername = String(me.result.username).trim() || TELEGRAM_BOT_USERNAME;
+    }
+  } catch {}
+  return resolvedBotUsername;
+}
+
 async function ensureTelegramPollingReady(botToken: string) {
   if (botWebhookCheckedOnce) return;
   botWebhookCheckedOnce = true;
+  void refreshResolvedBotUsername(botToken);
   try {
-    const info = await telegramBotApi<any>(botToken, 'getWebhookInfo', {});
+    const info = await telegramBotApi<any>(botToken, 'getWebhookInfo', {}, 2500);
     const url = String(info?.result?.url || '').trim();
     const hasError = Boolean(info?.result?.last_error_message);
     const appUrl = (process.env.APP_URL || '').trim();
@@ -2736,13 +2748,15 @@ async function ensureTelegramPollingReady(botToken: string) {
         url.includes('ais-pre-') ||
         (appUrl && !url.startsWith(appUrl)));
     if (isForeignOrPreviewWebhook) {
-      await telegramBotApi(botToken, 'deleteWebhook', { drop_pending_updates: false });
+      await telegramBotApi(botToken, 'deleteWebhook', { drop_pending_updates: false }, 2500);
     }
   } catch {}
 }
 
-function triggerBotPollingWorker() {
-  botPollingIdleUntil = Math.max(botPollingIdleUntil, Date.now() + 3 * 60 * 1000);
+function triggerBotPollingWorker(keepAliveForever = false) {
+  botPollingIdleUntil = keepAliveForever
+    ? Math.max(botPollingIdleUntil, Date.now() + 24 * 60 * 60 * 1000)
+    : Math.max(botPollingIdleUntil, Date.now() + 10 * 60 * 1000);
   if (botPollingActive) return;
   botPollingActive = true;
 
@@ -2753,22 +2767,20 @@ function triggerBotPollingWorker() {
         const hasPending = Array.from(telegramLoginSessions.values()).some(
           (s) => s.status === 'pending' && Date.now() <= s.expiresAt
         );
-        if (!hasPending && Date.now() > botPollingIdleUntil - 90 * 1000) {
-          break;
-        }
         const botToken = await getTelegramBotToken();
         if (!botToken) break;
 
         await ensureTelegramPollingReady(botToken);
+        const longPollSec = hasPending ? 2 : 8;
         const resp = await telegramBotApi<any[]>(
           botToken,
           'getUpdates',
           {
             offset: botPollOffset,
-            timeout: 2,
+            timeout: longPollSec,
             allowed_updates: ['message', 'callback_query'],
           },
-          4500
+          (longPollSec + 4) * 1000
         );
 
         if (resp.ok && Array.isArray(resp.result)) {
@@ -2781,15 +2793,15 @@ function triggerBotPollingWorker() {
             );
           }
         } else if (resp.error_code === 409) {
-          const info = await telegramBotApi<any>(botToken, 'getWebhookInfo', {});
+          const info = await telegramBotApi<any>(botToken, 'getWebhookInfo', {}, 2500);
           if (info?.result?.url) {
-            await telegramBotApi(botToken, 'deleteWebhook', { drop_pending_updates: false });
+            await telegramBotApi(botToken, 'deleteWebhook', { drop_pending_updates: false }, 2500);
           } else {
-            await new Promise((r) => setTimeout(r, 1500));
+            await new Promise((r) => setTimeout(r, 2000));
           }
         }
 
-        await new Promise((r) => setTimeout(r, hasPending ? 450 : 1200));
+        await new Promise((r) => setTimeout(r, hasPending ? 350 : 900));
       }
     } catch (err: any) {
       console.warn('[Telegram Polling Loop] Notice:', err?.message || err);
@@ -2802,10 +2814,13 @@ function triggerBotPollingWorker() {
 // Bot configuration status (never exposes token)
 app.get('/api/telegram/status', async (_req: Request, res: Response) => {
   const botToken = await getTelegramBotToken();
+  if (botToken && resolvedBotUsername === TELEGRAM_BOT_USERNAME) {
+    await refreshResolvedBotUsername(botToken);
+  }
   res.json({
     ok: true,
     configured: Boolean(botToken),
-    botUsername: TELEGRAM_BOT_USERNAME,
+    botUsername: resolvedBotUsername,
   });
 });
 
@@ -2830,15 +2845,17 @@ app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) =>
 
     const botToken = await getTelegramBotToken();
     if (!botToken) {
-      res.status(503).json({
+      res.status(422).json({
         ok: false,
         missingToken: true,
         error:
-          'البوت غير مهيأ على الخادم حالياً: يرجى إضافة TELEGRAM_BOT_TOKEN في إعدادات الأسرار (Secrets) ليتمكن البوت من إرسال رسائل التأكيد والترحيب.',
+          'البوت غير مهيأ على الخادم حالياً: يرجى إضافة TELEGRAM_BOT_TOKEN في إعدادات الأسرار (Secrets) ثم إعادة تشغيل الخادم.',
       });
       return;
     }
 
+    const activeBotUsername =
+      resolvedBotUsername || (await refreshResolvedBotUsername(botToken)) || TELEGRAM_BOT_USERNAME;
     const token = crypto.randomBytes(12).toString('hex');
     const now = Date.now();
     const session: TelegramLoginSession = {
@@ -2852,19 +2869,27 @@ app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) =>
     let directMessageSent = false;
 
     if (normalizedPhone) {
-      const linked = await findLinkedTelegramByPhone(normalizedPhone);
+      const linked = await Promise.race([
+        findLinkedTelegramByPhone(normalizedPhone),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 900)),
+      ]).catch(() => null);
       if (linked) {
         session.expectedTelegramId = linked.telegramId;
-        const sentRes = await telegramBotApi(botToken, 'sendMessage', {
-          chat_id: linked.chatId,
-          text: 'تم طلب تسجيل الدخول لحسابك في منصة أقسام رعد 📱\nاضغط على الزر بالأسفل لتأكيد دخولك الآن:',
-          reply_markup: {
-            inline_keyboard: [
-              [{ text: '✅ تأكيد تسجيل الدخول الآن', callback_data: `confirm_login:${token}` }],
-            ],
+        const sentRes = await telegramBotApi(
+          botToken,
+          'sendMessage',
+          {
+            chat_id: linked.chatId,
+            text: 'تم طلب تسجيل الدخول لحسابك في منصة أقسام رعد 📱\nاضغط على الزر بالأسفل لتأكيد دخولك الآن:',
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '✅ تأكيد تسجيل الدخول الآن', callback_data: `confirm_login:${token}` }],
+              ],
+            },
           },
-        });
-        if (sentRes.ok) {
+          2200
+        ).catch(() => ({ ok: false }));
+        if (sentRes?.ok) {
           directMessageSent = true;
           session.directMessageSent = true;
         }
@@ -2872,17 +2897,20 @@ app.post('/api/telegram/bot-login/start', async (req: Request, res: Response) =>
     }
 
     telegramLoginSessions.set(token, session);
-    triggerBotPollingWorker();
+    triggerBotPollingWorker(true);
 
     res.json({
       ok: true,
       token,
       phone: normalizedPhone || '',
       directMessageSent,
-      botUsername: TELEGRAM_BOT_USERNAME,
+      botUsername: activeBotUsername,
       botDeepLink: directMessageSent
-        ? `https://t.me/${TELEGRAM_BOT_USERNAME}`
-        : `https://t.me/${TELEGRAM_BOT_USERNAME}?start=login_${token}`,
+        ? `https://t.me/${activeBotUsername}`
+        : `https://t.me/${activeBotUsername}?start=login_${token}`,
+      tgDeepLink: directMessageSent
+        ? `tg://resolve?domain=${activeBotUsername}`
+        : `tg://resolve?domain=${activeBotUsername}&start=login_${token}`,
     });
   } catch (err: any) {
     console.error('[Telegram Bot Login Start] Error:', err?.message || err);
@@ -2944,7 +2972,7 @@ app.post('/api/telegram/webhook', async (req: Request, res: Response) => {
       const a = crypto.createHash('sha256').update(secretHeader).digest();
       const b = crypto.createHash('sha256').update(expectedSecret).digest();
       if (!crypto.timingSafeEqual(a, b)) {
-        res.status(403).json({ ok: false });
+        res.status(401).json({ ok: false });
         return;
       }
     }
@@ -2962,12 +2990,12 @@ app.post('/api/telegram/send-welcome', async (req: Request, res: Response) => {
   const telegramId = String(req.body?.telegramId || '').trim();
   const sessionProof = String(req.body?.sessionProof || '').trim();
   if (!userId || !telegramId || !verifyTelegramSessionProof(userId, telegramId, sessionProof)) {
-    res.status(403).json({ ok: false });
+    res.status(401).json({ ok: false });
     return;
   }
   const botToken = await getTelegramBotToken();
   if (!botToken) {
-    res.status(503).json({ ok: false, missingToken: true });
+    res.status(422).json({ ok: false, missingToken: true });
     return;
   }
   const cached = telegramUsersCache.get(telegramId);
@@ -2991,7 +3019,7 @@ app.post('/api/telegram/verify-widget', async (req: Request, res: Response) => {
 
     const botToken = await getTelegramBotToken();
     if (!botToken) {
-      res.status(503).json({
+      res.status(422).json({
         ok: false,
         verified: false,
         missingToken: true,
@@ -3021,7 +3049,7 @@ app.post('/api/telegram/verify-widget', async (req: Request, res: Response) => {
     });
 
     if (resolved.blocked) {
-      res.status(403).json({
+      res.status(401).json({
         ok: false,
         verified: true,
         blocked: true,
@@ -3071,7 +3099,7 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
   });
 
   if (lifecycle.status === 'permanently_banned') {
-    res.status(403).json({
+    res.status(401).json({
       ok: false,
       blocked: true,
       permanent: true,
@@ -3084,7 +3112,7 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
   // If client passed a freshly authenticated/synced user, cache it locally (rejecting stale pre-delete docs)
   if (user && typeof user === 'object' && user.id) {
     if (user.isDeleted) {
-      res.status(403).json({
+      res.status(401).json({
         ok: false,
         blocked: true,
         permanent: true,
@@ -3105,7 +3133,7 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
   const cached = telegramUsersCache.get(tgIdStr);
   if (cached) {
     if (cached.isDeleted) {
-      res.status(403).json({
+      res.status(401).json({
         ok: false,
         blocked: true,
         permanent: true,
@@ -3151,7 +3179,7 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
       if (banSnap && banSnap.exists()) {
         studentLifecycleRegistry.permanentBans.telegramIds[tgIdStr] = Date.now();
         saveStudentLifecycleRegistry();
-        res.status(403).json({
+        res.status(401).json({
           ok: false,
           blocked: true,
           permanent: true,
@@ -3170,7 +3198,7 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
         if (data.isDeleted) {
           studentLifecycleRegistry.permanentBans.telegramIds[tgIdStr] = Date.now();
           saveStudentLifecycleRegistry();
-          res.status(403).json({
+          res.status(401).json({
             ok: false,
             blocked: true,
             permanent: true,
@@ -3367,8 +3395,14 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running at http://0.0.0.0:${PORT}`);
-    // Pre-warm Telegram bot token cache so first Telegram login executes in milliseconds
-    void getTelegramBotToken().catch(() => {});
+    // Pre-warm Telegram bot token cache & keep bot update polling active when configured
+    void getTelegramBotToken()
+      .then((tok) => {
+        if (tok) {
+          triggerBotPollingWorker(true);
+        }
+      })
+      .catch(() => {});
   });
 }
 

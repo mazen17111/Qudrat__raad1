@@ -471,7 +471,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
 
-          if (resp.status === 403) {
+          if (data?.blocked || resp.status === 403 || (resp.status === 401 && data?.blocked)) {
             const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
             setSavedTelegramAccounts(cleanedAccounts);
             setError(data?.error || 'هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
@@ -790,7 +790,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const handleStartPhoneBotLogin = async (rawPhone?: string) => {
     setError('');
     setBotLoginState({ status: 'starting', phone: rawPhone || '' });
-    try {
+
+    const attemptStart = async () => {
       const resp = await fetchWithTimeout(
         '/api/telegram/bot-login/start',
         {
@@ -798,12 +799,30 @@ export const AuthView: React.FC<AuthViewProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ phone: rawPhone || '' }),
         },
-        AUTH_FETCH_TIMEOUT_MS
+        10000
       );
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.ok || !data?.token) {
+      const contentType = resp.headers.get('content-type') || '';
+      const isJson = contentType.includes('application/json');
+      const data = isJson ? await resp.json().catch(() => null) : null;
+      return { resp, isJson, data };
+    };
+
+    try {
+      let result = await attemptStart();
+      if (!result.isJson || !result.data) {
+        await new Promise((r) => window.setTimeout(r, 450));
+        result = await attemptStart();
+      }
+
+      const { resp, isJson, data } = result;
+      if (!resp.ok || !isJson || !data?.ok || !data?.token) {
         setBotLoginState({ status: 'idle' });
-        setError(data?.error || 'تعذر بدء تسجيل الدخول عبر بوت تليجرام، يرجى المحاولة مرة أخرى.');
+        setError(
+          data?.error ||
+            (!isJson
+              ? 'الخادم قيد التحديث أو غير متاح حالياً، يرجى إعادة تحميل الصفحة والمحاولة مرة أخرى.'
+              : 'تعذر بدء تسجيل الدخول عبر بوت تليجرام، يرجى المحاولة مرة أخرى.')
+        );
         return;
       }
       setBotLoginState({
@@ -811,6 +830,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         token: data.token,
         phone: data.phone || rawPhone || '',
         botDeepLink: data.botDeepLink,
+        tgDeepLink: data.tgDeepLink,
         directMessageSent: Boolean(data.directMessageSent),
       });
     } catch {
@@ -837,6 +857,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           {},
           3500
         );
+        const contentType = resp.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) return;
         const data = await resp.json().catch(() => ({}));
         if (cancelled || !isMountedRef.current) return;
 

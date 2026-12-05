@@ -26,6 +26,7 @@ export interface BotPhoneLoginState {
   phone?: string;
   token?: string;
   botDeepLink?: string;
+  tgDeepLink?: string;
   directMessageSent?: boolean;
 }
 
@@ -180,6 +181,19 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
             </span>
             <ExternalLink className="w-3.5 h-3.5 shrink-0" />
           </a>
+
+          {botLoginState.tgDeepLink && (
+            <div className="text-center">
+              <a
+                href={botLoginState.tgDeepLink}
+                className={`inline-flex items-center justify-center gap-1.5 text-[11px] font-bold underline underline-offset-4 ${
+                  isDarkMode ? 'text-sky-300 hover:text-sky-200' : 'text-sky-700 hover:text-sky-900'
+                }`}
+              >
+                <span>أو اضغط هنا لفتح تطبيق تليجرام مباشرة</span>
+              </a>
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-3 pt-1">
             <div className={`flex items-center gap-2 text-xs font-semibold ${isDarkMode ? 'text-sky-300' : 'text-sky-700'}`}>

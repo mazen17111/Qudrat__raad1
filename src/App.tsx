@@ -1435,7 +1435,11 @@ export default function App() {
             handleStudentLoginSuccess(data.user as StudentUser);
             return;
           }
-          if (resp.status === 403 || (resp.status === 401 && data?.reason === 'signature_mismatch')) {
+          if (
+            data?.blocked ||
+            resp.status === 403 ||
+            (resp.status === 401 && (data?.blocked || data?.reason === 'signature_mismatch'))
+          ) {
             return;
           }
         } catch {
