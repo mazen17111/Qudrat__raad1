@@ -60,6 +60,7 @@ import {
   mergeUserWithPersistentEnrollments,
   savePersistentStudentProfile,
 } from '../utils/studentPersistenceFallback';
+import { queuePendingUserPatch } from '../utils/firestoreSyncQueue';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
 import { navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
@@ -558,31 +559,50 @@ export const AuthView: React.FC<AuthViewProps> = ({
             if (!isAccountBlocked) {
               if (activeUserDoc) {
                 const existingData = activeUserDoc.data() as Partial<StudentUser>;
+                const nextName = (firstName || lastName) ? fullName : (existingData.name || fullName);
+                const nextUsername = username || existingData.telegramUsername || '';
+                const nextPhotoUrl = photoUrl || existingData.photoUrl || '';
                 const mergedUser: StudentUser = {
                   ...(existingData as StudentUser),
                   id: activeUserDoc.id,
-                  name: (firstName || lastName) ? fullName : (existingData.name || fullName),
+                  name: nextName,
                   telegramId: tgIdStr,
-                  telegramUsername: username || existingData.telegramUsername || '',
-                  photoUrl: photoUrl || existingData.photoUrl || '',
+                  telegramUsername: nextUsername,
+                  photoUrl: nextPhotoUrl,
                   lastLoginAt: nowIso,
                 };
-                void runResilientFirestoreWrite(
-                  () =>
-                    setDoc(
-                      doc(db, 'users', activeUserDoc.id),
-                      {
-                        name: mergedUser.name,
-                        telegramUsername: mergedUser.telegramUsername,
-                        photoUrl: mergedUser.photoUrl,
-                        lastLoginAt: nowIso,
-                      },
-                      { merge: true }
-                    ),
-                  OperationType.UPDATE,
-                  `users/${activeUserDoc.id}`,
-                  1200
-                );
+                const hasProfileDelta =
+                  nextName !== (existingData.name || '') ||
+                  nextUsername !== (existingData.telegramUsername || '') ||
+                  nextPhotoUrl !== (existingData.photoUrl || '');
+                if (hasProfileDelta) {
+                  void runResilientFirestoreWrite(
+                    () =>
+                      setDoc(
+                        doc(db, 'users', activeUserDoc.id),
+                        {
+                          name: nextName,
+                          telegramUsername: nextUsername,
+                          photoUrl: nextPhotoUrl,
+                        },
+                        { merge: true }
+                      ),
+                    OperationType.UPDATE,
+                    `users/${activeUserDoc.id}`,
+                    1200
+                  ).then((res) => {
+                    if (!res.synced) {
+                      queuePendingUserPatch({
+                        userId: activeUserDoc.id,
+                        fields: {
+                          name: nextName,
+                          telegramUsername: nextUsername,
+                          photoUrl: nextPhotoUrl,
+                        },
+                      });
+                    }
+                  });
+                }
                 firestoreResolvedUser = mergedUser;
               } else if (!userRes.timedOut) {
                 const newDocRef = doc(collection(db, 'users'));
@@ -951,13 +971,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
               localStorage.setItem('raad_student_auth_session', JSON.stringify(restoredUser));
               localStorage.setItem('raad_student_session', JSON.stringify(restoredUser));
             } catch {}
-            if (!restoredUser.id.startsWith('tg_')) {
+            if (
+              !restoredUser.id.startsWith('tg_') &&
+              !userResult.timedOut &&
+              !userResult.fromCache &&
+              (typeof navigator === 'undefined' || navigator.onLine !== false)
+            ) {
               void runResilientFirestoreWrite(
                 () => setDoc(doc(db, 'users', restoredUser.id), restoredUser, { merge: true }),
                 OperationType.WRITE,
                 `users/${restoredUser.id}`,
                 1200
-              );
+              ).then((res) => {
+                if (!res.synced) {
+                  queuePendingUserPatch({
+                    userId: restoredUser.id,
+                    fields: restoredUser as unknown as Record<string, unknown>,
+                  });
+                }
+              });
             }
             onSuccessAuth(restoredUser);
             return;
@@ -1029,19 +1061,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
           (authenticatedUser.enrolledCourseIds?.length || 0) >
           (rawAuthenticatedUser.enrolledCourseIds?.length || 0);
 
-        void runResilientFirestoreWrite(
-          () =>
-            setDoc(
-              doc(db, 'users', authenticatedUser.id),
-              hadExtraPersistedCourses
-                ? { lastLoginAt: nowIso, enrolledCourseIds: authenticatedUser.enrolledCourseIds }
-                : { lastLoginAt: nowIso },
-              { merge: true }
-            ),
-          OperationType.UPDATE,
-          `users/${authenticatedUser.id}`,
-          1200
-        );
+        if (hadExtraPersistedCourses) {
+          void runResilientFirestoreWrite(
+            () =>
+              setDoc(
+                doc(db, 'users', authenticatedUser.id),
+                { enrolledCourseIds: authenticatedUser.enrolledCourseIds },
+                { merge: true }
+              ),
+            OperationType.UPDATE,
+            `users/${authenticatedUser.id}`,
+            1200
+          ).then((res) => {
+            if (!res.synced) {
+              queuePendingUserPatch({
+                userId: authenticatedUser.id,
+                enrolledCourseIds: authenticatedUser.enrolledCourseIds || [],
+              });
+            }
+          });
+        }
 
         onSuccessAuth(authenticatedUser);
       }

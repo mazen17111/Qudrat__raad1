@@ -12,7 +12,7 @@ import {
   Sparkles,
   Play,
   TrendingUp,
-  Target
+  Target,
 } from 'lucide-react';
 import { StudentUser, ExamAttempt, ContentItem, SectionItem, ResourceItem } from '../types';
 import { db, OperationType, reportFirestoreListenerError, isQuotaExceededActive } from '../firebase';

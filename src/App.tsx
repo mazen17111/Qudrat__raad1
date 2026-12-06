@@ -13,7 +13,6 @@ import {
 import {
   db,
   auth,
-  testConnection,
   seedInitialPlatformData,
   DEFAULT_SETTINGS,
   OperationType,
@@ -32,7 +31,17 @@ import {
   loadCachedContentItems,
   syncCatalogFromFirestore,
   subscribeCatalogUpdated,
+  isSettingsCacheFresh,
+  markSettingsSynced,
+  isUserProfileCacheFresh,
+  markUserProfileSynced,
 } from './utils/firestoreCache';
+import {
+  attachAutoFirestoreSync,
+  flushPendingFirestoreSync,
+  getPendingSyncCount,
+  queuePendingUserPatch,
+} from './utils/firestoreSyncQueue';
 import {
   clearStudentFoldersMemoryCache,
   ensureStudentFoldersLoaded,
@@ -59,7 +68,7 @@ import {
   mergeUserWithPersistentEnrollments,
   savePersistentStudentProfile,
 } from './utils/studentPersistenceFallback';
-import { doc, getDoc, getDocFromServer, onSnapshot, setDoc, arrayUnion } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { CoursesPortal } from './components/CoursesPortal';
 import { StudentHome } from './components/StudentHome';
@@ -351,9 +360,13 @@ export default function App() {
   const splashTimersRef = useRef<number[]>([]);
   const splashSequenceIdRef = useRef<number>(0);
   const pendingThemeRef = useRef<{ userId: string; color: CourseThemeColor } | null>(null);
+  const themeColorSyncTimerRef = useRef<number | null>(null);
+  const inFlightSettingsFetchRef = useRef<Promise<SystemSettings | null> | null>(null);
+  const inFlightProfileFetchRef = useRef<Map<string, Promise<void>>>(new Map());
   const isLoggingOutRef = useRef<boolean>(false);
   const authEpochRef = useRef<number>(0);
   const lastSettingsServerCheckAtRef = useRef<number>(0);
+  const fetchStudentProfileRef = useRef<((targetUid: string, force?: boolean) => Promise<void>) | null>(null);
 
   const normalizeSystemSettings = (fetched: Partial<SystemSettings>): SystemSettings => {
     const mergedFeatures: FeaturesConfig = {
@@ -442,39 +455,63 @@ export default function App() {
   };
 
   const fetchLatestGlobalSettingsFromServer = async (
-    timeoutMs = 2400
+    timeoutMs = 2400,
+    force = false
   ): Promise<SystemSettings | null> => {
+    if (!force && isSettingsCacheFresh()) {
+      return null;
+    }
     if (isQuotaExceededActive()) return null;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
+    if (!force && inFlightSettingsFetchRef.current) {
+      return inFlightSettingsFetchRef.current;
+    }
+
     lastSettingsServerCheckAtRef.current = Date.now();
 
-    try {
-      const settingsRef = doc(db, 'system_settings', 'global');
-      const snap = await Promise.race([
-        getDocFromServer(settingsRef).catch(async () => {
-          const hasCached = (() => {
-            try {
-              return Boolean(localStorage.getItem(CACHED_SETTINGS_KEY));
-            } catch {
-              return false;
+    const runFetch = (async (): Promise<SystemSettings | null> => {
+      try {
+        const settingsRef = doc(db, 'system_settings', 'global');
+        const snap = await Promise.race([
+          (force ? getDocFromServer(settingsRef) : getDoc(settingsRef)).catch(async () => {
+            const hasCached = (() => {
+              try {
+                return Boolean(localStorage.getItem(CACHED_SETTINGS_KEY));
+              } catch {
+                return false;
+              }
+            })();
+            if (!hasCached) {
+              return getDoc(settingsRef);
             }
-          })();
-          if (!hasCached) {
-            return getDoc(settingsRef);
+            return null;
+          }),
+          new Promise<null>((resolve) => {
+            window.setTimeout(() => resolve(null), timeoutMs);
+          }),
+        ]);
+
+        if (snap) {
+          if (!snap.exists()) {
+            if (!isQuotaExceededActive()) {
+              void seedInitialPlatformData();
+            }
+            return null;
           }
-          return null;
-        }),
-        new Promise<null>((resolve) => {
-          window.setTimeout(() => resolve(null), timeoutMs);
-        }),
-      ]);
-
-      if (snap && snap.exists()) {
-        return applyFreshSystemSettings(snap.data() as Partial<SystemSettings>);
+          markSettingsSynced();
+          return applyFreshSystemSettings(snap.data() as Partial<SystemSettings>);
+        }
+      } catch (err) {
+        reportFirestoreListenerError(err, OperationType.GET, 'system_settings/global');
       }
-    } catch {}
+      return null;
+    })().finally(() => {
+      inFlightSettingsFetchRef.current = null;
+    });
 
-    return null;
+    inFlightSettingsFetchRef.current = runFetch;
+    return runFetch;
   };
 
   const preloadImageUrl = (url?: string, timeoutMs = 1400): Promise<void> => {
@@ -601,22 +638,38 @@ export default function App() {
     };
   }, []);
 
-  // Refresh latest server settings when student returns to an already-open tab after >60s
+  // Refresh settings only when TTL expired (15m) & flush queued writes if any when returning to tab
   useEffect(() => {
+    const detachAutoSync = attachAutoFirestoreSync();
+    if (!isQuotaExceededActive() && getPendingSyncCount() > 0) {
+      void flushPendingFirestoreSync();
+    }
+
     const handleWakeSync = () => {
       if (isAdminOpen) return;
       if (document.visibilityState && document.visibilityState !== 'visible') return;
-      if (Date.now() - lastSettingsServerCheckAtRef.current < 60_000) return;
-      void fetchLatestGlobalSettingsFromServer(2400);
+      if (!isQuotaExceededActive() && getPendingSyncCount() > 0) {
+        void flushPendingFirestoreSync();
+      }
+      if (!currentUser?.id) return;
+      if (!currentUser.id.startsWith('tg_') && !isUserProfileCacheFresh(currentUser.id)) {
+        void fetchStudentProfileRef.current?.(currentUser.id, false);
+      }
+      if (isSettingsCacheFresh(15 * 60 * 1000)) return;
+      if (Date.now() - lastSettingsServerCheckAtRef.current < 15 * 60 * 1000) return;
+      void fetchLatestGlobalSettingsFromServer(2400, false);
     };
 
     document.addEventListener('visibilitychange', handleWakeSync);
     window.addEventListener('pageshow', handleWakeSync);
+    window.addEventListener('online', handleWakeSync);
     return () => {
+      detachAutoSync();
       document.removeEventListener('visibilitychange', handleWakeSync);
       window.removeEventListener('pageshow', handleWakeSync);
+      window.removeEventListener('online', handleWakeSync);
     };
-  }, [isAdminOpen]);
+  }, [isAdminOpen, currentUser?.id]);
 
   useEffect(() => {
     return subscribeQuotaExceeded((exceeded) => {
@@ -626,31 +679,10 @@ export default function App() {
     });
   }, []);
 
-  // Connect to Firestore system_settings ONLY after the user logs in or enters Admin Panel (0 reads/writes on Landing Page)
+  // Connect to Firestore system_settings ONLY after login/Admin using TTL-cached one-time getDoc (eliminates constant onSnapshot & duplicate testConnection read)
   useEffect(() => {
     if (!currentUser?.id && !isAdminOpen) return;
-    void testConnection();
-
-    // Listen to real-time global settings & theme
-    const unsub = onSnapshot(
-      doc(db, 'system_settings', 'global'),
-      (docSnap) => {
-        if (!docSnap.exists()) {
-          void seedInitialPlatformData();
-          return;
-        }
-        if (docSnap.exists()) {
-          applyFreshSystemSettings(docSnap.data() as Partial<SystemSettings>);
-        }
-      },
-      (error) => {
-        reportFirestoreListenerError(error, OperationType.GET, 'system_settings/global');
-      }
-    );
-
-    return () => {
-      unsub();
-    };
+    void fetchLatestGlobalSettingsFromServer(2400, false);
   }, [currentUser?.id, isAdminOpen]);
 
   // Smart cached sync for courses, sections, resources & content_items:
@@ -769,138 +801,164 @@ export default function App() {
     window.addEventListener('raad-students-updated', handleLocalStudentUpdate);
     window.addEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
 
-    if (uid.startsWith('tg_')) {
-      return () => {
-        window.removeEventListener(STUDENT_LIFECYCLE_UPDATED_EVENT, handleLifecycleEvent);
-        window.removeEventListener('raad-students-updated', handleLocalStudentUpdate);
-        window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
-      };
-    }
+    const fetchAndApplyStudentProfile = async (targetUid: string, force = false): Promise<void> => {
+      if (!targetUid || targetUid.startsWith('tg_')) return;
+      if (!force && isUserProfileCacheFresh(targetUid)) {
+        return;
+      }
+      if (isQuotaExceededActive()) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
-    const unsubUser = onSnapshot(
-      doc(db, 'users', uid),
-      (docSnap) => {
-        if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
-          return;
-        }
-        if (!docSnap.exists()) {
-          if (docSnap.metadata.fromCache) {
+      const existingPromise = inFlightProfileFetchRef.current.get(targetUid);
+      if (!force && existingPromise) {
+        await existingPromise;
+        return;
+      }
+
+      const task = (async () => {
+        try {
+          const docSnap = await Promise.race([
+            getDoc(doc(db, 'users', targetUid)),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
+          ]);
+          if (!docSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
             return;
           }
-          const lifecycle = checkLocalStudentLifecycle({
-            userId: uid,
-            email: currentUser.email,
-            telegramId: currentUser.telegramId,
-          });
-          const createdMs = parseIsoTimestampMs(currentUser.createdAt);
-          const isBrandNewSelfHeal =
-            lifecycle.status === 'ok' &&
-            createdMs > 0 &&
-            Date.now() - createdMs < 8_000;
-          if (isBrandNewSelfHeal) {
-            void runResilientFirestoreWrite(
-              () => setDoc(doc(db, 'users', uid), currentUser, { merge: true }),
-              OperationType.WRITE,
-              `users/${uid}`,
-              1200
+          markUserProfileSynced(targetUid);
+
+          if (!docSnap.exists()) {
+            if (docSnap.metadata.fromCache) return;
+            const lifecycle = checkLocalStudentLifecycle({
+              userId: targetUid,
+              email: currentUser.email,
+              telegramId: currentUser.telegramId,
+            });
+            const createdMs = parseIsoTimestampMs(currentUser.createdAt);
+            const isBrandNewSelfHeal =
+              lifecycle.status === 'ok' &&
+              createdMs > 0 &&
+              Date.now() - createdMs < 8_000;
+            if (isBrandNewSelfHeal) {
+              void runResilientFirestoreWrite(
+                () => setDoc(doc(db, 'users', targetUid), currentUser, { merge: true }),
+                OperationType.WRITE,
+                `users/${targetUid}`,
+                1200
+              );
+              return;
+            }
+            void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+              performFullBrowserLogoutCleanup()
             );
             return;
           }
-          // Account was deleted by admin -> perform full wipe & session cleanup immediately
-          void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
-            performFullBrowserLogoutCleanup()
-          );
-          return;
-        }
-        if ((docSnap.data() as any)?.isDeleted) {
-          void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
-            performFullBrowserLogoutCleanup()
-          );
-          return;
-        }
 
-        const rawRemote = docSnap.data() as Partial<StudentUser>;
-        const updated = { id: docSnap.id, ...rawRemote } as StudentUser;
-        const lifecycle = checkLocalStudentLifecycle({
-          userId: updated.id,
-          email: updated.email,
-          telegramId: updated.telegramId,
-        });
-        if (
-          lifecycle.status === 'permanently_banned' ||
-          (lifecycle.status === 'normal_deleted' &&
-            parseIsoTimestampMs(updated.createdAt) <= (lifecycle.deletedAt || 0))
-        ) {
-          void wipeAllClientDataForDeletedStudent(updated).then(() =>
-            performFullBrowserLogoutCleanup()
-          );
-          return;
-        }
-
-        const savedLocal = getSavedThemeForUser(uid);
-        const remoteColor = normalizeThemeColor(updated.preferredThemeColor);
-        const pending = pendingThemeRef.current;
-
-        let resolvedColor: CourseThemeColor;
-        if (pending && pending.userId === uid) {
-          resolvedColor = pending.color;
-          if (remoteColor === pending.color) {
-            pendingThemeRef.current = null;
+          if ((docSnap.data() as any)?.isDeleted) {
+            void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+              performFullBrowserLogoutCleanup()
+            );
+            return;
           }
-        } else if (savedLocal) {
-          resolvedColor = savedLocal;
-        } else if (remoteColor) {
-          resolvedColor = remoteColor;
-          saveThemeForUser(uid, remoteColor);
-        } else {
-          resolvedColor = 'default';
-        }
 
-        const rawUser: StudentUser = {
-          ...updated,
-          preferredThemeColor: resolvedColor,
-        };
-        const mergedUser = mergeUserWithPersistentEnrollments(rawUser);
-        savePersistentStudentProfile(mergedUser);
+          const rawRemote = docSnap.data() as Partial<StudentUser>;
+          const updated = { id: docSnap.id, ...rawRemote } as StudentUser;
+          const lifecycle = checkLocalStudentLifecycle({
+            userId: updated.id,
+            email: updated.email,
+            telegramId: updated.telegramId,
+          });
+          if (
+            lifecycle.status === 'permanently_banned' ||
+            (lifecycle.status === 'normal_deleted' &&
+              parseIsoTimestampMs(updated.createdAt) <= (lifecycle.deletedAt || 0))
+          ) {
+            void wipeAllClientDataForDeletedStudent(updated).then(() =>
+              performFullBrowserLogoutCleanup()
+            );
+            return;
+          }
 
-        const remoteEnrolledCount = Array.isArray(rawRemote.enrolledCourseIds)
-          ? rawRemote.enrolledCourseIds.length
-          : 0;
-        if ((mergedUser.enrolledCourseIds?.length || 0) > remoteEnrolledCount) {
-          void runResilientFirestoreWrite(
-            () =>
-              setDoc(
-                doc(db, 'users', uid),
-                { enrolledCourseIds: arrayUnion(...(mergedUser.enrolledCourseIds || [])) },
-                { merge: true }
-              ),
-            OperationType.UPDATE,
-            `users/${uid}`,
-            1200
-          );
-        }
+          const savedLocal = getSavedThemeForUser(targetUid);
+          const remoteColor = normalizeThemeColor(updated.preferredThemeColor);
+          const pending = pendingThemeRef.current;
 
-        setCurrentUser(mergedUser);
-        setCourseThemeColor(resolvedColor);
-        try {
-          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(mergedUser));
-          localStorage.setItem('raad_student_session', JSON.stringify(mergedUser));
-        } catch (e) {}
-        if (mergedUser.telegramId) {
-          saveCachedTelegramUser(mergedUser);
-          clearTelegramUserPendingSync(mergedUser.telegramId);
+          let resolvedColor: CourseThemeColor;
+          if (pending && pending.userId === targetUid) {
+            resolvedColor = pending.color;
+            if (remoteColor === pending.color) {
+              pendingThemeRef.current = null;
+            }
+          } else if (savedLocal) {
+            resolvedColor = savedLocal;
+          } else if (remoteColor) {
+            resolvedColor = remoteColor;
+            saveThemeForUser(targetUid, remoteColor);
+          } else {
+            resolvedColor = 'default';
+          }
+
+          const rawUser: StudentUser = {
+            ...updated,
+            preferredThemeColor: resolvedColor,
+          };
+          const mergedUser = mergeUserWithPersistentEnrollments(rawUser);
+          savePersistentStudentProfile(mergedUser);
+
+          const remoteEnrolledCount = Array.isArray(rawRemote.enrolledCourseIds)
+            ? rawRemote.enrolledCourseIds.length
+            : 0;
+          if ((mergedUser.enrolledCourseIds?.length || 0) > remoteEnrolledCount) {
+            const extraCourses = mergedUser.enrolledCourseIds || [];
+            const res = await runResilientFirestoreWrite(
+              () =>
+                setDoc(
+                  doc(db, 'users', targetUid),
+                  { enrolledCourseIds: arrayUnion(...extraCourses) },
+                  { merge: true }
+                ),
+              OperationType.UPDATE,
+              `users/${targetUid}`,
+              1200
+            );
+            if (!res.synced) {
+              queuePendingUserPatch({ userId: targetUid, enrolledCourseIds: extraCourses });
+            }
+          }
+
+          setCurrentUser(mergedUser);
+          setCourseThemeColor(resolvedColor);
+          try {
+            localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(mergedUser));
+            localStorage.setItem('raad_student_session', JSON.stringify(mergedUser));
+          } catch (e) {}
+          if (mergedUser.telegramId) {
+            saveCachedTelegramUser(mergedUser);
+            clearTelegramUserPendingSync(mergedUser.telegramId);
+          }
+        } catch (error) {
+          reportFirestoreListenerError(error, OperationType.GET, `users/${targetUid}`);
+        } finally {
+          inFlightProfileFetchRef.current.delete(targetUid);
         }
-      },
-      (error) => {
-        reportFirestoreListenerError(error, OperationType.GET, `users/${uid}`);
-      }
-    );
+      })();
+
+      inFlightProfileFetchRef.current.set(targetUid, task);
+      await task;
+    };
+
+    fetchStudentProfileRef.current = fetchAndApplyStudentProfile;
+
+    if (!uid.startsWith('tg_')) {
+      void fetchAndApplyStudentProfile(uid, false);
+    }
 
     return () => {
+      if (fetchStudentProfileRef.current === fetchAndApplyStudentProfile) {
+        fetchStudentProfileRef.current = null;
+      }
       window.removeEventListener(STUDENT_LIFECYCLE_UPDATED_EVENT, handleLifecycleEvent);
       window.removeEventListener('raad-students-updated', handleLocalStudentUpdate);
       window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
-      unsubUser();
     };
   }, [currentUser?.id]);
 
@@ -1063,6 +1121,8 @@ export default function App() {
     const PERSISTENT_PREFIXES = [
       PERSISTENT_STORAGE_PREFIX,
       CACHED_SETTINGS_KEY,
+      'raad_settings_fetched_at_v1',
+      'raad_pending_firestore_sync_v1',
       'raad_read_notifications_',
       'raad_cached_folders_',
       'raad_cached_folder_questions_',
@@ -1183,6 +1243,9 @@ export default function App() {
       saveCachedTelegramUser(syncedUser);
     }
 
+    // Mark profile cache fresh since AuthView just loaded/verified this student document (avoids immediate duplicate getDoc)
+    markUserProfileSynced(syncedUser.id);
+
     const incomingEnrollCount = Array.isArray(user.enrolledCourseIds) ? user.enrolledCourseIds.length : 0;
     const syncedEnrollCount = Array.isArray(syncedUser.enrolledCourseIds)
       ? syncedUser.enrolledCourseIds.length
@@ -1199,7 +1262,14 @@ export default function App() {
           OperationType.UPDATE,
           `users/${syncedUser.id}`,
           1200
-        );
+        ).then((res) => {
+          if (!res.synced) {
+            queuePendingUserPatch({
+              userId: syncedUser.id,
+              enrolledCourseIds: syncedUser.enrolledCourseIds || [],
+            });
+          }
+        });
       }
       if (syncedUser.telegramId) {
         fetch('/api/telegram/resolve-user', {
@@ -1304,7 +1374,7 @@ export default function App() {
     }
 
     if (!currentUser.id.startsWith('tg_')) {
-      void runResilientFirestoreWrite(
+      const res = await runResilientFirestoreWrite(
         () =>
           setDoc(
             doc(db, 'users', currentUser.id),
@@ -1315,6 +1385,12 @@ export default function App() {
         `users/${currentUser.id}`,
         1500
       );
+      if (!res.synced) {
+        queuePendingUserPatch({
+          userId: currentUser.id,
+          enrolledCourseIds: updatedCourseIds,
+        });
+      }
     }
   };
 
@@ -1390,6 +1466,7 @@ export default function App() {
   }, [currentUser, isAdminOpen, courseThemeColor]);
 
   const handleSelectCourseThemeColor = async (color: CourseThemeColor) => {
+    const previousColor = courseThemeColor;
     setCourseThemeColor(color);
     saveThemeForUser(currentUser?.id, color);
 
@@ -1397,8 +1474,9 @@ export default function App() {
       setIsDarkMode(true);
     }
 
-    if (currentUser?.id) {
-      pendingThemeRef.current = { userId: currentUser.id, color };
+    if (currentUser?.id && previousColor !== color) {
+      const targetUserId = currentUser.id;
+      pendingThemeRef.current = { userId: targetUserId, color };
       setCurrentUser((prev) => {
         if (!prev) return prev;
         const updated = { ...prev, preferredThemeColor: color };
@@ -1407,13 +1485,25 @@ export default function App() {
         } catch (e) {}
         return updated;
       });
-      if (!currentUser.id.startsWith('tg_')) {
-        void runResilientFirestoreWrite(
-          () => setDoc(doc(db, 'users', currentUser.id), { preferredThemeColor: color }, { merge: true }),
-          OperationType.UPDATE,
-          `users/${currentUser.id}`,
-          1200
-        );
+      if (!targetUserId.startsWith('tg_')) {
+        if (themeColorSyncTimerRef.current) {
+          window.clearTimeout(themeColorSyncTimerRef.current);
+        }
+        themeColorSyncTimerRef.current = window.setTimeout(() => {
+          void runResilientFirestoreWrite(
+            () => setDoc(doc(db, 'users', targetUserId), { preferredThemeColor: color }, { merge: true }),
+            OperationType.UPDATE,
+            `users/${targetUserId}`,
+            1200
+          ).then((res) => {
+            if (!res.synced) {
+              queuePendingUserPatch({
+                userId: targetUserId,
+                fields: { preferredThemeColor: color },
+              });
+            }
+          });
+        }, 1500);
       }
     }
   };
@@ -1455,9 +1545,16 @@ export default function App() {
             OperationType.UPDATE,
             `users/${targetUserId}`,
             1200
-          );
+          ).then((res) => {
+            if (!res.synced) {
+              queuePendingUserPatch({
+                userId: targetUserId,
+                fields: { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
+              });
+            }
+          });
         }
-      }, 750);
+      }, 1500);
     }
   };
 
@@ -1598,6 +1695,32 @@ export default function App() {
         className={isDarkMode ? 'dark min-h-screen bg-slate-950 text-white w-full max-w-full overflow-x-hidden' : 'light min-h-screen bg-white text-slate-900 w-full max-w-full overflow-x-hidden'}
         dir="rtl"
       >
+      {!isAdminOpen && currentUser && isQuotaExceeded && !isQuotaBannerDismissed && (
+        <div
+          className={`sticky top-0 z-[9998] px-4 py-2 border-b text-xs sm:text-sm ${
+            isDarkMode
+              ? 'bg-slate-900/95 border-amber-500/40 text-amber-200'
+              : 'bg-amber-50/95 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 font-semibold">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+              <span className="truncate">
+                يتم الآن العمل بسلاسة من الذاكرة المحلية — بياناتك واختباراتك محفوظة بأمان وستُزامن تلقائياً فور توفر الاتصال بالسحابة.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsQuotaBannerDismissed(true)}
+              className="p-1 rounded-lg hover:bg-black/10 transition shrink-0 cursor-pointer"
+              aria-label="إغلاق التنبيه"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
       {isAdminOpen && isQuotaExceeded && !isQuotaBannerDismissed && (
         <div className="sticky top-0 z-[9999] bg-amber-500/95 text-slate-950 px-4 py-2.5 shadow-lg border-b border-amber-600">
           <div className="max-w-6xl mx-auto flex items-start sm:items-center justify-between gap-3 text-xs sm:text-sm font-bold">

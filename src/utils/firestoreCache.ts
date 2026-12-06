@@ -21,9 +21,67 @@ export const CACHED_CONTENT_ITEMS_KEY = 'raad_cached_content_items';
 const CATALOG_META_KEY = 'raad_catalog_cache_meta';
 
 // When systemSettings.catalogUpdatedAt matches our cached version, cache stays valid indefinitely (0 reads until real admin update).
-// Short fallback TTL applies only when no catalogUpdatedAt exists yet on system_settings/global.
-const UNVERSIONED_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+// Fallback TTL applies only when no catalogUpdatedAt exists yet on system_settings/global.
+const UNVERSIONED_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+export const SETTINGS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const USER_PROFILE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const SETTINGS_FETCHED_AT_KEY = 'raad_settings_fetched_at_v1';
+const getUserProfileFetchedAtKey = (userId: string) => `raad_user_profile_fetched_at_${userId}`;
 const CATALOG_UPDATED_EVENT = 'raad-catalog-updated';
+
+export function isSettingsCacheFresh(maxAgeMs = SETTINGS_CACHE_TTL_MS): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (!localStorage.getItem('raad_cached_system_settings')) return false;
+    const ts = Number(localStorage.getItem(SETTINGS_FETCHED_AT_KEY) || '0');
+    return ts > 0 && Date.now() - ts < maxAgeMs;
+  } catch {
+    return false;
+  }
+}
+
+export function markSettingsSynced(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(SETTINGS_FETCHED_AT_KEY, String(Date.now()));
+  } catch {}
+}
+
+export function clearSettingsSyncMeta(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(SETTINGS_FETCHED_AT_KEY);
+  } catch {}
+}
+
+export function isUserProfileCacheFresh(
+  userId?: string | null,
+  maxAgeMs = USER_PROFILE_CACHE_TTL_MS
+): boolean {
+  if (!userId || typeof window === 'undefined') return false;
+  try {
+    const ts = Number(localStorage.getItem(getUserProfileFetchedAtKey(userId)) || '0');
+    return ts > 0 && Date.now() - ts < maxAgeMs;
+  } catch {
+    return false;
+  }
+}
+
+export function markUserProfileSynced(userId?: string | null): void {
+  if (!userId || typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(getUserProfileFetchedAtKey(userId), String(Date.now()));
+  } catch {}
+}
+
+export function clearUserProfileSyncMeta(userId?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (userId) {
+      localStorage.removeItem(getUserProfileFetchedAtKey(userId));
+    }
+  } catch {}
+}
 
 interface CatalogCacheMeta {
   coursesFetchedAt: number;
@@ -334,8 +392,11 @@ async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<C
   }
 }
 
-async function getCollectionFreshOrFallback(colName: string) {
+async function getCollectionFreshOrFallback(colName: string, force = false) {
   const colRef = collection(db, colName);
+  if (!force) {
+    return await getDocs(colRef);
+  }
   try {
     return await getDocsFromServer(colRef);
   } catch (err) {
@@ -371,7 +432,7 @@ export async function syncCatalogFromFirestore({
   }
 
   // Deduplicate concurrent calls within the same tick/render cycle
-  if (inFlightSync && (!remoteVersion || remoteVersion === lastSyncedVersionInMemory)) {
+  if (!force && inFlightSync && (!remoteVersion || remoteVersion === lastSyncedVersionInMemory)) {
     return inFlightSync;
   }
 
@@ -380,7 +441,7 @@ export async function syncCatalogFromFirestore({
 
   inFlightSync = (async () => {
     try {
-      const coursesSnapPromise = getCollectionFreshOrFallback('courses').then((coursesSnap) => {
+      const coursesSnapPromise = getCollectionFreshOrFallback('courses', force).then((coursesSnap) => {
         // Push fresh course images & metadata to UI immediately without waiting for heavy content_items
         if (syncSeq === activeSyncSequence && !coursesSnap.empty) {
           const fastCourses: CourseItem[] = [];
@@ -393,9 +454,9 @@ export async function syncCatalogFromFirestore({
 
       const [coursesSnap, sectionsSnap, resourcesSnap, itemsSnap] = await Promise.all([
         coursesSnapPromise,
-        includeContent ? getCollectionFreshOrFallback('sections') : Promise.resolve(null),
-        includeContent ? getCollectionFreshOrFallback('resources') : Promise.resolve(null),
-        includeContent ? getCollectionFreshOrFallback('content_items') : Promise.resolve(null),
+        includeContent ? getCollectionFreshOrFallback('sections', force) : Promise.resolve(null),
+        includeContent ? getCollectionFreshOrFallback('resources', force) : Promise.resolve(null),
+        includeContent ? getCollectionFreshOrFallback('content_items', force) : Promise.resolve(null),
       ]);
 
       const coursesList: CourseItem[] = [];

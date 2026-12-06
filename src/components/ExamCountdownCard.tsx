@@ -5,6 +5,7 @@ import { doc, setDoc } from 'firebase/firestore';
 import { db, OperationType, runResilientFirestoreWrite } from '../firebase';
 import { StudentUser } from '../types';
 import { useDialect } from '../utils/dialect';
+import { queuePendingUserPatch } from '../utils/firestoreSyncQueue';
 
 interface ExamCountdownCardProps {
   studentId?: string;
@@ -303,7 +304,17 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
           OperationType.UPDATE,
           `users/${studentId}`,
           1200
-        );
+        ).then((res) => {
+          if (!res.synced) {
+            queuePendingUserPatch({
+              userId: studentId,
+              fields: {
+                examCountdownDate: nextDate || '',
+                examCountdownStartDate: nextStart || '',
+              },
+            });
+          }
+        });
       }
     },
     [currentUser, studentId]

@@ -54,9 +54,11 @@ import {
   isTransientFirestoreError,
   OperationType,
   reportFirestoreListenerError,
+  runResilientFirestoreWrite,
 } from '../firebase';
 import { saveLocalExamAttempt } from '../utils/examAttemptsCache';
 import { savePersistentStudentProfile } from '../utils/studentPersistenceFallback';
+import { queuePendingExamAttempt, queuePendingUserPatch } from '../utils/firestoreSyncQueue';
 import {
   addLocalFolderQuestion,
   createLocalFolder,
@@ -1144,41 +1146,32 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         savePersistentStudentProfile(updatedUser);
       } catch {}
 
-      // 3. Commit exam result + student stats in ONE Firestore batch with fast timeout
+      // 3. Commit exam result + student stats in ONE Firestore batch; queue in local sync queue if offline or quota-limited
+      const userUpdatePayload: Record<string, unknown> = {
+        totalExamsTaken: updatedCount,
+        averageScore: updatedAvg,
+      };
+      let batchSynced = false;
+
       if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-        const userUpdatePayload: Record<string, unknown> = {
-          totalExamsTaken: updatedCount,
-          averageScore: updatedAvg,
-        };
+        const batch = writeBatch(db);
+        batch.set(attemptRef, attemptPayload);
+        batch.set(doc(db, 'users', currentUser.id), userUpdatePayload, { merge: true });
+        const batchRes = await runResilientFirestoreWrite(
+          () => batch.commit(),
+          OperationType.WRITE,
+          'exam_attempts',
+          4000
+        );
+        batchSynced = batchRes.synced;
+      }
 
-        const batchOps: Array<{
-          ref: ReturnType<typeof doc>;
-          data: Record<string, unknown>;
-          merge?: boolean;
-        }> = [
-          { ref: attemptRef, data: attemptPayload },
-          {
-            ref: doc(db, 'users', currentUser.id),
-            data: userUpdatePayload,
-            merge: true,
-          },
-        ];
-
-        for (let i = 0; i < batchOps.length; i += 450) {
-          const chunk = batchOps.slice(i, i + 450);
-          const batch = writeBatch(db);
-          chunk.forEach(({ ref, data, merge }) => {
-            if (merge) {
-              batch.set(ref, data, { merge: true });
-            } else {
-              batch.set(ref, data);
-            }
-          });
-          await Promise.race([
-            batch.commit(),
-            new Promise<void>((resolve) => setTimeout(resolve, 4000)),
-          ]);
-        }
+      if (!batchSynced) {
+        queuePendingExamAttempt(attemptRef.id, attemptPayload as unknown as Record<string, unknown>);
+        queuePendingUserPatch({
+          userId: currentUser.id,
+          fields: userUpdatePayload,
+        });
       }
 
       onFinishExam({ percentage, examId, isFolderExam });

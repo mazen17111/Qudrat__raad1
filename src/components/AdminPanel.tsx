@@ -1625,14 +1625,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         `courses/${targetCourse.id}`
       );
 
+      const catalogVersion = Date.now();
+      saveCatalogToCache({ courses: updatedCoursesForIntro }, { version: catalogVersion, emit: true, markSynced: true });
       if (targetCourse.id === 'course_default_1') {
         void persistGlobalSettingsPatch({
           introLesson: cleanIntro,
+          catalogUpdatedAt: catalogVersion,
           updatedAt: new Date().toISOString(),
         });
+      } else {
+        void persistGlobalSettingsPatch({
+          catalogUpdatedAt: catalogVersion,
+        });
       }
-
-      void bumpCatalogVersion({ courses: updatedCoursesForIntro });
     } catch (err) {
       console.error('Error saving intro lesson:', err);
       notifySave('حدث خطأ أثناء حفظ الحصة التعريفية');
@@ -3065,20 +3070,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         `courses/${targetCourse.id}`
       );
 
+      const catalogVersion = Date.now();
+      saveCatalogToCache({ courses: updatedCoursesForFeatures }, { version: catalogVersion, emit: true, markSynced: true });
       if (targetCourse.id === 'course_default_1') {
         void persistGlobalSettingsPatch({
           features: cleanFeatures,
           topAchieversUrl: resolvedTopAchieversUrl,
+          catalogUpdatedAt: catalogVersion,
           updatedAt: new Date().toISOString(),
         });
       } else if (featuresState.topAchieversUrl !== undefined) {
         void persistGlobalSettingsPatch({
           topAchieversUrl: resolvedTopAchieversUrl,
+          catalogUpdatedAt: catalogVersion,
           updatedAt: new Date().toISOString(),
         });
+      } else {
+        void persistGlobalSettingsPatch({
+          catalogUpdatedAt: catalogVersion,
+        });
       }
-
-      void bumpCatalogVersion({ courses: updatedCoursesForFeatures });
     } catch (err) {
       console.error('Error saving features in admin:', err);
       notifySave('حدث خطأ أثناء حفظ المميزات');

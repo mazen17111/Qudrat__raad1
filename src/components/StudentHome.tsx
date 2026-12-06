@@ -74,22 +74,14 @@ import {
   INITIAL_RESOURCES,
   INITIAL_CONTENT_ITEMS,
   resolveVideoUrl,
-  OperationType,
-  reportFirestoreListenerError,
-  runResilientFirestoreWrite,
+  isQuotaExceededActive,
 } from '../firebase';
 import {
-  collection,
-  onSnapshot,
   doc,
   getDoc,
   getDocFromCache,
-  updateDoc,
-  arrayUnion,
-  arrayRemove,
-  query,
-  where
 } from 'firebase/firestore';
+import { queuePendingUserPatch, flushPendingFirestoreSync } from '../utils/firestoreSyncQueue';
 import { StatsModal } from './StatsModal';
 import { FoldersModal } from './FoldersModal';
 import { FeaturesModal } from './FeaturesModal';
@@ -104,7 +96,7 @@ import {
   getStudentFoldersSnapshot,
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
-import { saveCatalogToCache } from '../utils/firestoreCache';
+import { saveCatalogToCache, syncCatalogFromFirestore } from '../utils/firestoreCache';
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
 import {
@@ -941,100 +933,36 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     }
   }, [preloadedContentItems]);
 
-  // Real-time listener for folders (and fallback for sections/resources/items only if not preloaded by App.tsx)
+  // Subscribe to cached local folders store and fallback to TTL-cached catalog ONLY if not preloaded by App.tsx (0 onSnapshot listeners)
   useEffect(() => {
-    const unsubs: Array<() => void> = [];
+    let cancelled = false;
 
-    if (!preloadedSections) {
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'sections'),
-          (snap) => {
-            const list: SectionItem[] = [];
-            snap.forEach((d) => list.push({ id: d.id, ...d.data() } as SectionItem));
-            list.sort((a, b) => (a.order || 0) - (b.order || 0));
-            setSections(list);
-            try {
-              localStorage.setItem('raad_cached_sections', JSON.stringify(list));
-            } catch (e) {}
-            if (!selectedSectionId && list.length > 0) {
-              setSelectedSectionId(list[0].id);
-            }
-          },
-          (error) => {
-            reportFirestoreListenerError(error, OperationType.LIST, 'sections');
-          }
-        )
-      );
+    if (!preloadedSections || !preloadedResources || !preloadedContentItems) {
+      void syncCatalogFromFirestore({
+        remoteVersion: systemSettings.catalogUpdatedAt,
+        includeContent: true,
+      })
+        .then((snap) => {
+          if (cancelled) return;
+          if (!preloadedSections) setSections(snap.sections);
+          if (!preloadedResources) setResources(snap.resources);
+          if (!preloadedContentItems) setContentItems(snap.contentItems);
+        })
+        .catch(() => {});
     }
 
-    if (!preloadedResources) {
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'resources'),
-          (snap) => {
-            const list: ResourceItem[] = [];
-            snap.forEach((d) => list.push({ id: d.id, ...d.data() } as ResourceItem));
-            list.sort((a, b) => (a.order || 0) - (b.order || 0));
-            setResources(list);
-            try {
-              localStorage.setItem('raad_cached_resources', JSON.stringify(list));
-            } catch (e) {}
-          },
-          (error) => {
-            reportFirestoreListenerError(error, OperationType.LIST, 'resources');
-          }
-        )
-      );
-    }
-
-    if (!preloadedContentItems) {
-      unsubs.push(
-        onSnapshot(
-          collection(db, 'content_items'),
-          (snap) => {
-            const list: ContentItem[] = [];
-            snap.forEach((d) => {
-              const raw = { id: d.id, ...d.data() } as ContentItem;
-              if (raw.type === 'video') {
-                raw.url = resolveVideoUrl(raw);
-                if (raw.backupUrl) {
-                  raw.backupUrl = resolveVideoUrl(raw.backupUrl);
-                }
-              }
-              list.push(raw);
-            });
-            // Sort strictly from oldest to newest (من الأقدم للأحدث)
-            list.sort((a, b) => {
-              const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-              const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-              if (tA !== tB) return tA - tB;
-              return (a.id || '').localeCompare(b.id || '');
-            });
-            setContentItems(list);
-            try {
-              localStorage.setItem('raad_cached_content_items', JSON.stringify(list));
-            } catch (e) {}
-          },
-          (error) => {
-            reportFirestoreListenerError(error, OperationType.LIST, 'content_items');
-          }
-        )
-      );
-    }
-
-    // Subscribe to unified cached folders store (0 extra Firestore reads!)
     const syncFoldersFromStore = () => {
       setFolders(getStudentFoldersSnapshot(currentUser.id).folders);
     };
     syncFoldersFromStore();
-    unsubs.push(subscribeStudentFolders(currentUser.id, syncFoldersFromStore));
+    const unsubFolders = subscribeStudentFolders(currentUser.id, syncFoldersFromStore);
     void ensureStudentFoldersLoaded(currentUser.id).catch(() => {});
 
     return () => {
-      unsubs.forEach((fn) => fn());
+      cancelled = true;
+      unsubFolders();
     };
-  }, [currentUser.id, !preloadedSections, !preloadedResources, !preloadedContentItems]);
+  }, [currentUser.id, !preloadedSections, !preloadedResources, !preloadedContentItems, systemSettings.catalogUpdatedAt]);
 
   // Ensure selectedSectionId always points to a valid section for the active course
   useEffect(() => {
@@ -1139,7 +1067,26 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     });
   };
 
-  // Toggle watch confirmation manually with optimistic 0ms latency
+  const watchedSyncTimerRef = React.useRef<number | null>(null);
+  const checkedEmptyExamIdsRef = React.useRef<Set<string>>(new Set());
+
+  const scheduleWatchedVideoSync = (videoId: string, watched: boolean) => {
+    if (!currentUser.id || currentUser.id.startsWith('tg_')) return;
+    queuePendingUserPatch(
+      watched
+        ? { userId: currentUser.id, watchedAdd: [videoId] }
+        : { userId: currentUser.id, watchedRemove: [videoId] }
+    );
+    if (isQuotaExceededActive()) return;
+    if (watchedSyncTimerRef.current) {
+      window.clearTimeout(watchedSyncTimerRef.current);
+    }
+    watchedSyncTimerRef.current = window.setTimeout(() => {
+      void flushPendingFirestoreSync();
+    }, 1500);
+  };
+
+  // Toggle watch confirmation manually with optimistic 0ms latency + debounced/queued Firestore sync
   const handleToggleWatchVideo = async (videoId: string) => {
     const isCurrentlyWatched = optimisticWatchedVideoIds.includes(videoId);
     const updated = isCurrentlyWatched
@@ -1156,18 +1103,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
     } catch {}
 
-    // 2. Persist to Firestore asynchronously without reverting on quota backoff
-    if (!currentUser.id.startsWith('tg_')) {
-      void runResilientFirestoreWrite(
-        () =>
-          updateDoc(doc(db, 'users', currentUser.id), {
-            watchedVideoIds: isCurrentlyWatched ? arrayRemove(videoId) : arrayUnion(videoId),
-          }),
-        OperationType.UPDATE,
-        `users/${currentUser.id}`,
-        1500
-      );
-    }
+    // 2. Debounce & queue Firestore sync (prevents spam on rapid toggles and preserves offline/quota changes)
+    scheduleWatchedVideoSync(videoId, !isCurrentlyWatched);
   };
 
   // Automatically activate when video finishes to the end
@@ -1180,17 +1117,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
       localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
     } catch {}
-    if (!currentUser.id.startsWith('tg_')) {
-      void runResilientFirestoreWrite(
-        () =>
-          updateDoc(doc(db, 'users', currentUser.id), {
-            watchedVideoIds: arrayUnion(videoId),
-          }),
-        OperationType.UPDATE,
-        `users/${currentUser.id}`,
-        1500
-      );
-    }
+    scheduleWatchedVideoSync(videoId, true);
   };
 
   const [isStartingExam, setIsStartingExam] = useState<boolean>(false);
@@ -1232,7 +1159,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       } catch {}
     }
 
-    if (finalQuestions.length === 0) {
+    if (
+      finalQuestions.length === 0 &&
+      !checkedEmptyExamIdsRef.current.has(examToStart.id) &&
+      !isQuotaExceededActive()
+    ) {
       try {
         const fetchPromise = getDoc(doc(db, 'content_items', examToStart.id));
         const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 800));
@@ -1248,7 +1179,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               saveCatalogToCache({ contentItems: updated }, { emit: false, markSynced: false });
               return updated;
             });
+          } else {
+            checkedEmptyExamIdsRef.current.add(examToStart.id);
           }
+        } else if (snap) {
+          checkedEmptyExamIdsRef.current.add(examToStart.id);
         }
       } catch (err) {
         console.warn('Fast questions fetch finished or timed out:', err);
