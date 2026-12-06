@@ -8,6 +8,7 @@ import { BORDER_RADIUS_STORAGE_KEY } from './borderRadiusTheme';
 import { CUSTOM_THEME_HEX_STORAGE_KEY } from './courseThemes';
 import { clearStudentExamAttempts } from './examAttemptsCache';
 import { purgeStudentFoldersCompletely } from './studentFoldersStore';
+import { purgePersistentAccountData } from './studentPersistenceFallback';
 import { removeCachedTelegramUser } from './telegramUserCache';
 
 export type StudentLifecycleAction = 'normal_delete' | 'permanent_delete';
@@ -250,6 +251,11 @@ export async function wipeAllClientDataForDeletedStudent(target: {
   }
 
   removeCachedTelegramUser(tgId || null, uid || null);
+  purgePersistentAccountData({
+    id: uid || undefined,
+    email: cleanEmail || undefined,
+    telegramId: tgId || undefined,
+  });
 
   if (typeof window !== 'undefined') {
     try {

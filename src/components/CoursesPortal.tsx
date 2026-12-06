@@ -361,7 +361,13 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   }, [courses]);
 
   const enrolledCourseIdSet = useMemo(
-    () => new Set(currentUser.enrolledCourseIds || []),
+    () =>
+      new Set(
+        (currentUser.enrolledCourseIds || [])
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      ),
     [currentUser.enrolledCourseIds]
   );
 
@@ -403,6 +409,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   const [isPaymentStepOpen, setIsPaymentStepOpen] = useState(false);
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
   const [, setIsActivating] = useState(false);
+  const [activationSuccessModal, setActivationSuccessModal] = useState<{
+    courseId: string;
+    courseTitle: string;
+  } | null>(null);
+  const [activationBanner, setActivationBanner] = useState<{
+    courseId: string;
+    courseTitle: string;
+  } | null>(null);
 
   const showCertificateModal = route.kind === 'certificate';
   const setShowCertificateModal = useCallback((open: boolean) => {
@@ -502,11 +516,11 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
         onActivateCourse(course.id)
           .then(() => {
             setIsActivating(false);
-            onSelectCourse(course);
+            setActivationSuccessModal({ courseId: course.id, courseTitle: course.title });
+            setActivationBanner({ courseId: course.id, courseTitle: course.title });
           })
           .catch(() => {
             setIsActivating(false);
-            onSelectCourse(course);
           });
       } else {
         setIsPriceModalOpen(true);
@@ -1318,6 +1332,54 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           </div>
         </div>
 
+        {/* ================= ACTIVATION SUCCESS BANNER ================= */}
+        {activationBanner && (
+          <div
+            role="status"
+            data-preserve-colors="true"
+            className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 text-white border border-emerald-400/60 flex flex-wrap items-center justify-between gap-3 shadow-lg animate-in fade-in duration-200"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center text-emerald-100 shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-extrabold text-sm sm:text-base">
+                  تم تفعيل دورتك بنجاح، انتقل للدورات المفعلة للدخول للكورس
+                </div>
+                <p className="text-xs text-emerald-100/90 mt-0.5 truncate">
+                  الدورة المفعلة: <strong className="text-white">{activationBanner.courseTitle}</strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {activeListView !== 'paid' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveListView('paid');
+                    setActivationSuccessModal(null);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white text-emerald-900 hover:bg-emerald-50 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <span>الانتقال للدورات المفعلة</span>
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setActivationBanner(null)}
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+                aria-label="إغلاق الرسالة"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* ================= FULL-WIDTH CONTENT STAGE ================= */}
         <section className="flex-1 space-y-5">
           {/* 1. ENROLLED COURSES */}
@@ -2059,6 +2121,75 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               decoding="async"
               className="max-w-full max-h-[85vh] object-contain"
             />
+          </div>
+        </div>
+      )}
+
+      {/* ================= COURSE ACTIVATION SUCCESS MODAL ================= */}
+      {activationSuccessModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => setActivationSuccessModal(null)}
+          dir="rtl"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border p-6 sm:p-7 shadow-2xl text-center space-y-5 relative ${
+              isDarkMode
+                ? 'bg-[#0f1623] border-emerald-500/40 text-white'
+                : 'bg-white border-emerald-200 text-slate-900'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setActivationSuccessModal(null)}
+              className={`absolute top-4 left-4 p-2 rounded-xl transition cursor-pointer ${
+                isDarkMode ? 'text-slate-400 hover:text-white hover:bg-slate-800' : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+              aria-label="إغلاق"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center">
+              <CheckCircle2 className="w-9 h-9" />
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-lg sm:text-xl font-extrabold leading-snug">
+                تم تفعيل دورتك بنجاح، انتقل للدورات المفعلة للدخول للكورس
+              </h3>
+              <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                تمت إضافة دورة <strong className={isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}>{activationSuccessModal.courseTitle}</strong> إلى حسابك وستبقى محفوظة في قائمة الدورات المفعلة.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                data-preserve-colors="true"
+                onClick={() => {
+                  setActivationSuccessModal(null);
+                  setActiveListView('paid');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="flex-1 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Award className="w-4 h-4" />
+                <span>الانتقال للدورات المفعلة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivationSuccessModal(null)}
+                className={`py-3 px-5 rounded-xl border font-bold text-xs sm:text-sm transition cursor-pointer ${
+                  isDarkMode
+                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                }`}
+              >
+                حسناً
+              </button>
+            </div>
           </div>
         </div>
       )}

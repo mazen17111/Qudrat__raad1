@@ -53,7 +53,13 @@ import {
   STUDENT_LIFECYCLE_UPDATED_EVENT,
   wipeAllClientDataForDeletedStudent,
 } from './utils/studentAccountLifecycle';
-import { doc, getDoc, getDocFromServer, onSnapshot, updateDoc, setDoc, arrayUnion } from 'firebase/firestore';
+import {
+  PERSISTENT_STORAGE_PREFIX,
+  addAccountEnrolledCourse,
+  mergeUserWithPersistentEnrollments,
+  savePersistentStudentProfile,
+} from './utils/studentPersistenceFallback';
+import { doc, getDoc, getDocFromServer, onSnapshot, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { CoursesPortal } from './components/CoursesPortal';
 import { StudentHome } from './components/StudentHome';
@@ -220,7 +226,9 @@ export default function App() {
             localStorage.removeItem('raad_student_session');
             return null;
           }
-          return parsed;
+          const hydrated = mergeUserWithPersistentEnrollments(parsed);
+          savePersistentStudentProfile(hydrated);
+          return hydrated;
         }
       }
     } catch (e) {
@@ -729,13 +737,15 @@ export default function App() {
           void wipeAllClientDataForDeletedStudent(updated).then(() => performFullBrowserLogoutCleanup());
           return;
         }
-        setCurrentUser(updated);
+        const syncedLocal = mergeUserWithPersistentEnrollments(updated);
+        savePersistentStudentProfile(syncedLocal);
+        setCurrentUser(syncedLocal);
         try {
-          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updated));
-          localStorage.setItem('raad_student_session', JSON.stringify(updated));
+          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(syncedLocal));
+          localStorage.setItem('raad_student_session', JSON.stringify(syncedLocal));
         } catch {}
-        if (updated.telegramId) {
-          saveCachedTelegramUser(updated);
+        if (syncedLocal.telegramId) {
+          saveCachedTelegramUser(syncedLocal);
         }
       }
     };
@@ -837,15 +847,35 @@ export default function App() {
           resolvedColor = 'default';
         }
 
-        const mergedUser: StudentUser = {
+        const rawUser: StudentUser = {
           ...updated,
           preferredThemeColor: resolvedColor,
         };
+        const mergedUser = mergeUserWithPersistentEnrollments(rawUser);
+        savePersistentStudentProfile(mergedUser);
+
+        const remoteEnrolledCount = Array.isArray(rawRemote.enrolledCourseIds)
+          ? rawRemote.enrolledCourseIds.length
+          : 0;
+        if ((mergedUser.enrolledCourseIds?.length || 0) > remoteEnrolledCount) {
+          void runResilientFirestoreWrite(
+            () =>
+              setDoc(
+                doc(db, 'users', uid),
+                { enrolledCourseIds: arrayUnion(...(mergedUser.enrolledCourseIds || [])) },
+                { merge: true }
+              ),
+            OperationType.UPDATE,
+            `users/${uid}`,
+            1200
+          );
+        }
 
         setCurrentUser(mergedUser);
         setCourseThemeColor(resolvedColor);
         try {
           localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(mergedUser));
+          localStorage.setItem('raad_student_session', JSON.stringify(mergedUser));
         } catch (e) {}
         if (mergedUser.telegramId) {
           saveCachedTelegramUser(mergedUser);
@@ -1022,6 +1052,7 @@ export default function App() {
     let preservedLifecycle: string | null = null;
     const preservedPersistentEntries: Array<[string, string]> = [];
     const PERSISTENT_PREFIXES = [
+      PERSISTENT_STORAGE_PREFIX,
       'raad_cached_folders_',
       'raad_cached_folder_questions_',
       'raad_deleted_folder_questions_',
@@ -1126,10 +1157,12 @@ export default function App() {
     const remoteColor = normalizeThemeColor(user.preferredThemeColor);
     const resolvedColor: CourseThemeColor = savedLocal || remoteColor || 'default';
 
+    const persistentMerged = mergeUserWithPersistentEnrollments(user);
     const syncedUser: StudentUser = {
-      ...user,
+      ...persistentMerged,
       preferredThemeColor: resolvedColor,
     };
+    savePersistentStudentProfile(syncedUser);
 
     try {
       localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(syncedUser));
@@ -1137,6 +1170,36 @@ export default function App() {
     } catch (e) {}
     if (syncedUser.telegramId) {
       saveCachedTelegramUser(syncedUser);
+    }
+
+    const incomingEnrollCount = Array.isArray(user.enrolledCourseIds) ? user.enrolledCourseIds.length : 0;
+    const syncedEnrollCount = Array.isArray(syncedUser.enrolledCourseIds)
+      ? syncedUser.enrolledCourseIds.length
+      : 0;
+    if (syncedEnrollCount > incomingEnrollCount) {
+      if (!syncedUser.id.startsWith('tg_')) {
+        void runResilientFirestoreWrite(
+          () =>
+            setDoc(
+              doc(db, 'users', syncedUser.id),
+              { enrolledCourseIds: arrayUnion(...(syncedUser.enrolledCourseIds || [])) },
+              { merge: true }
+            ),
+          OperationType.UPDATE,
+          `users/${syncedUser.id}`,
+          1200
+        );
+      }
+      if (syncedUser.telegramId) {
+        fetch('/api/telegram/resolve-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telegramId: syncedUser.telegramId,
+            user: syncedUser,
+          }),
+        }).catch(() => {});
+      }
     }
     saveThemeForUser(user.id, resolvedColor);
 
@@ -1200,41 +1263,47 @@ export default function App() {
     }
   };
 
-  // Course activation handler (optimistic + resilient so activation is instant even if quota exceeded)
+  // Course activation handler (persists per account across reload & logout/re-login without auto-entering the course)
   const handleActivateCourse = async (courseId: string) => {
     if (!currentUser) return;
-    const currentEnrolled = currentUser.enrolledCourseIds || [];
-    if (!currentEnrolled.includes(courseId)) {
-      const updatedUser: StudentUser = {
-        ...currentUser,
-        enrolledCourseIds: [...currentEnrolled, courseId]
-      };
-      setCurrentUser(updatedUser);
-      try {
-        localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
-        localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-      } catch (e) {}
+    const updatedCourseIds = addAccountEnrolledCourse(currentUser, courseId);
+    const updatedUser: StudentUser = {
+      ...currentUser,
+      enrolledCourseIds: updatedCourseIds,
+    };
 
-      if (!currentUser.id.startsWith('tg_')) {
-        void runResilientFirestoreWrite(
-          () =>
-            updateDoc(doc(db, 'users', currentUser.id), {
-              enrolledCourseIds: arrayUnion(courseId)
-            }),
-          OperationType.UPDATE,
-          `users/${currentUser.id}`,
-          1500
-        );
-      }
+    savePersistentStudentProfile(updatedUser);
+    setCurrentUser(updatedUser);
+
+    try {
+      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
+      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
+    } catch (e) {}
+
+    if (updatedUser.telegramId) {
+      saveCachedTelegramUser(updatedUser);
+      fetch('/api/telegram/resolve-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegramId: updatedUser.telegramId,
+          user: updatedUser,
+        }),
+      }).catch(() => {});
     }
 
-    const targetCourse = courses.find((c) => c.id === courseId);
-    if (targetCourse) {
-      setActiveCourseId(targetCourse.id);
-      try {
-        sessionStorage.setItem(ACTIVE_COURSE_STORAGE_KEY, targetCourse.id);
-      } catch {}
-      navigateTo(getCourseRoutePath(targetCourse.id));
+    if (!currentUser.id.startsWith('tg_')) {
+      void runResilientFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'users', currentUser.id),
+            { enrolledCourseIds: arrayUnion(...updatedCourseIds) },
+            { merge: true }
+          ),
+        OperationType.UPDATE,
+        `users/${currentUser.id}`,
+        1500
+      );
     }
   };
 

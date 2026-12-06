@@ -2218,7 +2218,7 @@ app.post('/api/telegram/verify-widget', async (req: Request, res: Response) => {
 
 // Resolve or cache Telegram student profile smoothly even when Firestore quota is temporarily reached
 app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
-  const { telegramId, name, username, photoUrl, user } = req.body || {};
+  const { telegramId, name, username, photoUrl, user, replaceEnrollments } = req.body || {};
   const tgIdStr = String(telegramId || user?.telegramId || '').trim();
   if (!tgIdStr) {
     res.status(400).json({ ok: false, error: 'Missing telegramId' });
@@ -2257,7 +2257,32 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
       res.json({ ok: false, stale: true, deletedAt });
       return;
     }
-    persistTelegramUserEntry({ ...user, telegramId: tgIdStr });
+
+    const existingCached = telegramUsersCache.get(tgIdStr);
+    const existingValid =
+      existingCached &&
+      !existingCached.isDeleted &&
+      (deletedAt === 0 || parseIsoMs(existingCached.createdAt) > deletedAt);
+
+    const incomingCourseIds = Array.isArray(user.enrolledCourseIds) ? user.enrolledCourseIds : [];
+    const existingCourseIds =
+      existingValid && Array.isArray(existingCached?.enrolledCourseIds)
+        ? existingCached.enrolledCourseIds
+        : [];
+    const mergedCourseIds = Array.from(
+      new Set(
+        (replaceEnrollments ? incomingCourseIds : [...existingCourseIds, ...incomingCourseIds])
+          .filter((cid: unknown): cid is string => typeof cid === 'string')
+          .map((cid: string) => cid.trim())
+          .filter(Boolean)
+      )
+    );
+
+    persistTelegramUserEntry({
+      ...user,
+      telegramId: tgIdStr,
+      enrolledCourseIds: mergedCourseIds,
+    });
     res.json({ ok: true, user: telegramUsersCache.get(tgIdStr), source: 'cached' });
     return;
   }

@@ -111,6 +111,10 @@ import {
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import {
+  saveAccountEnrolledCourses,
+  savePersistentStudentProfile,
+} from '../utils/studentPersistenceFallback';
+import {
   collection,
   doc,
   updateDoc,
@@ -547,8 +551,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (s.id === studentId) {
         const nextStudent = { ...s, ...statePatch };
         updatedStudentRef = nextStudent;
+        if (Array.isArray(statePatch.enrolledCourseIds)) {
+          saveAccountEnrolledCourses(nextStudent, statePatch.enrolledCourseIds);
+        }
+        savePersistentStudentProfile(nextStudent);
         if (nextStudent.telegramId) {
           saveCachedTelegramUser(nextStudent);
+          fetch('/api/telegram/resolve-user', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              telegramId: nextStudent.telegramId,
+              user: nextStudent,
+              replaceEnrollments: Array.isArray(statePatch.enrolledCourseIds),
+            }),
+          }).catch(() => {});
         }
         return nextStudent;
       }

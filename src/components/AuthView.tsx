@@ -55,6 +55,11 @@ import {
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import { createLocalFolder } from '../utils/studentFoldersStore';
+import {
+  findPersistentStudentProfile,
+  mergeUserWithPersistentEnrollments,
+  savePersistentStudentProfile,
+} from '../utils/studentPersistenceFallback';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
 import { navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
@@ -360,36 +365,44 @@ export const AuthView: React.FC<AuthViewProps> = ({
         isDefaultMistakesFolder: true,
       });
     }
-    return { user: freshUser };
+    const resolvedFresh = shouldForceFresh ? freshUser : mergeUserWithPersistentEnrollments(freshUser);
+    return { user: resolvedFresh };
   };
 
   const finalizeTelegramLogin = (
     authenticatedUser: StudentUser,
     options?: { skipServerSync?: boolean }
   ) => {
+    const hydratedUser = mergeUserWithPersistentEnrollments(authenticatedUser);
+    savePersistentStudentProfile(hydratedUser);
+
     try {
-      localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
+      localStorage.setItem('raad_student_auth_session', JSON.stringify(hydratedUser));
+      localStorage.setItem('raad_student_session', JSON.stringify(hydratedUser));
     } catch (e) {}
 
-    const updatedAccounts = saveCachedTelegramUser(authenticatedUser);
+    const updatedAccounts = saveCachedTelegramUser(hydratedUser);
     if (updatedAccounts.length > 0) {
       setSavedTelegramAccounts(updatedAccounts);
     }
 
-    if (!options?.skipServerSync) {
+    const gainedLocalEnrollments =
+      (hydratedUser.enrolledCourseIds?.length || 0) >
+      (authenticatedUser.enrolledCourseIds?.length || 0);
+
+    if (!options?.skipServerSync || gainedLocalEnrollments) {
       fetch('/api/telegram/resolve-user', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          telegramId: authenticatedUser.telegramId,
-          user: authenticatedUser,
+          telegramId: hydratedUser.telegramId,
+          user: hydratedUser,
         }),
       }).catch(() => {});
     }
 
     setIsAddingNewTelegram(false);
-    onSuccessAuth(authenticatedUser);
+    onSuccessAuth(hydratedUser);
   };
 
   const handleTelegramAuthSuccess = async (tgUser: any) => {
@@ -872,6 +885,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           title: 'مجلد الأخطاء',
           isDefaultMistakesFolder: true,
         });
+        savePersistentStudentProfile(newUser);
         try {
           localStorage.setItem('raad_student_auth_session', JSON.stringify(newUser));
           localStorage.setItem('raad_student_session', JSON.stringify(newUser));
@@ -918,6 +932,34 @@ export const AuthView: React.FC<AuthViewProps> = ({
           if (deletedAt > 0) {
             await wipeAllClientDataForDeletedStudent({ email: cleanEmail });
             setError('تم حذف هذا الحساب مسبقاً، يرجى إنشاء حساب جديد للبدء من جديد.');
+            return;
+          }
+
+          const localAccount = findPersistentStudentProfile({ email: cleanEmail });
+          if (localAccount && !localAccount.isDeleted) {
+            if (localAccount.password !== password) {
+              setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
+              return;
+            }
+            const nowIso = new Date().toISOString();
+            const restoredUser = mergeUserWithPersistentEnrollments({
+              ...localAccount,
+              lastLoginAt: nowIso,
+            });
+            savePersistentStudentProfile(restoredUser);
+            try {
+              localStorage.setItem('raad_student_auth_session', JSON.stringify(restoredUser));
+              localStorage.setItem('raad_student_session', JSON.stringify(restoredUser));
+            } catch {}
+            if (!restoredUser.id.startsWith('tg_')) {
+              void runResilientFirestoreWrite(
+                () => setDoc(doc(db, 'users', restoredUser.id), restoredUser, { merge: true }),
+                OperationType.WRITE,
+                `users/${restoredUser.id}`,
+                1200
+              );
+            }
+            onSuccessAuth(restoredUser);
             return;
           }
 
@@ -971,18 +1013,31 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
 
         const nowIso = new Date().toISOString();
-        const authenticatedUser: StudentUser = {
+        const rawAuthenticatedUser: StudentUser = {
           ...(foundUser as StudentUser),
           lastLoginAt: nowIso,
         };
+        const authenticatedUser = mergeUserWithPersistentEnrollments(rawAuthenticatedUser);
+        savePersistentStudentProfile(authenticatedUser);
 
         try {
           localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
           localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
         } catch {}
 
+        const hadExtraPersistedCourses =
+          (authenticatedUser.enrolledCourseIds?.length || 0) >
+          (rawAuthenticatedUser.enrolledCourseIds?.length || 0);
+
         void runResilientFirestoreWrite(
-          () => setDoc(doc(db, 'users', authenticatedUser.id), { lastLoginAt: nowIso }, { merge: true }),
+          () =>
+            setDoc(
+              doc(db, 'users', authenticatedUser.id),
+              hadExtraPersistedCourses
+                ? { lastLoginAt: nowIso, enrolledCourseIds: authenticatedUser.enrolledCourseIds }
+                : { lastLoginAt: nowIso },
+              { merge: true }
+            ),
           OperationType.UPDATE,
           `users/${authenticatedUser.id}`,
           1200
