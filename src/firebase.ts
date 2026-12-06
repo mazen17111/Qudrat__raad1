@@ -584,6 +584,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
     message: 'منصة أقسام رعد تضمن لك المئوية بإذن الله! شاهد المحاضرات وابدأ التدرب على الاختبارات الآن.',
     type: 'info'
   },
+  notifications: [],
   liveStream: {
     isActive: false,
     title: 'مراجعة ليلة الامتحان الشاملة - بث مباشر للقدرات',

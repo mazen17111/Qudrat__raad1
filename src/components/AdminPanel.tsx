@@ -59,6 +59,8 @@ import {
   Sun,
   Moon,
   RotateCcw,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import {
   StudentUser,
@@ -74,7 +76,14 @@ import {
   CertificateData,
   ExamAttempt,
   AuthImagesConfig,
+  NotificationColor,
+  PlatformNotification,
 } from '../types';
+import {
+  NOTIFICATION_COLOR_STYLES,
+  getNotificationColorMeta,
+  sortPlatformNotifications,
+} from './NotificationsBellButton';
 import authStudioDefaultImg from '../assets/images/auth_study_studio_1796390022735.jpg';
 import heroWorkspaceDefaultImg from '../assets/images/hero_learning_workspace_1796390023195.jpg';
 import { BrandLogo } from './BrandLogo';
@@ -276,6 +285,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Announcement State
   const [announcementState, setAnnouncementState] = useState(systemSettings.announcement);
+
+  // Student Notifications Center State
+  const [notificationsList, setNotificationsList] = useState<PlatformNotification[]>(() =>
+    Array.isArray(systemSettings.notifications) ? systemSettings.notifications : []
+  );
+  const [notifTitle, setNotifTitle] = useState('');
+  const [notifMessage, setNotifMessage] = useState('');
+  const [notifColor, setNotifColor] = useState<NotificationColor>('blue');
+  const [notifPinned, setNotifPinned] = useState(false);
 
   // Live Stream State
   const [liveStreamState, setLiveStreamState] = useState(systemSettings.liveStream);
@@ -807,6 +825,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
     });
     setAnnouncementState(systemSettings.announcement);
+    setNotificationsList(
+      Array.isArray(systemSettings.notifications) ? systemSettings.notifications : []
+    );
     setLiveStreamState(systemSettings.liveStream);
     setSelectedThemeId(systemSettings.activeTheme?.id || THEME_PRESETS[0].id);
     if (systemSettings.introLesson) {
@@ -1277,6 +1298,82 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ...announcementState,
         updatedAt: new Date().toISOString(),
       },
+    });
+  };
+
+  // 6.1. Notifications Center (Upload colored messages, Pin/Unpin, Delete)
+  const handleCreateNotification = async () => {
+    const cleanMessage = notifMessage.trim();
+    const cleanTitle = notifTitle.trim();
+    if (!cleanMessage) {
+      notifySave('يرجى كتابة نص الرسالة أولاً', { variant: 'error' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newItem: PlatformNotification = {
+      id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      title: cleanTitle,
+      message: cleanMessage,
+      color: notifColor,
+      isPinned: notifPinned,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const nextList = [newItem, ...notificationsList];
+    setNotificationsList(nextList);
+    setNotifTitle('');
+    setNotifMessage('');
+    setNotifPinned(false);
+    notifySave(
+      newItem.isPinned
+        ? 'تم رفع وتثبيت الإشعار وسيظهر فوراً لجميع الطلاب 📌'
+        : 'تم رفع الإشعار بنجاح وسيظهر للطلاب في زر الإشعارات 🔔'
+    );
+
+    await persistGlobalSettingsPatch({
+      notifications: nextList,
+      updatedAt: nowIso,
+    });
+  };
+
+  const handleTogglePinNotification = async (id: string) => {
+    const target = notificationsList.find((n) => n.id === id);
+    if (!target) return;
+    const willPin = !target.isPinned;
+    const nowIso = new Date().toISOString();
+    const nextList = notificationsList.map((n) =>
+      n.id === id ? { ...n, isPinned: willPin, updatedAt: nowIso } : n
+    );
+    setNotificationsList(nextList);
+    notifySave(willPin ? 'تم تثبيت الرسالة أعلى الإشعارات وعند الطلاب 📌' : 'تم إلغاء تثبيت الرسالة');
+    await persistGlobalSettingsPatch({
+      notifications: nextList,
+      updatedAt: nowIso,
+    });
+  };
+
+  const handleChangeNotificationColor = async (id: string, color: NotificationColor) => {
+    const nowIso = new Date().toISOString();
+    const nextList = notificationsList.map((n) =>
+      n.id === id ? { ...n, color, updatedAt: nowIso } : n
+    );
+    setNotificationsList(nextList);
+    notifySave('تم تحديث لون الرسالة بنجاح 🎨');
+    await persistGlobalSettingsPatch({
+      notifications: nextList,
+      updatedAt: nowIso,
+    });
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    const nextList = notificationsList.filter((n) => n.id !== id);
+    setNotificationsList(nextList);
+    notifySave('تم حذف الرسالة وإزالتها من عند جميع الطلاب 🗑️');
+    await persistGlobalSettingsPatch({
+      notifications: nextList,
+      updatedAt: new Date().toISOString(),
     });
   };
 
@@ -2893,6 +2990,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ...announcementState,
           updatedAt: new Date().toISOString(),
         },
+        notifications: notificationsList,
         liveStream: {
           ...liveStreamState,
           updatedAt: new Date().toISOString(),
@@ -3278,7 +3376,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             }`}
           >
             <Bell className="w-4 h-4" />
-            <span>التنبيه العام</span>
+            <span>الإشعارات والتنبيهات</span>
+            {notificationsList.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-black/30 text-[10px] font-black tabular-nums">
+                {notificationsList.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -4681,117 +4784,356 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
-        {/* ================= TAB 3: ANNOUNCEMENT ================= */}
-        {activeTab === 'announcement' && (
-          <div className="max-w-2xl mx-auto space-y-6">
-            <div>
-              <h2 className="text-xl md:text-2xl font-black text-white">التنبيه العام لكل الطلاب</h2>
-              <p className="text-xs text-slate-400 mt-1">
-                اكتب رسالة تنبيه تظهر فوراً لجميع الطلاب في الشريط العلوي للمنصة، ويمكنك قفلها في أي وقت
-              </p>
-            </div>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xl">
-              <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-800/60 border border-slate-700">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-400">
-                    <Bell className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">تفعيل ظهور التنبيه للطلاب</h3>
-                    <p className="text-xs text-slate-400">عند إلغاء التفعيل يختفي التنبيه فوراً من المنصة</p>
-                  </div>
+        {/* ================= TAB 3: NOTIFICATIONS & ANNOUNCEMENT ================= */}
+        {activeTab === 'announcement' && (() => {
+          const sortedAdminNotifications = sortPlatformNotifications(notificationsList);
+          const previewPalette = getNotificationColorMeta(notifColor);
+          return (
+            <div className="max-w-4xl mx-auto space-y-8">
+              {/* Section 1: Multi-message Colored Notifications Center */}
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-xl md:text-2xl font-black text-white">
+                    إشعارات الطلاب الملونة (زر الإشعارات)
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    ارفع رسائل بألوان مختلفة لتظهر للطلاب داخل زر الإشعارات بجانب الوضع الليلي/النهاري، مع إمكانية التثبيت والحذف في أي وقت
+                  </p>
                 </div>
 
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={announcementState.isActive}
-                    onChange={(e) => setAnnouncementState({ ...announcementState, isActive: e.target.checked })}
-                    className="sr-only peer"
-                  />
-                  <div className="w-14 h-7 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all peer-checked:bg-amber-500"></div>
-                </label>
-              </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-7 space-y-5 shadow-xl">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-300">
+                        عنوان الرسالة (اختياري):
+                      </label>
+                      <input
+                        type="text"
+                        value={notifTitle}
+                        onChange={(e) => setNotifTitle(e.target.value)}
+                        placeholder="مثال: موعد المحاضرة المباشرة / تحديث هام"
+                        className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
 
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-300">عنوان التنبيه:</label>
-                <input
-                  type="text"
-                  value={announcementState.title}
-                  onChange={(e) => setAnnouncementState({ ...announcementState, title: e.target.value })}
-                  placeholder="مثال: تنبيه هام لجميع طلاب رعد ⚡"
-                  className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-amber-500"
-                />
-              </div>
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-300">
+                        تثبيت الرسالة للطلاب:
+                      </label>
+                      <label className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-slate-800/80 border border-slate-700 cursor-pointer">
+                        <span className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                          <Pin className="w-4 h-4 text-amber-400" />
+                          <span>تثبيت الرسالة أعلى القائمة والواجهة</span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={notifPinned}
+                          onChange={(e) => setNotifPinned(e.target.checked)}
+                          className="w-4 h-4 accent-amber-500 cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                  </div>
 
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-300">نص التنبيه:</label>
-                <textarea
-                  rows={3}
-                  value={announcementState.message}
-                  onChange={(e) => setAnnouncementState({ ...announcementState, message: e.target.value })}
-                  placeholder="اكتب التنبيه هنا..."
-                  className="w-full p-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-amber-500"
-                />
-              </div>
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-slate-300">
+                      نص الرسالة للطلاب:
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={notifMessage}
+                      onChange={(e) => setNotifMessage(e.target.value)}
+                      placeholder="اكتب رسالتك هنا لتظهر لجميع الطلاب فوراً..."
+                      className="w-full p-3.5 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
 
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-300">نوع التنبيه ولونه:</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['info', 'warning', 'urgent'] as const).map((t) => (
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-slate-300">
+                      اختر لون الرسالة:
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+                      {(Object.keys(NOTIFICATION_COLOR_STYLES) as NotificationColor[]).map((colorKey) => {
+                        const meta = NOTIFICATION_COLOR_STYLES[colorKey];
+                        const isSelected = notifColor === colorKey;
+                        return (
+                          <button
+                            key={colorKey}
+                            type="button"
+                            onClick={() => setNotifColor(colorKey)}
+                            className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
+                              isSelected
+                                ? `${meta.cardDark} ring-2 ring-white/80`
+                                : 'bg-slate-800/50 border-slate-700 text-slate-300 hover:border-slate-500'
+                            }`}
+                          >
+                            <span className={`w-3.5 h-3.5 rounded-full shrink-0 ${meta.swatchBg}`} />
+                            <span className="truncate">{meta.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Live Preview */}
+                  {notifMessage.trim() && (
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-bold text-slate-400">
+                        معاينة شكل الرسالة عند الطالب:
+                      </span>
+                      <div className={`rounded-2xl border p-3.5 space-y-1.5 ${previewPalette.cardDark}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className={`text-xs sm:text-sm font-extrabold ${previewPalette.titleDark}`}>
+                            {notifTitle.trim() || 'رسالة من الإدارة'}
+                          </strong>
+                          {notifPinned && (
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${previewPalette.pinBadgeDark}`}>
+                              <Pin className="w-3 h-3" />
+                              <span>مثبت</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs sm:text-sm whitespace-pre-wrap break-words leading-relaxed">
+                          {notifMessage}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
                     <button
-                      key={t}
                       type="button"
-                      onClick={() => setAnnouncementState({ ...announcementState, type: t })}
-                      className={`p-2.5 rounded-xl border text-xs font-bold transition ${
-                        announcementState.type === t
-                          ? t === 'info'
-                            ? 'bg-blue-500/20 border-blue-500 text-blue-300'
-                            : t === 'warning'
-                            ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                            : 'bg-rose-500/20 border-rose-500 text-rose-300'
-                          : 'bg-slate-800/40 border-slate-700 text-slate-400'
-                      }`}
+                      onClick={handleCreateNotification}
+                      className="flex items-center gap-2 px-6 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs md:text-sm transition shadow-lg shadow-sky-600/25 cursor-pointer"
                     >
-                      {t === 'info' ? 'معلومة عامة (أزرق)' : t === 'warning' ? 'تنبيه مهم (أصفر)' : 'عاجل جداً (أحمر)'}
+                      <Plus className="w-4 h-4" />
+                      <span>رفع ونشر الرسالة للطلاب</span>
                     </button>
-                  ))}
+                  </div>
+                </div>
+
+                {/* Published Notifications List */}
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4 shadow-xl">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-sky-400" />
+                      <span>الرسائل المنشورة للطلاب ({sortedAdminNotifications.length})</span>
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      الرسائل المثبتة تظهر أولاً للطلاب وفي واجهة المنصة
+                    </span>
+                  </div>
+
+                  {sortedAdminNotifications.length === 0 ? (
+                    <div className="p-8 rounded-2xl border border-dashed border-slate-700 text-center text-xs text-slate-400">
+                      لم يتم رفع أي رسائل إشعارات بعد. اكتب رسالتك في الأعلى واختر لونها لنشرها فوراً للطلاب.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {sortedAdminNotifications.map((item) => {
+                        const palette = getNotificationColorMeta(item.color);
+                        return (
+                          <div
+                            key={item.id}
+                            className={`rounded-2xl border p-4 space-y-3 ${palette.cardDark}`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <strong className={`text-sm font-extrabold ${palette.titleDark}`}>
+                                    {item.title && item.title.trim() ? item.title : 'رسالة من الإدارة'}
+                                  </strong>
+                                  {item.isPinned && (
+                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${palette.pinBadgeDark}`}>
+                                      <Pin className="w-3 h-3" />
+                                      <span>مثبتة</span>
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] opacity-70 tabular-nums">
+                                    {item.createdAt
+                                      ? new Date(item.createdAt).toLocaleString('ar-SA')
+                                      : ''}
+                                  </span>
+                                </div>
+                                <p className="text-xs sm:text-sm whitespace-pre-wrap break-words leading-relaxed">
+                                  {item.message}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleTogglePinNotification(item.id)}
+                                  className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                                    item.isPinned
+                                      ? 'bg-amber-500/25 border-amber-400 text-amber-200 hover:bg-amber-500/35'
+                                      : 'bg-slate-900/60 border-white/20 text-slate-200 hover:bg-slate-900/90'
+                                  }`}
+                                >
+                                  {item.isPinned ? (
+                                    <>
+                                      <PinOff className="w-3.5 h-3.5" />
+                                      <span>إلغاء التثبيت</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Pin className="w-3.5 h-3.5" />
+                                      <span>تثبيت</span>
+                                    </>
+                                  )}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteNotification(item.id)}
+                                  className="px-3 py-1.5 rounded-xl bg-rose-600/25 hover:bg-rose-600/40 border border-rose-400/40 text-rose-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>حذف</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Quick Color Switcher */}
+                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+                              <span className="text-[11px] opacity-80 font-bold">تغيير اللون:</span>
+                              {(Object.keys(NOTIFICATION_COLOR_STYLES) as NotificationColor[]).map((cKey) => {
+                                const cMeta = NOTIFICATION_COLOR_STYLES[cKey];
+                                const active = item.color === cKey;
+                                return (
+                                  <button
+                                    key={cKey}
+                                    type="button"
+                                    onClick={() => handleChangeNotificationColor(item.id, cKey)}
+                                    title={cMeta.label}
+                                    className={`w-5 h-5 rounded-full ${cMeta.swatchBg} transition cursor-pointer ${
+                                      active ? 'ring-2 ring-white scale-110' : 'opacity-70 hover:opacity-100'
+                                    }`}
+                                    aria-label={`تغيير اللون إلى ${cMeta.label}`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="pt-2 flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const cleared = {
-                      isActive: false,
-                      title: '',
-                      message: '',
-                      type: 'info' as const,
-                      updatedAt: new Date().toISOString(),
-                    };
-                    setAnnouncementState(cleared);
-                    notifySave('تم مسح وإلغاء التنبيه العام بنجاح 🗑️');
-                    await persistGlobalSettingsPatch({ announcement: cleared });
-                  }}
-                  className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>حذف ومسح التنبيه</span>
-                </button>
+              {/* Section 2: Legacy Top Bar Announcement */}
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-lg md:text-xl font-black text-white">الشريط العلوي السريع (التنبيه العام)</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    رسالة شريط التنبيه الثابت أعلى صفحة الكورس، ويمكنك تفعيلها أو مسحها في أي وقت
+                  </p>
+                </div>
 
-                <button
-                  onClick={handleSaveAnnouncement}
-                  className="flex items-center gap-2 px-6 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-black text-xs md:text-sm transition shadow-lg shadow-amber-600/25"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>حفظ التنبيه ونشره للطلاب</span>
-                </button>
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xl">
+                  <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-800/60 border border-slate-700">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-400">
+                        <Bell className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-white">تفعيل ظهور التنبيه للطلاب</h3>
+                        <p className="text-xs text-slate-400">عند إلغاء التفعيل يختفي التنبيه فوراً من المنصة</p>
+                      </div>
+                    </div>
+
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={announcementState.isActive}
+                        onChange={(e) => setAnnouncementState({ ...announcementState, isActive: e.target.checked })}
+                        className="sr-only peer"
+                      />
+                      <div className="w-14 h-7 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all peer-checked:bg-amber-500"></div>
+                    </label>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-slate-300">عنوان التنبيه:</label>
+                    <input
+                      type="text"
+                      value={announcementState.title}
+                      onChange={(e) => setAnnouncementState({ ...announcementState, title: e.target.value })}
+                      placeholder="مثال: تنبيه هام لجميع طلاب رعد ⚡"
+                      className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-slate-300">نص التنبيه:</label>
+                    <textarea
+                      rows={3}
+                      value={announcementState.message}
+                      onChange={(e) => setAnnouncementState({ ...announcementState, message: e.target.value })}
+                      placeholder="اكتب التنبيه هنا..."
+                      className="w-full p-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-slate-300">نوع التنبيه ولونه:</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['info', 'warning', 'urgent'] as const).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setAnnouncementState({ ...announcementState, type: t })}
+                          className={`p-2.5 rounded-xl border text-xs font-bold transition ${
+                            announcementState.type === t
+                              ? t === 'info'
+                                ? 'bg-blue-500/20 border-blue-500 text-blue-300'
+                                : t === 'warning'
+                                ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                                : 'bg-rose-500/20 border-rose-500 text-rose-300'
+                              : 'bg-slate-800/40 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {t === 'info' ? 'معلومة عامة (أزرق)' : t === 'warning' ? 'تنبيه مهم (أصفر)' : 'عاجل جداً (أحمر)'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const cleared = {
+                          isActive: false,
+                          title: '',
+                          message: '',
+                          type: 'info' as const,
+                          updatedAt: new Date().toISOString(),
+                        };
+                        setAnnouncementState(cleared);
+                        notifySave('تم مسح وإلغاء التنبيه العام بنجاح 🗑️');
+                        await persistGlobalSettingsPatch({ announcement: cleared });
+                      }}
+                      className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>حذف ومسح التنبيه</span>
+                    </button>
+
+                    <button
+                      onClick={handleSaveAnnouncement}
+                      className="flex items-center gap-2 px-6 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-black text-xs md:text-sm transition shadow-lg shadow-amber-600/25"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>حفظ التنبيه ونشره للطلاب</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ================= TAB 4: LIVE STREAM ================= */}
         {activeTab === 'live_stream' && (

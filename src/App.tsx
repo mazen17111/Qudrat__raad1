@@ -391,6 +391,12 @@ export default function App() {
         fetched.features?.topAchieversUrl ||
         DEFAULT_SETTINGS.topAchieversUrl ||
         '',
+      notifications: Array.isArray(fetched.notifications)
+        ? fetched.notifications.filter(
+            (n): n is NonNullable<SystemSettings['notifications']>[number] =>
+              Boolean(n && typeof n === 'object' && typeof n.id === 'string' && typeof n.message === 'string')
+          )
+        : [],
       features: mergedFeatures,
       introLesson: mergedIntroLesson,
       authImages: {
@@ -687,14 +693,17 @@ export default function App() {
 
   // Sync platform logo to browser favicon and shortcuts across all browsers
   useEffect(() => {
-    const logoToUse = systemSettings.logoUrl || '/favicon.svg';
+    const rawLogo = (systemSettings.logoUrl || '').trim();
     try {
-      if (systemSettings.logoUrl) {
-        localStorage.setItem('raad_platform_logo_url', systemSettings.logoUrl);
+      if (rawLogo) {
+        localStorage.setItem('raad_platform_logo_url', rawLogo);
+      }
+      if (!rawLogo || rawLogo === 'https://files.catbox.moe/7lrqlq.png') {
+        return;
       }
       const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
       iconLinks.forEach((link) => {
-        link.href = logoToUse;
+        link.href = rawLogo;
       });
     } catch (e) {}
   }, [systemSettings.logoUrl]);
@@ -1053,6 +1062,8 @@ export default function App() {
     const preservedPersistentEntries: Array<[string, string]> = [];
     const PERSISTENT_PREFIXES = [
       PERSISTENT_STORAGE_PREFIX,
+      CACHED_SETTINGS_KEY,
+      'raad_read_notifications_',
       'raad_cached_folders_',
       'raad_cached_folder_questions_',
       'raad_deleted_folder_questions_',

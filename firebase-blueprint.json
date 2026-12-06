@@ -144,6 +144,7 @@
         "lockReason": { "type": "string" },
         "lockMessage": { "type": "string" },
         "announcement": { "type": "object" },
+        "notifications": { "type": "array" },
         "liveStream": { "type": "object" },
         "activeTheme": { "type": "object" },
         "authImages": { "type": "object" },

@@ -198,6 +198,18 @@ export interface ThemeConfig {
   buttonGradient: string;
 }
 
+export type NotificationColor = 'blue' | 'emerald' | 'amber' | 'rose' | 'purple' | 'cyan';
+
+export interface PlatformNotification {
+  id: string;
+  title?: string;
+  message: string;
+  color: NotificationColor;
+  isPinned: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface SystemAnnouncement {
   isActive: boolean;
   title: string;
@@ -295,6 +307,7 @@ export interface SystemSettings {
   followUsUrl?: string;
   topAchieversUrl?: string;
   announcement: SystemAnnouncement;
+  notifications?: PlatformNotification[];
   liveStream: SystemLiveStream;
   activeTheme: ThemeConfig;
   introLesson?: IntroLessonConfig;
