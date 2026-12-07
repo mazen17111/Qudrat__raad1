@@ -5,6 +5,8 @@ import {
   OperationType,
   runResilientFirestoreWrite,
 } from '../firebase';
+import { PlatformNotification } from '../types';
+import { markNotificationsSynced, mergePlatformNotifications } from './notificationsCache';
 
 const PENDING_SYNC_STORAGE_KEY = 'raad_pending_firestore_sync_v1';
 
@@ -39,12 +41,20 @@ export interface PendingCatalogDeleteEntry {
   deletedAt: number;
 }
 
+export interface PendingNotificationsEntry {
+  notifications: PlatformNotification[];
+  deletedIds: string[];
+  updatedAt: number;
+  updatedAtIso: string;
+}
+
 interface PendingSyncStore {
   userPatches: Record<string, PendingUserPatchEntry>;
   examAttempts: Record<string, PendingExamAttemptEntry>;
   catalogDocs: Record<string, PendingCatalogDocEntry>;
   catalogDeletes: Record<string, PendingCatalogDeleteEntry>;
   pendingCatalogVersion?: number;
+  pendingNotifications?: PendingNotificationsEntry;
 }
 
 const syncListeners = new Set<(count: number) => void>();
@@ -67,6 +77,9 @@ function readSyncStore(): PendingSyncStore {
       ...(typeof parsed?.pendingCatalogVersion === 'number'
         ? { pendingCatalogVersion: parsed.pendingCatalogVersion }
         : {}),
+      ...(parsed?.pendingNotifications && typeof parsed.pendingNotifications === 'object'
+        ? { pendingNotifications: parsed.pendingNotifications }
+        : {}),
     };
   } catch {
     return { userPatches: {}, examAttempts: {}, catalogDocs: {}, catalogDeletes: {} };
@@ -79,7 +92,8 @@ function countPendingOps(store: PendingSyncStore): number {
     Object.keys(store.examAttempts).length +
     Object.keys(store.catalogDocs).length +
     Object.keys(store.catalogDeletes).length +
-    (store.pendingCatalogVersion ? 1 : 0)
+    (store.pendingCatalogVersion ? 1 : 0) +
+    (store.pendingNotifications ? 1 : 0)
   );
 }
 
@@ -254,6 +268,43 @@ export function getPendingCatalogState(): {
   };
 }
 
+export function queuePendingNotificationsSync(params: {
+  notifications: PlatformNotification[];
+  deletedIds?: string[];
+  updatedAt?: number;
+  updatedAtIso?: string;
+}): void {
+  if (typeof window === 'undefined') return;
+  const store = readSyncStore();
+  const prev = store.pendingNotifications;
+  const mergedDeleted = Array.from(
+    new Set([...(prev?.deletedIds || []), ...(params.deletedIds || [])])
+  ).slice(-300);
+  store.pendingNotifications = {
+    notifications: mergePlatformNotifications(
+      [],
+      params.notifications,
+      mergedDeleted
+    ),
+    deletedIds: mergedDeleted,
+    updatedAt: params.updatedAt || Date.now(),
+    updatedAtIso: params.updatedAtIso || new Date().toISOString(),
+  };
+  writeSyncStore(store);
+}
+
+export function clearPendingNotificationsSync(): void {
+  if (typeof window === 'undefined') return;
+  const store = readSyncStore();
+  if (!store.pendingNotifications) return;
+  delete store.pendingNotifications;
+  writeSyncStore(store);
+}
+
+export function getPendingNotificationsState(): PendingNotificationsEntry | null {
+  return readSyncStore().pendingNotifications || null;
+}
+
 export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> {
   if (typeof window === 'undefined') return { flushed: 0 };
   if (isQuotaExceededActive()) return { flushed: 0 };
@@ -273,12 +324,14 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
     const catalogDocKeys = Object.keys(store.catalogDocs);
     const catalogDeleteKeys = Object.keys(store.catalogDeletes);
     const pendingCatalogVersion = store.pendingCatalogVersion;
+    const pendingNotifications = store.pendingNotifications;
     if (
       attemptKeys.length === 0 &&
       userKeys.length === 0 &&
       catalogDocKeys.length === 0 &&
       catalogDeleteKeys.length === 0 &&
-      !pendingCatalogVersion
+      !pendingCatalogVersion &&
+      !pendingNotifications
     ) {
       return;
     }
@@ -414,6 +467,30 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       );
       if (verRes.synced) {
         delete store.pendingCatalogVersion;
+        totalFlushed += 1;
+      }
+    }
+
+    // 5. Flush pending admin notifications if any were sent/modified during quota exhaustion
+    if (store.pendingNotifications && !isQuotaExceededActive()) {
+      const pendingNotif = store.pendingNotifications;
+      const notifRes = await runResilientFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'system_settings', 'global'),
+            {
+              notifications: pendingNotif.notifications,
+              updatedAt: pendingNotif.updatedAtIso || new Date().toISOString(),
+            },
+            { merge: true }
+          ),
+        OperationType.WRITE,
+        'system_settings/global',
+        2000
+      );
+      if (notifRes.synced) {
+        delete store.pendingNotifications;
+        markNotificationsSynced();
         totalFlushed += 1;
       }
     }

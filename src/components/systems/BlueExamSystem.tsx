@@ -7,6 +7,8 @@ import {
   Flag,
   FileText,
   RefreshCw,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { BaseExamSystemProps } from './examSystemTypes';
 import { ExamQuestionImage } from '../../utils/examImagePack';
@@ -34,6 +36,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
   setShowExamInstructionsModal,
   setShowEquationsModal,
   isDarkMode = false,
+  onToggleDarkMode,
   onCycleExamSystem,
 }) => {
   const currentQ = safeQuestions[currentIdx] || safeQuestions[safeQuestions.length - 1] || safeQuestions[0];
@@ -517,16 +520,33 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
             </span>
           </button>
 
-          {/* زر تبديل نظام الاختبار الدائري بجانب زر الحفظ في مجلد */}
+          {/* زر تبديل نظام الاختبار الدائري (أيقونة فقط) */}
           {onCycleExamSystem && (
             <button
               type="button"
               onClick={onCycleExamSystem}
-              className="group h-full px-3.5 flex items-center gap-1.5 text-white text-xs sm:text-sm font-bold cursor-pointer border-l border-white/30 transition hover:bg-white/15 whitespace-nowrap shrink-0"
-              title="تبديل نظام الاختبار إلى النظام الافتراضي للمنصة"
+              className="group h-full px-3 flex items-center justify-center text-white cursor-pointer border-l border-white/30 transition hover:bg-white/15 shrink-0"
+              title="تبديل نظام الاختبار"
+              aria-label="تبديل نظام الاختبار"
             >
               <RefreshCw className="w-4 h-4 text-[#ffeb3b] transition-transform duration-300 group-hover:rotate-180" />
-              <span>تبديل النظام</span>
+            </button>
+          )}
+
+          {/* زر تبديل الوضع الليلي / النهاري المصغر داخل الاختبار */}
+          {onToggleDarkMode && (
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              className="h-full px-2.5 flex items-center justify-center text-white cursor-pointer border-l border-white/30 transition hover:bg-white/15 shrink-0"
+              title={isDarkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+              aria-label={isDarkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+            >
+              {isDarkMode ? (
+                <Sun className="w-4 h-4 text-[#ffeb3b]" />
+              ) : (
+                <Moon className="w-4 h-4 text-white" />
+              )}
             </button>
           )}
 

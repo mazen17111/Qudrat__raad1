@@ -594,3 +594,88 @@ export function purgePersistentAccountData(identity: StudentIdentityKeysInput): 
 
   removeStudentFromLocalDirectory(identity);
 }
+
+/**
+ * Silently mirrors a logged-in or updated student to the shared server directory (0 Firestore ops)
+ * so the Admin Panel immediately sees every student who logs in across any browser or device.
+ */
+export function pushStudentToServerDirectorySilent(
+  student: StudentUser,
+  options: { fromAdmin?: boolean; replaceEnrollments?: boolean } = {}
+): void {
+  if (typeof window === 'undefined' || !student || !student.id || student.isDeleted) return;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2000);
+    fetch('/api/students-directory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        student,
+        fromAdmin: Boolean(options.fromAdmin),
+        replaceEnrollments: Boolean(options.replaceEnrollments),
+      }),
+      signal: controller.signal,
+    })
+      .catch(() => {})
+      .finally(() => window.clearTimeout(timer));
+  } catch {}
+}
+
+/**
+ * Mirrors an entire list of active students (e.g. after Firestore fetch) to the shared server directory.
+ */
+export function pushStudentsListToServerDirectorySilent(students: StudentUser[]): void {
+  if (typeof window === 'undefined' || !Array.isArray(students) || students.length === 0) return;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2500);
+    fetch('/api/students-directory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        students: students.filter((s) => Boolean(s && s.id && !s.isDeleted)),
+        fromAdmin: true,
+      }),
+      signal: controller.signal,
+    })
+      .catch(() => {})
+      .finally(() => window.clearTimeout(timer));
+  } catch {}
+}
+
+let inFlightServerStudentsFetch: Promise<StudentUser[] | null> | null = null;
+
+/**
+ * Fetches the latest active students directory from the shared Express server endpoint (0 Firestore ops).
+ */
+export async function fetchServerStudentsDirectoryFallback(): Promise<StudentUser[] | null> {
+  if (typeof window === 'undefined') return null;
+  if (inFlightServerStudentsFetch) return inFlightServerStudentsFetch;
+
+  inFlightServerStudentsFetch = (async () => {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 1600);
+      const resp = await fetch('/api/students-directory', {
+        method: 'GET',
+        signal: controller.signal,
+      }).finally(() => window.clearTimeout(timer));
+
+      if (!resp.ok) return null;
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) return null;
+
+      const data = await resp.json();
+      if (!data || !Array.isArray(data.students)) return null;
+      return data.students.filter((st: StudentUser) => Boolean(st && st.id && !st.isDeleted));
+    } catch {
+      return null;
+    } finally {
+      inFlightServerStudentsFetch = null;
+    }
+  })();
+
+  return inFlightServerStudentsFetch;
+}
+

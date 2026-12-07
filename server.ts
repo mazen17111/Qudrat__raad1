@@ -1806,9 +1806,217 @@ function persistTelegramUserEntry(user: any) {
   } catch (err: any) {
     console.warn('[Telegram Cache] Could not persist local cache:', err.message);
   }
+  if (!user.isDeleted) {
+    upsertStudentInServerDirectory(user);
+  }
 }
 
 loadLocalTelegramUsersCache();
+
+// Persistent Shared Students Directory (tracks all Email, Google, and Telegram logins across browsers even during Firestore quota limits)
+const studentsDirectoryFilePath = path.join(uploadBaseDir, 'students_directory.json');
+const studentsDirectoryCache = new Map<string, any>();
+
+function isStudentActiveOnServer(st: any): boolean {
+  if (!st || typeof st !== 'object' || !st.id || st.isDeleted) return false;
+  const lifecycle = checkStudentLifecycleStatus({
+    userId: String(st.id),
+    email: st.email ? String(st.email) : undefined,
+    telegramId: st.telegramId !== undefined && st.telegramId !== null ? String(st.telegramId) : undefined,
+  });
+  if (lifecycle.status === 'permanently_banned') return false;
+  if (
+    lifecycle.status === 'normal_deleted' &&
+    parseIsoMs(st.createdAt) <= (lifecycle.deletedAt || 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function loadServerStudentsDirectory() {
+  try {
+    if (fs.existsSync(studentsDirectoryFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(studentsDirectoryFilePath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        const list = Array.isArray(parsed) ? parsed : Object.values(parsed);
+        for (const st of list) {
+          if (isStudentActiveOnServer(st)) {
+            studentsDirectoryCache.set(String(st.id), st);
+          }
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Students Directory] Could not read directory:', err.message);
+  }
+}
+
+function saveServerStudentsDirectory() {
+  try {
+    const obj: Record<string, any> = {};
+    studentsDirectoryCache.forEach((val, k) => {
+      obj[k] = val;
+    });
+    const tmpPath = `${studentsDirectoryFilePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(obj), 'utf8');
+    fs.renameSync(tmpPath, studentsDirectoryFilePath);
+  } catch (err: any) {
+    console.warn('[Students Directory] Could not persist directory:', err.message);
+  }
+}
+
+function normalizeServerCourseIds(ids: unknown): string[] {
+  if (!Array.isArray(ids)) return [];
+  return Array.from(
+    new Set(
+      ids
+        .filter((cid): cid is string => typeof cid === 'string')
+        .map((cid) => cid.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+function upsertStudentInServerDirectory(
+  rawStudent: any,
+  options: { fromAdmin?: boolean; replaceEnrollments?: boolean; deferDiskSave?: boolean } = {}
+): boolean {
+  if (!isStudentActiveOnServer(rawStudent)) return false;
+  const { fromAdmin = false, replaceEnrollments = false, deferDiskSave = false } = options;
+
+  let targetId = String(rawStudent.id).trim();
+  const tgId = rawStudent.telegramId !== undefined && rawStudent.telegramId !== null
+    ? String(rawStudent.telegramId).trim()
+    : '';
+  const cleanEmail = typeof rawStudent.email === 'string' ? rawStudent.email.trim().toLowerCase() : '';
+
+  let existing = studentsDirectoryCache.get(targetId);
+
+  // Deduplicate tg_ fallback IDs against real Firestore IDs for same Telegram/email account
+  if (!existing && (tgId || cleanEmail)) {
+    for (const [k, cand] of studentsDirectoryCache.entries()) {
+      const candTg = cand?.telegramId !== undefined && cand?.telegramId !== null ? String(cand.telegramId).trim() : '';
+      const candEmail = typeof cand?.email === 'string' ? cand.email.trim().toLowerCase() : '';
+      if ((tgId && candTg && tgId === candTg) || (cleanEmail && candEmail && cleanEmail === candEmail && !cleanEmail.endsWith('@telegram.user'))) {
+        if (targetId.startsWith('tg_') && !k.startsWith('tg_')) {
+          targetId = k;
+          existing = cand;
+        } else if (!targetId.startsWith('tg_') && k.startsWith('tg_')) {
+          existing = cand;
+          studentsDirectoryCache.delete(k);
+        } else {
+          existing = cand;
+          if (k !== targetId) {
+            studentsDirectoryCache.delete(k);
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  const mergedCourses = fromAdmin && replaceEnrollments
+    ? normalizeServerCourseIds(rawStudent.enrolledCourseIds)
+    : normalizeServerCourseIds([
+        ...(existing?.enrolledCourseIds || []),
+        ...(rawStudent.enrolledCourseIds || []),
+      ]);
+
+  const mergedStudent = existing
+    ? fromAdmin
+      ? {
+          ...existing,
+          ...rawStudent,
+          id: targetId,
+          enrolledCourseIds: mergedCourses,
+        }
+      : {
+          ...rawStudent,
+          ...existing,
+          id: targetId,
+          name: rawStudent.name || existing.name,
+          email: rawStudent.email || existing.email,
+          photoUrl: rawStudent.photoUrl || existing.photoUrl,
+          telegramUsername: rawStudent.telegramUsername || existing.telegramUsername,
+          lastLoginAt: rawStudent.lastLoginAt || existing.lastLoginAt || new Date().toISOString(),
+          enrolledCourseIds: mergedCourses,
+        }
+    : {
+        ...rawStudent,
+        id: targetId,
+        enrolledCourseIds: mergedCourses,
+      };
+
+  studentsDirectoryCache.set(targetId, mergedStudent);
+  if (!deferDiskSave) {
+    saveServerStudentsDirectory();
+  }
+  return true;
+}
+
+function purgeStudentFromServerDirectory(params: {
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+}): boolean {
+  const uid = normalizeLifecycleUserId(params.userId);
+  const cleanEmail = normalizeLifecycleEmail(params.email);
+  const tgId = normalizeLifecycleTelegramId(params.telegramId);
+  let changed = false;
+
+  for (const [k, st] of studentsDirectoryCache.entries()) {
+    const stTg = st?.telegramId !== undefined && st?.telegramId !== null ? String(st.telegramId).trim() : '';
+    const stEmail = typeof st?.email === 'string' ? st.email.trim().toLowerCase() : '';
+    if (
+      (uid && (k === uid || st?.id === uid)) ||
+      (cleanEmail && stEmail === cleanEmail) ||
+      (tgId && stTg === tgId)
+    ) {
+      studentsDirectoryCache.delete(k);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    saveServerStudentsDirectory();
+  }
+  return changed;
+}
+
+function getCombinedActiveStudentsDirectory(): any[] {
+  const byId = new Map<string, any>();
+
+  const consider = (st: any) => {
+    if (!isStudentActiveOnServer(st)) return;
+    const idStr = String(st.id).trim();
+    const prev = byId.get(idStr);
+    if (!prev) {
+      byId.set(idStr, {
+        ...st,
+        enrolledCourseIds: normalizeServerCourseIds(st.enrolledCourseIds),
+      });
+    } else {
+      byId.set(idStr, {
+        ...prev,
+        ...st,
+        enrolledCourseIds: normalizeServerCourseIds([
+          ...(prev.enrolledCourseIds || []),
+          ...(st.enrolledCourseIds || []),
+        ]),
+      });
+    }
+  };
+
+  telegramUsersCache.forEach((st) => consider(st));
+  studentsDirectoryCache.forEach((st) => consider(st));
+
+  const list = Array.from(byId.values());
+  list.sort((a, b) => parseIsoMs(b.createdAt) - parseIsoMs(a.createdAt));
+  return list;
+}
+
+loadServerStudentsDirectory();
 
 // Helper to resolve bot token from env or Firestore (parallelized & deduplicated)
 let botTokenLookupPromise: Promise<string | null> | null = null;
@@ -2429,7 +2637,9 @@ app.post('/api/admin/student-lifecycle', (req: Request, res: Response) => {
   }
 
   saveStudentLifecycleRegistry();
-  const purged = purgeTelegramUserFromServerCache(tgId, uid);
+  const purgedTg = purgeTelegramUserFromServerCache(tgId, uid);
+  const purgedDir = purgeStudentFromServerDirectory({ userId: uid, email: cleanEmail, telegramId: tgId });
+  const purged = purgedTg || purgedDir;
 
   // Best-effort background Firestore cleanup if online and not quota-backed off
   if (telegramDb && !isServerFirestoreQuotaBackedOff()) {
@@ -2491,8 +2701,46 @@ app.post('/api/telegram/purge-cached-user', (req: Request, res: Response) => {
     studentLifecycleRegistry.normalDeletes.emails[cleanEmail] = now;
   }
   saveStudentLifecycleRegistry();
-  const changed = purgeTelegramUserFromServerCache(tgIdStr, targetUserId);
+  const purgedTg = purgeTelegramUserFromServerCache(tgIdStr, targetUserId);
+  const purgedDir = purgeStudentFromServerDirectory({ userId: targetUserId, email: cleanEmail, telegramId: tgIdStr });
+  const changed = purgedTg || purgedDir;
   res.json({ ok: true, purged: changed });
+});
+
+app.get('/api/students-directory', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const students = getCombinedActiveStudentsDirectory();
+  res.json({ ok: true, students, count: students.length });
+});
+
+app.post('/api/students-directory', (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const fromAdmin = Boolean(body.fromAdmin);
+    const replaceEnrollments = Boolean(body.replaceEnrollments);
+    let updatedCount = 0;
+
+    if (body.student && typeof body.student === 'object') {
+      if (upsertStudentInServerDirectory(body.student, { fromAdmin, replaceEnrollments })) {
+        updatedCount += 1;
+      }
+    }
+    if (Array.isArray(body.students)) {
+      for (const st of body.students) {
+        if (upsertStudentInServerDirectory(st, { fromAdmin, replaceEnrollments, deferDiskSave: true })) {
+          updatedCount += 1;
+        }
+      }
+      if (updatedCount > 0) {
+        saveServerStudentsDirectory();
+      }
+    }
+
+    const combined = getCombinedActiveStudentsDirectory();
+    res.json({ ok: true, updatedCount, count: combined.length });
+  } catch {
+    res.status(400).json({ ok: false });
+  }
 });
 
 // Shared fallback unified catalog snapshot (helps brand-new devices load real courses/content even during Firestore daily quota exhaustion)
@@ -2590,6 +2838,143 @@ app.post('/api/catalog-snapshot', (req: Request, res: Response) => {
     serverCatalogSnapshotCache = next;
     fs.writeFile(catalogSnapshotFilePath, JSON.stringify(next), 'utf-8', () => {});
     return res.json({ ok: true });
+  } catch {
+    return res.status(400).json({ ok: false });
+  }
+});
+
+// Shared fallback persistent admin notifications snapshot (ensures notifications survive quota exhaustion for both new and existing students)
+const notificationsSnapshotFilePath = path.join(uploadBaseDir, 'notifications_snapshot.json');
+interface ServerNotificationsSnapshot {
+  version: number;
+  updatedAt: number;
+  notifications: any[];
+  deletedIds: string[];
+}
+let serverNotificationsSnapshotCache: ServerNotificationsSnapshot | null = (() => {
+  try {
+    if (fs.existsSync(notificationsSnapshotFilePath)) {
+      const raw = fs.readFileSync(notificationsSnapshotFilePath, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<ServerNotificationsSnapshot>;
+      if (parsed && Array.isArray(parsed.notifications)) {
+        return {
+          version: Number(parsed.version) || 0,
+          updatedAt: Number(parsed.updatedAt) || 0,
+          notifications: parsed.notifications,
+          deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
+        };
+      }
+    }
+  } catch {}
+  return null;
+})();
+
+function parseNotifTs(item: any): number {
+  const raw = item?.updatedAt || item?.createdAt;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function mergeServerNotifications(
+  existing: any[],
+  incoming: any[],
+  deletedIds: string[] = []
+): any[] {
+  const deletedSet = new Set(deletedIds.filter((id) => typeof id === 'string' && Boolean(id.trim())));
+  const map = new Map<string, any>();
+
+  for (const item of existing) {
+    if (item && typeof item.id === 'string' && item.id && !deletedSet.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of incoming) {
+    if (!item || typeof item.id !== 'string' || !item.id || deletedSet.has(item.id)) continue;
+    const prev = map.get(item.id);
+    if (!prev) {
+      map.set(item.id, item);
+    } else {
+      map.set(item.id, parseNotifTs(item) >= parseNotifTs(prev) ? { ...prev, ...item } : prev);
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    const tb = Date.parse(String(b?.createdAt || '')) || 0;
+    const ta = Date.parse(String(a?.createdAt || '')) || 0;
+    return tb - ta;
+  });
+}
+
+app.get('/api/notifications-snapshot', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!serverNotificationsSnapshotCache) {
+    return res.json({
+      ok: true,
+      hasSnapshot: false,
+      snapshot: {
+        version: 0,
+        updatedAt: 0,
+        notifications: [],
+        deletedIds: [],
+      },
+    });
+  }
+  return res.json({
+    ok: true,
+    hasSnapshot: true,
+    snapshot: serverNotificationsSnapshotCache,
+  });
+});
+
+app.post('/api/notifications-snapshot', (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const prev: ServerNotificationsSnapshot = serverNotificationsSnapshotCache || {
+      version: 0,
+      updatedAt: 0,
+      notifications: [],
+      deletedIds: [],
+    };
+    const incomingList = Array.isArray(body.notifications) ? body.notifications : [];
+    const incomingIds = new Set(
+      incomingList
+        .map((n: any) => (typeof n?.id === 'string' ? n.id.trim() : ''))
+        .filter(Boolean)
+    );
+    const bodyDeleted = Array.isArray(body.deletedIds) ? body.deletedIds : [];
+    const bodyRemoved = Array.isArray(body.removedIds) ? body.removedIds : [];
+    const removedSet = new Set(
+      bodyRemoved.filter((id: unknown): id is string => typeof id === 'string' && Boolean(id.trim()))
+    );
+
+    const nextDeleted = Array.from(
+      new Set([
+        ...prev.deletedIds.filter((id) => !incomingIds.has(id) || removedSet.has(id)),
+        ...bodyDeleted.filter((id: unknown): id is string => typeof id === 'string' && Boolean(id.trim())),
+        ...Array.from(removedSet),
+      ])
+    ).slice(-300);
+
+    const nextNotifications = mergeServerNotifications(
+      prev.notifications,
+      incomingList,
+      nextDeleted
+    );
+
+    const next: ServerNotificationsSnapshot = {
+      version: Math.max(Number(body.version) || Date.now(), prev.version || 0),
+      updatedAt: Math.max(Number(body.updatedAt) || Date.now(), prev.updatedAt || 0),
+      notifications: nextNotifications,
+      deletedIds: nextDeleted,
+    };
+
+    serverNotificationsSnapshotCache = next;
+    fs.writeFile(notificationsSnapshotFilePath, JSON.stringify(next), 'utf-8', () => {});
+    return res.json({ ok: true, snapshot: next });
   } catch {
     return res.status(400).json({ ok: false });
   }

@@ -44,7 +44,6 @@ import {
   Pause,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { PinnedNotificationsStrip } from './NotificationsBellButton';
 import { PlatformFooter } from './PlatformFooter';
 import { ExamCountdownCard } from './ExamCountdownCard';
 import { LessonStudyTimer } from './LessonStudyTimer';
@@ -1717,6 +1716,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             durationMinutes={activeExam.durationMinutes}
             targetPercentage={activeExam.targetPercentage}
             isDarkMode={examDark}
+            onToggleDarkMode={() => {
+              const nextDark = !(activeExam.examIsDarkMode ?? isDarkMode);
+              setActiveExam({ ...activeExam, examIsDarkMode: nextDark });
+            }}
             isFolderExam={activeExam.isFolderExam}
             folderId={activeExam.folderId}
             folderTitle={activeExam.folderTitle}
@@ -2090,16 +2093,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               {systemSettings.announcement.message}
             </span>
           </div>
-        </div>
-      )}
-
-      {/* Pinned Notifications Strip */}
-      {(systemSettings.notifications || []).some((n) => n.isPinned) && (
-        <div className="px-4 sm:px-6 lg:px-10 pt-3 max-w-[1700px] mx-auto w-full">
-          <PinnedNotificationsStrip
-            notifications={systemSettings.notifications}
-            isDarkMode={isDarkMode}
-          />
         </div>
       )}
 

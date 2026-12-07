@@ -274,7 +274,7 @@ const PageCanvasOverlay: React.FC<PageCanvasOverlayProps> = ({
   const isDrawingEnabled = toolMode !== 'scroll';
 
   return (
-    <div ref={containerRef} className="absolute inset-0 z-10 overflow-hidden">
+    <div ref={containerRef} className="absolute inset-0 z-10 overflow-hidden pointer-events-none">
       <canvas
         ref={canvasRef}
         onPointerDown={handlePointerDown}
@@ -282,7 +282,7 @@ const PageCanvasOverlay: React.FC<PageCanvasOverlayProps> = ({
         onPointerUp={finishStroke}
         onPointerCancel={finishStroke}
         style={{
-          touchAction: isDrawingEnabled ? 'none' : 'pan-x pan-y pinch-zoom',
+          touchAction: isDrawingEnabled ? 'none' : 'auto',
           cursor:
             toolMode === 'pen'
               ? 'crosshair'
@@ -339,6 +339,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
   const [resolvedIframeSrc, setResolvedIframeSrc] = useState<string>('');
   const [loadNotice, setLoadNotice] = useState<string>('');
 
+  const dialogShellRef = useRef<HTMLDivElement | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const priorityQueueRef = useRef<number[]>([]);
@@ -380,27 +381,27 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
     [watermarkLabel, isDarkMode]
   );
 
-  // Measure viewport width so Zoom 100% fits cleanly and >100% expands smoothly beyond container
+  // Measure outer dialog width (immune to scrollbar appearance/disappearance) to prevent resize-scroll feedback loops
   useEffect(() => {
-    const el = mainScrollRef.current;
-    if (!el) return;
+    const el = dialogShellRef.current;
     const updateWidth = () => {
-      if (el.clientWidth > 0) {
-        setStageWidth(el.clientWidth);
+      const next = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 900);
+      if (next > 0) {
+        setStageWidth((prev) => (Math.abs(prev - next) >= 24 ? next : prev));
       }
     };
     updateWidth();
-    if (typeof ResizeObserver === 'undefined') {
+    if (!el || typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', updateWidth);
       return () => window.removeEventListener('resize', updateWidth);
     }
     const ro = new ResizeObserver(updateWidth);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [file?.id, viewerMode]);
+  }, [file?.id]);
 
   const basePageWidth = useMemo(() => {
-    const horizontalPadding = stageWidth < 640 ? 24 : 56;
+    const horizontalPadding = stageWidth < 640 ? 28 : 68;
     return Math.round(Math.min(860, Math.max(280, stageWidth - horizontalPadding)));
   }, [stageWidth]);
 
@@ -409,7 +410,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
     zoomScaleRef.current = zoomScale;
   }, [zoomScale]);
 
-  // Ctrl/Cmd + mouse wheel zoom & two-finger pinch zoom on touch devices
+  // Ctrl/Cmd + mouse wheel zoom & two-finger pinch zoom (never blocks native single-finger or wheel scrolling)
   useEffect(() => {
     const stage = mainScrollRef.current;
     if (!stage || !file) return;
@@ -430,15 +431,19 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
           dist: getTouchDist(e.touches[0], e.touches[1]),
           startZoom: zoomScaleRef.current,
         };
+      } else {
+        pinchStartRef.current = null;
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
       if (e.touches.length === 2 && pinchStartRef.current) {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         const currentDist = getTouchDist(e.touches[0], e.touches[1]);
         const ratio = currentDist / Math.max(10, pinchStartRef.current.dist);
         setZoomScale(clampZoom(pinchStartRef.current.startZoom * ratio));
+      } else if (e.touches.length < 2) {
+        pinchStartRef.current = null;
       }
     };
 
@@ -512,7 +517,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
           enqueuePriorityPages(expanded);
         }
 
-        // Update current active page indicator smoothly
+        // Update current active page indicator smoothly only when it changes
         let bestPage: number | null = null;
         let bestRatio = -1;
         visibilityMap.forEach((ratio, p) => {
@@ -522,7 +527,8 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
           }
         });
         if (bestPage !== null) {
-          setActivePage(bestPage);
+          const nextPage = bestPage;
+          setActivePage((prev) => (prev === nextPage ? prev : nextPage));
         }
       },
       {
@@ -579,6 +585,9 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
     setLoadNotice('');
     setActivePage(1);
     setZoomScale(1);
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
 
     if (!rawFileSource) {
       setViewerMode('empty');
@@ -881,6 +890,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
 
   return (
     <div
+      ref={dialogShellRef}
       className={`fixed inset-0 z-[130] flex flex-col overflow-hidden ${
         isDarkMode ? 'bg-[#070b14] text-slate-100' : 'bg-slate-100 text-slate-900'
       }`}
@@ -1209,18 +1219,24 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
       {/* ================= DOCUMENT STAGE + OVERLAY + WATERMARK ================= */}
       <main
         ref={mainScrollRef}
-        style={{ WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain' }}
-        className="relative flex-1 overflow-auto p-3 sm:p-6"
+        dir="ltr"
+        style={{
+          WebkitOverflowScrolling: 'touch',
+          overscrollBehavior: 'contain',
+          overflowAnchor: 'none',
+          touchAction: 'pan-x pan-y',
+        }}
+        className="relative flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-auto p-3 sm:p-6"
       >
         {viewerMode === 'loading' && (
-          <div className="h-full flex flex-col items-center justify-center gap-3 text-center">
+          <div dir="rtl" className="h-full flex flex-col items-center justify-center gap-3 text-center">
             <Loader2 className="w-9 h-9 animate-spin text-emerald-500" />
             <p className="text-sm font-bold">جاري تجهيز الملف داخل المنصة...</p>
           </div>
         )}
 
         {viewerMode === 'empty' && (
-          <div className="h-full flex flex-col items-center justify-center gap-3 text-center max-w-md mx-auto">
+          <div dir="rtl" className="h-full flex flex-col items-center justify-center gap-3 text-center max-w-md mx-auto">
             <AlertCircle className="w-10 h-10 text-amber-500" />
             <h3 className="text-base font-extrabold">تعذر عرض هذا الملف مباشرة</h3>
             <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
@@ -1230,7 +1246,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
         )}
 
         {viewerMode === 'pdf' && (
-          <div className="min-w-full w-fit mx-auto flex flex-col items-center gap-5 pb-12">
+          <div className="w-max min-w-full mx-auto flex flex-col items-center gap-5 pb-14">
             {pdfPagesMeta.map((pg) => {
               const targetWidth = Math.round(basePageWidth * zoomScale);
               const renderedSrc = pageImages[pg.pageNumber];
@@ -1245,13 +1261,13 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                       pageElementsRef.current.delete(pg.pageNumber);
                     }
                   }}
-                  onMouseEnter={() => setActivePage(pg.pageNumber)}
-                  onPointerDown={() => setActivePage(pg.pageNumber)}
+                  onPointerDown={() => setActivePage((prev) => (prev === pg.pageNumber ? prev : pg.pageNumber))}
                   style={{
                     width: `${targetWidth}px`,
                     aspectRatio: `${pg.width} / ${pg.height}`,
+                    contain: 'layout paint',
                   }}
-                  className="relative rounded-xl overflow-hidden bg-white shadow-2xl border border-slate-300/80 select-none shrink-0 transition-[width] duration-150 ease-out"
+                  className="relative rounded-xl overflow-hidden bg-white shadow-2xl border border-slate-300/80 select-none shrink-0"
                 >
                   {renderedSrc ? (
                     <img
@@ -1287,10 +1303,10 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
         )}
 
         {viewerMode === 'image' && resolvedImageSrc && (
-          <div className="min-w-full w-fit mx-auto flex justify-center pb-12">
+          <div className="w-max min-w-full mx-auto flex justify-center pb-14">
             <div
               style={{ width: `${Math.round(basePageWidth * zoomScale)}px` }}
-              className="relative rounded-xl overflow-hidden bg-white shadow-2xl border border-slate-300/80 select-none shrink-0 transition-[width] duration-150 ease-out"
+              className="relative rounded-xl overflow-hidden bg-white shadow-2xl border border-slate-300/80 select-none shrink-0"
             >
               <img
                 src={resolvedImageSrc}
@@ -1313,18 +1329,18 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
         )}
 
         {viewerMode === 'iframe' && resolvedIframeSrc && (
-          <div className="min-w-full w-fit mx-auto flex justify-center h-full min-h-[75vh]">
+          <div className="w-full h-full min-h-[420px] flex justify-center">
             <div
               style={{
-                width: `${Math.round(Math.min(1152, Math.max(320, stageWidth - 32)) * zoomScale)}px`,
-                minHeight: `${Math.round(75 * Math.max(1, zoomScale))}vh`,
+                width: `${Math.round(Math.min(1152, Math.max(320, stageWidth - 40)) * zoomScale)}px`,
+                height: zoomScale > 1 ? `${Math.round(80 * zoomScale)}vh` : '100%',
               }}
-              className="relative h-full rounded-2xl overflow-hidden border border-slate-700/40 shadow-2xl bg-white shrink-0 transition-[width] duration-150 ease-out"
+              className="relative rounded-2xl overflow-hidden border border-slate-700/40 shadow-2xl bg-white shrink-0"
             >
               <iframe
                 src={resolvedIframeSrc}
                 title={displayTitle}
-                className="w-full h-full min-h-[75vh] border-0 block"
+                className="w-full h-full border-0 block"
                 allow="autoplay; fullscreen"
               />
               <PageCanvasOverlay

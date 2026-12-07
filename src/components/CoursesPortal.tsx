@@ -28,7 +28,7 @@ import {
 import { StudentUser, CourseItem, SystemSettings, CourseThemeColor } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
-import { NotificationsBellButton, PinnedNotificationsStrip } from './NotificationsBellButton';
+import { NotificationsBellButton } from './NotificationsBellButton';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
 import {
@@ -742,11 +742,6 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
         className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-8 flex flex-col gap-5 sm:gap-6"
       >
         {/* ================= IMPORTANT STATUS BANNERS ================= */}
-        <PinnedNotificationsStrip
-          notifications={systemSettings.notifications}
-          isDarkMode={isDarkMode}
-        />
-
         {currentUser.isCounterPaused && (
           <div
             data-preserve-colors="true"

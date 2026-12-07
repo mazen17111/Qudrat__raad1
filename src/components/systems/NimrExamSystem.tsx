@@ -12,6 +12,8 @@ import {
   PanelLeft,
   X,
   RefreshCw,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { BaseExamSystemProps } from './examSystemTypes';
 import { ExamQuestionImage } from '../../utils/examImagePack';
@@ -141,6 +143,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
   setShowSectionModal,
   setShowEquationsModal,
   isDarkMode = false,
+  onToggleDarkMode,
   onCycleExamSystem,
 }) => {
   const { dialect } = useDialect();
@@ -1045,12 +1048,28 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                     type="button"
                     data-preserve-colors="true"
                     onClick={onCycleExamSystem}
-                    title="تبديل نظام الاختبار إلى النظام الأزرق"
+                    title="تبديل نظام الاختبار"
                     aria-label="تبديل نظام الاختبار"
-                    className="group h-7 px-2.5 rounded bg-[#1E6E66] hover:bg-[#175750] text-white text-[11px] font-bold flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer border border-white/15"
+                    className="group h-7 w-7 rounded bg-[#1E6E66] hover:bg-[#175750] text-white flex items-center justify-center transition active:scale-95 cursor-pointer border border-white/15"
                   >
                     <RefreshCw className="w-3.5 h-3.5 transition-transform duration-300 group-hover:rotate-180" />
-                    <span className="hidden sm:inline">تبديل النظام</span>
+                  </button>
+                )}
+
+                {onToggleDarkMode && (
+                  <button
+                    type="button"
+                    data-preserve-colors="true"
+                    onClick={onToggleDarkMode}
+                    title={isDarkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+                    aria-label={isDarkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+                    className="h-7 w-7 rounded bg-[#1E6E66] hover:bg-[#175750] text-white flex items-center justify-center transition active:scale-95 cursor-pointer border border-white/15"
+                  >
+                    {isDarkMode ? (
+                      <Sun className="w-3.5 h-3.5 text-amber-300" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5 text-white" />
+                    )}
                   </button>
                 )}
               </div>

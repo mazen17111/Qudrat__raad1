@@ -47,6 +47,14 @@ import {
   queuePendingUserPatch,
 } from './utils/firestoreSyncQueue';
 import {
+  PERSISTENT_NOTIFICATIONS_KEY,
+  loadCachedNotifications,
+  pushServerNotificationsSnapshotSilent,
+  resolveNotificationsForSettings,
+  subscribeNotificationsUpdated,
+  syncNotificationsFromServerFallback,
+} from './utils/notificationsCache';
+import {
   clearStudentFoldersMemoryCache,
   ensureStudentFoldersLoaded,
 } from './utils/studentFoldersStore';
@@ -70,6 +78,7 @@ import {
   PERSISTENT_STORAGE_PREFIX,
   addAccountEnrolledCourse,
   mergeUserWithPersistentEnrollments,
+  pushStudentToServerDirectorySilent,
   savePersistentStudentProfile,
 } from './utils/studentPersistenceFallback';
 import { doc, getDoc, getDocFromServer, setDoc, arrayUnion } from 'firebase/firestore';
@@ -275,6 +284,7 @@ export default function App() {
 
   // Initialize systemSettings from cached localStorage immediately for instant logo & branding rendering (0 Firestore reads)
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
+    const persistentNotifications = loadCachedNotifications();
     try {
       const cached = localStorage.getItem(CACHED_SETTINGS_KEY);
       const savedLogo = localStorage.getItem('raad_platform_logo_url') || '';
@@ -285,15 +295,23 @@ export default function App() {
           const img = new Image();
           img.src = resolvedLogo;
         }
-        return { ...DEFAULT_SETTINGS, ...parsed, logoUrl: resolvedLogo };
+        const resolvedNotifs = resolveNotificationsForSettings(parsed?.notifications, {
+          persist: true,
+        });
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          logoUrl: resolvedLogo,
+          notifications: resolvedNotifs.length > 0 ? resolvedNotifs : persistentNotifications,
+        };
       }
       if (savedLogo) {
         const img = new Image();
         img.src = savedLogo;
-        return { ...DEFAULT_SETTINGS, logoUrl: savedLogo };
+        return { ...DEFAULT_SETTINGS, logoUrl: savedLogo, notifications: persistentNotifications };
       }
     } catch (e) {}
-    return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, notifications: persistentNotifications };
   });
 
   // Initialize courses from cached localStorage immediately (cover images load lazily on demand)
@@ -379,7 +397,10 @@ export default function App() {
   const lastSettingsServerCheckAtRef = useRef<number>(0);
   const fetchStudentProfileRef = useRef<((targetUid: string, force?: boolean) => Promise<void>) | null>(null);
 
-  const normalizeSystemSettings = (fetched: Partial<SystemSettings>): SystemSettings => {
+  const normalizeSystemSettings = (
+    fetched: Partial<SystemSettings> & { updatedAt?: string },
+    options: { isAuthoritativeRemote?: boolean } = {}
+  ): SystemSettings => {
     const mergedFeatures: FeaturesConfig = {
       telegramMainGroupUrl:
         fetched.features?.telegramMainGroupUrl ||
@@ -406,6 +427,11 @@ export default function App() {
       videoUrl: fetched.introLesson?.videoUrl || DEFAULT_SETTINGS.introLesson?.videoUrl || '',
       description: fetched.introLesson?.description || DEFAULT_SETTINGS.introLesson?.description,
     };
+    const resolvedNotifications = resolveNotificationsForSettings(fetched.notifications, {
+      remoteUpdatedAt: fetched.updatedAt,
+      isAuthoritativeRemote: options.isAuthoritativeRemote,
+      persist: true,
+    });
     return {
       ...DEFAULT_SETTINGS,
       ...fetched,
@@ -415,12 +441,7 @@ export default function App() {
         fetched.features?.topAchieversUrl ||
         DEFAULT_SETTINGS.topAchieversUrl ||
         '',
-      notifications: Array.isArray(fetched.notifications)
-        ? fetched.notifications.filter(
-            (n): n is NonNullable<SystemSettings['notifications']>[number] =>
-              Boolean(n && typeof n === 'object' && typeof n.id === 'string' && typeof n.message === 'string')
-          )
-        : [],
+      notifications: resolvedNotifications,
       features: mergedFeatures,
       introLesson: mergedIntroLesson,
       authImages: {
@@ -434,8 +455,11 @@ export default function App() {
     };
   };
 
-  const applyFreshSystemSettings = (fetched: Partial<SystemSettings>): SystemSettings => {
-    const updated = normalizeSystemSettings(fetched);
+  const applyFreshSystemSettings = (
+    fetched: Partial<SystemSettings> & { updatedAt?: string },
+    options: { isAuthoritativeRemote?: boolean } = {}
+  ): SystemSettings => {
+    const updated = normalizeSystemSettings(fetched, options);
     setSystemSettings(updated);
     try {
       localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(updated));
@@ -470,9 +494,13 @@ export default function App() {
     force = false
   ): Promise<SystemSettings | null> => {
     if (!force && isSettingsCacheFresh()) {
+      void syncNotificationsFromServerFallback({ emit: true });
       return null;
     }
-    if (isQuotaExceededActive()) return null;
+    if (isQuotaExceededActive()) {
+      await syncNotificationsFromServerFallback({ emit: true });
+      return null;
+    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
     if (!force && inFlightSettingsFetchRef.current) {
@@ -508,13 +536,23 @@ export default function App() {
             if (!isQuotaExceededActive()) {
               void seedInitialPlatformData();
             }
+            await syncNotificationsFromServerFallback({ emit: true });
             return null;
           }
           markSettingsSynced();
-          return applyFreshSystemSettings(snap.data() as Partial<SystemSettings>);
+          const data = snap.data() as Partial<SystemSettings> & { updatedAt?: string };
+          const isAuthoritative = !snap.metadata?.fromCache;
+          const applied = applyFreshSystemSettings(data, { isAuthoritativeRemote: isAuthoritative });
+          if (isAuthoritative && applied.notifications && applied.notifications.length > 0) {
+            pushServerNotificationsSnapshotSilent({ notifications: applied.notifications });
+          }
+          await syncNotificationsFromServerFallback({ emit: true });
+          return applied;
         }
+        await syncNotificationsFromServerFallback({ emit: true });
       } catch (err) {
         reportFirestoreListenerError(err, OperationType.GET, 'system_settings/global');
+        await syncNotificationsFromServerFallback({ emit: true });
       }
       return null;
     })().finally(() => {
@@ -562,8 +600,11 @@ export default function App() {
     const MAX_PRELOAD_WAIT_MS = 4000;
 
     const preloadWork = async () => {
-      // Always check the server for the newest system_settings & catalog version on platform open
-      const freshSettings = await fetchLatestGlobalSettingsFromServer(2400);
+      // Always check the server for the newest system_settings, notifications & catalog version on platform open
+      const [freshSettings] = await Promise.all([
+        fetchLatestGlobalSettingsFromServer(2400),
+        syncNotificationsFromServerFallback({ emit: true }),
+      ]);
       if (seqId !== splashSequenceIdRef.current) return;
 
       const resolvedLogo = freshSettings?.logoUrl || systemSettings.logoUrl || '';
@@ -685,6 +726,18 @@ export default function App() {
   useEffect(() => {
     return subscribeQuotaExceeded((exceeded) => {
       setIsQuotaExceeded(exceeded);
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeNotificationsUpdated((updatedList) => {
+      setSystemSettings((prev) => {
+        const next = { ...prev, notifications: updatedList };
+        try {
+          localStorage.setItem(CACHED_SETTINGS_KEY, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
     });
   }, []);
 
@@ -1178,6 +1231,7 @@ export default function App() {
     const preservedPersistentEntries: Array<[string, string]> = [];
     const PERSISTENT_PREFIXES = [
       PERSISTENT_STORAGE_PREFIX,
+      PERSISTENT_NOTIFICATIONS_KEY,
       CACHED_SETTINGS_KEY,
       'raad_settings_fetched_at_v1',
       'raad_pending_firestore_sync_v1',
@@ -1292,6 +1346,7 @@ export default function App() {
       preferredThemeColor: resolvedColor,
     };
     savePersistentStudentProfile(syncedUser);
+    pushStudentToServerDirectorySilent(syncedUser);
 
     try {
       localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(syncedUser));
@@ -1366,11 +1421,14 @@ export default function App() {
       navigateTo(redirectTarget, { replace: true });
     }
 
-    // Non-blocking background sync for latest settings, catalog, folders, and theme preference
+    // Non-blocking background sync for latest settings, notifications, catalog, folders, and theme preference
     const activeEpoch = authEpochRef.current;
     void (async () => {
       try {
-        const freshSettings = await fetchLatestGlobalSettingsFromServer(2400).catch(() => null);
+        const [freshSettings] = await Promise.all([
+          fetchLatestGlobalSettingsFromServer(2400).catch(() => null),
+          syncNotificationsFromServerFallback({ emit: true }).catch(() => null),
+        ]);
         if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
 
         const resolvedCatalogVersion =
@@ -1412,6 +1470,7 @@ export default function App() {
     };
 
     savePersistentStudentProfile(updatedUser);
+    pushStudentToServerDirectorySilent(updatedUser);
     setCurrentUser(updatedUser);
 
     try {

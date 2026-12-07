@@ -114,9 +114,19 @@ import {
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
 import {
+  clearPendingNotificationsSync,
   queuePendingCatalogDelete,
   queuePendingCatalogDoc,
+  queuePendingNotificationsSync,
 } from '../utils/firestoreSyncQueue';
+import {
+  loadCachedNotifications,
+  loadPersistentNotificationsStore,
+  markNotificationsSynced,
+  mergePlatformNotifications,
+  pushServerNotificationsSnapshotSilent,
+  savePersistentNotifications,
+} from '../utils/notificationsCache';
 import { removeCachedTelegramUser, saveCachedTelegramUser } from '../utils/telegramUserCache';
 import {
   checkLocalStudentLifecycle,
@@ -125,9 +135,12 @@ import {
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import {
+  fetchServerStudentsDirectoryFallback,
   getAllLocalFallbackStudents,
   loadAdminStudentsDirectory,
   loadCachedStudentsCount,
+  pushStudentToServerDirectorySilent,
+  pushStudentsListToServerDirectorySilent,
   saveAccountEnrolledCourses,
   saveAdminStudentsDirectory,
   savePersistentStudentProfile,
@@ -299,9 +312,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [announcementState, setAnnouncementState] = useState(systemSettings.announcement);
 
   // Student Notifications Center State
-  const [notificationsList, setNotificationsList] = useState<PlatformNotification[]>(() =>
-    Array.isArray(systemSettings.notifications) ? systemSettings.notifications : []
-  );
+  const [notificationsList, setNotificationsList] = useState<PlatformNotification[]>(() => {
+    const cached = loadCachedNotifications();
+    const fromProps = Array.isArray(systemSettings.notifications) ? systemSettings.notifications : [];
+    return mergePlatformNotifications(cached, fromProps, loadPersistentNotificationsStore().deletedIds);
+  });
   const [notifTitle, setNotifTitle] = useState('');
   const [notifMessage, setNotifMessage] = useState('');
   const [notifColor, setNotifColor] = useState<NotificationColor>('blue');
@@ -584,6 +599,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           saveAccountEnrolledCourses(nextStudent, statePatch.enrolledCourseIds);
         }
         savePersistentStudentProfile(nextStudent);
+        pushStudentToServerDirectorySilent(nextStudent, {
+          fromAdmin: true,
+          replaceEnrollments: Array.isArray(statePatch.enrolledCourseIds),
+        });
         if (nextStudent.telegramId) {
           saveCachedTelegramUser(nextStudent);
           fetch('/api/telegram/resolve-user', {
@@ -611,7 +630,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // Persist global system settings immediately locally + broadcast to App.tsx + resilient Firestore merge
-  const persistGlobalSettingsPatch = async (patch: Record<string, any>) => {
+  const persistGlobalSettingsPatch = async (patch: Record<string, any>): Promise<boolean> => {
     try {
       const raw = localStorage.getItem('raad_cached_system_settings');
       const existing = raw ? JSON.parse(raw) : {};
@@ -623,11 +642,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         );
       }
     } catch {}
-    await runResilientFirestoreWrite(
+    const res = await runResilientFirestoreWrite(
       () => setDoc(doc(db, 'system_settings', 'global'), patch, { merge: true }),
       OperationType.WRITE,
       'system_settings/global'
     );
+    return Boolean(res.synced);
   };
 
   // Manual Full Data Refresh with instant feedback & strict timeout guard
@@ -641,8 +661,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
           ]);
 
-      const [uSnap, catalogSnap] = await Promise.all([
+      const [uSnap, serverStudents, catalogSnap] = await Promise.all([
         usersReadPromise,
+        fetchServerStudentsDirectoryFallback(),
         syncCatalogFromFirestore({
           force: !isQuotaExceededActive(),
           remoteVersion: systemSettings.catalogUpdatedAt,
@@ -651,24 +672,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ]);
 
       let finalCount = stableStudentCount;
+      const remoteCombined: StudentUser[] = [...(serverStudents || [])];
       if (uSnap) {
-        const userList: StudentUser[] = [];
-        uSnap.forEach((d) => userList.push({ id: d.id, ...d.data() } as StudentUser));
-        const activeUsers = filterActiveStudentsList(
-          getAllLocalFallbackStudents(userList)
-        );
-        if (activeUsers.length > 0 || !uSnap.metadata?.fromCache) {
-          studentsRef.current = activeUsers;
-          setStudents(activeUsers);
-          setStableStudentCount(activeUsers.length);
-          finalCount = activeUsers.length;
-          adminStudentsSyncedThisSession = true;
-          syncedAdminStudentAttemptIds.clear();
-          saveAdminStudentsDirectory(activeUsers, { emit: false });
-          try {
-            localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-          } catch (e) {}
+        uSnap.forEach((d) => remoteCombined.push({ id: d.id, ...d.data() } as StudentUser));
+      }
+      const activeUsers = filterActiveStudentsList(
+        getAllLocalFallbackStudents(remoteCombined)
+      );
+      if (activeUsers.length > 0 || (uSnap && !uSnap.metadata?.fromCache) || serverStudents !== null) {
+        studentsRef.current = activeUsers;
+        setStudents(activeUsers);
+        setStableStudentCount(activeUsers.length);
+        finalCount = activeUsers.length;
+        adminStudentsSyncedThisSession = true;
+        syncedAdminStudentAttemptIds.clear();
+        saveAdminStudentsDirectory(activeUsers, { emit: false });
+        if (uSnap && activeUsers.length > 0) {
+          pushStudentsListToServerDirectorySilent(activeUsers);
         }
+        try {
+          localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+        } catch (e) {}
       }
 
       setSections(catalogSnap.sections);
@@ -729,7 +753,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     });
 
-    // 2. Load students once per session / 30m TTL
+    const applyCombinedDirectoryList = (incomingUsers: StudentUser[]) => {
+      const mergedActive = filterActiveStudentsList(
+        getAllLocalFallbackStudents(incomingUsers)
+      );
+      if (mergedActive.length > 0 || incomingUsers.length > 0) {
+        studentsRef.current = mergedActive;
+        setStudents(mergedActive);
+        setStableStudentCount(mergedActive.length);
+        saveAdminStudentsDirectory(mergedActive, { emit: false });
+      }
+      return mergedActive;
+    };
+
+    // 2. Always sync instantly from shared server directory (0 Firestore reads — picks up recent logins across all browsers)
+    void fetchServerStudentsDirectoryFallback().then((serverList) => {
+      if (cancelled || !serverList) return;
+      applyCombinedDirectoryList(serverList);
+    });
+
+    // 3. Load Firestore users once per session / 30m TTL when quota allows
     const cachedAtRaw = (() => {
       try {
         return Number(localStorage.getItem(ADMIN_STUDENTS_SYNCED_AT_KEY) || '0');
@@ -753,15 +796,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           snapshot.forEach((d) => {
             list.push({ id: d.id, ...d.data() } as StudentUser);
           });
-          const mergedActive = filterActiveStudentsList(
-            getAllLocalFallbackStudents(list)
-          );
+          const mergedActive = applyCombinedDirectoryList(list);
           if (mergedActive.length > 0 || !snapshot.metadata?.fromCache) {
             adminStudentsSyncedThisSession = true;
-            studentsRef.current = mergedActive;
-            setStudents(mergedActive);
-            setStableStudentCount(mergedActive.length);
-            saveAdminStudentsDirectory(mergedActive, { emit: false });
+            if (mergedActive.length > 0) {
+              pushStudentsListToServerDirectorySilent(mergedActive);
+            }
             try {
               localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
             } catch (e) {}
@@ -793,6 +833,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       unsubDir();
     };
   }, [systemSettings.catalogUpdatedAt]);
+
+  // Keep student list & count automatically up-to-date via zero-Firestore server directory on tab switch, window focus, and gentle interval
+  useEffect(() => {
+    let cancelled = false;
+    const buildStudentsFingerprint = (list: StudentUser[]) =>
+      list
+        .map(
+          (s) =>
+            `${s.id}|${s.name || ''}|${s.lastLoginAt || ''}|${s.subscriptionStatus || ''}|${(s.enrolledCourseIds || []).join(',')}`
+        )
+        .sort()
+        .join(';;');
+
+    const pullServerStudents = () => {
+      void fetchServerStudentsDirectoryFallback().then((serverList) => {
+        if (cancelled || !serverList) return;
+        const merged = filterActiveStudentsList(getAllLocalFallbackStudents(serverList));
+        const nextFp = buildStudentsFingerprint(merged);
+        const prevFp = buildStudentsFingerprint(studentsRef.current);
+        if (nextFp !== prevFp) {
+          studentsRef.current = merged;
+          setStudents(merged);
+          setStableStudentCount(merged.length);
+          saveAdminStudentsDirectory(merged, { emit: false });
+        }
+      });
+    };
+
+    pullServerStudents();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        pullServerStudents();
+      }
+    };
+    window.addEventListener('focus', pullServerStudents);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const intervalId = window.setInterval(pullServerStudents, 12000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', pullServerStudents);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [activeTab]);
 
   // Lazy load exam_attempts ONLY for the single student whose dossier the admin expands (0 reads on Admin open!)
   useEffect(() => {
@@ -850,9 +936,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
     });
     setAnnouncementState(systemSettings.announcement);
-    setNotificationsList(
-      Array.isArray(systemSettings.notifications) ? systemSettings.notifications : []
+    const mergedNotifs = mergePlatformNotifications(
+      loadCachedNotifications(),
+      Array.isArray(systemSettings.notifications) ? systemSettings.notifications : [],
+      loadPersistentNotificationsStore().deletedIds
     );
+    setNotificationsList(mergedNotifs);
+    if (mergedNotifs.length > 0) {
+      pushServerNotificationsSnapshotSilent({ notifications: mergedNotifs });
+    }
     setLiveStreamState(systemSettings.liveStream);
     setSelectedThemeId(systemSettings.activeTheme?.id || THEME_PRESETS[0].id);
     if (systemSettings.introLesson) {
@@ -1327,6 +1419,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 6.1. Notifications Center (Upload colored messages, Pin/Unpin, Delete)
+  const persistAdminNotificationsChange = async (
+    nextList: PlatformNotification[],
+    nowIso: string,
+    removedIds: string[] = []
+  ) => {
+    const store = savePersistentNotifications(nextList, {
+      removedIds,
+      hasPendingSync: true,
+      mergeExisting: false,
+      emit: true,
+      syncServer: true,
+    });
+    const synced = await persistGlobalSettingsPatch({
+      notifications: store.notifications,
+      updatedAt: nowIso,
+    });
+    if (synced) {
+      clearPendingNotificationsSync();
+      markNotificationsSynced();
+    } else {
+      queuePendingNotificationsSync({
+        notifications: store.notifications,
+        deletedIds: store.deletedIds,
+        updatedAt: Date.now(),
+        updatedAtIso: nowIso,
+      });
+    }
+  };
+
   const handleCreateNotification = async () => {
     const cleanMessage = notifMessage.trim();
     const cleanTitle = notifTitle.trim();
@@ -1353,14 +1474,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setNotifPinned(false);
     notifySave(
       newItem.isPinned
-        ? 'تم رفع وتثبيت الإشعار وسيظهر فوراً لجميع الطلاب 📌'
+        ? 'تم رفع وتثبيت الإشعار وسيظهر مثبتاً في زر الإشعارات للطلاب 📌'
         : 'تم رفع الإشعار بنجاح وسيظهر للطلاب في زر الإشعارات 🔔'
     );
 
-    await persistGlobalSettingsPatch({
-      notifications: nextList,
-      updatedAt: nowIso,
-    });
+    await persistAdminNotificationsChange(nextList, nowIso);
   };
 
   const handleTogglePinNotification = async (id: string) => {
@@ -1372,11 +1490,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       n.id === id ? { ...n, isPinned: willPin, updatedAt: nowIso } : n
     );
     setNotificationsList(nextList);
-    notifySave(willPin ? 'تم تثبيت الرسالة أعلى الإشعارات وعند الطلاب 📌' : 'تم إلغاء تثبيت الرسالة');
-    await persistGlobalSettingsPatch({
-      notifications: nextList,
-      updatedAt: nowIso,
-    });
+    notifySave(willPin ? 'تم تثبيت الرسالة في أعلى زر الإشعارات 📌' : 'تم إلغاء تثبيت الرسالة');
+    await persistAdminNotificationsChange(nextList, nowIso);
   };
 
   const handleChangeNotificationColor = async (id: string, color: NotificationColor) => {
@@ -1386,20 +1501,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
     setNotificationsList(nextList);
     notifySave('تم تحديث لون الرسالة بنجاح 🎨');
-    await persistGlobalSettingsPatch({
-      notifications: nextList,
-      updatedAt: nowIso,
-    });
+    await persistAdminNotificationsChange(nextList, nowIso);
   };
 
   const handleDeleteNotification = async (id: string) => {
+    const nowIso = new Date().toISOString();
     const nextList = notificationsList.filter((n) => n.id !== id);
     setNotificationsList(nextList);
     notifySave('تم حذف الرسالة وإزالتها من عند جميع الطلاب 🗑️');
-    await persistGlobalSettingsPatch({
-      notifications: nextList,
-      updatedAt: new Date().toISOString(),
-    });
+    await persistAdminNotificationsChange(nextList, nowIso, [id]);
   };
 
   // 7. Save Live Stream
@@ -3100,9 +3210,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsGlobalSaving(true);
     try {
       const chosenTheme = THEME_PRESETS.find((t) => t.id === selectedThemeId) || systemSettings.activeTheme;
+      const nowIso = new Date().toISOString();
+      const notifStore = savePersistentNotifications(notificationsList, {
+        hasPendingSync: true,
+        mergeExisting: false,
+        emit: true,
+        syncServer: true,
+      });
       notifySave('تم حفظ وتثبيت جميع التغييرات والإعدادات بنجاح الآن! ⚡');
 
-      await persistGlobalSettingsPatch({
+      const synced = await persistGlobalSettingsPatch({
         isPlatformLocked: lockSettings.isPlatformLocked,
         lockReason: lockSettings.lockReason,
         lockMessage: lockSettings.lockMessage,
@@ -3112,9 +3229,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         telegramUsername: lockSettings.telegramUsername,
         announcement: {
           ...announcementState,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         },
-        notifications: notificationsList,
+        notifications: notifStore.notifications,
         liveStream: {
           ...liveStreamState,
           updatedAt: new Date().toISOString(),
@@ -3136,8 +3253,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           updatedAt: new Date().toISOString(),
         },
         activeTheme: chosenTheme,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       });
+      if (synced) {
+        clearPendingNotificationsSync();
+        markNotificationsSynced();
+      } else {
+        queuePendingNotificationsSync({
+          notifications: notifStore.notifications,
+          deletedIds: notifStore.deletedIds,
+          updatedAt: Date.now(),
+          updatedAtIso: nowIso,
+        });
+      }
     } catch (err) {
       console.error('Error saving global changes:', err);
       notifySave('حدث خطأ أثناء حفظ التغييرات');
@@ -3413,6 +3541,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         )}
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab('students')}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/40 text-blue-300 text-xs font-black transition cursor-pointer shrink-0"
+            title="عرض وإدارة قائمة الطلاب"
+          >
+            <Users className="w-4 h-4 text-blue-400 shrink-0" />
+            <span className="tabular-nums whitespace-nowrap">
+              عدد الطلاب: {students.length > 0 ? students.length : stableStudentCount}
+            </span>
+          </button>
+
           {toggleDarkMode && (
             <button
               type="button"
@@ -4968,7 +5108,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <label className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-slate-800/80 border border-slate-700 cursor-pointer">
                         <span className="flex items-center gap-2 text-xs font-bold text-slate-200">
                           <Pin className="w-4 h-4 text-amber-400" />
-                          <span>تثبيت الرسالة أعلى القائمة والواجهة</span>
+                          <span>تثبيت الرسالة في أعلى زر الإشعارات</span>
                         </span>
                         <input
                           type="checkbox"
@@ -5065,7 +5205,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <span>الرسائل المنشورة للطلاب ({sortedAdminNotifications.length})</span>
                     </h3>
                     <span className="text-[11px] text-slate-400">
-                      الرسائل المثبتة تظهر أولاً للطلاب وفي واجهة المنصة
+                      الرسائل المثبتة تظهر أولاً وبشارة تثبيت داخل زر الإشعارات
                     </span>
                   </div>
 

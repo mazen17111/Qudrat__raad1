@@ -638,7 +638,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   OperationType.CREATE,
                   `users/${newDocRef.id}`,
                   AUTH_WRITE_FAST_WAIT_MS
-                );
+                ).then((res) => {
+                  if (!res.synced) {
+                    queuePendingUserPatch({
+                      userId: newDocRef.id,
+                      fields: newUser as unknown as Record<string, unknown>,
+                    });
+                  }
+                });
                 createLocalFolder(newDocRef.id, {
                   courseId: 'course_default_1',
                   title: 'مجلد الأخطاء',
@@ -911,12 +918,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
           localStorage.setItem('raad_student_session', JSON.stringify(newUser));
         } catch {}
 
-        await runResilientFirestoreWrite(
+        const createRes = await runResilientFirestoreWrite(
           () => setDoc(newUserRef, newUser),
           OperationType.CREATE,
           `users/${newUser.id}`,
           AUTH_WRITE_FAST_WAIT_MS
         );
+        if (!createRes.synced) {
+          queuePendingUserPatch({
+            userId: newUser.id,
+            fields: newUser as unknown as Record<string, unknown>,
+          });
+        }
 
         if (attemptId !== authSubmitAttemptRef.current) return;
         onSuccessAuth(newUser);

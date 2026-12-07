@@ -337,6 +337,12 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
                     data-preserve-colors="true"
                     className={`rounded-xl border p-3.5 space-y-2 transition ${
                       isDarkMode ? palette.cardDark : palette.cardLight
+                    } ${
+                      item.isPinned
+                        ? isDarkMode
+                          ? 'ring-1 ring-amber-400/60 shadow-lg shadow-amber-950/20'
+                          : 'ring-1 ring-amber-400/70 shadow-md shadow-amber-100/80'
+                        : ''
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
