@@ -11,6 +11,7 @@ import {
   User,
   PanelLeft,
   X,
+  RefreshCw,
 } from 'lucide-react';
 import { BaseExamSystemProps } from './examSystemTypes';
 import { ExamQuestionImage } from '../../utils/examImagePack';
@@ -140,6 +141,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
   setShowSectionModal,
   setShowEquationsModal,
   isDarkMode = false,
+  onCycleExamSystem,
 }) => {
   const { dialect } = useDialect();
   const currentQ = safeQuestions[currentIdx] || safeQuestions[0];
@@ -1037,6 +1039,20 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                 </button>
+
+                {onCycleExamSystem && (
+                  <button
+                    type="button"
+                    data-preserve-colors="true"
+                    onClick={onCycleExamSystem}
+                    title="تبديل نظام الاختبار إلى النظام الأزرق"
+                    aria-label="تبديل نظام الاختبار"
+                    className="group h-7 px-2.5 rounded bg-[#1E6E66] hover:bg-[#175750] text-white text-[11px] font-bold flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer border border-white/15"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 transition-transform duration-300 group-hover:rotate-180" />
+                    <span className="hidden sm:inline">تبديل النظام</span>
+                  </button>
+                )}
               </div>
             </div>
 

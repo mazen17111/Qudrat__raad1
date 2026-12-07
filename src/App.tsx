@@ -684,9 +684,7 @@ export default function App() {
 
   useEffect(() => {
     return subscribeQuotaExceeded((exceeded) => {
-      if (exceeded) {
-        setIsQuotaExceeded(true);
-      }
+      setIsQuotaExceeded(exceeded);
     });
   }, []);
 
@@ -780,7 +778,7 @@ export default function App() {
   const isWaitingForCatalogDueToQuota = Boolean(
     isCatalogSettled &&
       !catalogStatus.hasRealData &&
-      (isQuotaExceeded || catalogStatus.quotaBlocked)
+      catalogStatus.quotaBlocked
   );
 
   // Sync platform logo to browser favicon and shortcuts across all browsers

@@ -5,6 +5,10 @@ export type StudentAuthMethod = 'telegram' | 'google' | 'email';
 export const PERSISTENT_STORAGE_PREFIX = 'raad_persist_';
 const PERSISTENT_ENROLLMENTS_KEY = 'raad_persist_enrollments_v1';
 const PERSISTENT_ACCOUNTS_KEY = 'raad_persist_accounts_v1';
+const PERSISTENT_ADMIN_STUDENTS_KEY = 'raad_persist_admin_students_v1';
+const PERSISTENT_STUDENTS_COUNT_KEY = 'raad_persist_students_count_v1';
+const ADMIN_STUDENTS_CACHE_KEY = 'raad_cached_admin_students';
+export const STUDENTS_DIRECTORY_UPDATED_EVENT = 'raad-students-directory-updated';
 
 interface EnrollmentRecord {
   courseIds: string[];
@@ -217,8 +221,191 @@ export function mergeUserWithPersistentEnrollments(user: StudentUser): StudentUs
   };
 }
 
+function dedupeAndSortStudents(list: StudentUser[]): StudentUser[] {
+  const byId = new Map<string, StudentUser>();
+  for (const st of list) {
+    if (!st || !st.id || st.isDeleted) continue;
+    const prev = byId.get(st.id);
+    if (!prev) {
+      byId.set(st.id, st);
+    } else {
+      const mergedCourses = normalizeCourseIds([
+        ...(prev.enrolledCourseIds || []),
+        ...(st.enrolledCourseIds || []),
+      ]);
+      byId.set(st.id, {
+        ...prev,
+        ...st,
+        enrolledCourseIds: mergedCourses,
+      });
+    }
+  }
+  const result = Array.from(byId.values());
+  result.sort((a, b) => {
+    const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return tB - tA;
+  });
+  return result;
+}
+
+function readAdminDirectoryListRaw(key: string): StudentUser[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function emitStudentsDirectoryUpdated(students: StudentUser[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(STUDENTS_DIRECTORY_UPDATED_EVENT, {
+        detail: { students, count: students.length },
+      })
+    );
+  } catch {}
+}
+
 /**
- * Saves an isolated fallback backup of a student profile (preserved across logout).
+ * Loads the locally cached admin students directory with persistent fallback across logout/quota.
+ */
+export function loadAdminStudentsDirectory(): StudentUser[] {
+  if (typeof window === 'undefined') return [];
+  const primary = readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY);
+  const persistent = readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY);
+  if (primary.length > 0 || persistent.length > 0) {
+    return dedupeAndSortStudents([...persistent, ...primary]);
+  }
+  return getAllLocalFallbackStudents();
+}
+
+/**
+ * Loads the reliable cached student count so UI counters never disappear or flicker to 0.
+ */
+export function loadCachedStudentsCount(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const dir = loadAdminStudentsDirectory();
+    if (dir.length > 0) {
+      localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(dir.length));
+      return dir.length;
+    }
+    const rawCount = Number(localStorage.getItem(PERSISTENT_STUDENTS_COUNT_KEY) || '0');
+    return Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Persists the full active student directory and updates the cached count immediately.
+ */
+export function saveAdminStudentsDirectory(
+  students: StudentUser[],
+  options: { emit?: boolean } = {}
+): StudentUser[] {
+  const clean = dedupeAndSortStudents(students);
+  if (typeof window !== 'undefined') {
+    try {
+      const serialized = JSON.stringify(clean);
+      localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
+      localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, serialized);
+      localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(clean.length));
+    } catch {
+      try {
+        localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(clean.length));
+      } catch {}
+    }
+  }
+  if (options.emit !== false) {
+    emitStudentsDirectoryUpdated(clean);
+  }
+  return clean;
+}
+
+/**
+ * Upserts a newly logged-in or registered student into the cached directory & count
+ * with 0 extra Firestore reads/writes.
+ */
+export function registerStudentInLocalDirectory(student: StudentUser): StudentUser[] {
+  if (!student || !student.id || student.isDeleted) {
+    return loadAdminStudentsDirectory();
+  }
+  const existing = loadAdminStudentsDirectory();
+  const idx = existing.findIndex((s) => s.id === student.id);
+  const next =
+    idx >= 0
+      ? existing.map((s, i) =>
+          i === idx
+            ? {
+                ...s,
+                ...student,
+                enrolledCourseIds: normalizeCourseIds([
+                  ...(s.enrolledCourseIds || []),
+                  ...(student.enrolledCourseIds || []),
+                ]),
+              }
+            : s
+        )
+      : [student, ...existing];
+  return saveAdminStudentsDirectory(next, { emit: true });
+}
+
+/**
+ * Removes a deleted student from all cached directory lists & updates the count immediately.
+ */
+export function removeStudentFromLocalDirectory(identity: StudentIdentityKeysInput): StudentUser[] {
+  const targetUid = typeof identity.id === 'string' ? identity.id.trim() : '';
+  const cleanEmail = typeof identity.email === 'string' ? identity.email.trim().toLowerCase() : '';
+  const tgId =
+    identity.telegramId !== undefined && identity.telegramId !== null
+      ? String(identity.telegramId).trim()
+      : '';
+
+  const current = loadAdminStudentsDirectory();
+  const filtered = current.filter((st) => {
+    if (!st || st.isDeleted) return false;
+    if (targetUid && st.id === targetUid) return false;
+    if (cleanEmail && st.email && st.email.trim().toLowerCase() === cleanEmail) return false;
+    if (tgId && st.telegramId && String(st.telegramId).trim() === tgId) return false;
+    return true;
+  });
+  return saveAdminStudentsDirectory(filtered, { emit: true });
+}
+
+export function subscribeStudentsDirectory(
+  listener: (students: StudentUser[], count: number) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handleDirUpdate = (ev: Event) => {
+    const customEv = ev as CustomEvent<{ students?: StudentUser[]; count?: number }>;
+    if (Array.isArray(customEv.detail?.students)) {
+      listener(customEv.detail.students, customEv.detail.students.length);
+    }
+  };
+  const handleAdminUpdate = (ev: Event) => {
+    const customEv = ev as CustomEvent<{ students?: StudentUser[] }>;
+    if (Array.isArray(customEv.detail?.students)) {
+      listener(customEv.detail.students, customEv.detail.students.length);
+    }
+  };
+  window.addEventListener(STUDENTS_DIRECTORY_UPDATED_EVENT, handleDirUpdate);
+  window.addEventListener('raad-students-updated', handleAdminUpdate);
+  return () => {
+    window.removeEventListener(STUDENTS_DIRECTORY_UPDATED_EVENT, handleDirUpdate);
+    window.removeEventListener('raad-students-updated', handleAdminUpdate);
+  };
+}
+
+/**
+ * Saves an isolated fallback backup of a student profile (preserved across logout)
+ * and keeps the student directory & count automatically updated.
  */
 export function savePersistentStudentProfile(user: StudentUser): void {
   if (!user || !user.id) return;
@@ -253,6 +440,8 @@ export function savePersistentStudentProfile(user: StudentUser): void {
     }
     writeJsonRecord(PERSISTENT_ENROLLMENTS_KEY, enrollmentStore);
   }
+
+  registerStudentInLocalDirectory(snapshot);
 }
 
 function findExistingAccountFromStore(
@@ -294,25 +483,21 @@ export function findPersistentStudentProfile(
 
   // Check cached admin students list if available locally
   if (typeof window !== 'undefined') {
-    try {
-      const adminRaw = localStorage.getItem('raad_cached_admin_students');
-      if (adminRaw) {
-        const list = JSON.parse(adminRaw) as StudentUser[];
-        if (Array.isArray(list)) {
-          const match = list.find((st) => {
-            if (!st || st.isDeleted) return false;
-            if (targetUid && st.id === targetUid) return true;
-            if (targetGoogleUid && st.googleUid === targetGoogleUid) return true;
-            if (targetTgId && st.telegramId && String(st.telegramId).trim() === targetTgId) return true;
-            if (cleanEmail && st.email && st.email.trim().toLowerCase() === cleanEmail) return true;
-            return false;
-          });
-          if (match) {
-            return mergeUserWithPersistentEnrollments(match);
-          }
-        }
-      }
-    } catch {}
+    const adminLists = [
+      ...readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY),
+      ...readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY),
+    ];
+    const match = adminLists.find((st) => {
+      if (!st || st.isDeleted) return false;
+      if (targetUid && st.id === targetUid) return true;
+      if (targetGoogleUid && st.googleUid === targetGoogleUid) return true;
+      if (targetTgId && st.telegramId && String(st.telegramId).trim() === targetTgId) return true;
+      if (cleanEmail && st.email && st.email.trim().toLowerCase() === cleanEmail) return true;
+      return false;
+    });
+    if (match) {
+      return mergeUserWithPersistentEnrollments(match);
+    }
   }
 
   return null;
@@ -343,17 +528,10 @@ export function getAllLocalFallbackStudents(remoteUsers: StudentUser[] = []): St
     });
   };
 
-  // 1. Seed from local admin cache + persistent fallback profiles + Telegram cache + active session
+  // 1. Seed from local admin cache + persistent directory + fallback profiles + Telegram cache + active session
   if (typeof window !== 'undefined') {
-    try {
-      const adminRaw = localStorage.getItem('raad_cached_admin_students');
-      if (adminRaw) {
-        const parsed = JSON.parse(adminRaw);
-        if (Array.isArray(parsed)) {
-          parsed.forEach((st) => upsert(st, false));
-        }
-      }
-    } catch {}
+    readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY).forEach((st) => upsert(st, false));
+    readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY).forEach((st) => upsert(st, false));
 
     const accounts = readJsonRecord<StudentUser>(PERSISTENT_ACCOUNTS_KEY);
     Object.values(accounts).forEach((st) => upsert(st, false));
@@ -413,4 +591,6 @@ export function purgePersistentAccountData(identity: StudentIdentityKeysInput): 
   if (accountChanged) {
     writeJsonRecord(PERSISTENT_ACCOUNTS_KEY, accountStore);
   }
+
+  removeStudentFromLocalDirectory(identity);
 }

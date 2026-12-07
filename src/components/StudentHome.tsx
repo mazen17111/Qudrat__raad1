@@ -2137,7 +2137,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       )}
 
       {/* If waiting for catalog due to quota on a new device, or Course has no sections/content yet */}
-      {isWaitingForCatalogDueToQuota && onRetryCatalogSync && (courseSections.length === 0 || courseContentItems.length === 0) ? (
+      {isWaitingForCatalogDueToQuota && onRetryCatalogSync && courseSections.length === 0 && courseContentItems.length === 0 ? (
         <main
           data-portal-main="true"
           className="relative z-10 flex-1 px-4 py-12 sm:py-16 flex items-center justify-center max-w-2xl mx-auto w-full"

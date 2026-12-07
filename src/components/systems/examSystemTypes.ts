@@ -28,6 +28,7 @@ export interface BaseExamSystemProps {
   setShowEquationsModal: (show: boolean) => void;
   isDarkMode?: boolean;
   systemMode: ExamSystemType;
+  onCycleExamSystem?: () => void;
 }
 
 export interface DefaultExamSystemProps extends BaseExamSystemProps {

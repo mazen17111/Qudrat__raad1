@@ -4,6 +4,7 @@ import {
   resolveVideoUrl,
   isQuotaExceededError,
   isQuotaExceededActive,
+  clearQuotaExceededState,
   handleFirestoreError,
   runResilientFirestoreWrite,
   OperationType,
@@ -413,6 +414,9 @@ export function hasRealCatalogData(): boolean {
     if (unified?.isRealSyncedData) {
       return unified.courses.length > 0 || unified.contentItems.length > 0;
     }
+    if (unified && (unified.courses.some((c) => c.id !== 'course_default_1') || unified.contentItems.length > 0)) {
+      return true;
+    }
     if (hasRealCachedContent()) {
       return true;
     }
@@ -426,7 +430,21 @@ export function hasRealCatalogData(): boolean {
     const rawCourses = localStorage.getItem(CACHED_COURSES_KEY);
     if (rawCourses) {
       const parsedCourses = JSON.parse(rawCourses);
-      if (Array.isArray(parsedCourses) && parsedCourses.length > 1) {
+      if (
+        Array.isArray(parsedCourses) &&
+        (parsedCourses.length > 1 ||
+          parsedCourses.some(
+            (c: Partial<CourseItem> & { updatedAt?: string }) =>
+              Boolean(c?.id && c.id !== 'course_default_1') || Boolean(c?.updatedAt)
+          ))
+      ) {
+        return true;
+      }
+    }
+    const rawSections = localStorage.getItem(CACHED_SECTIONS_KEY);
+    if (rawSections) {
+      const parsedSections = JSON.parse(rawSections);
+      if (Array.isArray(parsedSections) && parsedSections.length > 0 && !isLegacyDemoSectionList(parsedSections)) {
         return true;
       }
     }
@@ -1071,6 +1089,9 @@ export async function syncCatalogFromFirestore({
       });
 
       const hasSyncedPayload = overlaid.courses.length > 0 || overlaid.contentItems.length > 0;
+      if (!coursesSnap.metadata?.fromCache && isQuotaExceededActive()) {
+        clearQuotaExceededState();
+      }
       if (syncSeq === activeSyncSequence) {
         catalogQuotaBlockedState = false;
         const savedSnap = saveCatalogToCache(

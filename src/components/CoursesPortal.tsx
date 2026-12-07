@@ -1409,7 +1409,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           {/* 1. ENROLLED COURSES */}
           {activeListView === 'paid' && (
             <div className="space-y-4">
-              {paidCourses.length === 0 && isWaitingForCatalogDueToQuota && onRetryCatalogSync ? (
+              {sortedCourses.length === 0 && paidCourses.length === 0 && isWaitingForCatalogDueToQuota && onRetryCatalogSync ? (
                 <CatalogWaitingCard
                   isDarkMode={isDarkMode}
                   bgSurface={bgSurface}

@@ -125,8 +125,13 @@ import {
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import {
+  getAllLocalFallbackStudents,
+  loadAdminStudentsDirectory,
+  loadCachedStudentsCount,
   saveAccountEnrolledCourses,
+  saveAdminStudentsDirectory,
   savePersistentStudentProfile,
+  subscribeStudentsDirectory,
 } from '../utils/studentPersistenceFallback';
 import {
   collection,
@@ -199,17 +204,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showCourseImageConfirmModal, setShowCourseImageConfirmModal] = useState(false);
   const [isRestoringCourses, setIsRestoringCourses] = useState(false);
 
-  // Students list from Firestore with instant cached rendering
+  // Students list from Firestore with instant persistent cached rendering
   const [students, setStudents] = useState<StudentUser[]>(() => {
-    try {
-      const cached = localStorage.getItem('raad_cached_admin_students');
-      if (cached) return JSON.parse(cached);
-    } catch (e) {}
-    return [];
+    return loadAdminStudentsDirectory();
   });
+  const [stableStudentCount, setStableStudentCount] = useState<number>(() =>
+    Math.max(loadAdminStudentsDirectory().length, loadCachedStudentsCount())
+  );
   const studentsRef = useRef<StudentUser[]>(students);
   useEffect(() => {
     studentsRef.current = students;
+    if (students.length > 0) {
+      setStableStudentCount(students.length);
+    }
   }, [students]);
   const [studentFilter, setStudentFilter] = useState<'all' | 'unspecified' | 'active' | 'vip' | 'paused' | 'blocked'>('all');
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
@@ -543,17 +550,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // Helper to update students in React state, localStorage cache, and notify App.tsx cleanly outside any state updater
+  // Helper to update students in React state, persistent directory cache, and notify App.tsx cleanly
   const updateLocalStudents = (
     updater: (prev: StudentUser[]) => StudentUser[],
     updatedStudent?: StudentUser
   ) => {
-    const next = updater(studentsRef.current);
+    const next = filterActiveStudentsList(updater(studentsRef.current));
     studentsRef.current = next;
     setStudents(next);
-    try {
-      localStorage.setItem('raad_cached_admin_students', JSON.stringify(next));
-    } catch (e) {}
+    setStableStudentCount(next.length);
+    saveAdminStudentsDirectory(next, { emit: false });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('raad-students-updated', {
@@ -644,24 +650,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }),
       ]);
 
-      let finalCount = students.length;
+      let finalCount = stableStudentCount;
       if (uSnap) {
         const userList: StudentUser[] = [];
         uSnap.forEach((d) => userList.push({ id: d.id, ...d.data() } as StudentUser));
-        const activeUsers = filterActiveStudentsList(userList).sort((a, b) => {
-          const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-          const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-          return tB - tA;
-        });
-        studentsRef.current = activeUsers;
-        setStudents(activeUsers);
-        finalCount = activeUsers.length;
-        adminStudentsSyncedThisSession = true;
-        syncedAdminStudentAttemptIds.clear();
-        try {
-          localStorage.setItem('raad_cached_admin_students', JSON.stringify(activeUsers));
-          localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-        } catch (e) {}
+        const activeUsers = filterActiveStudentsList(
+          getAllLocalFallbackStudents(userList)
+        );
+        if (activeUsers.length > 0 || !uSnap.metadata?.fromCache) {
+          studentsRef.current = activeUsers;
+          setStudents(activeUsers);
+          setStableStudentCount(activeUsers.length);
+          finalCount = activeUsers.length;
+          adminStudentsSyncedThisSession = true;
+          syncedAdminStudentAttemptIds.clear();
+          saveAdminStudentsDirectory(activeUsers, { emit: false });
+          try {
+            localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+          } catch (e) {}
+        }
       }
 
       setSections(catalogSnap.sections);
@@ -746,31 +753,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           snapshot.forEach((d) => {
             list.push({ id: d.id, ...d.data() } as StudentUser);
           });
-          const activeList = filterActiveStudentsList(list).sort((a, b) => {
-            const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-            const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-            return tB - tA;
-          });
-          adminStudentsSyncedThisSession = true;
-          studentsRef.current = activeList;
-          setStudents(activeList);
-          try {
-            localStorage.setItem('raad_cached_admin_students', JSON.stringify(activeList));
-            localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-          } catch (e) {}
+          const mergedActive = filterActiveStudentsList(
+            getAllLocalFallbackStudents(list)
+          );
+          if (mergedActive.length > 0 || !snapshot.metadata?.fromCache) {
+            adminStudentsSyncedThisSession = true;
+            studentsRef.current = mergedActive;
+            setStudents(mergedActive);
+            setStableStudentCount(mergedActive.length);
+            saveAdminStudentsDirectory(mergedActive, { emit: false });
+            try {
+              localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+            } catch (e) {}
+          }
         })
         .catch((error) => {
           reportFirestoreListenerError(error, OperationType.LIST, 'users');
         });
     } else {
       adminStudentsSyncedThisSession = true;
-      const activeLocal = filterActiveStudentsList(studentsRef.current);
-      studentsRef.current = activeLocal;
-      setStudents(activeLocal);
+      const activeLocal = filterActiveStudentsList(loadAdminStudentsDirectory());
+      if (activeLocal.length > 0) {
+        studentsRef.current = activeLocal;
+        setStudents(activeLocal);
+        setStableStudentCount(activeLocal.length);
+      }
     }
+
+    const unsubDir = subscribeStudentsDirectory((nextList) => {
+      if (cancelled) return;
+      const filtered = filterActiveStudentsList(nextList);
+      studentsRef.current = filtered;
+      setStudents(filtered);
+      setStableStudentCount(filtered.length);
+    });
 
     return () => {
       cancelled = true;
+      unsubDir();
     };
   }, [systemSettings.catalogUpdatedAt]);
 
@@ -3455,8 +3475,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 : 'bg-[#101726] border-slate-800 text-slate-300 hover:border-slate-600 hover:text-white'
             }`}
           >
-            <Users className="w-4 h-4" />
-            <span className="tabular-nums">الطلاب ({students.length})</span>
+            <Users className="w-4 h-4 shrink-0" />
+            <span className="tabular-nums whitespace-nowrap">
+              الطلاب ({students.length > 0 ? students.length : stableStudentCount})
+            </span>
           </button>
 
           <button
@@ -3768,10 +3790,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-3xl bg-slate-900/90 border border-slate-800 shadow-xl">
                 <div>
                   <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2.5">
-                    <Users className="w-6 h-6 text-indigo-400" />
+                    <Users className="w-6 h-6 text-indigo-400 shrink-0" />
                     <span>إدارة الطلاب والاشتراكات</span>
-                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-bold">
-                      {students.length} طالب
+                    <span className="text-xs px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/35 font-black tabular-nums whitespace-nowrap inline-flex items-center gap-1.5">
+                      <span>عدد الطلاب:</span>
+                      <span>{students.length > 0 ? students.length : stableStudentCount}</span>
+                      <span>طالب</span>
                     </span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
@@ -3835,7 +3859,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    الكل ({students.length})
+                    <span className="tabular-nums">
+                      الكل ({students.length > 0 ? students.length : stableStudentCount})
+                    </span>
                   </button>
 
                   <button

@@ -265,7 +265,8 @@ export function subscribeQuotaExceeded(listener: QuotaListener): () => void {
   };
 }
 
-export async function prepareFirestoreRetryProbe(): Promise<void> {
+export function clearQuotaExceededState(): void {
+  const wasExceeded = quotaExceededState;
   quotaExceededState = false;
   quotaErrorMessage = '';
   if (isBrowserEnv) {
@@ -273,6 +274,20 @@ export async function prepareFirestoreRetryProbe(): Promise<void> {
       sessionStorage.removeItem(QUOTA_EXCEEDED_SESSION_KEY);
     } catch {}
   }
+  if (firestoreDb) {
+    void enableNetwork(firestoreDb).catch(() => {});
+  }
+  if (wasExceeded) {
+    quotaListeners.forEach((fn) => {
+      try {
+        fn(false, '');
+      } catch {}
+    });
+  }
+}
+
+export async function prepareFirestoreRetryProbe(): Promise<void> {
+  clearQuotaExceededState();
   try {
     await enableNetwork(firestoreDb);
   } catch {}

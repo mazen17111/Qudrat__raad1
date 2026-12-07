@@ -6,6 +6,7 @@ import {
   Type,
   Flag,
   FileText,
+  RefreshCw,
 } from 'lucide-react';
 import { BaseExamSystemProps } from './examSystemTypes';
 import { ExamQuestionImage } from '../../utils/examImagePack';
@@ -33,6 +34,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
   setShowExamInstructionsModal,
   setShowEquationsModal,
   isDarkMode = false,
+  onCycleExamSystem,
 }) => {
   const currentQ = safeQuestions[currentIdx] || safeQuestions[safeQuestions.length - 1] || safeQuestions[0];
   const safeOptions = Array.isArray(currentQ?.options) && currentQ.options.length > 0
@@ -514,6 +516,19 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
                 : 'حفظ في مجلد'}
             </span>
           </button>
+
+          {/* زر تبديل نظام الاختبار الدائري بجانب زر الحفظ في مجلد */}
+          {onCycleExamSystem && (
+            <button
+              type="button"
+              onClick={onCycleExamSystem}
+              className="group h-full px-3.5 flex items-center gap-1.5 text-white text-xs sm:text-sm font-bold cursor-pointer border-l border-white/30 transition hover:bg-white/15 whitespace-nowrap shrink-0"
+              title="تبديل نظام الاختبار إلى النظام الافتراضي للمنصة"
+            >
+              <RefreshCw className="w-4 h-4 text-[#ffeb3b] transition-transform duration-300 group-hover:rotate-180" />
+              <span>تبديل النظام</span>
+            </button>
+          )}
 
           {/* أداة القلم والسبورة بجانب زر حفظ في مجلد */}
           <ExamPenMenuButton

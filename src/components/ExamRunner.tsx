@@ -758,6 +758,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   }, [examSystem]);
 
+  const handleCycleExamSystem = useCallback(() => {
+    const cycleOrder: ExamSystemType[] = ['blue', 'standard', 'nimr'];
+    setSystemMode((prev) => {
+      const idx = cycleOrder.indexOf(prev);
+      return cycleOrder[idx === -1 ? 0 : (idx + 1) % cycleOrder.length];
+    });
+  }, []);
+
   // 1. Whiteboard visibility toggle: on desktop (>=1024px) start open, on mobile (<1024px) default closed so question is neatly framed in phone
   const [isWhiteboardOpen, setIsWhiteboardOpen] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -2533,6 +2541,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setShowEquationsModal={setShowEquationsModal}
           isDarkMode={isDarkMode}
           systemMode={systemMode}
+          onCycleExamSystem={handleCycleExamSystem}
         />
       )}
 
@@ -2564,6 +2573,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setShowEquationsModal={setShowEquationsModal}
           isDarkMode={isDarkMode}
           systemMode={systemMode}
+          onCycleExamSystem={handleCycleExamSystem}
           isWhiteboardOpen={isWhiteboardOpen}
           setIsWhiteboardOpen={setIsWhiteboardOpen}
           mobileViewMode={mobileViewMode}
@@ -2602,6 +2612,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           setShowEquationsModal={setShowEquationsModal}
           isDarkMode={isDarkMode}
           systemMode={systemMode}
+          onCycleExamSystem={handleCycleExamSystem}
         />
       )}
       {/* ================= MODAL: ZOOMED QUESTION IMAGE LIGHTBOX ("تكبير صورة السؤال") ================= */}
