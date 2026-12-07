@@ -8,6 +8,8 @@ import {
 
 const PENDING_SYNC_STORAGE_KEY = 'raad_pending_firestore_sync_v1';
 
+export type CatalogCollectionName = 'courses' | 'sections' | 'resources' | 'content_items';
+
 export interface PendingUserPatchEntry {
   userId: string;
   fields: Record<string, unknown>;
@@ -23,9 +25,26 @@ export interface PendingExamAttemptEntry {
   createdAt: number;
 }
 
+export interface PendingCatalogDocEntry {
+  collection: CatalogCollectionName;
+  docId: string;
+  payload: Record<string, unknown>;
+  merge: boolean;
+  updatedAt: number;
+}
+
+export interface PendingCatalogDeleteEntry {
+  collection: CatalogCollectionName;
+  docId: string;
+  deletedAt: number;
+}
+
 interface PendingSyncStore {
   userPatches: Record<string, PendingUserPatchEntry>;
   examAttempts: Record<string, PendingExamAttemptEntry>;
+  catalogDocs: Record<string, PendingCatalogDocEntry>;
+  catalogDeletes: Record<string, PendingCatalogDeleteEntry>;
+  pendingCatalogVersion?: number;
 }
 
 const syncListeners = new Set<(count: number) => void>();
@@ -34,24 +53,38 @@ let autoSyncAttached = false;
 
 function readSyncStore(): PendingSyncStore {
   if (typeof window === 'undefined') {
-    return { userPatches: {}, examAttempts: {} };
+    return { userPatches: {}, examAttempts: {}, catalogDocs: {}, catalogDeletes: {} };
   }
   try {
     const raw = localStorage.getItem(PENDING_SYNC_STORAGE_KEY);
-    if (!raw) return { userPatches: {}, examAttempts: {} };
+    if (!raw) return { userPatches: {}, examAttempts: {}, catalogDocs: {}, catalogDeletes: {} };
     const parsed = JSON.parse(raw) as Partial<PendingSyncStore>;
     return {
       userPatches: parsed?.userPatches && typeof parsed.userPatches === 'object' ? parsed.userPatches : {},
       examAttempts: parsed?.examAttempts && typeof parsed.examAttempts === 'object' ? parsed.examAttempts : {},
+      catalogDocs: parsed?.catalogDocs && typeof parsed.catalogDocs === 'object' ? parsed.catalogDocs : {},
+      catalogDeletes: parsed?.catalogDeletes && typeof parsed.catalogDeletes === 'object' ? parsed.catalogDeletes : {},
+      ...(typeof parsed?.pendingCatalogVersion === 'number'
+        ? { pendingCatalogVersion: parsed.pendingCatalogVersion }
+        : {}),
     };
   } catch {
-    return { userPatches: {}, examAttempts: {} };
+    return { userPatches: {}, examAttempts: {}, catalogDocs: {}, catalogDeletes: {} };
   }
 }
 
+function countPendingOps(store: PendingSyncStore): number {
+  return (
+    Object.keys(store.userPatches).length +
+    Object.keys(store.examAttempts).length +
+    Object.keys(store.catalogDocs).length +
+    Object.keys(store.catalogDeletes).length +
+    (store.pendingCatalogVersion ? 1 : 0)
+  );
+}
+
 function emitSyncCount(store: PendingSyncStore): void {
-  const count =
-    Object.keys(store.userPatches).length + Object.keys(store.examAttempts).length;
+  const count = countPendingOps(store);
   syncListeners.forEach((fn) => {
     try {
       fn(count);
@@ -62,21 +95,34 @@ function emitSyncCount(store: PendingSyncStore): void {
 function writeSyncStore(store: PendingSyncStore): void {
   if (typeof window === 'undefined') return;
   try {
-    const isEmpty =
-      Object.keys(store.userPatches).length === 0 &&
-      Object.keys(store.examAttempts).length === 0;
+    const isEmpty = countPendingOps(store) === 0;
     if (isEmpty) {
       localStorage.removeItem(PENDING_SYNC_STORAGE_KEY);
     } else {
       localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(store));
     }
-  } catch {}
+  } catch {
+    // If localStorage space is tight, keep user patches & exam attempts safe by shedding large inline fields from catalog queue
+    try {
+      const compactDocs: Record<string, PendingCatalogDocEntry> = {};
+      for (const [k, entry] of Object.entries(store.catalogDocs)) {
+        const clone = { ...entry.payload };
+        if (typeof clone.fileData === 'string' && clone.fileData.length > 100_000) {
+          delete clone.fileData;
+        }
+        compactDocs[k] = { ...entry, payload: clone };
+      }
+      localStorage.setItem(
+        PENDING_SYNC_STORAGE_KEY,
+        JSON.stringify({ ...store, catalogDocs: compactDocs })
+      );
+    } catch {}
+  }
   emitSyncCount(store);
 }
 
 export function getPendingSyncCount(): number {
-  const store = readSyncStore();
-  return Object.keys(store.userPatches).length + Object.keys(store.examAttempts).length;
+  return countPendingOps(readSyncStore());
 }
 
 export function subscribePendingSyncCount(listener: (count: number) => void): () => void {
@@ -150,6 +196,64 @@ export function queuePendingExamAttempt(attemptId: string, payload: Record<strin
   writeSyncStore(store);
 }
 
+export function queuePendingCatalogDoc(
+  collectionName: CatalogCollectionName,
+  docId: string,
+  payload: object,
+  merge = true
+): void {
+  const cleanId = String(docId || '').trim();
+  if (!cleanId) return;
+  const store = readSyncStore();
+  const key = `${collectionName}/${cleanId}`;
+  delete store.catalogDeletes[key];
+  const existing = store.catalogDocs[key]?.payload || {};
+  const normalizedPayload = { ...(payload as Record<string, unknown>) };
+  store.catalogDocs[key] = {
+    collection: collectionName,
+    docId: cleanId,
+    payload: merge ? { ...existing, ...normalizedPayload } : normalizedPayload,
+    merge,
+    updatedAt: Date.now(),
+  };
+  writeSyncStore(store);
+}
+
+export function queuePendingCatalogDelete(
+  collectionName: CatalogCollectionName,
+  docId: string
+): void {
+  const cleanId = String(docId || '').trim();
+  if (!cleanId) return;
+  const store = readSyncStore();
+  const key = `${collectionName}/${cleanId}`;
+  delete store.catalogDocs[key];
+  store.catalogDeletes[key] = {
+    collection: collectionName,
+    docId: cleanId,
+    deletedAt: Date.now(),
+  };
+  writeSyncStore(store);
+}
+
+export function queueCatalogVersionBump(version: number): void {
+  if (!version || typeof window === 'undefined') return;
+  const store = readSyncStore();
+  store.pendingCatalogVersion = Math.max(store.pendingCatalogVersion || 0, version);
+  writeSyncStore(store);
+}
+
+export function getPendingCatalogState(): {
+  docs: PendingCatalogDocEntry[];
+  deletes: PendingCatalogDeleteEntry[];
+} {
+  const store = readSyncStore();
+  return {
+    docs: Object.values(store.catalogDocs),
+    deletes: Object.values(store.catalogDeletes),
+  };
+}
+
 export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> {
   if (typeof window === 'undefined') return { flushed: 0 };
   if (isQuotaExceededActive()) return { flushed: 0 };
@@ -166,7 +270,18 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
     const store = readSyncStore();
     const attemptKeys = Object.keys(store.examAttempts);
     const userKeys = Object.keys(store.userPatches);
-    if (attemptKeys.length === 0 && userKeys.length === 0) return;
+    const catalogDocKeys = Object.keys(store.catalogDocs);
+    const catalogDeleteKeys = Object.keys(store.catalogDeletes);
+    const pendingCatalogVersion = store.pendingCatalogVersion;
+    if (
+      attemptKeys.length === 0 &&
+      userKeys.length === 0 &&
+      catalogDocKeys.length === 0 &&
+      catalogDeleteKeys.length === 0 &&
+      !pendingCatalogVersion
+    ) {
+      return;
+    }
 
     // 1. Flush queued exam attempts in one batch where possible
     if (attemptKeys.length > 0 && !isQuotaExceededActive()) {
@@ -233,6 +348,74 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
 
       delete store.userPatches[uid];
       totalFlushed += 1;
+    }
+
+    // 3. Flush queued catalog writes & deletes in batches
+    if ((catalogDocKeys.length > 0 || catalogDeleteKeys.length > 0) && !isQuotaExceededActive()) {
+      const batch = writeBatch(db);
+      const batchedDocKeys: string[] = [];
+      const batchedDeleteKeys: string[] = [];
+      let opsCount = 0;
+
+      for (const k of catalogDocKeys) {
+        if (opsCount >= 25) break;
+        const entry = store.catalogDocs[k];
+        if (!entry) continue;
+        batch.set(doc(db, entry.collection, entry.docId), entry.payload, { merge: entry.merge });
+        batchedDocKeys.push(k);
+        opsCount += 1;
+      }
+      for (const k of catalogDeleteKeys) {
+        if (opsCount >= 25) break;
+        const entry = store.catalogDeletes[k];
+        if (!entry) continue;
+        batch.delete(doc(db, entry.collection, entry.docId));
+        batchedDeleteKeys.push(k);
+        opsCount += 1;
+      }
+
+      if (opsCount > 0) {
+        const res = await runResilientFirestoreWrite(
+          () => batch.commit(),
+          OperationType.WRITE,
+          'catalog_sync_queue',
+          3000
+        );
+        if (res.synced) {
+          batchedDocKeys.forEach((k) => {
+            delete store.catalogDocs[k];
+            totalFlushed += 1;
+          });
+          batchedDeleteKeys.forEach((k) => {
+            delete store.catalogDeletes[k];
+            totalFlushed += 1;
+          });
+        }
+      }
+    }
+
+    // 4. Flush pending catalogUpdatedAt version bump if all catalog mutations succeeded
+    if (
+      store.pendingCatalogVersion &&
+      Object.keys(store.catalogDocs).length === 0 &&
+      Object.keys(store.catalogDeletes).length === 0 &&
+      !isQuotaExceededActive()
+    ) {
+      const verRes = await runResilientFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'system_settings', 'global'),
+            { catalogUpdatedAt: store.pendingCatalogVersion },
+            { merge: true }
+          ),
+        OperationType.WRITE,
+        'system_settings/global',
+        2000
+      );
+      if (verRes.synced) {
+        delete store.pendingCatalogVersion;
+        totalFlushed += 1;
+      }
     }
 
     writeSyncStore(store);

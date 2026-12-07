@@ -109,9 +109,14 @@ import {
   loadCachedSections,
   loadCachedResources,
   loadCachedContentItems,
-  saveCatalogToCache,
+  mergeUpsertCatalog,
+  removeCatalogEntitiesFromCache,
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
+import {
+  queuePendingCatalogDelete,
+  queuePendingCatalogDoc,
+} from '../utils/firestoreSyncQueue';
 import { removeCachedTelegramUser, saveCachedTelegramUser } from '../utils/telegramUserCache';
 import {
   checkLocalStudentLifecycle,
@@ -1605,13 +1610,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
-      const updatedCoursesForIntro = courses.map((c) =>
-        c.id === targetCourse.id ? { ...c, introLesson: cleanIntro } : c
+      const updatedCourseWithIntro = { ...targetCourse, introLesson: cleanIntro };
+      const mergedCatalog = mergeUpsertCatalog(
+        { courses: [updatedCourseWithIntro] },
+        { emit: true, markSynced: true, syncServer: true }
       );
-      setCourses(updatedCoursesForIntro);
+      setCourses(mergedCatalog.courses);
       notifySave(`تم حفظ وتحديث الحصة التعريفية الخاصة بكورس "${targetCourse.title}" بنجاح 🎬`);
 
-      await runResilientFirestoreWrite(
+      const introWriteRes = await runResilientFirestoreWrite(
         () =>
           setDoc(
             doc(db, 'courses', targetCourse.id),
@@ -1624,9 +1631,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         OperationType.WRITE,
         `courses/${targetCourse.id}`
       );
+      if (!introWriteRes.synced) {
+        queuePendingCatalogDoc(
+          'courses',
+          targetCourse.id,
+          { introLesson: cleanIntro, updatedAt: new Date().toISOString() },
+          true
+        );
+      }
 
       const catalogVersion = Date.now();
-      saveCatalogToCache({ courses: updatedCoursesForIntro }, { version: catalogVersion, emit: true, markSynced: true });
       if (targetCourse.id === 'course_default_1') {
         void persistGlobalSettingsPatch({
           introLesson: cleanIntro,
@@ -1849,25 +1863,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
-      await runResilientFirestoreWrite(
+      const courseWriteRes = await runResilientFirestoreWrite(
         () => setDoc(courseRef, cleanData, { merge: true }),
         OperationType.WRITE,
         `courses/${courseId}`
       );
+      if (!courseWriteRes.synced) {
+        queuePendingCatalogDoc('courses', courseId, cleanData, true);
+      }
 
-      // Pre-warm image in browser and broadcast immediately to local state + remote students
+      // Pre-warm image in browser and broadcast immediately to local unified catalog + remote students
       try {
         const prewarmImg = new Image();
         prewarmImg.referrerPolicy = 'no-referrer';
         prewarmImg.src = finalImageUrl;
       } catch {}
 
-      const exists = courses.some((c) => c.id === courseId);
-      const updatedCourses = exists
-        ? courses.map((c) => (c.id === courseId ? ({ ...c, ...cleanData } as CourseItem) : c))
-        : [...courses, cleanData as CourseItem].sort((a, b) => (a.order || 0) - (b.order || 0));
-
-      setCourses(updatedCourses);
+      const mergedCatalog = mergeUpsertCatalog(
+        { courses: [cleanData as CourseItem] },
+        { emit: true, markSynced: true, syncServer: true }
+      );
+      setCourses(mergedCatalog.courses);
       setSelectedCourseId(courseId);
       setShowCourseImageConfirmModal(false);
       setIsAddingCourse(false);
@@ -1879,7 +1895,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚'
           : 'تم إضافة الكورس الجديد بنجاح 📚'
       );
-      void bumpCatalogVersion({ courses: updatedCourses });
+      void bumpCatalogVersion();
     } catch (err) {
       console.error('Error saving course:', err);
       notifySave('حدث خطأ أثناء حفظ الكورس — تأكد من حجم الصورة أو الاتصال بالإنترنت');
@@ -1917,45 +1933,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       );
       const itemIds = new Set(matchedItems.map((i) => i.id));
 
-      // Update local state + shared cache immediately for instant response
-      const updatedCourses = courses.filter((c) => c.id !== courseId);
-      const updatedSections = sections.filter((s) => !sectionIds.has(s.id) && s.courseId !== courseId);
-      const updatedResources = resources.filter((r) => !resourceIds.has(r.id));
-      const updatedItems = items.filter((i) => !itemIds.has(i.id) && !resourceIds.has(i.resourceId));
-      setCourses(updatedCourses);
-      setSections(updatedSections);
-      setResources(updatedResources);
-      setItems(updatedItems);
+      // Update local unified catalog immediately (removes only the explicitly deleted course and its children)
+      const cleanedCatalog = removeCatalogEntitiesFromCache({
+        courseIds: [courseId],
+        sectionIds: Array.from(sectionIds),
+        resourceIds: Array.from(resourceIds),
+        contentItemIds: Array.from(itemIds),
+      });
+      setCourses(cleanedCatalog.courses);
+      setSections(cleanedCatalog.sections);
+      setResources(cleanedCatalog.resources);
+      setItems(cleanedCatalog.contentItems);
       if (selectedCourseId === courseId) {
-        setSelectedCourseId(updatedCourses.length > 0 ? updatedCourses[0].id : '');
+        setSelectedCourseId(cleanedCatalog.courses.length > 0 ? cleanedCatalog.courses[0].id : '');
       }
       setDeletingCourse(null);
       notifySave('تم حذف الكورس وجميع أقسامه ومصادره وفيديوهاته وملفاته واختباراته بنجاح 🗑️');
 
-      void bumpCatalogVersion({
-        courses: updatedCourses,
-        sections: updatedSections,
-        resources: updatedResources,
-        contentItems: updatedItems,
-      });
+      void bumpCatalogVersion();
 
       if (!isQuotaExceededActive()) {
-        await runResilientFirestoreWrite(
+        const delCourseRes = await runResilientFirestoreWrite(
           () => deleteDoc(doc(db, 'courses', courseId)),
           OperationType.DELETE,
           `courses/${courseId}`
         );
+        if (!delCourseRes.synced) {
+          queuePendingCatalogDelete('courses', courseId);
+        }
         // Cascade delete children in background with bounded timeout
         void (async () => {
           const ops: Promise<any>[] = [];
-          itemIds.forEach((id) => ops.push(deleteDoc(doc(db, 'content_items', id)).catch(() => {})));
-          resourceIds.forEach((id) => ops.push(deleteDoc(doc(db, 'resources', id)).catch(() => {})));
-          sectionIds.forEach((id) => ops.push(deleteDoc(doc(db, 'sections', id)).catch(() => {})));
+          itemIds.forEach((id) => ops.push(deleteDoc(doc(db, 'content_items', id)).catch(() => { queuePendingCatalogDelete('content_items', id); })));
+          resourceIds.forEach((id) => ops.push(deleteDoc(doc(db, 'resources', id)).catch(() => { queuePendingCatalogDelete('resources', id); })));
+          sectionIds.forEach((id) => ops.push(deleteDoc(doc(db, 'sections', id)).catch(() => { queuePendingCatalogDelete('sections', id); })));
           await Promise.race([
             Promise.all(ops),
             new Promise<void>((resolve) => window.setTimeout(resolve, 3500)),
           ]);
         })();
+      } else {
+        queuePendingCatalogDelete('courses', courseId);
+        itemIds.forEach((id) => queuePendingCatalogDelete('content_items', id));
+        resourceIds.forEach((id) => queuePendingCatalogDelete('resources', id));
+        sectionIds.forEach((id) => queuePendingCatalogDelete('sections', id));
       }
     } catch (err) {
       console.error('Error cascade deleting course:', err);
@@ -1979,20 +2000,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       order: Number(newSectionOrder) || sections.length + 1,
       createdAt: new Date().toISOString(),
     };
-    const updatedSections = [...sections, newSec].sort((a, b) => (a.order || 0) - (b.order || 0));
-    setSections(updatedSections);
+    const mergedCatalog = mergeUpsertCatalog({ sections: [newSec] });
+    setSections(mergedCatalog.sections);
     setNewSectionTitle('');
     setNewSectionDesc('');
-    setNewSectionOrder(updatedSections.length + 1);
+    setNewSectionOrder(mergedCatalog.sections.length + 1);
     setIsAddingSection(false);
     setSelectedSectionId(newRef.id);
     notifySave('تم إضافة القسم بنجاح');
-    void bumpCatalogVersion({ sections: updatedSections });
-    await runResilientFirestoreWrite(
+    void bumpCatalogVersion();
+    const secRes = await runResilientFirestoreWrite(
       () => setDoc(newRef, newSec),
       OperationType.CREATE,
       `sections/${newRef.id}`
     );
+    if (!secRes.synced) {
+      queuePendingCatalogDoc('sections', newRef.id, newSec, false);
+    }
   };
 
   const handleUpdateSection = async (e: React.FormEvent) => {
@@ -2005,35 +2029,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       order: Number(newSectionOrder) || editingSection.order || 1,
       courseId: editingSection.courseId || selectedCourseId || 'course_default_1',
     };
-    const updatedSections = sections
-      .map((s) => (s.id === targetId ? { ...s, ...patch } : s))
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
-    setSections(updatedSections);
+    const mergedSection = { ...editingSection, ...patch };
+    const mergedCatalog = mergeUpsertCatalog({ sections: [mergedSection] });
+    setSections(mergedCatalog.sections);
     setEditingSection(null);
     setNewSectionTitle('');
     setNewSectionDesc('');
     notifySave('تم تعديل بيانات القسم وترتيبه بنجاح');
-    void bumpCatalogVersion({ sections: updatedSections });
-    await runResilientFirestoreWrite(
+    void bumpCatalogVersion();
+    const secUpdRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'sections', targetId), patch),
       OperationType.UPDATE,
       `sections/${targetId}`
     );
+    if (!secUpdRes.synced) {
+      queuePendingCatalogDoc('sections', targetId, mergedSection, true);
+    }
   };
 
   const handleReorderSection = async (secId: string, newOrder: number) => {
     const orderNum = Number(newOrder);
-    const updatedSections = sections
-      .map((s) => (s.id === secId ? { ...s, order: orderNum } : s))
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
-    setSections(updatedSections);
+    const targetSec = sections.find((s) => s.id === secId);
+    if (targetSec) {
+      const mergedCatalog = mergeUpsertCatalog({ sections: [{ ...targetSec, order: orderNum }] });
+      setSections(mergedCatalog.sections);
+    } else {
+      const updatedSections = sections
+        .map((s) => (s.id === secId ? { ...s, order: orderNum } : s))
+        .sort((a, b) => (a.order || 0) - (b.order || 0));
+      setSections(updatedSections);
+    }
     notifySave(`تم تعديل ترتيب القسم إلى (${orderNum}) بنجاح`);
-    void bumpCatalogVersion({ sections: updatedSections });
-    await runResilientFirestoreWrite(
+    void bumpCatalogVersion();
+    const secOrderRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'sections', secId), { order: orderNum }),
       OperationType.UPDATE,
       `sections/${secId}`
     );
+    if (!secOrderRes.synced) {
+      queuePendingCatalogDoc('sections', secId, { id: secId, order: orderNum }, true);
+    }
   };
 
   const handleDeleteSection = (secId: string, secTitle?: string) => {
@@ -2062,20 +2097,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       order: Number(newResourceOrder) || secResources.length + 1,
       createdAt: new Date().toISOString(),
     };
-    const updatedResources = [...resources, newRes].sort((a, b) => (a.order || 0) - (b.order || 0));
-    setResources(updatedResources);
+    const mergedCatalog = mergeUpsertCatalog({ resources: [newRes] });
+    setResources(mergedCatalog.resources);
     setNewResourceTitle('');
     setNewResourceDesc('');
     setNewResourceOrder(secResources.length + 2);
     setIsAddingResource(false);
     setSelectedResourceId(newRef.id);
     notifySave('تم إضافة المصدر بنجاح لهذا الكورس 📚');
-    void bumpCatalogVersion({ resources: updatedResources });
-    await runResilientFirestoreWrite(
+    void bumpCatalogVersion();
+    const resCreateRes = await runResilientFirestoreWrite(
       () => setDoc(newRef, newRes),
       OperationType.CREATE,
       `resources/${newRef.id}`
     );
+    if (!resCreateRes.synced) {
+      queuePendingCatalogDoc('resources', newRef.id, newRes, false);
+    }
   };
 
   const handleUpdateResource = async (e: React.FormEvent) => {
@@ -2087,35 +2125,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       description: newResourceDesc.trim(),
       order: Number(newResourceOrder) || editingResource.order || 1,
     };
-    const updatedResources = resources
-      .map((r) => (r.id === targetId ? { ...r, ...patch } : r))
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
-    setResources(updatedResources);
+    const mergedRes = { ...editingResource, ...patch };
+    const mergedCatalog = mergeUpsertCatalog({ resources: [mergedRes] });
+    setResources(mergedCatalog.resources);
     setEditingResource(null);
     setNewResourceTitle('');
     setNewResourceDesc('');
     notifySave('تم تعديل بيانات المصدر وترتيبه بنجاح');
-    void bumpCatalogVersion({ resources: updatedResources });
-    await runResilientFirestoreWrite(
+    void bumpCatalogVersion();
+    const resUpdRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'resources', targetId), patch),
       OperationType.UPDATE,
       `resources/${targetId}`
     );
+    if (!resUpdRes.synced) {
+      queuePendingCatalogDoc('resources', targetId, mergedRes, true);
+    }
   };
 
   const handleReorderResource = async (resId: string, newOrder: number) => {
     const orderNum = Number(newOrder);
-    const updatedResources = resources
-      .map((r) => (r.id === resId ? { ...r, order: orderNum } : r))
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
-    setResources(updatedResources);
+    const targetRes = resources.find((r) => r.id === resId);
+    if (targetRes) {
+      const mergedCatalog = mergeUpsertCatalog({ resources: [{ ...targetRes, order: orderNum }] });
+      setResources(mergedCatalog.resources);
+    } else {
+      const updatedResources = resources
+        .map((r) => (r.id === resId ? { ...r, order: orderNum } : r))
+        .sort((a, b) => (a.order || 0) - (b.order || 0));
+      setResources(updatedResources);
+    }
     notifySave(`تم تعديل ترتيب المصدر إلى (${orderNum}) بنجاح`);
-    void bumpCatalogVersion({ resources: updatedResources });
-    await runResilientFirestoreWrite(
+    void bumpCatalogVersion();
+    const resOrderRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'resources', resId), { order: orderNum }),
       OperationType.UPDATE,
       `resources/${resId}`
     );
+    if (!resOrderRes.synced) {
+      queuePendingCatalogDoc('resources', resId, { id: resId, order: orderNum }, true);
+    }
   };
 
   const handleDeleteResource = (resId: string, resTitle?: string) => {
@@ -2415,11 +2464,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             order: 1,
             createdAt: new Date().toISOString(),
           };
-          await runResilientFirestoreWrite(
+          const autoResWriteRes = await runResilientFirestoreWrite(
             () => setDoc(newResRef, createdAutoResource!),
             OperationType.CREATE,
             `resources/${newResRef.id}`
           );
+          if (!autoResWriteRes.synced) {
+            queuePendingCatalogDoc('resources', newResRef.id, createdAutoResource, false);
+          }
           targetResId = newResRef.id;
           setSelectedResourceId(targetResId);
         }
@@ -2624,34 +2676,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       }
 
-      // 2. Compute updated items list cleanly and update both React state and shared cache
-      const existingIdx = items.findIndex((i) => i.id === targetId);
-      let updatedItems: ContentItem[];
-      if (existingIdx >= 0) {
-        updatedItems = items.map((it) => (it.id === targetId ? { ...it, ...sanitizedPayload } : it));
-      } else {
-        updatedItems = [...items, sanitizedPayload as ContentItem];
-      }
+      // 2. Merge newly added/edited item immediately with ALL existing unified catalog content (never drops previous items)
+      const itemsToMerge: ContentItem[] = [sanitizedPayload as ContentItem];
       if (linkedVideoPatch) {
         const patch = linkedVideoPatch;
-        updatedItems = updatedItems.map((it) =>
-          it.id === patch.id
-            ? { ...it, linkedExamIds: patch.linkedExamIds, linkedFileIds: patch.linkedFileIds }
-            : it
-        );
+        const parentVid = items.find((it) => it.id === patch.id);
+        if (parentVid) {
+          itemsToMerge.push({
+            ...parentVid,
+            linkedExamIds: patch.linkedExamIds,
+            linkedFileIds: patch.linkedFileIds,
+          });
+        }
       }
-      setItems(updatedItems);
+      const mergedCatalog = mergeUpsertCatalog({
+        contentItems: itemsToMerge,
+        ...(createdAutoResource ? { resources: [createdAutoResource] } : {}),
+      });
+      setItems(mergedCatalog.contentItems);
+      if (createdAutoResource) {
+        setResources(mergedCatalog.resources);
+      }
 
-      // 3. Persist to Firestore reliably (non-hanging) + sync shared cache without self re-read
-      await runResilientFirestoreWrite(
+      // 3. Persist to Firestore reliably (non-hanging; queues automatically if offline/quota exceeded)
+      const itemWriteRes = await runResilientFirestoreWrite(
         () => setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true }),
         OperationType.WRITE,
         `content_items/${targetId}`
       );
-      void bumpCatalogVersion({
-        contentItems: updatedItems,
-        ...(createdAutoResource ? { resources: effectiveResources } : {}),
-      });
+      if (!itemWriteRes.synced) {
+        queuePendingCatalogDoc('content_items', targetId, sanitizedPayload, true);
+      }
+      if (linkedVideoPatch) {
+        queuePendingCatalogDoc(
+          'content_items',
+          linkedVideoPatch.id,
+          {
+            linkedExamIds: linkedVideoPatch.linkedExamIds,
+            linkedFileIds: linkedVideoPatch.linkedFileIds,
+            updatedAt: new Date().toISOString(),
+          },
+          true
+        );
+      }
+      void bumpCatalogVersion();
 
       try {
         localStorage.removeItem('admin_draft_item_title');
@@ -2733,17 +2801,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const updatedLinkedExams = quickLinkExamId ? [quickLinkExamId] : [];
       const updatedLinkedFiles = quickLinkFileId ? [quickLinkFileId] : [];
 
-      const updatedItems = items.map((it) =>
-        it.id === quickLinkVideoId
-          ? { ...it, linkedExamIds: updatedLinkedExams, linkedFileIds: updatedLinkedFiles }
-          : it
-      );
-      setItems(updatedItems);
+      const mergedVideo: ContentItem = {
+        ...vid,
+        linkedExamIds: updatedLinkedExams,
+        linkedFileIds: updatedLinkedFiles,
+      };
+      const mergedCatalog = mergeUpsertCatalog({ contentItems: [mergedVideo] });
+      setItems(mergedCatalog.contentItems);
       setIsQuickLinkModalOpen(false);
       notifySave(`تم ربط الاختبار والملف باسم الفيديو "${vid.title}" بنجاح! ⚡`);
-      void bumpCatalogVersion({ contentItems: updatedItems });
+      void bumpCatalogVersion();
 
-      await runResilientFirestoreWrite(
+      const qlRes = await runResilientFirestoreWrite(
         () =>
           updateDoc(doc(db, 'content_items', quickLinkVideoId), {
             linkedExamIds: updatedLinkedExams,
@@ -2753,6 +2822,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         OperationType.UPDATE,
         `content_items/${quickLinkVideoId}`
       );
+      if (!qlRes.synced) {
+        queuePendingCatalogDoc(
+          'content_items',
+          quickLinkVideoId,
+          {
+            linkedExamIds: updatedLinkedExams,
+            linkedFileIds: updatedLinkedFiles,
+            updatedAt: new Date().toISOString(),
+          },
+          true
+        );
+      }
     } catch (err) {
       console.error('Error saving quick link:', err);
       notifySave('حدث خطأ أثناء حفظ الربط');
@@ -2890,9 +2971,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const secId = target.id;
         const resToDelete = resources.filter((r) => r.sectionId === secId);
         const itemsToDelete = items.filter((it) => resToDelete.some((r) => r.id === it.resourceId));
-        nextSections = sections.filter((s) => s.id !== secId);
-        nextResources = resources.filter((r) => r.sectionId !== secId);
-        nextItems = items.filter((it) => !resToDelete.some((r) => r.id === it.resourceId));
+        const cleaned = removeCatalogEntitiesFromCache({
+          sectionIds: [secId],
+          resourceIds: resToDelete.map((r) => r.id),
+          contentItemIds: itemsToDelete.map((it) => it.id),
+        });
+        nextSections = cleaned.sections;
+        nextResources = cleaned.resources;
+        nextItems = cleaned.contentItems;
         setSections(nextSections);
         setResources(nextResources);
         setItems(nextItems);
@@ -2903,23 +2989,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         notifySave(`تم حذف القسم "${target.title}" وكافة محتوياته بنجاح 🗑️`);
 
         deleteOps.push(
-          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'sections', secId)), OperationType.DELETE, `sections/${secId}`)
+          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'sections', secId)), OperationType.DELETE, `sections/${secId}`).then((res) => {
+            if (!res.synced) queuePendingCatalogDelete('sections', secId);
+          })
         );
         resToDelete.forEach((r) =>
           deleteOps.push(
-            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'resources', r.id)), OperationType.DELETE, `resources/${r.id}`)
+            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'resources', r.id)), OperationType.DELETE, `resources/${r.id}`).then((res) => {
+              if (!res.synced) queuePendingCatalogDelete('resources', r.id);
+            })
           )
         );
         itemsToDelete.forEach((it) =>
           deleteOps.push(
-            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', it.id)), OperationType.DELETE, `content_items/${it.id}`)
+            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', it.id)), OperationType.DELETE, `content_items/${it.id}`).then((res) => {
+              if (!res.synced) queuePendingCatalogDelete('content_items', it.id);
+            })
           )
         );
       } else if (target.type === 'resource') {
         const resId = target.id;
         const itemsToDelete = items.filter((it) => it.resourceId === resId);
-        nextResources = resources.filter((r) => r.id !== resId);
-        nextItems = items.filter((it) => it.resourceId !== resId);
+        const cleaned = removeCatalogEntitiesFromCache({
+          resourceIds: [resId],
+          contentItemIds: itemsToDelete.map((it) => it.id),
+        });
+        nextResources = cleaned.resources;
+        nextItems = cleaned.contentItems;
         setResources(nextResources);
         setItems(nextItems);
         if (selectedResourceId === resId) {
@@ -2928,16 +3024,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         notifySave(`تم حذف المصدر "${target.title}" وكافة عناصره بنجاح 🗑️`);
 
         deleteOps.push(
-          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'resources', resId)), OperationType.DELETE, `resources/${resId}`)
+          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'resources', resId)), OperationType.DELETE, `resources/${resId}`).then((res) => {
+            if (!res.synced) queuePendingCatalogDelete('resources', resId);
+          })
         );
         itemsToDelete.forEach((it) =>
           deleteOps.push(
-            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', it.id)), OperationType.DELETE, `content_items/${it.id}`)
+            runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', it.id)), OperationType.DELETE, `content_items/${it.id}`).then((res) => {
+              if (!res.synced) queuePendingCatalogDelete('content_items', it.id);
+            })
           )
         );
       } else if (target.type === 'item') {
         const itemId = target.id;
-        nextItems = items.filter((it) => it.id !== itemId);
+        const cleaned = removeCatalogEntitiesFromCache({ contentItemIds: [itemId] });
+        nextItems = cleaned.contentItems;
         setItems(nextItems);
         if (editingItem?.id === itemId) {
           setIsAddingItem(false);
@@ -2946,15 +3047,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         notifySave(`تم حذف "${target.title}" بنجاح 🗑️`);
 
         deleteOps.push(
-          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', itemId)), OperationType.DELETE, `content_items/${itemId}`)
+          runResilientFirestoreWrite(() => deleteDoc(doc(db, 'content_items', itemId)), OperationType.DELETE, `content_items/${itemId}`).then((res) => {
+            if (!res.synced) queuePendingCatalogDelete('content_items', itemId);
+          })
         );
       }
 
-      void bumpCatalogVersion({
-        sections: nextSections,
-        resources: nextResources,
-        contentItems: nextItems,
-      });
+      void bumpCatalogVersion();
       await Promise.all(deleteOps);
     } catch (err) {
       console.error('Error during deletion:', err);
@@ -3050,13 +3149,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
-      const updatedCoursesForFeatures = courses.map((c) =>
-        c.id === targetCourse.id ? { ...c, features: cleanFeatures } : c
+      const updatedCourseForFeatures = { ...targetCourse, features: cleanFeatures };
+      const mergedCatalog = mergeUpsertCatalog(
+        { courses: [updatedCourseForFeatures] },
+        { emit: true, markSynced: true, syncServer: true }
       );
-      setCourses(updatedCoursesForFeatures);
+      setCourses(mergedCatalog.courses);
       notifySave(`تم حفظ روابط التليجرام والمميزات الخاصة بكورس "${targetCourse.title}" بنجاح ⚡`);
 
-      await runResilientFirestoreWrite(
+      const featWriteRes = await runResilientFirestoreWrite(
         () =>
           setDoc(
             doc(db, 'courses', targetCourse.id),
@@ -3069,9 +3170,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         OperationType.WRITE,
         `courses/${targetCourse.id}`
       );
+      if (!featWriteRes.synced) {
+        queuePendingCatalogDoc(
+          'courses',
+          targetCourse.id,
+          { features: cleanFeatures, updatedAt: new Date().toISOString() },
+          true
+        );
+      }
 
       const catalogVersion = Date.now();
-      saveCatalogToCache({ courses: updatedCoursesForFeatures }, { version: catalogVersion, emit: true, markSynced: true });
       if (targetCourse.id === 'course_default_1') {
         void persistGlobalSettingsPatch({
           features: cleanFeatures,

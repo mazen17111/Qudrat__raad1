@@ -277,12 +277,21 @@ interface ExamPenOverlayProps {
   questionKey: string | number;
   isDarkMode: boolean;
   onClose: () => void;
+  children?: React.ReactNode;
 }
 
-const STROKE_WIDTHS = [
-  { label: 'رفيع', value: 2.5 },
-  { label: 'وسط', value: 4.5 },
-  { label: 'عريض', value: 7.5 },
+const PEN_WIDTH_PRESETS = [
+  { label: 'رفيع جداً', value: 2.5 },
+  { label: 'متوسط', value: 4.5 },
+  { label: 'عريض', value: 8 },
+  { label: 'سميك', value: 12 },
+];
+
+const ERASER_WIDTH_PRESETS = [
+  { label: 'ممحاة صغيرة', value: 16 },
+  { label: 'ممحاة متوسطة', value: 28 },
+  { label: 'ممحاة كبيرة', value: 44 },
+  { label: 'ممحاة ضخمة', value: 64 },
 ];
 
 export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
@@ -290,6 +299,7 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
   questionKey,
   isDarkMode,
   onClose,
+  children,
 }) => {
   const { t } = useDialect();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -309,7 +319,8 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
   );
 
   const [color, setColor] = useState<string>(() => (isDarkMode ? '#38bdf8' : '#dc2626'));
-  const [strokeWidth, setStrokeWidth] = useState<number>(4.5);
+  const [penWidth, setPenWidth] = useState<number>(4.5);
+  const [eraserWidth, setEraserWidth] = useState<number>(28);
   const [isEraser, setIsEraser] = useState<boolean>(false);
   const [isTemporarilyHidden, setIsTemporarilyHidden] = useState<boolean>(false);
   const [isPassthrough, setIsPassthrough] = useState<boolean>(false);
@@ -338,7 +349,7 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.lineWidth = stroke.isEraser ? stroke.width * 4.2 : stroke.width;
+      ctx.lineWidth = stroke.width;
 
       if (stroke.isEraser) {
         ctx.globalCompositeOperation = 'destination-out';
@@ -418,7 +429,9 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
     return () => observer.disconnect();
   }, [mode, redrawCanvas, isTemporarilyHidden]);
 
-  if (!mode) return null;
+  if (!mode) {
+    return <>{children}</>;
+  }
 
   const getPoint = (e: React.PointerEvent<HTMLCanvasElement>): DrawPoint => {
     const canvas = canvasRef.current;
@@ -445,7 +458,7 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
     activeStrokeRef.current = {
       points: [pt],
       color,
-      width: strokeWidth,
+      width: isEraser ? eraserWidth : penWidth,
       isEraser,
     };
     redrawCanvas();
@@ -499,92 +512,44 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
     }));
   };
 
-  // When whiteboard is temporarily hidden, render ONLY a crisp floating restore bar so the student can read/answer freely
-  if (mode === 'whiteboard' && isTemporarilyHidden) {
-    return (
-      <div
-        dir="rtl"
-        data-no-hover-scale="true"
-        data-exam-dark={isDarkMode ? 'true' : 'false'}
-        className="absolute top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1.5 rounded-2xl shadow-2xl border animate-in fade-in duration-150"
-        style={{
-          backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.96)' : 'rgba(255, 255, 255, 0.98)',
-          borderColor: isDarkMode ? 'rgba(56, 189, 248, 0.4)' : 'rgba(0, 90, 140, 0.35)',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setIsTemporarilyHidden(false)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black transition cursor-pointer whitespace-nowrap"
-        >
-          <Eye className="w-3.5 h-3.5" />
-          <span>{t.penToolTempShow}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          className={`p-1.5 rounded-xl transition cursor-pointer ${
-            isDarkMode
-              ? 'bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white'
-              : 'bg-slate-100 hover:bg-rose-600 text-slate-700 hover:text-white'
-          }`}
-          title={t.penToolClose}
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-    );
-  }
+  const activeSizePresets = isEraser ? ERASER_WIDTH_PRESETS : PEN_WIDTH_PRESETS;
+  const activeWidthVal = isEraser ? eraserWidth : penWidth;
+  const minWidthVal = isEraser ? 10 : 2;
+  const maxWidthVal = isEraser ? 80 : 18;
+  const widthStep = isEraser ? 6 : 1.5;
 
-  return (
+  const adjustActiveWidth = (delta: number) => {
+    if (isEraser) {
+      setEraserWidth((w) => Math.min(maxWidthVal, Math.max(minWidthVal, Number((w + delta).toFixed(1)))));
+    } else {
+      setPenWidth((w) => Math.min(maxWidthVal, Math.max(minWidthVal, Number((w + delta).toFixed(1)))));
+    }
+  };
+
+  const setPresetWidth = (val: number) => {
+    if (isEraser) {
+      setEraserWidth(val);
+    } else {
+      setPenWidth(val);
+    }
+  };
+
+  const stackedToolbar = (
     <div
-      ref={containerRef}
       dir="rtl"
       data-no-hover-scale="true"
       data-exam-dark={isDarkMode ? 'true' : 'false'}
-      className={`absolute inset-0 z-30 flex flex-col overflow-hidden ${
-        mode === 'overlay' && isPassthrough ? 'pointer-events-none' : 'pointer-events-auto'
+      className={`sticky top-0 z-40 w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-2xl border shadow-lg backdrop-blur-md mb-3 ${
+        isDarkMode
+          ? 'bg-slate-900/95 border-slate-700/80 text-slate-100'
+          : 'bg-white/98 border-slate-300 text-slate-900'
       }`}
-      style={
-        mode === 'whiteboard'
-          ? {
-              backgroundColor: isDarkMode ? '#0f172a' : '#ffffff',
-              backgroundImage: isDarkMode
-                ? 'radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px)'
-                : 'radial-gradient(rgba(100, 116, 139, 0.2) 1px, transparent 1px)',
-              backgroundSize: '20px 20px',
-            }
-          : { backgroundColor: 'transparent' }
-      }
     >
-      {/* Interactive HTML5 Canvas */}
-      <canvas
-        ref={canvasRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishStroke}
-        onPointerCancel={finishStroke}
-        className={`w-full h-full block select-none ${
-          mode === 'overlay' && isPassthrough
-            ? 'pointer-events-none'
-            : isEraser
-            ? 'cursor-cell touch-none'
-            : 'cursor-crosshair touch-none'
-        }`}
-        style={{ touchAction: mode === 'overlay' && isPassthrough ? 'auto' : 'none' }}
-      />
-
-      {/* Compact Floating Mini Toolbar */}
-      <div
-        className={`pointer-events-auto absolute top-2.5 left-1/2 -translate-x-1/2 max-w-[calc(100%-16px)] z-40 flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-2xl border shadow-2xl ${
-          isDarkMode
-            ? 'bg-slate-900/96 border-slate-700/80 text-slate-100'
-            : 'bg-white/98 border-slate-300 text-slate-900'
-        }`}
-      >
+      {/* Left-to-Right Arranged Drawing Controls */}
+      <div className="flex flex-wrap items-center gap-1.5">
         {/* Mode label */}
         <span
-          className={`hidden sm:inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-lg ${
+          className={`inline-flex items-center gap-1 text-[11px] font-black px-2.5 py-1 rounded-xl ${
             mode === 'whiteboard'
               ? isDarkMode
                 ? 'bg-indigo-500/20 text-indigo-300'
@@ -597,9 +562,50 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
           {mode === 'whiteboard' ? t.penMenuWhiteboard : t.penMenuOverlay}
         </span>
 
+        {/* Pen / Eraser */}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setIsEraser(false);
+              setIsPassthrough(false);
+            }}
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+              !isEraser && !isPassthrough
+                ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
+                : isDarkMode
+                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+            }`}
+            title={t.penToolPen}
+          >
+            <Pen className="w-3.5 h-3.5" />
+            <span>{t.penToolPen}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsEraser(true);
+              setIsPassthrough(false);
+            }}
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+              isEraser && !isPassthrough
+                ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
+                : isDarkMode
+                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+            }`}
+            title={t.penToolEraser}
+          >
+            <Eraser className="w-3.5 h-3.5" />
+            <span>{t.penToolEraser}</span>
+          </button>
+        </div>
+
         {/* Color Swatches */}
         <div
-          className={`flex items-center gap-1 px-1.5 py-1 rounded-xl border ${
+          className={`flex items-center gap-1 px-2 py-1 rounded-xl border ${
             isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-100 border-slate-200'
           }`}
         >
@@ -626,114 +632,97 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
           ))}
         </div>
 
-        {/* Stroke Widths */}
+        {/* Pen / Eraser Stroke Size Controls (-, presets, +) */}
         <div
           className={`flex items-center gap-1 px-1.5 py-1 rounded-xl border ${
             isDarkMode ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-100 border-slate-200'
           }`}
+          title={isEraser ? 'حجم الممحاة' : 'سمك القلم'}
         >
-          {STROKE_WIDTHS.map((sw) => (
-            <button
-              key={sw.value}
-              type="button"
-              onClick={() => setStrokeWidth(sw.value)}
-              className={`w-6 h-6 rounded-lg flex items-center justify-center transition cursor-pointer ${
-                strokeWidth === sw.value
-                  ? isDarkMode
-                    ? 'bg-sky-500/30 text-sky-300 ring-1 ring-sky-400/50'
-                    : 'bg-blue-600 text-white'
-                  : isDarkMode
-                  ? 'text-slate-400 hover:bg-slate-800'
-                  : 'text-slate-600 hover:bg-slate-200'
-              }`}
-              title={sw.label}
-            >
-              <span
-                className="rounded-full bg-current block"
-                style={{ width: sw.value + 3, height: sw.value + 3 }}
-              />
-            </button>
-          ))}
-        </div>
-
-        {/* Pen / Eraser */}
-        <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => {
-              setIsEraser(false);
-              setIsPassthrough(false);
-            }}
-            className={`p-1.5 rounded-xl border transition cursor-pointer ${
-              !isEraser && !isPassthrough
-                ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
-                : isDarkMode
-                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-            }`}
-            title={t.penToolPen}
+            onClick={() => adjustActiveWidth(-widthStep)}
+            disabled={activeWidthVal <= minWidthVal}
+            className="w-6 h-6 rounded-lg text-xs font-black flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+            title={isEraser ? 'تصغير الممحاة' : 'تصغير القلم'}
           >
-            <Pen className="w-3.5 h-3.5" />
+            -
           </button>
-
+          {activeSizePresets.map((sw, idx) => {
+            const isSelected = Math.abs(activeWidthVal - sw.value) < 0.8;
+            const dotPx = 5 + idx * 3.5;
+            return (
+              <button
+                key={sw.value}
+                type="button"
+                onClick={() => setPresetWidth(sw.value)}
+                className={`w-6 h-6 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                  isSelected
+                    ? isDarkMode
+                      ? 'bg-sky-500/30 text-sky-300 ring-1 ring-sky-400/50'
+                      : 'bg-blue-600 text-white'
+                    : isDarkMode
+                    ? 'text-slate-400 hover:bg-slate-800'
+                    : 'text-slate-600 hover:bg-slate-200'
+                }`}
+                title={sw.label}
+              >
+                <span
+                  className="rounded-full bg-current block"
+                  style={{ width: dotPx, height: dotPx }}
+                />
+              </button>
+            );
+          })}
           <button
             type="button"
-            onClick={() => {
-              setIsEraser(true);
-              setIsPassthrough(false);
-            }}
-            className={`p-1.5 rounded-xl border transition cursor-pointer ${
-              isEraser && !isPassthrough
-                ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
-                : isDarkMode
-                ? 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-            }`}
-            title={t.penToolEraser}
+            onClick={() => adjustActiveWidth(widthStep)}
+            disabled={activeWidthVal >= maxWidthVal}
+            className="w-6 h-6 rounded-lg text-xs font-black flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+            title={isEraser ? 'تكبير الممحاة' : 'تكبير القلم'}
           >
-            <Eraser className="w-3.5 h-3.5" />
+            +
           </button>
         </div>
+      </div>
 
-        {/* Undo & Clear */}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={strokes.length === 0}
-            onClick={handleUndo}
-            className={`flex items-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-              isDarkMode
-                ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
-                : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200'
-            }`}
-            title={t.penToolUndo}
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{t.penToolUndo}</span>
-          </button>
+      {/* Right Utility Actions: Undo, Clear, Passthrough/Hide, Close */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          disabled={strokes.length === 0}
+          onClick={handleUndo}
+          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            isDarkMode
+              ? 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+              : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200'
+          }`}
+          title={t.penToolUndo}
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+          <span>{t.penToolUndo}</span>
+        </button>
 
-          <button
-            type="button"
-            disabled={strokes.length === 0}
-            onClick={handleClearAll}
-            className={`flex items-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-              isDarkMode
-                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'
-                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-            }`}
-            title={t.penToolClear}
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{t.penToolClear}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={strokes.length === 0}
+          onClick={handleClearAll}
+          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            isDarkMode
+              ? 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'
+              : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+          }`}
+          title={t.penToolClear}
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>{t.penToolClear}</span>
+        </button>
 
-        {/* Whiteboard: Temporary Hide toggle / Overlay: Passthrough Click toggle */}
         {mode === 'whiteboard' ? (
           <button
             type="button"
             onClick={() => setIsTemporarilyHidden(true)}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-black transition cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-black transition cursor-pointer whitespace-nowrap ${
               isDarkMode
                 ? 'bg-sky-500/20 text-sky-300 border-sky-500/40 hover:bg-sky-500/30'
                 : 'bg-sky-50 text-sky-800 border-sky-300 hover:bg-sky-100'
@@ -747,7 +736,7 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
           <button
             type="button"
             onClick={() => setIsPassthrough((prev) => !prev)}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-black transition cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-black transition cursor-pointer whitespace-nowrap ${
               isPassthrough
                 ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
                 : isDarkMode
@@ -761,11 +750,10 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
           </button>
         )}
 
-        {/* Close */}
         <button
           type="button"
           onClick={onClose}
-          className={`p-1.5 rounded-xl border transition cursor-pointer ${
+          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-black transition cursor-pointer ${
             isDarkMode
               ? 'bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white border-slate-700'
               : 'bg-slate-100 hover:bg-rose-600 text-slate-700 hover:text-white border-slate-200'
@@ -773,7 +761,118 @@ export const ExamPenOverlay: React.FC<ExamPenOverlayProps> = ({
           title={t.penToolClose}
         >
           <X className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">{t.penToolClose}</span>
         </button>
+      </div>
+    </div>
+  );
+
+  // Whiteboard mode: neat docked bar above whiteboard (or compact restore bar when temporarily hidden)
+  if (mode === 'whiteboard') {
+    return (
+      <div className="flex flex-col flex-1 min-h-[480px] relative">
+        {isTemporarilyHidden ? (
+          <div
+            dir="rtl"
+            data-no-hover-scale="true"
+            data-exam-dark={isDarkMode ? 'true' : 'false'}
+            className="sticky top-0 z-40 mb-3 flex items-center justify-between gap-2 px-3 py-2 rounded-2xl shadow-lg border"
+            style={{
+              backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.96)' : 'rgba(255, 255, 255, 0.98)',
+              borderColor: isDarkMode ? 'rgba(56, 189, 248, 0.4)' : 'rgba(0, 90, 140, 0.35)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setIsTemporarilyHidden(false)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black transition cursor-pointer whitespace-nowrap"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>{t.penToolTempShow}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className={`p-1.5 rounded-xl transition cursor-pointer ${
+                isDarkMode
+                  ? 'bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white'
+                  : 'bg-slate-100 hover:bg-rose-600 text-slate-700 hover:text-white'
+              }`}
+              title={t.penToolClose}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          stackedToolbar
+        )}
+
+        <div className="relative flex-1 min-h-[420px]">
+          {children}
+          {!isTemporarilyHidden && (
+            <div
+              ref={containerRef}
+              dir="rtl"
+              data-no-hover-scale="true"
+              data-exam-dark={isDarkMode ? 'true' : 'false'}
+              className="absolute inset-0 z-30 rounded-2xl overflow-hidden border border-slate-500/25 shadow-inner"
+              style={{
+                backgroundColor: isDarkMode ? '#0f172a' : '#ffffff',
+                backgroundImage: isDarkMode
+                  ? 'radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px)'
+                  : 'radial-gradient(rgba(100, 116, 139, 0.2) 1px, transparent 1px)',
+                backgroundSize: '20px 20px',
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={finishStroke}
+                onPointerCancel={finishStroke}
+                className={`w-full h-full block select-none ${
+                  isEraser ? 'cursor-cell touch-none' : 'cursor-crosshair touch-none'
+                }`}
+                style={{ touchAction: 'none' }}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Page Overlay ("الكتابة على الصفحة"): Arranged toolbar neatly ABOVE the enlarged page & image
+  return (
+    <div className="flex flex-col flex-1 min-h-[500px] relative">
+      {stackedToolbar}
+      <div
+        ref={containerRef}
+        dir="rtl"
+        data-no-hover-scale="true"
+        data-exam-dark={isDarkMode ? 'true' : 'false'}
+        className={`relative flex-1 min-h-[440px] rounded-2xl p-2 sm:p-4 border transition-all ${
+          isDarkMode
+            ? 'border-sky-500/30 bg-slate-900/40'
+            : 'border-sky-500/35 bg-sky-50/20'
+        }`}
+      >
+        {children}
+        <canvas
+          ref={canvasRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={finishStroke}
+          onPointerCancel={finishStroke}
+          className={`absolute inset-0 z-30 w-full h-full block select-none rounded-2xl ${
+            isPassthrough
+              ? 'pointer-events-none'
+              : isEraser
+              ? 'cursor-cell touch-none'
+              : 'cursor-crosshair touch-none'
+          }`}
+          style={{ touchAction: isPassthrough ? 'auto' : 'none' }}
+        />
       </div>
     </div>
   );

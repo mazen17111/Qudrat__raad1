@@ -1041,118 +1041,127 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
             </div>
 
             {/* مسرح السؤال التفاعلي مع دعم القلم والسبورة */}
-            <div className="relative min-h-[200px]">
+            <div className="relative min-h-[200px] flex flex-col">
               <ExamPenOverlay
                 mode={penMode}
                 questionKey={currentQ?.id || currentIdx}
                 isDarkMode={isDarkMode}
                 onClose={() => setPenMode(null)}
-              />
-
-              {/* نص السؤال */}
-              {currentQ.questionText && (
-                <h3
-                  className={`text-right font-bold mb-4 ${
-                    isDarkMode ? 'text-slate-100' : 'text-slate-800'
-                  }`}
-                  style={{ fontSize: `${questionFontSize}px`, lineHeight: 1.65 }}
-                >
-                  {currentQ.questionText}
-                </h3>
-              )}
-
-              {/* صورة السؤال الكمية */}
-              {currentQ.imageUrl && (
-                <div
-                  className={`text-center my-2.5 p-2 border rounded-lg relative ${
-                    isDarkMode
-                      ? 'bg-slate-900/80 border-slate-700'
-                      : 'bg-white border-[#CBD5E1]'
-                  }`}
-                >
-                  <ExamQuestionImage
-                    id="questionImage"
-                    src={currentQ.imageUrl}
-                    alt="صورة السؤال"
-                    className="max-w-full max-h-[220px] sm:max-h-[250px] mx-auto rounded object-contain cursor-pointer"
-                    onClick={() => {
-                      setZoomedImageUrl(currentQ.imageUrl || null);
-                      setImageZoomScale(1);
+              >
+                {/* نص السؤال */}
+                {currentQ.questionText && (
+                  <h3
+                    className={`text-right font-bold mb-4 ${
+                      isDarkMode ? 'text-slate-100' : 'text-slate-800'
+                    }`}
+                    style={{
+                      fontSize: `${penMode === 'overlay' ? questionFontSize + 2 : questionFontSize}px`,
+                      lineHeight: 1.65,
                     }}
-                  />
-                  <button
-                    type="button"
-                    data-preserve-colors="true"
-                    onClick={() => {
-                      setZoomedImageUrl(currentQ.imageUrl || null);
-                      setImageZoomScale(1);
-                    }}
-                    className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/85 hover:bg-slate-900 text-amber-300 text-[11px] font-bold flex items-center gap-1 shadow transition cursor-pointer"
-                    title="تكبير صورة السؤال"
                   >
-                    <ZoomIn className="w-3 h-3 text-amber-400" />
-                    <span>تكبير</span>
-                  </button>
-                </div>
-              )}
+                    {currentQ.questionText}
+                  </h3>
+                )}
 
-              {/* بطاقات الخيارات الأربعة (ارتفاع 52px، مسافة 12px) */}
-              <div className="space-y-3 my-4">
-                {safeOptions.map((option, optIdx) => {
-                  const isSelected = selectedAnswers[currentIdx] === optIdx;
-                  const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
-
-                  return (
-                    <button
-                      key={optIdx}
-                      type="button"
-                      onClick={() => handleSelectOption(currentIdx, optIdx)}
-                      className={`raad-option-interactive w-full rounded-lg border min-h-[52px] px-4 py-3 text-right flex items-center gap-3 cursor-pointer ${
-                        isSelected
-                          ? isDarkMode
-                            ? 'bg-teal-950/45 border-[#00A59A] ring-1 ring-[#00A59A] text-teal-100'
-                            : 'bg-[#F0FDFA] border-[#00796B] ring-1 ring-[#00796B] text-[#005B4F]'
-                          : isDarkMode
-                          ? 'bg-slate-900 border-slate-700 hover:border-teal-400/60 hover:bg-slate-800/80 text-slate-100'
-                          : 'bg-white border-[#CBD5E1] hover:border-[#00796B]/60 hover:bg-[#F8FAFC] text-slate-800'
+                {/* صورة السؤال الكمية */}
+                {currentQ.imageUrl && (
+                  <div
+                    className={`text-center my-2.5 border rounded-lg relative transition-all ${
+                      penMode === 'overlay' ? 'p-3 sm:p-5 w-full' : 'p-2'
+                    } ${
+                      isDarkMode
+                        ? 'bg-slate-900/80 border-slate-700'
+                        : 'bg-white border-[#CBD5E1]'
+                    }`}
+                  >
+                    <ExamQuestionImage
+                      id="questionImage"
+                      src={currentQ.imageUrl}
+                      alt="صورة السؤال"
+                      className={`mx-auto rounded object-contain cursor-pointer transition-all ${
+                        penMode === 'overlay'
+                          ? 'w-full max-h-[440px] sm:max-h-[560px]'
+                          : 'max-w-full max-h-[220px] sm:max-h-[250px]'
                       }`}
-                      style={{ fontSize: `${optionsFontSize}px` }}
+                      onClick={() => {
+                        setZoomedImageUrl(currentQ.imageUrl || null);
+                        setImageZoomScale(1);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-preserve-colors="true"
+                      onClick={() => {
+                        setZoomedImageUrl(currentQ.imageUrl || null);
+                        setImageZoomScale(1);
+                      }}
+                      className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/85 hover:bg-slate-900 text-amber-300 text-[11px] font-bold flex items-center gap-1 shadow transition cursor-pointer"
+                      title="تكبير صورة السؤال"
                     >
-                      {/* دائرة الاختيار (Radio Circle) على أقصى اليمين */}
-                      <span
-                        data-preserve-colors={isSelected ? 'true' : undefined}
-                        className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
-                          isSelected
-                            ? 'border-[#00796B] bg-[#00796B]'
-                            : isDarkMode
-                            ? 'border-slate-500 bg-slate-800'
-                            : 'border-[#94A3B8] bg-white'
-                        }`}
-                      >
-                        {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                      </span>
+                      <ZoomIn className="w-3 h-3 text-amber-400" />
+                      <span>تكبير</span>
+                    </button>
+                  </div>
+                )}
 
-                      <span
-                        className={`font-black shrink-0 ${
+                {/* بطاقات الخيارات الأربعة (ارتفاع 52px، مسافة 12px) */}
+                <div className="space-y-3 my-4">
+                  {safeOptions.map((option, optIdx) => {
+                    const isSelected = selectedAnswers[currentIdx] === optIdx;
+                    const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
+
+                    return (
+                      <button
+                        key={optIdx}
+                        type="button"
+                        onClick={() => handleSelectOption(currentIdx, optIdx)}
+                        className={`raad-option-interactive w-full rounded-lg border min-h-[52px] px-4 py-3 text-right flex items-center gap-3 cursor-pointer ${
                           isSelected
                             ? isDarkMode
-                              ? 'text-teal-300'
-                              : 'text-[#00796B]'
+                              ? 'bg-teal-950/45 border-[#00A59A] ring-1 ring-[#00A59A] text-teal-100'
+                              : 'bg-[#F0FDFA] border-[#00796B] ring-1 ring-[#00796B] text-[#005B4F]'
                             : isDarkMode
-                            ? 'text-slate-400'
-                            : 'text-slate-500'
+                            ? 'bg-slate-900 border-slate-700 hover:border-teal-400/60 hover:bg-slate-800/80 text-slate-100'
+                            : 'bg-white border-[#CBD5E1] hover:border-[#00796B]/60 hover:bg-[#F8FAFC] text-slate-800'
                         }`}
+                        style={{ fontSize: `${optionsFontSize}px` }}
                       >
-                        {letter})
-                      </span>
+                        {/* دائرة الاختيار (Radio Circle) على أقصى اليمين */}
+                        <span
+                          data-preserve-colors={isSelected ? 'true' : undefined}
+                          className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                            isSelected
+                              ? 'border-[#00796B] bg-[#00796B]'
+                              : isDarkMode
+                              ? 'border-slate-500 bg-slate-800'
+                              : 'border-[#94A3B8] bg-white'
+                          }`}
+                        >
+                          {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                        </span>
 
-                      <span className="font-bold leading-snug text-right flex-1">
-                        {option}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        <span
+                          className={`font-black shrink-0 ${
+                            isSelected
+                              ? isDarkMode
+                                ? 'text-teal-300'
+                                : 'text-[#00796B]'
+                              : isDarkMode
+                              ? 'text-slate-400'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {letter})
+                        </span>
+
+                        <span className="font-bold leading-snug text-right flex-1">
+                          {option}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </ExamPenOverlay>
             </div>
           </div>
 
@@ -1227,16 +1236,18 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
           </div>
         </main>
 
-        {/* القائمة الجانبية لسطح المكتب والتابلت (240px ثابتة وقابلة للنقل يميناً ويساراً) */}
-        <aside
-          className={`hidden md:flex w-60 p-2.5 flex-col gap-2.5 shrink-0 overflow-y-auto border-x ${
-            isDarkMode
-              ? 'bg-[#0f172a] border-slate-800'
-              : 'bg-[#E8EEF2] border-[#CBD5E1]'
-          }`}
-        >
-          {sidebarContent}
-        </aside>
+        {/* القائمة الجانبية لسطح المكتب والتابلت (تختفي تلقائياً لتكبير الصفحة عند تفعيل الكتابة على الصفحة) */}
+        {penMode !== 'overlay' && (
+          <aside
+            className={`hidden md:flex w-60 p-2.5 flex-col gap-2.5 shrink-0 overflow-y-auto border-x ${
+              isDarkMode
+                ? 'bg-[#0f172a] border-slate-800'
+                : 'bg-[#E8EEF2] border-[#CBD5E1]'
+            }`}
+          >
+            {sidebarContent}
+          </aside>
+        )}
 
         {/* درج القائمة الجانبية على الجوال عند فتحه */}
         {isMobileSidebarOpen && (

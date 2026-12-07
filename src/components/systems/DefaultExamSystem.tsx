@@ -853,87 +853,97 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 questionKey={currentQ?.id || currentIdx}
                 isDarkMode={isDarkMode}
                 onClose={() => setPenMode(null)}
-              />
-
-            {/* Question Text */}
-            {currentQ.questionText && (
-              <h3
-                className={`text-base sm:text-lg font-black leading-relaxed ${
-                  isDarkMode ? 'text-white' : 'text-slate-900'
-                }`}
               >
-                {currentQ.questionText}
-              </h3>
-            )}
+                <div className="flex flex-col gap-4">
+                  {/* Question Text */}
+                  {currentQ.questionText && (
+                    <h3
+                      className={`font-black leading-relaxed ${
+                        penMode === 'overlay' ? 'text-lg sm:text-2xl' : 'text-base sm:text-lg'
+                      } ${isDarkMode ? 'text-white' : 'text-slate-900'}`}
+                    >
+                      {currentQ.questionText}
+                    </h3>
+                  )}
 
-            {/* Question Image */}
-            {currentQ.imageUrl && (
-              <div className="relative rounded-2xl overflow-hidden border border-slate-700/60 bg-slate-950/40 p-2 group text-center">
-                <ExamQuestionImage
-                  src={currentQ.imageUrl}
-                  alt="صورة السؤال"
-                  className="max-h-[380px] mx-auto object-contain rounded-xl cursor-pointer"
-                  onClick={() => {
-                    setZoomedImageUrl(currentQ.imageUrl || null);
-                    setImageZoomScale(1);
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setZoomedImageUrl(currentQ.imageUrl || null);
-                    setImageZoomScale(1);
-                  }}
-                  className="absolute top-3 left-3 px-3 py-1.5 rounded-xl bg-black/80 hover:bg-black text-amber-300 text-xs font-black flex items-center gap-1.5 shadow transition cursor-pointer"
-                >
-                  <ZoomIn className="w-4 h-4 text-amber-400" />
-                  <span>تكبير 🔍</span>
-                </button>
-              </div>
-            )}
-
-            {/* Choices */}
-            <div className="space-y-2.5 pt-2">
-              {safeOptions.map((opt, optIdx) => {
-                const isSelected = selectedAnswers[currentIdx] === optIdx;
-                const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
-
-                return (
-                    <button
-                      key={optIdx}
-                      type="button"
-                      onClick={() => handleSelectOption(currentIdx, optIdx)}
-                      className={`raad-option-interactive w-full text-right p-3.5 sm:p-4 rounded-2xl border-2 flex items-center justify-between text-sm sm:text-base font-bold cursor-pointer ${
-                      isSelected
-                        ? 'border-blue-500 bg-blue-500/15 text-blue-500 ring-2 ring-blue-500/30'
-                        : isDarkMode
-                        ? 'border-slate-800 bg-slate-800/40 hover:bg-slate-800 hover:border-slate-700 text-slate-200'
-                        : 'border-slate-200 bg-slate-50 hover:bg-blue-50/50 hover:border-blue-300 text-slate-900'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <span
-                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center text-xs font-black shrink-0 ${
-                          isSelected
-                            ? 'bg-blue-600 text-white shadow-md'
-                            : isDarkMode
-                            ? 'bg-slate-700 text-slate-300'
-                            : 'bg-slate-200 text-slate-700'
+                  {/* Question Image */}
+                  {currentQ.imageUrl && (
+                    <div
+                      className={`relative rounded-2xl overflow-hidden border border-slate-700/60 bg-slate-950/40 group text-center transition-all ${
+                        penMode === 'overlay' ? 'p-3 sm:p-5 w-full' : 'p-2'
+                      }`}
+                    >
+                      <ExamQuestionImage
+                        src={currentQ.imageUrl}
+                        alt="صورة السؤال"
+                        className={`mx-auto object-contain rounded-xl cursor-pointer transition-all ${
+                          penMode === 'overlay'
+                            ? 'w-full max-h-[460px] sm:max-h-[580px]'
+                            : 'max-h-[380px]'
                         }`}
+                        onClick={() => {
+                          setZoomedImageUrl(currentQ.imageUrl || null);
+                          setImageZoomScale(1);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setZoomedImageUrl(currentQ.imageUrl || null);
+                          setImageZoomScale(1);
+                        }}
+                        className="absolute top-3 left-3 px-3 py-1.5 rounded-xl bg-black/80 hover:bg-black text-amber-300 text-xs font-black flex items-center gap-1.5 shadow transition cursor-pointer"
                       >
-                        {letter}
-                      </span>
-                      <span>{opt}</span>
+                        <ZoomIn className="w-4 h-4 text-amber-400" />
+                        <span>تكبير 🔍</span>
+                      </button>
                     </div>
-                    {isSelected && (
-                      <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0">
-                        <Check className="w-4 h-4 stroke-[3]" />
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                  )}
+
+                  {/* Choices */}
+                  <div className="space-y-2.5 pt-2">
+                    {safeOptions.map((opt, optIdx) => {
+                      const isSelected = selectedAnswers[currentIdx] === optIdx;
+                      const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
+
+                      return (
+                        <button
+                          key={optIdx}
+                          type="button"
+                          onClick={() => handleSelectOption(currentIdx, optIdx)}
+                          className={`raad-option-interactive w-full text-right p-3.5 sm:p-4 rounded-2xl border-2 flex items-center justify-between text-sm sm:text-base font-bold cursor-pointer ${
+                            isSelected
+                              ? 'border-blue-500 bg-blue-500/15 text-blue-500 ring-2 ring-blue-500/30'
+                              : isDarkMode
+                              ? 'border-slate-800 bg-slate-800/40 hover:bg-slate-800 hover:border-slate-700 text-slate-200'
+                              : 'border-slate-200 bg-slate-50 hover:bg-blue-50/50 hover:border-blue-300 text-slate-900'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <span
+                              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center text-xs font-black shrink-0 ${
+                                isSelected
+                                  ? 'bg-blue-600 text-white shadow-md'
+                                  : isDarkMode
+                                  ? 'bg-slate-700 text-slate-300'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {letter}
+                            </span>
+                            <span>{opt}</span>
+                          </div>
+                          {isSelected && (
+                            <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0">
+                              <Check className="w-4 h-4 stroke-[3]" />
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </ExamPenOverlay>
             </div>
           </div>
 
@@ -970,8 +980,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           </div>
         </div>
 
-        {/* Whiteboard side component (Desktop or active on Mobile) */}
-        {isWhiteboardOpen && (
+        {/* Whiteboard side component (يُخفى تلقائياً لتكبير الصفحة عند الكتابة على الصفحة) */}
+        {isWhiteboardOpen && penMode !== 'overlay' && (
           <div
             className={`w-full lg:w-[460px] xl:w-[520px] shrink-0 border rounded-3xl p-3 shadow-xl flex flex-col ${
               mobileViewMode === 'question' ? 'hidden lg:flex' : 'flex'

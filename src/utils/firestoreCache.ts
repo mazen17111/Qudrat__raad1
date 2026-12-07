@@ -13,11 +13,13 @@ import {
   INITIAL_CONTENT_ITEMS,
 } from '../firebase';
 import { CourseItem, SectionItem, ResourceItem, ContentItem } from '../types';
+import { getPendingCatalogState, queueCatalogVersionBump } from './firestoreSyncQueue';
 
 export const CACHED_COURSES_KEY = 'raad_cached_courses';
 export const CACHED_SECTIONS_KEY = 'raad_cached_sections';
 export const CACHED_RESOURCES_KEY = 'raad_cached_resources';
 export const CACHED_CONTENT_ITEMS_KEY = 'raad_cached_content_items';
+export const UNIFIED_CATALOG_KEY = 'raad_unified_catalog_v1';
 const CATALOG_META_KEY = 'raad_catalog_cache_meta';
 
 // When systemSettings.catalogUpdatedAt matches our cached version, cache stays valid indefinitely (0 reads until real admin update).
@@ -28,6 +30,29 @@ export const USER_PROFILE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const SETTINGS_FETCHED_AT_KEY = 'raad_settings_fetched_at_v1';
 const getUserProfileFetchedAtKey = (userId: string) => `raad_user_profile_fetched_at_${userId}`;
 const CATALOG_UPDATED_EVENT = 'raad-catalog-updated';
+
+export interface CatalogDeletedIds {
+  courses: string[];
+  sections: string[];
+  resources: string[];
+  contentItems: string[];
+}
+
+interface UnifiedCatalogStorage {
+  version: number;
+  updatedAt: number;
+  isRealSyncedData: boolean;
+  courses: CourseItem[];
+  sections: SectionItem[];
+  resources: ResourceItem[];
+  contentItems: ContentItem[];
+  deletedIds: CatalogDeletedIds;
+}
+
+export interface CatalogAvailabilityStatus {
+  hasRealData: boolean;
+  quotaBlocked: boolean;
+}
 
 export function isSettingsCacheFresh(maxAgeMs = SETTINGS_CACHE_TTL_MS): boolean {
   if (typeof window === 'undefined') return false;
@@ -134,14 +159,175 @@ function normalizeContentItems(items: ContentItem[]): ContentItem[] {
   );
 }
 
+function isLegacyDemoSectionList(list: SectionItem[]): boolean {
+  return list.some((s) => s.id === 'sec_hamada');
+}
+
+function isLegacyDemoResourceList(list: ResourceItem[]): boolean {
+  return list.some((r) => r.id === 'res_hamada_main');
+}
+
+function isLegacyDemoContentList(list: ContentItem[]): boolean {
+  return list.some(
+    (i) =>
+      i.id === 'item_video_1' ||
+      i.id === 'item_exam_1' ||
+      (i.url && i.url.includes('BigBuckBunny'))
+  );
+}
+
+function sortCourses(list: CourseItem[]): CourseItem[] {
+  return [...list].sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function sortSections(list: SectionItem[]): SectionItem[] {
+  return [...list].sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function sortResources(list: ResourceItem[]): ResourceItem[] {
+  return [...list].sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function sortContentItems(list: ContentItem[]): ContentItem[] {
+  return [...list].sort((a, b) => {
+    const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    if (tA !== tB) return tA - tB;
+    return (a.id || '').localeCompare(b.id || '');
+  });
+}
+
+function emptyDeletedIds(): CatalogDeletedIds {
+  return { courses: [], sections: [], resources: [], contentItems: [] };
+}
+
+function readUnifiedCatalogFromStorage(): UnifiedCatalogStorage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(UNIFIED_CATALOG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UnifiedCatalogStorage>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      version: Number(parsed.version) || 0,
+      updatedAt: Number(parsed.updatedAt) || 0,
+      isRealSyncedData: Boolean(parsed.isRealSyncedData),
+      courses: Array.isArray(parsed.courses) ? parsed.courses : [],
+      sections: Array.isArray(parsed.sections) && !isLegacyDemoSectionList(parsed.sections) ? parsed.sections : [],
+      resources: Array.isArray(parsed.resources) && !isLegacyDemoResourceList(parsed.resources) ? parsed.resources : [],
+      contentItems:
+        Array.isArray(parsed.contentItems) && !isLegacyDemoContentList(parsed.contentItems)
+          ? normalizeContentItems(parsed.contentItems)
+          : [],
+      deletedIds: {
+        courses: Array.isArray(parsed.deletedIds?.courses) ? parsed.deletedIds!.courses : [],
+        sections: Array.isArray(parsed.deletedIds?.sections) ? parsed.deletedIds!.sections : [],
+        resources: Array.isArray(parsed.deletedIds?.resources) ? parsed.deletedIds!.resources : [],
+        contentItems: Array.isArray(parsed.deletedIds?.contentItems) ? parsed.deletedIds!.contentItems : [],
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function safeSetLocalStorage(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stripHeavyInlineDataFromContent(items: ContentItem[]): ContentItem[] {
+  return items.map((item) => {
+    if (typeof item.fileData === 'string' && item.fileData.length > 120_000) {
+      const clone = { ...item };
+      delete clone.fileData;
+      return clone;
+    }
+    return item;
+  });
+}
+
+function persistUnifiedAndLegacyKeys(unified: UnifiedCatalogStorage): void {
+  if (typeof window === 'undefined') return;
+  const serializedUnified = JSON.stringify(unified);
+  if (!safeSetLocalStorage(UNIFIED_CATALOG_KEY, serializedUnified)) {
+    const compactUnified: UnifiedCatalogStorage = {
+      ...unified,
+      contentItems: stripHeavyInlineDataFromContent(unified.contentItems),
+    };
+    safeSetLocalStorage(UNIFIED_CATALOG_KEY, JSON.stringify(compactUnified));
+  }
+
+  safeSetLocalStorage(CACHED_COURSES_KEY, JSON.stringify(unified.courses));
+  if (unified.courses.length > 0 && unified.isRealSyncedData) {
+    safeSetLocalStorage('raad_platform_seeder_initialized', 'true');
+  }
+  safeSetLocalStorage(CACHED_SECTIONS_KEY, JSON.stringify(unified.sections));
+  safeSetLocalStorage('raad_cached_admin_sections', JSON.stringify(unified.sections));
+  safeSetLocalStorage(CACHED_RESOURCES_KEY, JSON.stringify(unified.resources));
+  safeSetLocalStorage('raad_cached_admin_resources', JSON.stringify(unified.resources));
+
+  const itemsJson = JSON.stringify(unified.contentItems);
+  if (!safeSetLocalStorage(CACHED_CONTENT_ITEMS_KEY, itemsJson)) {
+    safeSetLocalStorage(
+      CACHED_CONTENT_ITEMS_KEY,
+      JSON.stringify(stripHeavyInlineDataFromContent(unified.contentItems))
+    );
+  }
+  safeSetLocalStorage('raad_cached_admin_items', JSON.stringify(unified.contentItems));
+}
+
+function mergeById<T extends { id: string }>(
+  existing: T[],
+  incoming: T[],
+  deletedIds: string[] = [],
+  mergeItem?: (prev: T, next: T) => T
+): T[] {
+  const deletedSet = new Set(deletedIds);
+  const map = new Map<string, T>();
+  for (const item of existing) {
+    if (item?.id && !deletedSet.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  for (const next of incoming) {
+    if (!next?.id || deletedSet.has(next.id)) continue;
+    const prev = map.get(next.id);
+    if (prev) {
+      map.set(next.id, mergeItem ? mergeItem(prev, next) : { ...prev, ...next });
+    } else {
+      map.set(next.id, next);
+    }
+  }
+  return Array.from(map.values());
+}
+
+function mergeCourseRecord(prev: CourseItem, next: CourseItem): CourseItem {
+  return {
+    ...prev,
+    ...next,
+    imageUrl: next.imageUrl !== undefined ? next.imageUrl : prev.imageUrl,
+    introLesson: next.introLesson ?? prev.introLesson,
+    features: next.features ?? prev.features,
+  };
+}
+
 export function loadCachedCourses(): CourseItem[] {
   if (typeof window === 'undefined') return INITIAL_COURSES;
+  const unified = readUnifiedCatalogFromStorage();
+  if (unified && unified.courses.length > 0) {
+    return sortCourses(unified.courses);
+  }
   try {
     const saved = localStorage.getItem(CACHED_COURSES_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return sortCourses(parsed);
       }
     }
   } catch {}
@@ -150,12 +336,16 @@ export function loadCachedCourses(): CourseItem[] {
 
 export function loadCachedSections(): SectionItem[] {
   if (typeof window === 'undefined') return INITIAL_SECTIONS;
+  const unified = readUnifiedCatalogFromStorage();
+  if (unified && unified.sections.length > 0) {
+    return sortSections(unified.sections);
+  }
   try {
     const cached = localStorage.getItem(CACHED_SECTIONS_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed) && parsed.length > 0 && !parsed.some((s: SectionItem) => s.id === 'sec_hamada')) {
-        return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0 && !isLegacyDemoSectionList(parsed)) {
+        return sortSections(parsed);
       }
     }
   } catch {}
@@ -164,12 +354,16 @@ export function loadCachedSections(): SectionItem[] {
 
 export function loadCachedResources(): ResourceItem[] {
   if (typeof window === 'undefined') return INITIAL_RESOURCES;
+  const unified = readUnifiedCatalogFromStorage();
+  if (unified && unified.resources.length > 0) {
+    return sortResources(unified.resources);
+  }
   try {
     const cached = localStorage.getItem(CACHED_RESOURCES_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed) && parsed.length > 0 && !parsed.some((r: ResourceItem) => r.id === 'res_hamada_main')) {
-        return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0 && !isLegacyDemoResourceList(parsed)) {
+        return sortResources(parsed);
       }
     }
   } catch {}
@@ -178,21 +372,16 @@ export function loadCachedResources(): ResourceItem[] {
 
 export function loadCachedContentItems(): ContentItem[] {
   if (typeof window === 'undefined') return INITIAL_CONTENT_ITEMS;
+  const unified = readUnifiedCatalogFromStorage();
+  if (unified && unified.contentItems.length > 0) {
+    return sortContentItems(normalizeContentItems(unified.contentItems));
+  }
   try {
     const cached = localStorage.getItem(CACHED_CONTENT_ITEMS_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (
-        Array.isArray(parsed) &&
-        parsed.length > 0 &&
-        !parsed.some(
-          (i: ContentItem) =>
-            i.id === 'item_video_1' ||
-            i.id === 'item_exam_1' ||
-            (i.url && i.url.includes('BigBuckBunny'))
-        )
-      ) {
-        return normalizeContentItems(parsed);
+      if (Array.isArray(parsed) && parsed.length > 0 && !isLegacyDemoContentList(parsed)) {
+        return sortContentItems(normalizeContentItems(parsed));
       }
     }
   } catch {}
@@ -202,6 +391,10 @@ export function loadCachedContentItems(): ContentItem[] {
 export function hasRealCachedContent(): boolean {
   if (typeof window === 'undefined') return false;
   try {
+    const unified = readUnifiedCatalogFromStorage();
+    if (unified?.isRealSyncedData && unified.courses.length > 0) {
+      return true;
+    }
     return Boolean(
       localStorage.getItem(CACHED_COURSES_KEY) &&
         localStorage.getItem(CACHED_SECTIONS_KEY) &&
@@ -213,7 +406,63 @@ export function hasRealCachedContent(): boolean {
   }
 }
 
+export function hasRealCatalogData(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const unified = readUnifiedCatalogFromStorage();
+    if (unified?.isRealSyncedData) {
+      return unified.courses.length > 0 || unified.contentItems.length > 0;
+    }
+    if (hasRealCachedContent()) {
+      return true;
+    }
+    const rawItems = localStorage.getItem(CACHED_CONTENT_ITEMS_KEY);
+    if (rawItems) {
+      const parsedItems = JSON.parse(rawItems);
+      if (Array.isArray(parsedItems) && parsedItems.length > 0 && !isLegacyDemoContentList(parsedItems)) {
+        return true;
+      }
+    }
+    const rawCourses = localStorage.getItem(CACHED_COURSES_KEY);
+    if (rawCourses) {
+      const parsedCourses = JSON.parse(rawCourses);
+      if (Array.isArray(parsedCourses) && parsedCourses.length > 1) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 let catalogSyncedThisSession = false;
+let catalogQuotaBlockedState = false;
+const catalogStatusListeners = new Set<(status: CatalogAvailabilityStatus) => void>();
+
+export function getCatalogAvailabilityStatus(): CatalogAvailabilityStatus {
+  return {
+    hasRealData: hasRealCatalogData(),
+    quotaBlocked: catalogQuotaBlockedState,
+  };
+}
+
+function emitCatalogAvailabilityStatus(): void {
+  const status = getCatalogAvailabilityStatus();
+  catalogStatusListeners.forEach((fn) => {
+    try {
+      fn(status);
+    } catch {}
+  });
+}
+
+export function subscribeCatalogStatus(
+  listener: (status: CatalogAvailabilityStatus) => void
+): () => void {
+  catalogStatusListeners.add(listener);
+  listener(getCatalogAvailabilityStatus());
+  return () => {
+    catalogStatusListeners.delete(listener);
+  };
+}
 
 export function hasCatalogSyncedInSession(): boolean {
   return catalogSyncedThisSession;
@@ -243,7 +492,6 @@ export function isCatalogCacheFresh(remoteVersion?: number, includeContent = tru
     return false;
   }
 
-  // When no remoteVersion is set yet, reuse session cache or 24-hour localStorage cache
   if (catalogSyncedThisSession) {
     return true;
   }
@@ -260,39 +508,132 @@ export function getCachedCatalogSnapshot(): CatalogSnapshot {
   };
 }
 
+function pushServerCatalogSnapshotSilent(snapshot: CatalogSnapshot, version?: number, deletedIds?: CatalogDeletedIds): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const compactSnapshot: CatalogSnapshot = {
+      courses: snapshot.courses,
+      sections: snapshot.sections,
+      resources: snapshot.resources,
+      contentItems: stripHeavyInlineDataFromContent(snapshot.contentItems),
+    };
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2000);
+    fetch('/api/catalog-snapshot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...compactSnapshot,
+        version: version || Date.now(),
+        updatedAt: Date.now(),
+        ...(deletedIds ? { deletedIds } : {}),
+      }),
+      signal: controller.signal,
+    })
+      .catch(() => {})
+      .finally(() => window.clearTimeout(timer));
+  } catch {}
+}
+
+async function fetchServerCatalogSnapshotFallback(): Promise<CatalogSnapshot | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 1100);
+    const resp = await fetch('/api/catalog-snapshot', {
+      method: 'GET',
+      signal: controller.signal,
+    }).finally(() => window.clearTimeout(timer));
+
+    if (!resp.ok) return null;
+    const contentType = resp.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return null;
+
+    const data = await resp.json();
+    const snap = (data?.snapshot || data) as Partial<UnifiedCatalogStorage> | null;
+    if (!snap || !Array.isArray(snap.courses) || snap.courses.length === 0) {
+      return null;
+    }
+    return {
+      courses: sortCourses(snap.courses),
+      sections: Array.isArray(snap.sections) ? sortSections(snap.sections) : loadCachedSections(),
+      resources: Array.isArray(snap.resources) ? sortResources(snap.resources) : loadCachedResources(),
+      contentItems: Array.isArray(snap.contentItems)
+        ? sortContentItems(normalizeContentItems(snap.contentItems))
+        : loadCachedContentItems(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function saveCatalogToCache(
   partial: Partial<CatalogSnapshot>,
-  options: { version?: number; emit?: boolean; markSynced?: boolean } = {}
+  options: { version?: number; emit?: boolean; markSynced?: boolean; isRealData?: boolean; merge?: boolean } = {}
 ): CatalogSnapshot {
-  const { version, emit = true, markSynced = true } = options;
+  const { version, emit = true, markSynced = true, isRealData, merge = false } = options;
 
-  if (typeof window !== 'undefined') {
-    try {
-      if (partial.courses) {
-        localStorage.setItem(CACHED_COURSES_KEY, JSON.stringify(partial.courses));
-        if (partial.courses.length > 0) {
-          localStorage.setItem('raad_platform_seeder_initialized', 'true');
-        }
-      }
-      if (partial.sections) {
-        localStorage.setItem(CACHED_SECTIONS_KEY, JSON.stringify(partial.sections));
-        localStorage.setItem('raad_cached_admin_sections', JSON.stringify(partial.sections));
-      }
-      if (partial.resources) {
-        localStorage.setItem(CACHED_RESOURCES_KEY, JSON.stringify(partial.resources));
-        localStorage.setItem('raad_cached_admin_resources', JSON.stringify(partial.resources));
-      }
-      if (partial.contentItems) {
-        const normalized = normalizeContentItems(partial.contentItems);
-        localStorage.setItem(CACHED_CONTENT_ITEMS_KEY, JSON.stringify(normalized));
-        localStorage.setItem('raad_cached_admin_items', JSON.stringify(normalized));
-      }
-    } catch {}
+  const existingUnified = readUnifiedCatalogFromStorage();
+  const existingSnapshot = getCachedCatalogSnapshot();
+  const deletedIds = existingUnified?.deletedIds || emptyDeletedIds();
+
+  let nextCourses = existingSnapshot.courses;
+  let nextSections = existingSnapshot.sections;
+  let nextResources = existingSnapshot.resources;
+  let nextContentItems = existingSnapshot.contentItems;
+
+  if (partial.courses) {
+    nextCourses = sortCourses(
+      merge
+        ? mergeById(existingSnapshot.courses, partial.courses, deletedIds.courses, mergeCourseRecord)
+        : partial.courses
+    );
   }
+  if (partial.sections) {
+    nextSections = sortSections(
+      merge
+        ? mergeById(existingSnapshot.sections, partial.sections, deletedIds.sections)
+        : partial.sections
+    );
+  }
+  if (partial.resources) {
+    nextResources = sortResources(
+      merge
+        ? mergeById(existingSnapshot.resources, partial.resources, deletedIds.resources)
+        : partial.resources
+    );
+  }
+  if (partial.contentItems) {
+    const normalized = normalizeContentItems(partial.contentItems);
+    nextContentItems = sortContentItems(
+      merge
+        ? mergeById(existingSnapshot.contentItems, normalized, deletedIds.contentItems)
+        : normalized
+    );
+  }
+
+  const resolvedRealFlag =
+    isRealData !== undefined
+      ? isRealData
+      : markSynced || Boolean(existingUnified?.isRealSyncedData) || hasRealCatalogData();
+
+  const unified: UnifiedCatalogStorage = {
+    version: version ?? existingUnified?.version ?? readMeta().version ?? 0,
+    updatedAt: Date.now(),
+    isRealSyncedData: resolvedRealFlag,
+    courses: nextCourses,
+    sections: nextSections,
+    resources: nextResources,
+    contentItems: nextContentItems,
+    deletedIds,
+  };
+
+  persistUnifiedAndLegacyKeys(unified);
 
   if (markSynced) {
     const now = Date.now();
     catalogSyncedThisSession = true;
+    catalogQuotaBlockedState = false;
     writeMeta({
       coursesFetchedAt: now,
       contentFetchedAt: now,
@@ -300,12 +641,180 @@ export function saveCatalogToCache(
     });
   }
 
-  const snapshot = getCachedCatalogSnapshot();
+  const snapshot: CatalogSnapshot = {
+    courses: unified.courses,
+    sections: unified.sections,
+    resources: unified.resources,
+    contentItems: unified.contentItems,
+  };
+
+  emitCatalogAvailabilityStatus();
 
   if (emit && typeof window !== 'undefined') {
     try {
       window.dispatchEvent(new CustomEvent(CATALOG_UPDATED_EVENT, { detail: snapshot }));
     } catch {}
+  }
+
+  return snapshot;
+}
+
+/**
+ * Merges newly added or edited courses, sections, resources, or content items
+ * immediately into the unified localStorage catalog WITHOUT removing existing items.
+ */
+export function mergeUpsertCatalog(
+  partial: Partial<CatalogSnapshot>,
+  options: { version?: number; emit?: boolean; markSynced?: boolean; syncServer?: boolean } = {}
+): CatalogSnapshot {
+  const { version = Date.now(), emit = true, markSynced = true, syncServer = true } = options;
+  const existingUnified = readUnifiedCatalogFromStorage();
+  const existingSnapshot = getCachedCatalogSnapshot();
+  const baseDeleted = existingUnified?.deletedIds || emptyDeletedIds();
+
+  // If any re-saved entity ID was previously in deletedIds, un-delete it cleanly
+  const incomingCourseIds = new Set((partial.courses || []).map((c) => c.id));
+  const incomingSectionIds = new Set((partial.sections || []).map((s) => s.id));
+  const incomingResourceIds = new Set((partial.resources || []).map((r) => r.id));
+  const incomingItemIds = new Set((partial.contentItems || []).map((i) => i.id));
+
+  const nextDeleted: CatalogDeletedIds = {
+    courses: baseDeleted.courses.filter((id) => !incomingCourseIds.has(id)),
+    sections: baseDeleted.sections.filter((id) => !incomingSectionIds.has(id)),
+    resources: baseDeleted.resources.filter((id) => !incomingResourceIds.has(id)),
+    contentItems: baseDeleted.contentItems.filter((id) => !incomingItemIds.has(id)),
+  };
+
+  const mergedCourses = partial.courses
+    ? sortCourses(mergeById(existingSnapshot.courses, partial.courses, nextDeleted.courses, mergeCourseRecord))
+    : existingSnapshot.courses;
+
+  const mergedSections = partial.sections
+    ? sortSections(mergeById(existingSnapshot.sections, partial.sections, nextDeleted.sections))
+    : existingSnapshot.sections;
+
+  const mergedResources = partial.resources
+    ? sortResources(mergeById(existingSnapshot.resources, partial.resources, nextDeleted.resources))
+    : existingSnapshot.resources;
+
+  const mergedItems = partial.contentItems
+    ? sortContentItems(
+        mergeById(
+          existingSnapshot.contentItems,
+          normalizeContentItems(partial.contentItems),
+          nextDeleted.contentItems
+        )
+      )
+    : existingSnapshot.contentItems;
+
+  const unified: UnifiedCatalogStorage = {
+    version,
+    updatedAt: Date.now(),
+    isRealSyncedData: true,
+    courses: mergedCourses,
+    sections: mergedSections,
+    resources: mergedResources,
+    contentItems: mergedItems,
+    deletedIds: nextDeleted,
+  };
+
+  persistUnifiedAndLegacyKeys(unified);
+
+  if (markSynced) {
+    const now = Date.now();
+    catalogSyncedThisSession = true;
+    catalogQuotaBlockedState = false;
+    writeMeta({
+      coursesFetchedAt: now,
+      contentFetchedAt: now,
+      version,
+    });
+  }
+
+  const snapshot: CatalogSnapshot = {
+    courses: unified.courses,
+    sections: unified.sections,
+    resources: unified.resources,
+    contentItems: unified.contentItems,
+  };
+
+  emitCatalogAvailabilityStatus();
+
+  if (emit && typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent(CATALOG_UPDATED_EVENT, { detail: snapshot }));
+    } catch {}
+  }
+
+  if (syncServer) {
+    pushServerCatalogSnapshotSilent(snapshot, version, nextDeleted);
+  }
+
+  return snapshot;
+}
+
+/**
+ * Removes explicitly deleted course/section/resource/contentItem IDs from the unified catalog
+ * and records tombstones so stale caches never resurrect them.
+ */
+export function removeCatalogEntitiesFromCache(
+  targets: {
+    courseIds?: string[];
+    sectionIds?: string[];
+    resourceIds?: string[];
+    contentItemIds?: string[];
+  },
+  options: { version?: number; emit?: boolean; syncServer?: boolean } = {}
+): CatalogSnapshot {
+  const { version = Date.now(), emit = true, syncServer = true } = options;
+  const existingUnified = readUnifiedCatalogFromStorage();
+  const existingSnapshot = getCachedCatalogSnapshot();
+  const baseDeleted = existingUnified?.deletedIds || emptyDeletedIds();
+
+  const delCourseSet = new Set(targets.courseIds || []);
+  const delSecSet = new Set(targets.sectionIds || []);
+  const delResSet = new Set(targets.resourceIds || []);
+  const delItemSet = new Set(targets.contentItemIds || []);
+
+  const nextDeleted: CatalogDeletedIds = {
+    courses: Array.from(new Set([...baseDeleted.courses, ...delCourseSet])).slice(-300),
+    sections: Array.from(new Set([...baseDeleted.sections, ...delSecSet])).slice(-300),
+    resources: Array.from(new Set([...baseDeleted.resources, ...delResSet])).slice(-300),
+    contentItems: Array.from(new Set([...baseDeleted.contentItems, ...delItemSet])).slice(-300),
+  };
+
+  const unified: UnifiedCatalogStorage = {
+    version,
+    updatedAt: Date.now(),
+    isRealSyncedData: Boolean(existingUnified?.isRealSyncedData || hasRealCatalogData()),
+    courses: existingSnapshot.courses.filter((c) => !delCourseSet.has(c.id)),
+    sections: existingSnapshot.sections.filter((s) => !delSecSet.has(s.id)),
+    resources: existingSnapshot.resources.filter((r) => !delResSet.has(r.id)),
+    contentItems: existingSnapshot.contentItems.filter((i) => !delItemSet.has(i.id)),
+    deletedIds: nextDeleted,
+  };
+
+  persistUnifiedAndLegacyKeys(unified);
+  catalogSyncedThisSession = true;
+  writeMeta({ version, coursesFetchedAt: Date.now(), contentFetchedAt: Date.now() });
+
+  const snapshot: CatalogSnapshot = {
+    courses: unified.courses,
+    sections: unified.sections,
+    resources: unified.resources,
+    contentItems: unified.contentItems,
+  };
+
+  emitCatalogAvailabilityStatus();
+
+  if (emit && typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent(CATALOG_UPDATED_EVENT, { detail: snapshot }));
+    } catch {}
+  }
+
+  if (syncServer) {
+    pushServerCatalogSnapshotSilent(snapshot, version, nextDeleted);
   }
 
   return snapshot;
@@ -319,6 +828,56 @@ export function subscribeCatalogUpdated(listener: (snapshot: CatalogSnapshot) =>
   };
   window.addEventListener(CATALOG_UPDATED_EVENT, handler);
   return () => window.removeEventListener(CATALOG_UPDATED_EVENT, handler);
+}
+
+function overlayPendingLocalCatalogMutations(snapshot: CatalogSnapshot): CatalogSnapshot {
+  const pending = getPendingCatalogState();
+  if (pending.docs.length === 0 && pending.deletes.length === 0) {
+    return snapshot;
+  }
+
+  const deletedCourses = new Set(
+    pending.deletes.filter((d) => d.collection === 'courses').map((d) => d.docId)
+  );
+  const deletedSections = new Set(
+    pending.deletes.filter((d) => d.collection === 'sections').map((d) => d.docId)
+  );
+  const deletedResources = new Set(
+    pending.deletes.filter((d) => d.collection === 'resources').map((d) => d.docId)
+  );
+  const deletedItems = new Set(
+    pending.deletes.filter((d) => d.collection === 'content_items').map((d) => d.docId)
+  );
+
+  const pendingCourses = pending.docs
+    .filter((d) => d.collection === 'courses')
+    .map((d) => d.payload as unknown as CourseItem);
+  const pendingSections = pending.docs
+    .filter((d) => d.collection === 'sections')
+    .map((d) => d.payload as unknown as SectionItem);
+  const pendingResources = pending.docs
+    .filter((d) => d.collection === 'resources')
+    .map((d) => d.payload as unknown as ResourceItem);
+  const pendingItems = normalizeContentItems(
+    pending.docs
+      .filter((d) => d.collection === 'content_items')
+      .map((d) => d.payload as unknown as ContentItem)
+  );
+
+  return {
+    courses: sortCourses(
+      mergeById(snapshot.courses, pendingCourses, Array.from(deletedCourses), mergeCourseRecord)
+    ),
+    sections: sortSections(
+      mergeById(snapshot.sections, pendingSections, Array.from(deletedSections))
+    ),
+    resources: sortResources(
+      mergeById(snapshot.resources, pendingResources, Array.from(deletedResources))
+    ),
+    contentItems: sortContentItems(
+      mergeById(snapshot.contentItems, pendingItems, Array.from(deletedItems))
+    ),
+  };
 }
 
 let inFlightSync: Promise<CatalogSnapshot> | null = null;
@@ -340,7 +899,7 @@ async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<C
 
     const coursesList: CourseItem[] = [];
     coursesSnap.forEach((d) => coursesList.push({ id: d.id, ...d.data() } as CourseItem));
-    coursesList.sort((a, b) => (a.order || 0) - (b.order || 0));
+    sortCourses(coursesList);
 
     let sectionsList = loadCachedSections();
     let resourcesList = loadCachedResources();
@@ -349,15 +908,13 @@ async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<C
     if (sectionsSnap && !sectionsSnap.empty) {
       const list: SectionItem[] = [];
       sectionsSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as SectionItem));
-      list.sort((a, b) => (a.order || 0) - (b.order || 0));
-      sectionsList = list;
+      sectionsList = sortSections(list);
     }
 
     if (resourcesSnap && !resourcesSnap.empty) {
       const list: ResourceItem[] = [];
       resourcesSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as ResourceItem));
-      list.sort((a, b) => (a.order || 0) - (b.order || 0));
-      resourcesList = list;
+      resourcesList = sortResources(list);
     }
 
     if (itemsSnap && !itemsSnap.empty) {
@@ -372,21 +929,15 @@ async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<C
         }
         list.push(raw);
       });
-      list.sort((a, b) => {
-        const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-        const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-        if (tA !== tB) return tA - tB;
-        return (a.id || '').localeCompare(b.id || '');
-      });
-      itemsList = list;
+      itemsList = sortContentItems(list);
     }
 
-    return {
-      courses: coursesList.length > 0 ? coursesList : loadCachedCourses(),
+    return overlayPendingLocalCatalogMutations({
+      courses: coursesList.length > 0 ? sortCourses(coursesList) : loadCachedCourses(),
       sections: sectionsList,
       resources: resourcesList,
       contentItems: itemsList,
-    };
+    });
   } catch {
     return null;
   }
@@ -416,18 +967,34 @@ export async function syncCatalogFromFirestore({
   remoteVersion?: number;
   includeContent?: boolean;
 } = {}): Promise<CatalogSnapshot> {
-  if (!force && isCatalogCacheFresh(remoteVersion, includeContent)) {
+  if (!force && isCatalogCacheFresh(remoteVersion, includeContent) && hasRealCatalogData()) {
     catalogSyncedThisSession = true;
+    catalogQuotaBlockedState = false;
+    emitCatalogAvailabilityStatus();
     return getCachedCatalogSnapshot();
   }
 
-  // If Firestore free daily quota is already known to be exceeded, serve immediately from local/IndexedDB cache (0 network reads)
+  // If Firestore free daily quota is already known to be exceeded, serve immediately from local/IndexedDB/Server snapshot (0 Firestore reads)
   if (!force && isQuotaExceededActive()) {
+    if (hasRealCatalogData()) {
+      catalogQuotaBlockedState = false;
+      emitCatalogAvailabilityStatus();
+      return getCachedCatalogSnapshot();
+    }
     const idbSnap = await readCatalogFromIndexedDbCache(includeContent);
-    if (idbSnap) {
-      saveCatalogToCache(idbSnap, { emit: false, markSynced: false });
+    if (idbSnap && (idbSnap.courses.length > 0 || idbSnap.contentItems.length > 0)) {
+      catalogQuotaBlockedState = false;
+      saveCatalogToCache(idbSnap, { emit: true, markSynced: false, isRealData: true });
       return idbSnap;
     }
+    const serverSnap = await fetchServerCatalogSnapshotFallback();
+    if (serverSnap) {
+      catalogQuotaBlockedState = false;
+      saveCatalogToCache(serverSnap, { emit: true, markSynced: true, isRealData: true });
+      return serverSnap;
+    }
+    catalogQuotaBlockedState = true;
+    emitCatalogAvailabilityStatus();
     return getCachedCatalogSnapshot();
   }
 
@@ -446,8 +1013,11 @@ export async function syncCatalogFromFirestore({
         if (syncSeq === activeSyncSequence && !coursesSnap.empty) {
           const fastCourses: CourseItem[] = [];
           coursesSnap.forEach((d) => fastCourses.push({ id: d.id, ...d.data() } as CourseItem));
-          fastCourses.sort((a, b) => (a.order || 0) - (b.order || 0));
-          saveCatalogToCache({ courses: fastCourses }, { emit: true, markSynced: false });
+          const sortedFast = sortCourses(fastCourses);
+          saveCatalogToCache(
+            { courses: sortedFast },
+            { emit: true, markSynced: false, isRealData: true }
+          );
         }
         return coursesSnap;
       });
@@ -461,7 +1031,6 @@ export async function syncCatalogFromFirestore({
 
       const coursesList: CourseItem[] = [];
       coursesSnap.forEach((d) => coursesList.push({ id: d.id, ...d.data() } as CourseItem));
-      coursesList.sort((a, b) => (a.order || 0) - (b.order || 0));
 
       let sectionsList = loadCachedSections();
       let resourcesList = loadCachedResources();
@@ -470,15 +1039,13 @@ export async function syncCatalogFromFirestore({
       if (sectionsSnap) {
         const list: SectionItem[] = [];
         sectionsSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as SectionItem));
-        list.sort((a, b) => (a.order || 0) - (b.order || 0));
-        sectionsList = list;
+        sectionsList = sortSections(list);
       }
 
       if (resourcesSnap) {
         const list: ResourceItem[] = [];
         resourcesSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as ResourceItem));
-        list.sort((a, b) => (a.order || 0) - (b.order || 0));
-        resourcesList = list;
+        resourcesList = sortResources(list);
       }
 
       if (itemsSnap) {
@@ -493,44 +1060,70 @@ export async function syncCatalogFromFirestore({
           }
           list.push(raw);
         });
-        list.sort((a, b) => {
-          const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-          const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-          if (tA !== tB) return tA - tB;
-          return (a.id || '').localeCompare(b.id || '');
-        });
-        itemsList = list;
+        itemsList = sortContentItems(list);
       }
 
-      if (syncSeq === activeSyncSequence) {
-        saveCatalogToCache(
-          {
-            courses: coursesList,
-            ...(sectionsSnap ? { sections: sectionsList } : {}),
-            ...(resourcesSnap ? { resources: resourcesList } : {}),
-            ...(itemsSnap ? { contentItems: itemsList } : {}),
-          },
-          { version: remoteVersion, emit: true, markSynced: true }
-        );
-      }
-
-      return {
-        courses: coursesList,
+      const overlaid = overlayPendingLocalCatalogMutations({
+        courses: sortCourses(coursesList),
         sections: sectionsList,
         resources: resourcesList,
         contentItems: itemsList,
-      };
+      });
+
+      const hasSyncedPayload = overlaid.courses.length > 0 || overlaid.contentItems.length > 0;
+      if (syncSeq === activeSyncSequence) {
+        catalogQuotaBlockedState = false;
+        const savedSnap = saveCatalogToCache(
+          {
+            courses: overlaid.courses,
+            ...(sectionsSnap ? { sections: overlaid.sections } : {}),
+            ...(resourcesSnap ? { resources: overlaid.resources } : {}),
+            ...(itemsSnap ? { contentItems: overlaid.contentItems } : {}),
+          },
+          {
+            version: remoteVersion,
+            emit: true,
+            markSynced: hasSyncedPayload || !coursesSnap.metadata?.fromCache,
+            isRealData: hasSyncedPayload || !coursesSnap.metadata?.fromCache,
+          }
+        );
+        if (hasSyncedPayload) {
+          pushServerCatalogSnapshotSilent(savedSnap, remoteVersion);
+        }
+      }
+
+      return overlaid;
     } catch (err) {
       if (isQuotaExceededError(err)) {
         handleFirestoreError(err, OperationType.LIST, 'courses/catalog');
       } else {
         console.warn('Catalog sync fallback to cache:', err);
       }
+
+      if (hasRealCatalogData()) {
+        catalogQuotaBlockedState = false;
+        emitCatalogAvailabilityStatus();
+        return getCachedCatalogSnapshot();
+      }
+
       const idbSnap = await readCatalogFromIndexedDbCache(includeContent);
-      if (idbSnap) {
-        saveCatalogToCache(idbSnap, { emit: false, markSynced: false });
+      if (idbSnap && (idbSnap.courses.length > 0 || idbSnap.contentItems.length > 0)) {
+        catalogQuotaBlockedState = false;
+        saveCatalogToCache(idbSnap, { emit: true, markSynced: false, isRealData: true });
         return idbSnap;
       }
+
+      const serverSnap = await fetchServerCatalogSnapshotFallback();
+      if (serverSnap) {
+        catalogQuotaBlockedState = false;
+        saveCatalogToCache(serverSnap, { emit: true, markSynced: true, isRealData: true });
+        return serverSnap;
+      }
+
+      if (isQuotaExceededError(err) || isQuotaExceededActive()) {
+        catalogQuotaBlockedState = true;
+      }
+      emitCatalogAvailabilityStatus();
       return getCachedCatalogSnapshot();
     } finally {
       if (syncSeq === activeSyncSequence) {
@@ -545,19 +1138,36 @@ export async function syncCatalogFromFirestore({
 /**
  * Called from AdminPanel whenever admin creates, edits, or deletes
  * a course, section, resource, or content item.
- * Keeps the admin's own local cache up-to-date (0 self re-reads!) while bumping
- * system_settings/global.catalogUpdatedAt so remote students sync only on real updates.
+ * Keeps the admin's own local unified catalog up-to-date (0 self re-reads!) while bumping
+ * system_settings/global.catalogUpdatedAt (or queuing silently if offline/quota exceeded).
  */
-export async function bumpCatalogVersion(updatedSnapshot?: Partial<CatalogSnapshot>): Promise<void> {
+export async function bumpCatalogVersion(
+  updatedSnapshot?: Partial<CatalogSnapshot>,
+  options: { merge?: boolean } = {}
+): Promise<void> {
   const version = Date.now();
+  const { merge = true } = options;
   if (updatedSnapshot) {
-    saveCatalogToCache(updatedSnapshot, { version, emit: true, markSynced: true });
+    if (merge) {
+      mergeUpsertCatalog(updatedSnapshot, { version, emit: true, markSynced: true, syncServer: true });
+    } else {
+      const savedSnap = saveCatalogToCache(updatedSnapshot, {
+        version,
+        emit: true,
+        markSynced: true,
+        isRealData: true,
+      });
+      pushServerCatalogSnapshotSilent(savedSnap, version);
+    }
   } else {
     const now = Date.now();
     catalogSyncedThisSession = true;
+    catalogQuotaBlockedState = false;
     writeMeta({ version, coursesFetchedAt: now, contentFetchedAt: now });
+    emitCatalogAvailabilityStatus();
+    pushServerCatalogSnapshotSilent(getCachedCatalogSnapshot(), version);
   }
-  await runResilientFirestoreWrite(
+  const res = await runResilientFirestoreWrite(
     () =>
       setDoc(
         doc(db, 'system_settings', 'global'),
@@ -567,4 +1177,7 @@ export async function bumpCatalogVersion(updatedSnapshot?: Partial<CatalogSnapsh
     OperationType.WRITE,
     'system_settings/global'
   );
+  if (!res.synced) {
+    queueCatalogVersionBump(version);
+  }
 }

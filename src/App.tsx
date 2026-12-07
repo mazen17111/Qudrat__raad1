@@ -19,16 +19,20 @@ import {
   reportFirestoreListenerError,
   subscribeQuotaExceeded,
   isQuotaExceededActive,
+  prepareFirestoreRetryProbe,
   runResilientFirestoreWrite,
   FIRESTORE_PRICING_URL,
   FIRESTORE_UPGRADE_URL,
 } from './firebase';
 import { signOut, onAuthStateChanged } from 'firebase/auth';
 import {
+  CatalogAvailabilityStatus,
+  getCatalogAvailabilityStatus,
   loadCachedCourses,
   loadCachedSections,
   loadCachedResources,
   loadCachedContentItems,
+  subscribeCatalogStatus,
   syncCatalogFromFirestore,
   subscribeCatalogUpdated,
   isSettingsCacheFresh,
@@ -352,8 +356,15 @@ export default function App() {
     }
     return null;
   }, [currentUser, route, courses, activeCourseId]);
-  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(false);
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(() => isQuotaExceededActive());
   const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
+  const [catalogStatus, setCatalogStatus] = useState<CatalogAvailabilityStatus>(() =>
+    getCatalogAvailabilityStatus()
+  );
+  const [isCatalogSettled, setIsCatalogSettled] = useState<boolean>(() =>
+    getCatalogAvailabilityStatus().hasRealData
+  );
+  const [isRetryingCatalog, setIsRetryingCatalog] = useState<boolean>(false);
   const [showSplashScreen, setShowSplashScreen] = useState<boolean>(true);
   const [isSplashFading, setIsSplashFading] = useState<boolean>(false);
   const [splashProgress, setSplashProgress] = useState<number>(15);
@@ -679,6 +690,15 @@ export default function App() {
     });
   }, []);
 
+  useEffect(() => {
+    return subscribeCatalogStatus((status) => {
+      setCatalogStatus(status);
+      if (status.hasRealData) {
+        setIsCatalogSettled(true);
+      }
+    });
+  }, []);
+
   // Connect to Firestore system_settings ONLY after login/Admin using TTL-cached one-time getDoc (eliminates constant onSnapshot & duplicate testConnection read)
   useEffect(() => {
     if (!currentUser?.id && !isAdminOpen) return;
@@ -694,20 +714,27 @@ export default function App() {
     syncCatalogFromFirestore({
       remoteVersion: systemSettings.catalogUpdatedAt,
       includeContent: true,
-    }).then((snapshot) => {
-      if (cancelled) return;
-      setCourses(snapshot.courses);
-      setSections(snapshot.sections);
-      setResources(snapshot.resources);
-      setContentItems(snapshot.contentItems);
+    })
+      .then((snapshot) => {
+        if (cancelled) return;
+        setCourses(snapshot.courses);
+        setSections(snapshot.sections);
+        setResources(snapshot.resources);
+        setContentItems(snapshot.contentItems);
 
-      snapshot.courses.forEach((c) => {
-        if (c.imageUrl) {
-          const img = new Image();
-          img.src = c.imageUrl;
+        snapshot.courses.forEach((c) => {
+          if (c.imageUrl) {
+            const img = new Image();
+            img.src = c.imageUrl;
+          }
+        });
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCatalogStatus(getCatalogAvailabilityStatus());
+          setIsCatalogSettled(true);
         }
       });
-    });
 
     const unsubLocalCatalog = subscribeCatalogUpdated((snapshot) => {
       if (cancelled) return;
@@ -722,6 +749,39 @@ export default function App() {
       unsubLocalCatalog();
     };
   }, [currentUser?.id, systemSettings.catalogUpdatedAt]);
+
+  const handleRetryCatalogSync = async () => {
+    if (isRetryingCatalog) return;
+    setIsRetryingCatalog(true);
+    try {
+      await prepareFirestoreRetryProbe();
+      const freshSettings = await fetchLatestGlobalSettingsFromServer(2400, true);
+      if (!isQuotaExceededActive()) {
+        setIsQuotaExceeded(false);
+      }
+      const snapshot = await syncCatalogFromFirestore({
+        force: true,
+        remoteVersion: freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt,
+        includeContent: true,
+      });
+      if (snapshot) {
+        setCourses(snapshot.courses);
+        setSections(snapshot.sections);
+        setResources(snapshot.resources);
+        setContentItems(snapshot.contentItems);
+      }
+      setCatalogStatus(getCatalogAvailabilityStatus());
+    } finally {
+      setIsCatalogSettled(true);
+      setIsRetryingCatalog(false);
+    }
+  };
+
+  const isWaitingForCatalogDueToQuota = Boolean(
+    isCatalogSettled &&
+      !catalogStatus.hasRealData &&
+      (isQuotaExceeded || catalogStatus.quotaBlocked)
+  );
 
   // Sync platform logo to browser favicon and shortcuts across all browsers
   useEffect(() => {
@@ -1695,32 +1755,6 @@ export default function App() {
         className={isDarkMode ? 'dark min-h-screen bg-slate-950 text-white w-full max-w-full overflow-x-hidden' : 'light min-h-screen bg-white text-slate-900 w-full max-w-full overflow-x-hidden'}
         dir="rtl"
       >
-      {!isAdminOpen && currentUser && isQuotaExceeded && !isQuotaBannerDismissed && (
-        <div
-          className={`sticky top-0 z-[9998] px-4 py-2 border-b text-xs sm:text-sm ${
-            isDarkMode
-              ? 'bg-slate-900/95 border-amber-500/40 text-amber-200'
-              : 'bg-amber-50/95 border-amber-200 text-amber-900'
-          }`}
-        >
-          <div className="max-w-6xl mx-auto flex items-center justify-between gap-3 font-semibold">
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
-              <span className="truncate">
-                يتم الآن العمل بسلاسة من الذاكرة المحلية — بياناتك واختباراتك محفوظة بأمان وستُزامن تلقائياً فور توفر الاتصال بالسحابة.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsQuotaBannerDismissed(true)}
-              className="p-1 rounded-lg hover:bg-black/10 transition shrink-0 cursor-pointer"
-              aria-label="إغلاق التنبيه"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
       {isAdminOpen && isQuotaExceeded && !isQuotaBannerDismissed && (
         <div className="sticky top-0 z-[9999] bg-amber-500/95 text-slate-950 px-4 py-2.5 shadow-lg border-b border-amber-600">
           <div className="max-w-6xl mx-auto flex items-start sm:items-center justify-between gap-3 text-xs sm:text-sm font-bold">
@@ -1783,7 +1817,7 @@ export default function App() {
             <ErrorBoundary fallbackTitle="واجهة الكورسات">
               <CoursesPortal
                 currentUser={currentUser}
-                courses={courses}
+                courses={isWaitingForCatalogDueToQuota ? [] : courses}
                 systemSettings={systemSettings}
                 isDarkMode={isDarkMode}
                 toggleDarkMode={toggleDarkMode}
@@ -1791,6 +1825,9 @@ export default function App() {
                 onSecretTriggerAdmin={handleSecretTriggerAdmin}
                 onActivateCourse={handleActivateCourse}
                 onSelectCourse={handleSelectCourse}
+                isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
+                isRetryingCatalog={isRetryingCatalog}
+                onRetryCatalogSync={handleRetryCatalogSync}
                 currentThemeColor={courseThemeColor}
                 onSelectThemeColor={handleSelectCourseThemeColor}
                 customThemeHex={customThemeHex}
@@ -1821,6 +1858,9 @@ export default function App() {
                   } catch {}
                   navigateTo('/courses');
                 }}
+                isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
+                isRetryingCatalog={isRetryingCatalog}
+                onRetryCatalogSync={handleRetryCatalogSync}
                 currentThemeColor={courseThemeColor}
                 onSelectThemeColor={handleSelectCourseThemeColor}
                 customThemeHex={customThemeHex}

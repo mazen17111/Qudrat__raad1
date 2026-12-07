@@ -58,6 +58,7 @@ import {
   saveCustomBackgroundHex,
 } from '../utils/backgroundTheme';
 import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
+import { CatalogWaitingCard } from './CatalogWaitingCard';
 import {
   CoursesListView,
   getCoursesRoutePath,
@@ -87,6 +88,9 @@ interface CoursesPortalProps {
   onSelectBackgroundTheme?: (theme: PortalBackgroundTheme) => void;
   customBackgroundHex?: string;
   onSelectCustomBackgroundHex?: (hex: string) => void;
+  isWaitingForCatalogDueToQuota?: boolean;
+  isRetryingCatalog?: boolean;
+  onRetryCatalogSync?: () => void;
 }
 
 const CourseCoverImage: React.FC<{
@@ -353,6 +357,9 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   onSelectBackgroundTheme,
   customBackgroundHex,
   onSelectCustomBackgroundHex,
+  isWaitingForCatalogDueToQuota = false,
+  isRetryingCatalog = false,
+  onRetryCatalogSync,
 }) => {
   const { dialect, setDialect, t } = useDialect();
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
@@ -388,6 +395,10 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   const enterBtnStyle = useMemo(
     () => getEnterPlatformButtonStyle(currentThemeColor, activeCustomThemeHex),
     [currentThemeColor, activeCustomThemeHex]
+  );
+  const waitingPrimaryColor = useMemo(
+    () => getEffectiveCourseTheme(currentThemeColor, systemSettings.activeTheme, activeCustomThemeHex).primary,
+    [currentThemeColor, systemSettings.activeTheme, activeCustomThemeHex]
   );
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
@@ -564,7 +575,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
       id: 'paid',
       title: t.coursesEnrolledTitle,
       subtitle: t.portalEnrolledDesc,
-      count: paidCourses.length,
+      count: isWaitingForCatalogDueToQuota ? undefined : paidCourses.length,
       icon: <Award className="w-4 h-4 sm:w-5 sm:h-5" />,
       accentColor: 'text-emerald-400',
       activeClass: isDarkMode
@@ -575,7 +586,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
       id: 'available',
       title: t.coursesAvailableTitle,
       subtitle: t.portalAvailableDesc,
-      count: sortedCourses.length,
+      count: isWaitingForCatalogDueToQuota ? undefined : sortedCourses.length,
       icon: <BookOpen className="w-4 h-4 sm:w-5 sm:h-5" />,
       accentColor: 'text-blue-400',
       activeClass: isDarkMode
@@ -1398,84 +1409,96 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           {/* 1. ENROLLED COURSES */}
           {activeListView === 'paid' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-                <div>
-                  <h3 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                    {t.coursesEnrolledTitle} ({paidCourses.length})
-                  </h3>
-                  <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                    {t.portalEnrolledBannerSub}
-                  </p>
-                </div>
-                <span className="text-xs font-bold text-emerald-500">{t.portalAvailableTag}</span>
-              </div>
-
-              {paidCourses.length === 0 ? (
-                <div
-                  data-bg-surface={bgSurface?.tone}
-                  style={
-                    bgSurface
-                      ? {
-                          backgroundColor: bgSurface.menuBg,
-                          borderColor: bgSurface.menuBorder,
-                          color: bgSurface.textPrimary,
-                          backdropFilter: 'blur(14px)',
-                        }
-                      : undefined
-                  }
-                  className={`p-10 sm:p-14 rounded-2xl border text-center space-y-5 ${
-                    bgSurface
-                      ? ''
-                      : isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 text-slate-300'
-                      : 'bg-white border-slate-200 text-slate-700 shadow-sm'
-                  }`}
-                >
-                  <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-600/15 border border-blue-500/30 text-blue-400 flex items-center justify-center">
-                    <Sparkles className="w-8 h-8" />
-                  </div>
-
-                  <div className="space-y-2 max-w-md mx-auto">
-                    <div className="text-xs font-bold text-amber-400 flex items-center justify-center gap-1.5">
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>{t.portalEmptyBadge}</span>
-                    </div>
-                    <h4 className={`text-lg sm:text-xl font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      {t.portalEmptyTitle}
-                    </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                      {t.portalEmptyDesc}
-                    </p>
-                  </div>
-
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveListView('available')}
-                      data-preserve-colors="true"
-                      className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm transition cursor-pointer"
-                    >
-                      <Zap className="w-4 h-4" />
-                      <span>{t.portalEmptyBtn}</span>
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
+              {paidCourses.length === 0 && isWaitingForCatalogDueToQuota && onRetryCatalogSync ? (
+                <CatalogWaitingCard
+                  isDarkMode={isDarkMode}
+                  bgSurface={bgSurface}
+                  primaryColor={waitingPrimaryColor}
+                  isRetrying={isRetryingCatalog}
+                  onRetry={onRetryCatalogSync}
+                />
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                  {paidCourses.map((course) => (
-                    <MemoEnrolledCourseCard
-                      key={course.id}
-                      course={course}
-                      isDarkMode={isDarkMode}
-                      bgSurface={bgSurface}
-                      enterBtnClass={enterBtnClass}
-                      enterBtnStyle={enterBtnStyle}
-                      enterCourseLabel={t.enterCourseBtn}
-                      onSelectCourse={onSelectCourse}
-                    />
-                  ))}
-                </div>
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <div>
+                      <h3 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                        {t.coursesEnrolledTitle} ({paidCourses.length})
+                      </h3>
+                      <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                        {t.portalEnrolledBannerSub}
+                      </p>
+                    </div>
+                    <span className="text-xs font-bold text-emerald-500">{t.portalAvailableTag}</span>
+                  </div>
+
+                  {paidCourses.length === 0 ? (
+                    <div
+                      data-bg-surface={bgSurface?.tone}
+                      style={
+                        bgSurface
+                          ? {
+                              backgroundColor: bgSurface.menuBg,
+                              borderColor: bgSurface.menuBorder,
+                              color: bgSurface.textPrimary,
+                              backdropFilter: 'blur(14px)',
+                            }
+                          : undefined
+                      }
+                      className={`p-10 sm:p-14 rounded-2xl border text-center space-y-5 ${
+                        bgSurface
+                          ? ''
+                          : isDarkMode
+                          ? 'bg-[#0f1623] border-slate-800 text-slate-300'
+                          : 'bg-white border-slate-200 text-slate-700 shadow-sm'
+                      }`}
+                    >
+                      <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-600/15 border border-blue-500/30 text-blue-400 flex items-center justify-center">
+                        <Sparkles className="w-8 h-8" />
+                      </div>
+
+                      <div className="space-y-2 max-w-md mx-auto">
+                        <div className="text-xs font-bold text-amber-400 flex items-center justify-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>{t.portalEmptyBadge}</span>
+                        </div>
+                        <h4 className={`text-lg sm:text-xl font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                          {t.portalEmptyTitle}
+                        </h4>
+                        <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                          {t.portalEmptyDesc}
+                        </p>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveListView('available')}
+                          data-preserve-colors="true"
+                          className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm transition cursor-pointer"
+                        >
+                          <Zap className="w-4 h-4" />
+                          <span>{t.portalEmptyBtn}</span>
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                      {paidCourses.map((course) => (
+                        <MemoEnrolledCourseCard
+                          key={course.id}
+                          course={course}
+                          isDarkMode={isDarkMode}
+                          bgSurface={bgSurface}
+                          enterBtnClass={enterBtnClass}
+                          enterBtnStyle={enterBtnStyle}
+                          enterCourseLabel={t.enterCourseBtn}
+                          onSelectCourse={onSelectCourse}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -1483,63 +1506,75 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           {/* 2. AVAILABLE COURSES */}
           {activeListView === 'available' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-                <div>
-                  <h3 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                    {t.coursesAvailableTitle} ({sortedCourses.length})
-                  </h3>
-                  <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                    {t.portalAvailableBannerSub}
-                  </p>
-                </div>
-                <span className="text-xs font-bold text-blue-400">{t.portalBadge}</span>
-              </div>
-
-              {sortedCourses.length === 0 ? (
-                <div
-                  data-bg-surface={bgSurface?.tone}
-                  style={
-                    bgSurface
-                      ? {
-                          backgroundColor: bgSurface.menuBg,
-                          borderColor: bgSurface.menuBorder,
-                          color: bgSurface.textPrimary,
-                        }
-                      : undefined
-                  }
-                  className={`p-12 rounded-2xl border text-center space-y-2 ${
-                    bgSurface
-                      ? ''
-                      : isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 text-slate-400'
-                      : 'bg-white border-slate-200 text-slate-600'
-                  }`}
-                >
-                  <BookOpen className="w-10 h-10 mx-auto text-slate-500 opacity-50" />
-                  <p className="font-bold text-sm">لا توجد كورسات مضافة حالياً</p>
-                  <p className="text-xs">سيقوم المشرف بإضافة وتحديث الدورات التعليمية قريباً.</p>
-                </div>
+              {sortedCourses.length === 0 && isWaitingForCatalogDueToQuota && onRetryCatalogSync ? (
+                <CatalogWaitingCard
+                  isDarkMode={isDarkMode}
+                  bgSurface={bgSurface}
+                  primaryColor={waitingPrimaryColor}
+                  isRetrying={isRetryingCatalog}
+                  onRetry={onRetryCatalogSync}
+                />
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                  {sortedCourses.map((course, idx) => (
-                    <MemoAvailableCourseCard
-                      key={course.id}
-                      course={course}
-                      idx={idx}
-                      isEnrolled={enrolledCourseIdSet.has(course.id)}
-                      isDarkMode={isDarkMode}
-                      bgSurface={bgSurface}
-                      enterBtnClass={enterBtnClass}
-                      enterBtnStyle={enterBtnStyle}
-                      courseCardTag={t.courseCardTag}
-                      enterCourseBtn={t.enterCourseBtn}
-                      activatePaidBtn={t.activatePaidBtn}
-                      activateFreeBtn={t.activateFreeBtn}
-                      onSelectCourseId={setSelectedCourseId}
-                      onActivateClick={handleActivateClick}
-                    />
-                  ))}
-                </div>
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <div>
+                      <h3 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                        {t.coursesAvailableTitle} ({sortedCourses.length})
+                      </h3>
+                      <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                        {t.portalAvailableBannerSub}
+                      </p>
+                    </div>
+                    <span className="text-xs font-bold text-blue-400">{t.portalBadge}</span>
+                  </div>
+
+                  {sortedCourses.length === 0 ? (
+                    <div
+                      data-bg-surface={bgSurface?.tone}
+                      style={
+                        bgSurface
+                          ? {
+                              backgroundColor: bgSurface.menuBg,
+                              borderColor: bgSurface.menuBorder,
+                              color: bgSurface.textPrimary,
+                            }
+                          : undefined
+                      }
+                      className={`p-12 rounded-2xl border text-center space-y-2 ${
+                        bgSurface
+                          ? ''
+                          : isDarkMode
+                          ? 'bg-[#0f1623] border-slate-800 text-slate-400'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <BookOpen className="w-10 h-10 mx-auto text-slate-500 opacity-50" />
+                      <p className="font-bold text-sm">لا توجد كورسات مضافة حالياً</p>
+                      <p className="text-xs">سيقوم المشرف بإضافة وتحديث الدورات التعليمية قريباً.</p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                      {sortedCourses.map((course, idx) => (
+                        <MemoAvailableCourseCard
+                          key={course.id}
+                          course={course}
+                          idx={idx}
+                          isEnrolled={enrolledCourseIdSet.has(course.id)}
+                          isDarkMode={isDarkMode}
+                          bgSurface={bgSurface}
+                          enterBtnClass={enterBtnClass}
+                          enterBtnStyle={enterBtnStyle}
+                          courseCardTag={t.courseCardTag}
+                          enterCourseBtn={t.enterCourseBtn}
+                          activatePaidBtn={t.activatePaidBtn}
+                          activateFreeBtn={t.activateFreeBtn}
+                          onSelectCourseId={setSelectedCourseId}
+                          onActivateClick={handleActivateClick}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

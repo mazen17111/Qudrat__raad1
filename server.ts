@@ -2495,6 +2495,106 @@ app.post('/api/telegram/purge-cached-user', (req: Request, res: Response) => {
   res.json({ ok: true, purged: changed });
 });
 
+// Shared fallback unified catalog snapshot (helps brand-new devices load real courses/content even during Firestore daily quota exhaustion)
+const catalogSnapshotFilePath = path.join(uploadBaseDir, 'catalog_snapshot.json');
+interface ServerCatalogSnapshot {
+  version: number;
+  updatedAt: number;
+  courses: any[];
+  sections: any[];
+  resources: any[];
+  contentItems: any[];
+  deletedIds?: {
+    courses?: string[];
+    sections?: string[];
+    resources?: string[];
+    contentItems?: string[];
+  };
+}
+let serverCatalogSnapshotCache: ServerCatalogSnapshot | null = (() => {
+  try {
+    if (fs.existsSync(catalogSnapshotFilePath)) {
+      const raw = fs.readFileSync(catalogSnapshotFilePath, 'utf-8');
+      const parsed = JSON.parse(raw) as ServerCatalogSnapshot;
+      if (parsed && Array.isArray(parsed.courses)) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
+})();
+
+function mergeServerCatalogEntities<T extends { id?: string }>(
+  existing: T[],
+  incoming: T[],
+  deletedIds: string[] = []
+): T[] {
+  const deletedSet = new Set(deletedIds);
+  const map = new Map<string, T>();
+  for (const item of existing) {
+    if (item?.id && !deletedSet.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of incoming) {
+    if (!item?.id || deletedSet.has(item.id)) continue;
+    const prev = map.get(item.id);
+    map.set(item.id, prev ? { ...prev, ...item } : item);
+  }
+  return Array.from(map.values());
+}
+
+app.get('/api/catalog-snapshot', (_req: Request, res: Response) => {
+  if (!serverCatalogSnapshotCache || !Array.isArray(serverCatalogSnapshotCache.courses) || serverCatalogSnapshotCache.courses.length === 0) {
+    return res.status(404).json({ ok: false, snapshot: null });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ ok: true, snapshot: serverCatalogSnapshotCache });
+});
+
+app.post('/api/catalog-snapshot', (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const prev = serverCatalogSnapshotCache || {
+      version: 0,
+      updatedAt: 0,
+      courses: [],
+      sections: [],
+      resources: [],
+      contentItems: [],
+      deletedIds: { courses: [], sections: [], resources: [], contentItems: [] },
+    };
+    const deletedIds = {
+      courses: Array.isArray(body.deletedIds?.courses) ? body.deletedIds.courses : prev.deletedIds?.courses || [],
+      sections: Array.isArray(body.deletedIds?.sections) ? body.deletedIds.sections : prev.deletedIds?.sections || [],
+      resources: Array.isArray(body.deletedIds?.resources) ? body.deletedIds.resources : prev.deletedIds?.resources || [],
+      contentItems: Array.isArray(body.deletedIds?.contentItems) ? body.deletedIds.contentItems : prev.deletedIds?.contentItems || [],
+    };
+    const next: ServerCatalogSnapshot = {
+      version: Number(body.version) || Date.now(),
+      updatedAt: Number(body.updatedAt) || Date.now(),
+      courses: Array.isArray(body.courses)
+        ? mergeServerCatalogEntities(prev.courses, body.courses, deletedIds.courses)
+        : prev.courses,
+      sections: Array.isArray(body.sections)
+        ? mergeServerCatalogEntities(prev.sections, body.sections, deletedIds.sections)
+        : prev.sections,
+      resources: Array.isArray(body.resources)
+        ? mergeServerCatalogEntities(prev.resources, body.resources, deletedIds.resources)
+        : prev.resources,
+      contentItems: Array.isArray(body.contentItems)
+        ? mergeServerCatalogEntities(prev.contentItems, body.contentItems, deletedIds.contentItems)
+        : prev.contentItems,
+      deletedIds,
+    };
+    serverCatalogSnapshotCache = next;
+    fs.writeFile(catalogSnapshotFilePath, JSON.stringify(next), 'utf-8', () => {});
+    return res.json({ ok: true });
+  } catch {
+    return res.status(400).json({ ok: false });
+  }
+});
+
 async function startServer() {
   const httpServer = http.createServer(app);
   httpServer.requestTimeout = 15 * 60 * 1000;

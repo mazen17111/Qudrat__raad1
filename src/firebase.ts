@@ -265,6 +265,19 @@ export function subscribeQuotaExceeded(listener: QuotaListener): () => void {
   };
 }
 
+export async function prepareFirestoreRetryProbe(): Promise<void> {
+  quotaExceededState = false;
+  quotaErrorMessage = '';
+  if (isBrowserEnv) {
+    try {
+      sessionStorage.removeItem(QUOTA_EXCEEDED_SESSION_KEY);
+    } catch {}
+  }
+  try {
+    await enableNetwork(firestoreDb);
+  } catch {}
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errorMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {

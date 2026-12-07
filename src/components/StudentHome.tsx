@@ -14,7 +14,6 @@ import {
   Tv,
   Bell,
   CheckCircle,
-  ExternalLink,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -99,6 +98,9 @@ import {
 import { saveCatalogToCache, syncCatalogFromFirestore } from '../utils/firestoreCache';
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
+import { FileOpenChoiceModal } from './FileOpenChoiceModal';
+import { InteractiveFileViewerModal } from './InteractiveFileViewerModal';
+import { CatalogWaitingCard } from './CatalogWaitingCard';
 import {
   CourseViewTab,
   getCourseRoutePath,
@@ -131,6 +133,9 @@ interface StudentHomeProps {
   preloadedSections?: SectionItem[];
   preloadedResources?: ResourceItem[];
   preloadedContentItems?: ContentItem[];
+  isWaitingForCatalogDueToQuota?: boolean;
+  isRetryingCatalog?: boolean;
+  onRetryCatalogSync?: () => void;
 }
 
 interface SupervisorContactButtonsProps {
@@ -455,10 +460,20 @@ const MemoFileRow = React.memo<{
   idx: number;
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
-}>(({ file, idx, isDarkMode, bgSurface }) => {
+  onSelectFile: (file: ContentItem) => void;
+}>(({ file, idx, isDarkMode, bgSurface, onSelectFile }) => {
   const fileLink = file.url || file.fileData;
   return (
     <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelectFile(file)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelectFile(file);
+        }
+      }}
       style={
         bgSurface
           ? {
@@ -468,41 +483,42 @@ const MemoFileRow = React.memo<{
             }
           : undefined
       }
-      className={`raad-attachment-card raad-list-row p-3 rounded-xl border flex items-center justify-between text-xs ${
+      className={`raad-attachment-card raad-list-row p-3 rounded-xl border flex items-center justify-between gap-2.5 text-xs cursor-pointer transition-all group ${
         bgSurface
-          ? ''
+          ? 'hover:opacity-95'
           : isDarkMode
-          ? 'bg-[#0b1120]/80 border-slate-800/80'
-          : 'bg-slate-50/70 border-slate-200'
+          ? 'bg-[#0b1120]/80 border-slate-800/80 hover:border-emerald-500/50 hover:bg-[#101726]'
+          : 'bg-slate-50/80 border-slate-200 hover:border-emerald-400 hover:bg-white'
       }`}
     >
       <div className="flex items-center gap-2.5 min-w-0">
         <span className={`text-[11px] font-bold tabular-nums shrink-0 ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
           {String(idx + 1).padStart(2, '0')}
         </span>
-        <div className="raad-attachment-icon p-2 rounded-lg bg-emerald-500/15 text-emerald-500 shrink-0">
+        <div className="raad-attachment-icon p-2 rounded-lg bg-emerald-500/15 text-emerald-500 shrink-0 transition-transform group-hover:scale-105">
           <FileText className="w-4 h-4" />
         </div>
         <div className="min-w-0">
           <div className={`font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>{file.title}</div>
           <div className={`text-[10px] ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-            {file.fileSize || 'ملف PDF جاهز للتحميل'}
+            {file.fileSize || 'مستند جاهز للفتح'}
           </div>
         </div>
       </div>
 
       {fileLink ? (
-        <a
-          href={fileLink}
-          download={file.fileName || `${file.title}.pdf`}
-          target="_blank"
-          rel="noopener noreferrer"
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectFile(file);
+          }}
           data-preserve-colors="true"
-          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 transition shrink-0"
+          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 transition shrink-0 cursor-pointer"
         >
-          <Download className="w-3.5 h-3.5" />
-          <span>تحميل</span>
-        </a>
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>فتح</span>
+        </button>
       ) : (
         <span className="text-[10px] text-slate-500 font-bold shrink-0">مرفق</span>
       )}
@@ -530,6 +546,9 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   preloadedSections,
   preloadedResources,
   preloadedContentItems,
+  isWaitingForCatalogDueToQuota = false,
+  isRetryingCatalog = false,
+  onRetryCatalogSync,
 }) => {
   const { t } = useDialect();
   const bgSurface = useMemo(
@@ -808,6 +827,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   const [lessonPipTrigger, setLessonPipTrigger] = useState<number>(0);
   const lessonPipActionRef = useRef<(() => void) | null>(null);
   const [showIntroModal, setShowIntroModal] = useState<boolean>(false);
+  const [fileForOpenChoice, setFileForOpenChoice] = useState<ContentItem | null>(null);
+  const [viewingFile, setViewingFile] = useState<ContentItem | null>(null);
   const isShowingIntroOnLeft = route.kind === 'course' ? route.isIntro : false;
   const setIsShowingIntroOnLeft = useCallback(
     (show: boolean) => {
@@ -2115,8 +2136,24 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         </div>
       )}
 
-      {/* If Course has no sections/content yet */}
-      {courseSections.length === 0 ? (
+      {/* If waiting for catalog due to quota on a new device, or Course has no sections/content yet */}
+      {isWaitingForCatalogDueToQuota && onRetryCatalogSync && (courseSections.length === 0 || courseContentItems.length === 0) ? (
+        <main
+          data-portal-main="true"
+          className="relative z-10 flex-1 px-4 py-12 sm:py-16 flex items-center justify-center max-w-2xl mx-auto w-full"
+        >
+          <div className="w-full">
+            <CatalogWaitingCard
+              isDarkMode={isDarkMode}
+              bgSurface={bgSurface}
+              primaryColor={activeTheme?.primary}
+              isRetrying={isRetryingCatalog}
+              onRetry={onRetryCatalogSync}
+              onBackToCourses={onBackToCourses}
+            />
+          </div>
+        </main>
+      ) : courseSections.length === 0 ? (
         <main
           data-portal-main="true"
           className="relative z-10 flex-1 px-4 py-16 flex items-center justify-center max-w-2xl mx-auto w-full text-center"
@@ -2309,81 +2346,197 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   {/* 3. Resource Content Tabs & Items */}
                   {effectiveResourceId && (
                     <div className="p-4 space-y-3.5">
-                      <div
-                        style={
-                          bgSurface
-                            ? {
-                                backgroundColor: bgSurface.menuItemBg,
-                                borderColor: bgSurface.menuBorder,
-                              }
-                            : undefined
-                        }
-                        className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${
-                          bgSurface
-                            ? ''
-                            : isDarkMode
-                            ? 'bg-[#0b1120] border-slate-800'
-                            : 'bg-slate-100 border-slate-200'
-                        }`}
-                      >
+                      <div className="grid grid-cols-3 gap-2 sm:gap-2.5" role="tablist" aria-label="أقسام المحتوى">
+                        {/* Videos Rectangular Card */}
                         <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeTab === 'videos'}
                           onClick={() => {
                             pauseAllVideos();
                             setActiveTab('videos');
                           }}
                           data-active-menu-item={activeTab === 'videos' ? 'true' : undefined}
                           data-preserve-colors={activeTab === 'videos' ? 'true' : undefined}
-                          className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer ${
+                          className={`min-h-[76px] p-2.5 sm:p-3 rounded-2xl border flex flex-col justify-between gap-2 text-right transition-all duration-200 cursor-pointer relative overflow-hidden active:scale-[0.98] hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                             activeTab === 'videos'
-                              ? 'text-white'
+                              ? 'bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-700 border-blue-400/70 text-white shadow-lg shadow-blue-600/25'
+                              : bgSurface
+                              ? 'hover:opacity-95'
                               : isDarkMode
-                              ? 'text-slate-400 hover:text-white'
-                              : 'text-slate-600 hover:text-slate-950'
+                              ? 'bg-[#0b1120]/90 border-slate-800/90 hover:border-blue-500/45 text-slate-200'
+                              : 'bg-white border-slate-200 hover:border-blue-300 text-slate-900 shadow-xs'
                           }`}
                           style={
-                            activeTab === 'videos' ? { backgroundColor: activeTheme?.primary || '#2563eb' } : {}
+                            activeTab !== 'videos' && bgSurface
+                              ? {
+                                  backgroundColor: bgSurface.menuItemBg,
+                                  borderColor: bgSurface.menuBorder,
+                                  color: bgSurface.textPrimary,
+                                }
+                              : undefined
                           }
                         >
-                          <PlayCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span className="tabular-nums">{t.videosTab} ({resourceVideos.length})</span>
+                          <div className="flex items-center justify-between gap-1.5 w-full">
+                            <span
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-transform ${
+                                activeTab === 'videos'
+                                  ? 'bg-white/20 text-white'
+                                  : isDarkMode
+                                  ? 'bg-blue-500/15 text-blue-400'
+                                  : 'bg-blue-50 text-blue-600'
+                              }`}
+                            >
+                              <PlayCircle className="w-4 h-4" />
+                            </span>
+                            <span
+                              className={`text-base sm:text-lg font-black tabular-nums leading-none ${
+                                activeTab === 'videos'
+                                  ? 'text-white'
+                                  : isDarkMode
+                                  ? 'text-blue-300'
+                                  : 'text-blue-700'
+                              }`}
+                            >
+                              {resourceVideos.length}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="text-[11px] sm:text-xs font-extrabold truncate whitespace-nowrap">
+                              {t.videosTab}
+                            </span>
+                            {activeTab === 'videos' && (
+                              <span className="h-1 w-3.5 rounded-full bg-white/85 shrink-0" aria-hidden="true" />
+                            )}
+                          </div>
                         </button>
 
+                        {/* Exams Rectangular Card */}
                         <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeTab === 'exams'}
                           onClick={() => {
                             pauseAllVideos();
                             setActiveTab('exams');
                           }}
                           data-active-menu-item={activeTab === 'exams' ? 'true' : undefined}
                           data-preserve-colors={activeTab === 'exams' ? 'true' : undefined}
-                          className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer ${
+                          className={`min-h-[76px] p-2.5 sm:p-3 rounded-2xl border flex flex-col justify-between gap-2 text-right transition-all duration-200 cursor-pointer relative overflow-hidden active:scale-[0.98] hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
                             activeTab === 'exams'
-                              ? 'bg-amber-600 text-white'
+                              ? 'bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 border-amber-300/70 text-white shadow-lg shadow-amber-500/25'
+                              : bgSurface
+                              ? 'hover:opacity-95'
                               : isDarkMode
-                              ? 'text-slate-400 hover:text-white'
-                              : 'text-slate-600 hover:text-slate-950'
+                              ? 'bg-[#0b1120]/90 border-slate-800/90 hover:border-amber-500/45 text-slate-200'
+                              : 'bg-white border-slate-200 hover:border-amber-300 text-slate-900 shadow-xs'
                           }`}
+                          style={
+                            activeTab !== 'exams' && bgSurface
+                              ? {
+                                  backgroundColor: bgSurface.menuItemBg,
+                                  borderColor: bgSurface.menuBorder,
+                                  color: bgSurface.textPrimary,
+                                }
+                              : undefined
+                          }
                         >
-                          <Award className="w-3.5 h-3.5 shrink-0" />
-                          <span className="tabular-nums">{t.examsTab} ({resourceExams.length})</span>
+                          <div className="flex items-center justify-between gap-1.5 w-full">
+                            <span
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-transform ${
+                                activeTab === 'exams'
+                                  ? 'bg-white/20 text-white'
+                                  : isDarkMode
+                                  ? 'bg-amber-500/15 text-amber-400'
+                                  : 'bg-amber-50 text-amber-600'
+                              }`}
+                            >
+                              <Award className="w-4 h-4" />
+                            </span>
+                            <span
+                              className={`text-base sm:text-lg font-black tabular-nums leading-none ${
+                                activeTab === 'exams'
+                                  ? 'text-white'
+                                  : isDarkMode
+                                  ? 'text-amber-300'
+                                  : 'text-amber-700'
+                              }`}
+                            >
+                              {resourceExams.length}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="text-[11px] sm:text-xs font-extrabold truncate whitespace-nowrap">
+                              {t.examsTab}
+                            </span>
+                            {activeTab === 'exams' && (
+                              <span className="h-1 w-3.5 rounded-full bg-white/85 shrink-0" aria-hidden="true" />
+                            )}
+                          </div>
                         </button>
 
+                        {/* Files Rectangular Card */}
                         <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeTab === 'files'}
                           onClick={() => {
                             pauseAllVideos();
                             setActiveTab('files');
                           }}
                           data-active-menu-item={activeTab === 'files' ? 'true' : undefined}
                           data-preserve-colors={activeTab === 'files' ? 'true' : undefined}
-                          className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap transition cursor-pointer ${
+                          className={`min-h-[76px] p-2.5 sm:p-3 rounded-2xl border flex flex-col justify-between gap-2 text-right transition-all duration-200 cursor-pointer relative overflow-hidden active:scale-[0.98] hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                             activeTab === 'files'
-                              ? 'bg-emerald-600 text-white'
+                              ? 'bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 border-emerald-400/70 text-white shadow-lg shadow-emerald-600/25'
+                              : bgSurface
+                              ? 'hover:opacity-95'
                               : isDarkMode
-                              ? 'text-slate-400 hover:text-white'
-                              : 'text-slate-600 hover:text-slate-950'
+                              ? 'bg-[#0b1120]/90 border-slate-800/90 hover:border-emerald-500/45 text-slate-200'
+                              : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-900 shadow-xs'
                           }`}
+                          style={
+                            activeTab !== 'files' && bgSurface
+                              ? {
+                                  backgroundColor: bgSurface.menuItemBg,
+                                  borderColor: bgSurface.menuBorder,
+                                  color: bgSurface.textPrimary,
+                                }
+                              : undefined
+                          }
                         >
-                          <FileText className="w-3.5 h-3.5 shrink-0" />
-                          <span className="tabular-nums">{t.filesTab} ({resourceFiles.length})</span>
+                          <div className="flex items-center justify-between gap-1.5 w-full">
+                            <span
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-transform ${
+                                activeTab === 'files'
+                                  ? 'bg-white/20 text-white'
+                                  : isDarkMode
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-emerald-50 text-emerald-600'
+                              }`}
+                            >
+                              <FileText className="w-4 h-4" />
+                            </span>
+                            <span
+                              className={`text-base sm:text-lg font-black tabular-nums leading-none ${
+                                activeTab === 'files'
+                                  ? 'text-white'
+                                  : isDarkMode
+                                  ? 'text-emerald-300'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              {resourceFiles.length}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="text-[11px] sm:text-xs font-extrabold truncate whitespace-nowrap">
+                              {t.filesTab}
+                            </span>
+                            {activeTab === 'files' && (
+                              <span className="h-1 w-3.5 rounded-full bg-white/85 shrink-0" aria-hidden="true" />
+                            )}
+                          </div>
                         </button>
                       </div>
 
@@ -2437,7 +2590,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noFilesMsg}</div>
                           ) : (
                             resourceFiles.map((file, fIdx) => (
-                              <MemoFileRow key={file.id} file={file} idx={fIdx} isDarkMode={isDarkMode} bgSurface={bgSurface} />
+                              <MemoFileRow
+                                key={file.id}
+                                file={file}
+                                idx={fIdx}
+                                isDarkMode={isDarkMode}
+                                bgSurface={bgSurface}
+                                onSelectFile={(selectedFile) => {
+                                  pauseAllVideos();
+                                  setFileForOpenChoice(selectedFile);
+                                }}
+                              />
                             ))
                           )}
                         </div>
@@ -3111,7 +3274,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             <div
                               key={linkedFl.id}
                               style={linkedFileTheme.cardStyle}
-                              className={`raad-card-interactive raad-attachment-card rounded-[26px] border-[1.5px] transition-all duration-300 hover:-translate-y-0.5 group relative overflow-hidden ${linkedFileTheme.cardBg}`}
+                              onClick={fileLink ? () => {
+                                pauseAllVideos();
+                                setFileForOpenChoice(linkedFl);
+                              } : undefined}
+                              className={`raad-card-interactive raad-attachment-card rounded-[26px] border-[1.5px] transition-all duration-300 hover:-translate-y-0.5 group relative overflow-hidden ${fileLink ? 'cursor-pointer' : ''} ${linkedFileTheme.cardBg}`}
                             >
                               {/* Layered Rich Transparent Study Folio & Blueprint Artwork Across Wide Canvas */}
                               <div
@@ -3288,18 +3455,21 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                 {/* Left Side (RTL Prominent Action Rail) */}
                                 <div className="shrink-0 flex flex-wrap sm:flex-nowrap items-center gap-2.5 lg:justify-end">
                                   {fileLink ? (
-                                    <a
-                                      href={fileLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        pauseAllVideos();
+                                        setFileForOpenChoice(linkedFl);
+                                      }}
                                       data-preserve-colors={needsLightFileCtaText ? 'true' : undefined}
                                       style={linkedFileTheme.buttonStyle}
                                       className={`group/btn flex-1 lg:flex-initial lg:min-w-[185px] py-3.5 px-5 rounded-2xl ${linkedFileTheme.button} font-black text-sm transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shadow-lg`}
                                     >
-                                      <ExternalLink className="w-4 h-4 shrink-0" />
+                                      <BookOpen className="w-4 h-4 shrink-0" />
                                       <span>فتح وقراءة الملف</span>
                                       <ChevronLeft className="w-4 h-4 shrink-0 transition-transform duration-200 group-hover/btn:-translate-x-1" />
-                                    </a>
+                                    </button>
                                   ) : (
                                     <div
                                       className={`flex-1 lg:flex-initial py-3.5 px-5 rounded-2xl font-bold text-xs text-center ${
@@ -3316,6 +3486,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                     <a
                                       href={fileLink}
                                       download={linkedFl.fileName || 'document.pdf'}
+                                      onClick={(e) => e.stopPropagation()}
                                       style={linkedFileTheme.badgeStyle}
                                       className={`py-3.5 px-4 rounded-2xl border transition flex items-center justify-center gap-1.5 shrink-0 cursor-pointer font-black text-xs sm:text-sm whitespace-nowrap hover:scale-[1.03] ${
                                         isDarkMode
@@ -3703,6 +3874,24 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           primaryColor={activeTheme?.primary || '#2563eb'}
         />
       )}
+
+      {/* ================= FILE OPEN CHOICE & INTERACTIVE FILE VIEWER ================= */}
+      <FileOpenChoiceModal
+        file={fileForOpenChoice}
+        isDarkMode={isDarkMode}
+        onClose={() => setFileForOpenChoice(null)}
+        onOpenInside={(selectedFile) => {
+          setFileForOpenChoice(null);
+          setViewingFile(selectedFile);
+        }}
+      />
+
+      <InteractiveFileViewerModal
+        file={viewingFile}
+        currentUser={currentUser}
+        isDarkMode={isDarkMode}
+        onClose={() => setViewingFile(null)}
+      />
     </div>
   );
 };
