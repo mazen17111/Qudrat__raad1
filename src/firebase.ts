@@ -24,16 +24,25 @@ import firebaseConfig from '../firebase-applet-config.json';
 import { SystemSettings, ThemeConfig, SectionItem, ResourceItem, ContentItem, CourseItem } from './types';
 
 const isBrowserEnv = typeof window !== 'undefined';
-const QUOTA_EXCEEDED_SESSION_KEY = 'raad_firestore_quota_exceeded_utc_v1';
+const QUOTA_EXCEEDED_SESSION_KEY = 'raad_firestore_quota_exceeded_pt_v2';
 
-function getTodayUtcDateStr(): string {
-  return new Date().toISOString().slice(0, 10);
+function getTodayPacificDateStr(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
 }
 
 function readPersistedQuotaExceeded(): boolean {
   if (!isBrowserEnv) return false;
   try {
-    return sessionStorage.getItem(QUOTA_EXCEEDED_SESSION_KEY) === getTodayUtcDateStr();
+    return sessionStorage.getItem(QUOTA_EXCEEDED_SESSION_KEY) === getTodayPacificDateStr();
   } catch {
     return false;
   }
@@ -42,7 +51,7 @@ function readPersistedQuotaExceeded(): boolean {
 function persistQuotaExceededForToday(): void {
   if (!isBrowserEnv) return;
   try {
-    sessionStorage.setItem(QUOTA_EXCEEDED_SESSION_KEY, getTodayUtcDateStr());
+    sessionStorage.setItem(QUOTA_EXCEEDED_SESSION_KEY, getTodayPacificDateStr());
   } catch {}
 }
 

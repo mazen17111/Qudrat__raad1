@@ -102,6 +102,7 @@ import {
   reportFirestoreListenerError,
   isQuotaExceededActive,
   isQuotaExceededError,
+  prepareFirestoreRetryProbe,
   runResilientFirestoreWrite,
 } from '../firebase';
 import {
@@ -152,12 +153,14 @@ import {
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import {
-  fetchServerStudentsDirectoryFallback,
+  fetchServerStudentsDirectoryMeta,
+  fetchServerStudentsDirectorySnapshot,
   getAllLocalFallbackStudents,
   loadAdminStudentsDirectory,
   loadCachedStudentsCount,
   pushStudentToServerDirectorySilent,
   pushStudentsListToServerDirectorySilent,
+  removeStudentFromLocalDirectory,
   saveAccountEnrolledCourses,
   saveAdminStudentsDirectory,
   savePersistentStudentProfile,
@@ -171,6 +174,8 @@ import {
   setDoc,
   addDoc,
   getDocs,
+  getDocsFromServer,
+  getCountFromServer,
   query,
   where,
   writeBatch
@@ -184,7 +189,10 @@ import {
 
 const ADMIN_STUDENTS_SYNCED_AT_KEY = 'raad_cached_admin_students_at';
 const ADMIN_ATTEMPTS_CACHE_KEY = 'raad_cached_admin_exam_attempts';
+const LAST_FIRESTORE_COUNT_KEY = 'raad_last_firestore_users_count_v1';
+const ADMIN_COUNT_CHECKED_AT_KEY = 'raad_cached_admin_users_count_checked_at_v1';
 const ADMIN_STUDENTS_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const COUNT_CHECK_COOLDOWN_MS = 60 * 1000; // 60 seconds throttle for 1-read count verification
 const ADMIN_BANNED_ACCOUNTS_TTL_MS = 30 * 60 * 1000; // 30 minutes
 let adminStudentsSyncedThisSession = false;
 let adminBannedAccountsSyncedThisSession = false;
@@ -247,17 +255,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return Math.max(loadAdminStudentsDirectory().length, loadCachedStudentsCount());
   });
   const studentsRef = useRef<StudentUser[]>(students);
+  const serverDirectoryVersionRef = useRef<number>(0);
   useEffect(() => {
     studentsRef.current = students;
-    if (students.length > 0 || adminStudentsSyncedThisSession) {
+    if (adminStudentsSyncedThisSession) {
       setStableStudentCount(students.length);
+    } else if (students.length > 0) {
+      setStableStudentCount((prev) => Math.max(prev, students.length));
     }
   }, [students]);
 
-  // Live sync whenever a student logs in, registers, or is deleted locally
+  // Live sync whenever a student logs in, registers, or is deleted locally or in another browser tab
   useEffect(() => {
     return subscribeStudentsDirectory((updatedList) => {
       const active = filterActiveStudentsList(updatedList);
+      const current = studentsRef.current;
+      const unchanged =
+        active.length === current.length &&
+        active.every((s, idx) => s.id === current[idx]?.id && s.isIndividuallyBlocked === current[idx]?.isIndividuallyBlocked);
+      if (unchanged) return;
       studentsRef.current = active;
       setStudents(active);
       setStableStudentCount(active.length);
@@ -624,7 +640,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return activeList;
   };
 
-  // Helper to update students in React state, persistent directory cache, and notify App.tsx cleanly
+  // Helper to update students in React state, persistent directory cache, and notify App.tsx + other tabs cleanly
   const updateLocalStudents = (
     updater: (prev: StudentUser[]) => StudentUser[],
     updatedStudent?: StudentUser
@@ -633,7 +649,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     studentsRef.current = next;
     setStudents(next);
     setStableStudentCount(next.length);
-    saveAdminStudentsDirectory(next, { emit: false });
+    saveAdminStudentsDirectory(next, { emit: true });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('raad-students-updated', {
@@ -709,48 +725,232 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return Boolean(res.synced);
   };
 
+  const readSyncedFirestoreCountMeta = (): { firestoreCount: number; activeCount: number } | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(LAST_FIRESTORE_COUNT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed.firestoreCount === 'number' &&
+        typeof parsed.activeCount === 'number'
+      ) {
+        return parsed;
+      }
+    } catch {}
+    return null;
+  };
+
+  const saveSyncedFirestoreCountMeta = (firestoreCount: number, activeCount: number) => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(
+        LAST_FIRESTORE_COUNT_KEY,
+        JSON.stringify({ firestoreCount, activeCount, updatedAt: Date.now() })
+      );
+    } catch {}
+  };
+
+  const mergeAuthoritativeRemoteStudents = (remoteUsers: StudentUser[]): StudentUser[] => {
+    const activeRemote = filterActiveStudentsList(remoteUsers);
+    const seenIds = new Set<string>();
+    const seenTg = new Set<string>();
+    const seenEmails = new Set<string>();
+
+    for (const u of activeRemote) {
+      if (u.id) seenIds.add(u.id);
+      if (u.telegramId) seenTg.add(String(u.telegramId).trim());
+      if (u.email && !u.email.toLowerCase().endsWith('@telegram.user')) {
+        seenEmails.add(u.email.trim().toLowerCase());
+      }
+    }
+
+    const extraFallbackTg: StudentUser[] = [];
+    for (const localSt of filterActiveStudentsList(getAllLocalFallbackStudents([]))) {
+      if (!localSt.id.startsWith('tg_')) continue;
+      const tgStr = localSt.telegramId ? String(localSt.telegramId).trim() : '';
+      const cleanEmail = localSt.email ? localSt.email.trim().toLowerCase() : '';
+      if (
+        seenIds.has(localSt.id) ||
+        (tgStr && seenTg.has(tgStr)) ||
+        (cleanEmail && !cleanEmail.endsWith('@telegram.user') && seenEmails.has(cleanEmail))
+      ) {
+        continue;
+      }
+      extraFallbackTg.push(localSt);
+    }
+
+    const combined = [...activeRemote, ...extraFallbackTg];
+    combined.sort((a, b) => {
+      const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tB - tA;
+    });
+    return combined;
+  };
+
+  const fetchAllFirestoreUsersFromServerFirst = async () => {
+    try {
+      return await Promise.race([
+        getDocsFromServer(collection(db, 'users')),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 6000)),
+      ]);
+    } catch (serverErr) {
+      if (isQuotaExceededError(serverErr)) {
+        throw serverErr;
+      }
+      return await Promise.race([
+        getDocs(collection(db, 'users')),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
+      ]);
+    }
+  };
+
+  const syncAuthoritativeStudentsCountAndDirectory = async (
+    options: { forceFull?: boolean; bypassCooldown?: boolean; isCancelled?: () => boolean } = {}
+  ): Promise<number> => {
+    const { forceFull = false, bypassCooldown = false, isCancelled } = options;
+
+    // Step 1: Always sync shared Express server directory first (0 Firestore reads if cached)
+    const serverSnap = await fetchServerStudentsDirectorySnapshot({
+      sync: forceFull || studentsRef.current.length <= 1,
+    });
+    if (isCancelled?.()) return studentsRef.current.length;
+
+    if (serverSnap) {
+      serverDirectoryVersionRef.current = Math.max(
+        serverDirectoryVersionRef.current,
+        serverSnap.version || 0
+      );
+      if (serverSnap.students.length > 0 || serverSnap.firestoreCount === 0) {
+        const mergedServer =
+          serverSnap.firestoreCount !== null
+            ? mergeAuthoritativeRemoteStudents(serverSnap.students)
+            : filterActiveStudentsList(getAllLocalFallbackStudents(serverSnap.students));
+        if (mergedServer.length > 0 || serverSnap.firestoreCount === 0) {
+          studentsRef.current = mergedServer;
+          setStudents(mergedServer);
+          setStableStudentCount(mergedServer.length);
+          saveAdminStudentsDirectory(mergedServer, { emit: false });
+          if (serverSnap.firestoreCount !== null) {
+            saveSyncedFirestoreCountMeta(serverSnap.firestoreCount, mergedServer.length);
+            adminStudentsSyncedThisSession = true;
+          }
+        }
+      } else if (studentsRef.current.length > 0) {
+        pushStudentsListToServerDirectorySilent(studentsRef.current);
+      }
+    }
+
+    // Step 2: Quota-saving count verification via getCountFromServer (costs ONLY 1 read unit)
+    if (forceFull) {
+      await prepareFirestoreRetryProbe();
+    } else if (isQuotaExceededActive() && studentsRef.current.length <= 1) {
+      try {
+        const lastRetryAt = Number(localStorage.getItem('raad_admin_quota_retry_at_v1') || '0');
+        if (Date.now() - lastRetryAt >= 10 * 60 * 1000) {
+          localStorage.setItem('raad_admin_quota_retry_at_v1', String(Date.now()));
+          await prepareFirestoreRetryProbe();
+        }
+      } catch {}
+    }
+    if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return Math.max(studentsRef.current.length, stableStudentCount);
+    }
+
+    let lastCheckedAt = 0;
+    try {
+      lastCheckedAt = Number(localStorage.getItem(ADMIN_COUNT_CHECKED_AT_KEY) || '0');
+    } catch {}
+
+    const canUseCooldown =
+      !forceFull &&
+      !bypassCooldown &&
+      Date.now() - lastCheckedAt < COUNT_CHECK_COOLDOWN_MS &&
+      studentsRef.current.length > 1;
+    if (canUseCooldown) {
+      return studentsRef.current.length;
+    }
+
+    try {
+      localStorage.setItem(ADMIN_COUNT_CHECKED_AT_KEY, String(Date.now()));
+    } catch {}
+
+    try {
+      const countSnap = await Promise.race([
+        getCountFromServer(collection(db, 'users')),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
+      ]);
+      if (isCancelled?.() || !countSnap) {
+        return Math.max(studentsRef.current.length, stableStudentCount);
+      }
+
+      const firestoreCount = Number(countSnap.data()?.count ?? 0);
+      const savedMeta = readSyncedFirestoreCountMeta();
+      const needsFullDocsFetch =
+        forceFull ||
+        !savedMeta ||
+        firestoreCount !== savedMeta.firestoreCount ||
+        studentsRef.current.length < Math.min(firestoreCount, savedMeta.activeCount) ||
+        (firestoreCount > 1 && studentsRef.current.length <= 1);
+
+      if (!needsFullDocsFetch) {
+        adminStudentsSyncedThisSession = true;
+        setStableStudentCount(studentsRef.current.length);
+        try {
+          localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+        } catch {}
+        return studentsRef.current.length;
+      }
+
+      if (firestoreCount > studentsRef.current.length) {
+        setStableStudentCount((prev) => Math.max(prev, firestoreCount));
+      }
+
+      const uSnap = await fetchAllFirestoreUsersFromServerFirst();
+      if (isCancelled?.() || !uSnap) {
+        return Math.max(studentsRef.current.length, firestoreCount);
+      }
+
+      const firebaseList: StudentUser[] = [];
+      uSnap.forEach((d) => firebaseList.push({ id: d.id, ...d.data() } as StudentUser));
+      const activeUsers = mergeAuthoritativeRemoteStudents(firebaseList);
+
+      studentsRef.current = activeUsers;
+      setStudents(activeUsers);
+      setStableStudentCount(activeUsers.length);
+      adminStudentsSyncedThisSession = true;
+      syncedAdminStudentAttemptIds.clear();
+      saveAdminStudentsDirectory(activeUsers, { emit: false });
+      saveSyncedFirestoreCountMeta(firestoreCount, activeUsers.length);
+      if (activeUsers.length > 0) {
+        pushStudentsListToServerDirectorySilent(activeUsers);
+      }
+      try {
+        localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+      } catch {}
+      return activeUsers.length;
+    } catch (err) {
+      reportFirestoreListenerError(err, OperationType.LIST, 'users');
+      return Math.max(studentsRef.current.length, stableStudentCount);
+    }
+  };
+
   // Manual Full Data Refresh directly from Firebase with strict quota & timeout guard
   const handleManualRefreshAllData = async () => {
     setIsRefreshingData(true);
     try {
-      const usersReadPromise = isQuotaExceededActive()
-        ? Promise.resolve(null)
-        : Promise.race([
-            getDocs(collection(db, 'users')).catch((fallbackErr) => {
-              reportFirestoreListenerError(fallbackErr, OperationType.LIST, 'users');
-              return null;
-            }),
-            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
-          ]);
+      await prepareFirestoreRetryProbe();
 
-      const [uSnap, catalogSnap] = await Promise.all([
-        usersReadPromise,
+      const [finalCount, catalogSnap] = await Promise.all([
+        syncAuthoritativeStudentsCountAndDirectory({ forceFull: true, bypassCooldown: true }),
         syncCatalogFromFirestore({
           force: !isQuotaExceededActive(),
           remoteVersion: systemSettings.catalogUpdatedAt,
           includeContent: true,
         }),
       ]);
-
-      let finalCount = stableStudentCount;
-      if (uSnap) {
-        const firebaseList: StudentUser[] = [];
-        uSnap.forEach((d) => firebaseList.push({ id: d.id, ...d.data() } as StudentUser));
-        const activeUsers = filterActiveStudentsList(firebaseList);
-        studentsRef.current = activeUsers;
-        setStudents(activeUsers);
-        setStableStudentCount(activeUsers.length);
-        finalCount = activeUsers.length;
-        adminStudentsSyncedThisSession = true;
-        syncedAdminStudentAttemptIds.clear();
-        saveAdminStudentsDirectory(activeUsers, { emit: false });
-        if (activeUsers.length > 0) {
-          pushStudentsListToServerDirectorySilent(activeUsers);
-        }
-        try {
-          localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-        } catch (e) {}
-      }
 
       setSections(catalogSnap.sections);
       setResources(catalogSnap.resources);
@@ -766,7 +966,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err: any) {
       if (isQuotaExceededError(err)) {
         reportFirestoreListenerError(err, OperationType.LIST, 'users');
-        notifySave(`تم التحديث من النسخة المحلية المحفوظة (${stableStudentCount} طالب).`);
+        notifySave(`تم التحديث من النسخة المحلية المحفوظة (${Math.max(students.length, stableStudentCount)} طالب).`);
       } else {
         console.warn('Manual refresh error:', err);
         notifySave('حدث خطأ أثناء جلب التحديثات');
@@ -776,7 +976,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Load catalog + authoritative Firebase student list & count
+  // Load catalog + authoritative count-first student list + real-time server SSE sync
   useEffect(() => {
     let cancelled = false;
 
@@ -815,61 +1015,99 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     });
 
-    // 2. Sync shared server student directory immediately (0 Firestore reads)
-    void fetchServerStudentsDirectoryFallback().then((serverUsers) => {
-      if (cancelled || !serverUsers || serverUsers.length === 0) return;
-      const merged = filterActiveStudentsList(getAllLocalFallbackStudents(serverUsers));
-      if (merged.length > 0) {
-        studentsRef.current = merged;
-        setStudents(merged);
-        setStableStudentCount(merged.length);
-        saveAdminStudentsDirectory(merged, { emit: false });
-      }
+    // 2. Count-first synchronization (server snapshot + 1-read getCountFromServer verification)
+    void syncAuthoritativeStudentsCountAndDirectory({
+      bypassCooldown: true,
+      isCancelled: () => cancelled,
     });
 
-    // 3. Cache-first Firestore users read: only read when cache TTL expired & not already synced this session
-    let studentsCacheFresh = adminStudentsSyncedThisSession;
-    if (!studentsCacheFresh) {
-      try {
-        const lastSyncedAt = Number(localStorage.getItem(ADMIN_STUDENTS_SYNCED_AT_KEY) || '0');
-        if (lastSyncedAt > 0 && Date.now() - lastSyncedAt < ADMIN_STUDENTS_TTL_MS && studentsRef.current.length > 0) {
-          studentsCacheFresh = true;
-          adminStudentsSyncedThisSession = true;
-        }
-      } catch {}
-    }
-
-    if (!studentsCacheFresh && !isQuotaExceededActive()) {
-      Promise.race([
-        getDocs(collection(db, 'users')),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
-      ])
-        .then((snapshot) => {
-          if (cancelled || !snapshot) return;
-          const list: StudentUser[] = [];
-          snapshot.forEach((d) => {
-            list.push({ id: d.id, ...d.data() } as StudentUser);
-          });
-          const activeFirebaseUsers = filterActiveStudentsList(getAllLocalFallbackStudents(list));
-          studentsRef.current = activeFirebaseUsers;
-          setStudents(activeFirebaseUsers);
-          setStableStudentCount(activeFirebaseUsers.length);
-          saveAdminStudentsDirectory(activeFirebaseUsers, { emit: false });
-          adminStudentsSyncedThisSession = true;
-          if (activeFirebaseUsers.length > 0) {
-            pushStudentsListToServerDirectorySilent(activeFirebaseUsers);
-          }
+    // 3. Real-time Server-Sent Events stream (0 Firestore reads/writes) for instant login/delete propagation
+    let eventSource: EventSource | null = null;
+    try {
+      if (typeof EventSource !== 'undefined') {
+        eventSource = new EventSource('/api/students-directory/events');
+        eventSource.onmessage = (ev) => {
+          if (cancelled) return;
           try {
-            localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-          } catch (e) {}
-        })
-        .catch((error) => {
-          reportFirestoreListenerError(error, OperationType.LIST, 'users');
-        });
-    }
+            const payload = JSON.parse(ev.data || '{}');
+            const incomingVersion = typeof payload.version === 'number' ? payload.version : 0;
+            const incomingCount = typeof payload.count === 'number' ? payload.count : -1;
+            const shouldPull =
+              payload.type === 'updated' ||
+              incomingVersion > serverDirectoryVersionRef.current ||
+              (incomingCount >= 0 && incomingCount !== studentsRef.current.length);
+            if (!shouldPull) return;
+
+            if (incomingVersion > serverDirectoryVersionRef.current) {
+              serverDirectoryVersionRef.current = incomingVersion;
+            }
+            void fetchServerStudentsDirectorySnapshot().then((snap) => {
+              if (cancelled || !snap) return;
+              serverDirectoryVersionRef.current = Math.max(
+                serverDirectoryVersionRef.current,
+                snap.version || 0
+              );
+              const nextList =
+                snap.firestoreCount !== null
+                  ? mergeAuthoritativeRemoteStudents(snap.students)
+                  : filterActiveStudentsList(getAllLocalFallbackStudents(snap.students));
+              studentsRef.current = nextList;
+              setStudents(nextList);
+              setStableStudentCount(nextList.length);
+              saveAdminStudentsDirectory(nextList, { emit: false });
+              if (snap.firestoreCount !== null) {
+                saveSyncedFirestoreCountMeta(snap.firestoreCount, nextList.length);
+                adminStudentsSyncedThisSession = true;
+              }
+            });
+          } catch {}
+        };
+      }
+    } catch {}
+
+    // 4. Lightweight visibility/focus check (0 Firestore reads when unchanged)
+    let lastFocusMetaCheckAt = 0;
+    const handleVisibilityOrFocus = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusMetaCheckAt < 20_000) return;
+      lastFocusMetaCheckAt = now;
+
+      void fetchServerStudentsDirectoryMeta(false).then((meta) => {
+        if (cancelled) return;
+        if (
+          meta &&
+          (meta.version > serverDirectoryVersionRef.current || meta.count !== studentsRef.current.length)
+        ) {
+          void syncAuthoritativeStudentsCountAndDirectory({
+            bypassCooldown: false,
+            isCancelled: () => cancelled,
+          });
+          return;
+        }
+        try {
+          const lastCountAt = Number(localStorage.getItem(ADMIN_COUNT_CHECKED_AT_KEY) || '0');
+          if (now - lastCountAt >= COUNT_CHECK_COOLDOWN_MS) {
+            void syncAuthoritativeStudentsCountAndDirectory({
+              bypassCooldown: false,
+              isCancelled: () => cancelled,
+            });
+          }
+        } catch {}
+      });
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       cancelled = true;
+      if (eventSource) {
+        try {
+          eventSource.close();
+        } catch {}
+      }
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [systemSettings.catalogUpdatedAt]);
 
@@ -1484,7 +1722,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         telegramId: targetStudent.telegramId,
       });
 
-      // 3. Update local admin student list immediately
+      removeStudentFromLocalDirectory({
+        id: targetStudent.id,
+        email: targetStudent.email,
+        telegramId: targetStudent.telegramId,
+      });
+
+      // 3. Update local admin student list immediately & propagate to other tabs
       updateLocalStudents((prev) => prev.filter((st) => st.id !== targetStudent.id));
 
       notifySave(
@@ -1537,7 +1781,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           () => deleteDoc(doc(db, 'users', targetStudent.id)),
           OperationType.DELETE,
           `users/${targetStudent.id}`
-        );
+        ).then((delRes) => {
+          if (delRes.synced) {
+            const prevMeta = readSyncedFirestoreCountMeta();
+            if (prevMeta && prevMeta.firestoreCount > 0) {
+              saveSyncedFirestoreCountMeta(prevMeta.firestoreCount - 1, studentsRef.current.length);
+            }
+          }
+        });
       }
 
       if (targetStudent.telegramId || targetStudent.id) {
@@ -3860,7 +4111,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <Users className="w-4 h-4 shrink-0 text-blue-400" />
             <span className="tabular-nums whitespace-nowrap">
-              {`عدد الطلاب: ${students.length > 0 ? students.length : stableStudentCount}`}
+              {`عدد الطلاب: ${Math.max(students.length, stableStudentCount)}`}
             </span>
           </button>
 

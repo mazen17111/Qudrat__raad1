@@ -12,6 +12,7 @@ import crypto from 'crypto';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
   setDoc,
@@ -21,7 +22,9 @@ import {
   query,
   where,
   getDocs,
+  getCountFromServer,
   addDoc,
+  enableNetwork,
   disableNetwork,
   setLogLevel
 } from 'firebase/firestore';
@@ -196,7 +199,8 @@ loadLocalMediaIndex();
 // ================= SERVER FIREBASE FIRESTORE INIT =================
 let telegramDb: any = null;
 let firestoreQuotaBackoffUntil = 0;
-const FIRESTORE_QUOTA_BACKOFF_MS = 60 * 60 * 1000; // 1 hour
+let firestoreQuotaBackoffStartedAt = 0;
+const FIRESTORE_QUOTA_BACKOFF_MS = 5 * 60 * 1000; // 5 minutes (1-read probe retry when quota may have reset)
 
 function isServerQuotaLogString(text: string): boolean {
   const lower = text.toLowerCase();
@@ -215,7 +219,8 @@ function isServerQuotaLogString(text: string): boolean {
 
 function activateServerFirestoreQuotaBackoff() {
   const firstTrigger = Date.now() >= firestoreQuotaBackoffUntil;
-  firestoreQuotaBackoffUntil = Date.now() + FIRESTORE_QUOTA_BACKOFF_MS;
+  firestoreQuotaBackoffStartedAt = Date.now();
+  firestoreQuotaBackoffUntil = firestoreQuotaBackoffStartedAt + FIRESTORE_QUOTA_BACKOFF_MS;
   try {
     setLogLevel('silent');
   } catch {}
@@ -292,7 +297,15 @@ try {
   if (fs.existsSync(cfgPath)) {
     const firebaseConfig = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     const fbApp = initializeApp(firebaseConfig, 'serverTelegramApp');
-    telegramDb = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
+    try {
+      telegramDb = initializeFirestore(
+        fbApp,
+        { experimentalAutoDetectLongPolling: true },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      telegramDb = getFirestore(fbApp, firebaseConfig.firestoreDatabaseId);
+    }
     console.log('[Server] Firebase Firestore initialized successfully');
   }
 } catch (err: any) {
@@ -1930,10 +1943,80 @@ loadLocalTelegramUsersCache();
 
 // Persistent Shared Students Directory (tracks all Email, Google, and Telegram logins across browsers even during Firestore quota limits)
 const studentsDirectoryFilePath = path.join(uploadBaseDir, 'students_directory.json');
+const studentsSyncMetaFilePath = path.join(uploadBaseDir, '.students_sync_meta.json');
 const studentsDirectoryCache = new Map<string, any>();
+let studentsDirectoryVersion = Date.now();
+let lastServerFirestoreUsersCount: number | null = null;
+let lastServerFirestoreSyncedCount: number | null = null;
+let lastServerFirestoreCountCheckAt = 0;
+let inFlightServerFirestoreSync: Promise<void> | null = null;
+const studentsDirectorySseClients = new Set<Response>();
+
+function loadServerStudentsSyncMeta() {
+  try {
+    if (fs.existsSync(studentsSyncMetaFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(studentsSyncMetaFilePath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.lastSyncedCount === 'number' && parsed.lastSyncedCount >= 0) {
+          lastServerFirestoreSyncedCount = parsed.lastSyncedCount;
+        }
+        if (typeof parsed.lastUsersCount === 'number' && parsed.lastUsersCount >= 0) {
+          lastServerFirestoreUsersCount = parsed.lastUsersCount;
+        }
+      }
+    }
+  } catch {}
+}
+
+function saveServerStudentsSyncMeta() {
+  try {
+    const tmpPath = `${studentsSyncMetaFilePath}.tmp`;
+    fs.writeFileSync(
+      tmpPath,
+      JSON.stringify({
+        lastSyncedCount: lastServerFirestoreSyncedCount,
+        lastUsersCount: lastServerFirestoreUsersCount,
+        updatedAt: Date.now(),
+      }),
+      'utf8'
+    );
+    fs.renameSync(tmpPath, studentsSyncMetaFilePath);
+  } catch {}
+}
+
+loadServerStudentsSyncMeta();
+
+function broadcastStudentsDirectoryUpdate(reason = 'update') {
+  studentsDirectoryVersion = Date.now();
+  if (studentsDirectorySseClients.size === 0) return;
+  const activeCount = getCombinedActiveStudentsDirectory().length;
+  const payload = JSON.stringify({
+    type: 'updated',
+    reason,
+    count: activeCount,
+    version: studentsDirectoryVersion,
+    firestoreCount: lastServerFirestoreUsersCount,
+  });
+  studentsDirectorySseClients.forEach((clientRes) => {
+    try {
+      clientRes.write(`data: ${payload}\n\n`);
+    } catch {
+      studentsDirectorySseClients.delete(clientRes);
+    }
+  });
+}
 
 function isStudentActiveOnServer(st: any): boolean {
-  if (!st || typeof st !== 'object' || !st.id || st.isDeleted) return false;
+  if (!st || typeof st !== 'object' || !st.id) return false;
+  if (
+    st.isDeleted &&
+    isServerBanDocEffectiveAfterReset({
+      deletedAt: st.deletedAt,
+      keptBannedAfterReset: st.keptBannedAfterReset,
+    })
+  ) {
+    return false;
+  }
   const lifecycle = checkStudentLifecycleStatus({
     userId: String(st.id),
     email: st.email ? String(st.email) : undefined,
@@ -2066,6 +2149,7 @@ function upsertStudentInServerDirectory(
   studentsDirectoryCache.set(targetId, mergedStudent);
   if (!deferDiskSave) {
     saveServerStudentsDirectory();
+    broadcastStudentsDirectoryUpdate('upsert');
   }
   return true;
 }
@@ -2095,6 +2179,7 @@ function purgeStudentFromServerDirectory(params: {
 
   if (changed) {
     saveServerStudentsDirectory();
+    broadcastStudentsDirectoryUpdate('purge');
   }
   return changed;
 }
@@ -2176,6 +2261,101 @@ function applyServerLegacyBanResetOnce() {
 }
 
 applyServerLegacyBanResetOnce();
+
+/**
+ * Quota-saving count-first sync:
+ * Costs ONLY 1 Firestore read unit via `getCountFromServer(collection('users'))` on checks.
+ * Only reads user documents (`getDocs`) if the count actually changed or server directory is empty.
+ */
+async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promise<void> {
+  if (!telegramDb || isServerFirestoreQuotaBackedOff()) return;
+  const now = Date.now();
+  if (!forceFull && now - lastServerFirestoreCountCheckAt < 45_000) {
+    return;
+  }
+  if (inFlightServerFirestoreSync) {
+    return inFlightServerFirestoreSync;
+  }
+
+  inFlightServerFirestoreSync = (async () => {
+    lastServerFirestoreCountCheckAt = Date.now();
+    try {
+      const countSnap = await serverWithTimeout(
+        getCountFromServer(collection(telegramDb, 'users')),
+        2500
+      );
+      const firestoreCount = Number(countSnap?.data()?.count ?? 0);
+      const prevUsersCount = lastServerFirestoreUsersCount;
+      lastServerFirestoreUsersCount = firestoreCount;
+
+      const needsFullSync =
+        forceFull ||
+        lastServerFirestoreSyncedCount === null ||
+        firestoreCount !== lastServerFirestoreSyncedCount ||
+        (firestoreCount > 0 && studentsDirectoryCache.size === 0);
+
+      if (!needsFullSync) {
+        if (prevUsersCount !== firestoreCount) {
+          saveServerStudentsSyncMeta();
+        }
+        return;
+      }
+
+      const usersSnap = await serverWithTimeout(getDocs(collection(telegramDb, 'users')), 6000);
+      if (!usersSnap) return;
+
+      const remoteIds = new Set<string>();
+      let anyUpdated = false;
+      usersSnap.forEach((d: any) => {
+        const raw = { id: d.id, ...(d.data() || {}) };
+        if (
+          raw.isDeleted &&
+          !isServerBanDocEffectiveAfterReset({
+            deletedAt: raw.deletedAt,
+            keptBannedAfterReset: raw.keptBannedAfterReset,
+          })
+        ) {
+          clearLegacyBanFieldsOnServerStudent(raw);
+        }
+        if (isStudentActiveOnServer(raw)) {
+          remoteIds.add(d.id);
+          if (upsertStudentInServerDirectory(raw, { fromAdmin: true, deferDiskSave: true })) {
+            anyUpdated = true;
+          }
+        }
+      });
+
+      // Prune stale non-fallback IDs that were deleted directly from Firestore
+      for (const [k] of studentsDirectoryCache.entries()) {
+        if (!k.startsWith('tg_') && !remoteIds.has(k)) {
+          studentsDirectoryCache.delete(k);
+          anyUpdated = true;
+        }
+      }
+
+      lastServerFirestoreSyncedCount = firestoreCount;
+      saveServerStudentsSyncMeta();
+      if (anyUpdated) {
+        saveServerStudentsDirectory();
+        broadcastStudentsDirectoryUpdate('firestore_count_sync');
+      }
+      console.log(
+        `[Students Sync] Synchronized directory from Firestore (count=${firestoreCount}, active=${getCombinedActiveStudentsDirectory().length}).`
+      );
+    } catch (err) {
+      noteServerFirestoreError(err);
+    } finally {
+      inFlightServerFirestoreSync = null;
+    }
+  })();
+
+  return inFlightServerFirestoreSync;
+}
+
+// Non-blocking bootstrap sync 1s after server startup so uploads/students_directory.json stays accurate
+setTimeout(() => {
+  void syncServerStudentsFromFirestoreByCount(false);
+}, 1000);
 
 function collectServerBannedAccounts(): ServerBannedAccountMeta[] {
   const byKey = new Map<string, ServerBannedAccountMeta>();
@@ -3010,6 +3190,7 @@ app.post('/api/admin/banned-accounts/decision', (req: Request, res: Response) =>
     if (dirChanged) {
       saveServerStudentsDirectory();
     }
+    broadcastStudentsDirectoryUpdate('unban');
 
     res.json({ ok: true, decision: 'unban', accounts: collectServerBannedAccounts() });
     return;
@@ -3098,10 +3279,73 @@ app.post('/api/telegram/purge-cached-user', (req: Request, res: Response) => {
   res.json({ ok: true, purged: changed });
 });
 
-app.get('/api/students-directory', (_req: Request, res: Response) => {
+app.get('/api/students-directory/meta', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
+  if (String(req.query.checkFirestore || '') === '1') {
+    await Promise.race([
+      syncServerStudentsFromFirestoreByCount(false),
+      new Promise<void>((resolve) => setTimeout(resolve, 2200)),
+    ]);
+  }
   const students = getCombinedActiveStudentsDirectory();
-  res.json({ ok: true, students, count: students.length });
+  res.json({
+    ok: true,
+    count: students.length,
+    version: studentsDirectoryVersion,
+    firestoreCount: lastServerFirestoreUsersCount,
+  });
+});
+
+app.get('/api/students-directory/events', (req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  studentsDirectorySseClients.add(res);
+  const current = getCombinedActiveStudentsDirectory();
+  res.write(
+    `data: ${JSON.stringify({
+      type: 'init',
+      count: current.length,
+      version: studentsDirectoryVersion,
+      firestoreCount: lastServerFirestoreUsersCount,
+    })}\n\n`
+  );
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+      studentsDirectorySseClients.delete(res);
+    }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    studentsDirectorySseClients.delete(res);
+  });
+});
+
+app.get('/api/students-directory', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const currentBefore = getCombinedActiveStudentsDirectory();
+  const forceSync = String(req.query.sync || '') === '1';
+  if (forceSync || lastServerFirestoreSyncedCount === null || currentBefore.length <= 1) {
+    await Promise.race([
+      syncServerStudentsFromFirestoreByCount(forceSync),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]);
+  }
+  const students = getCombinedActiveStudentsDirectory();
+  res.json({
+    ok: true,
+    students,
+    count: students.length,
+    version: studentsDirectoryVersion,
+    firestoreCount: lastServerFirestoreUsersCount,
+  });
 });
 
 app.post('/api/students-directory', (req: Request, res: Response) => {
@@ -3124,11 +3368,18 @@ app.post('/api/students-directory', (req: Request, res: Response) => {
       }
       if (updatedCount > 0) {
         saveServerStudentsDirectory();
+        broadcastStudentsDirectoryUpdate('batch_upsert');
       }
     }
 
     const combined = getCombinedActiveStudentsDirectory();
-    res.json({ ok: true, updatedCount, count: combined.length });
+    res.json({
+      ok: true,
+      updatedCount,
+      count: combined.length,
+      version: studentsDirectoryVersion,
+      firestoreCount: lastServerFirestoreUsersCount,
+    });
   } catch {
     res.status(400).json({ ok: false });
   }

@@ -9,6 +9,7 @@ const PERSISTENT_ADMIN_STUDENTS_KEY = 'raad_persist_admin_students_v1';
 const PERSISTENT_STUDENTS_COUNT_KEY = 'raad_persist_students_count_v1';
 const ADMIN_STUDENTS_CACHE_KEY = 'raad_cached_admin_students';
 export const STUDENTS_DIRECTORY_UPDATED_EVENT = 'raad-students-directory-updated';
+const STUDENTS_BROADCAST_CHANNEL = 'raad_students_sync_v1';
 
 interface EnrollmentRecord {
   courseIds: string[];
@@ -270,6 +271,18 @@ function emitStudentsDirectoryUpdated(students: StudentUser[]): void {
       })
     );
   } catch {}
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(STUDENTS_BROADCAST_CHANNEL);
+      ch.postMessage({
+        type: 'students-updated',
+        students,
+        count: students.length,
+        at: Date.now(),
+      });
+      ch.close();
+    }
+  } catch {}
 }
 
 /**
@@ -395,11 +408,40 @@ export function subscribeStudentsDirectory(
       listener(customEv.detail.students, customEv.detail.students.length);
     }
   };
+  const handleStorageUpdate = (ev: StorageEvent) => {
+    if (
+      ev.key === ADMIN_STUDENTS_CACHE_KEY ||
+      ev.key === PERSISTENT_ADMIN_STUDENTS_KEY ||
+      ev.key === PERSISTENT_STUDENTS_COUNT_KEY
+    ) {
+      const latest = loadAdminStudentsDirectory();
+      listener(latest, latest.length);
+    }
+  };
+  let bc: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(STUDENTS_BROADCAST_CHANNEL);
+      bc.onmessage = (msgEv: MessageEvent) => {
+        const data = msgEv?.data;
+        if (data?.type === 'students-updated' && Array.isArray(data.students)) {
+          listener(data.students, data.students.length);
+        }
+      };
+    }
+  } catch {}
   window.addEventListener(STUDENTS_DIRECTORY_UPDATED_EVENT, handleDirUpdate);
   window.addEventListener('raad-students-updated', handleAdminUpdate);
+  window.addEventListener('storage', handleStorageUpdate);
   return () => {
     window.removeEventListener(STUDENTS_DIRECTORY_UPDATED_EVENT, handleDirUpdate);
     window.removeEventListener('raad-students-updated', handleAdminUpdate);
+    window.removeEventListener('storage', handleStorageUpdate);
+    if (bc) {
+      try {
+        bc.close();
+      } catch {}
+    }
   };
 }
 
@@ -644,21 +686,40 @@ export function pushStudentsListToServerDirectorySilent(students: StudentUser[])
   } catch {}
 }
 
-let inFlightServerStudentsFetch: Promise<StudentUser[] | null> | null = null;
+export interface ServerStudentsDirectorySnapshot {
+  students: StudentUser[];
+  count: number;
+  version: number;
+  firestoreCount: number | null;
+}
+
+export interface ServerStudentsDirectoryMeta {
+  count: number;
+  version: number;
+  firestoreCount: number | null;
+}
+
+let inFlightServerStudentsSnapshotFetch: Promise<ServerStudentsDirectorySnapshot | null> | null = null;
 
 /**
- * Fetches the latest active students directory from the shared Express server endpoint (0 Firestore ops).
+ * Fetches the full active students directory + version metadata from the shared Express server endpoint.
  */
-export async function fetchServerStudentsDirectoryFallback(): Promise<StudentUser[] | null> {
+export async function fetchServerStudentsDirectorySnapshot(
+  options: { sync?: boolean } = {}
+): Promise<ServerStudentsDirectorySnapshot | null> {
   if (typeof window === 'undefined') return null;
-  if (inFlightServerStudentsFetch) return inFlightServerStudentsFetch;
+  if (!options.sync && inFlightServerStudentsSnapshotFetch) {
+    return inFlightServerStudentsSnapshotFetch;
+  }
 
-  inFlightServerStudentsFetch = (async () => {
+  const runFetch = (async (): Promise<ServerStudentsDirectorySnapshot | null> => {
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 1600);
-      const resp = await fetch('/api/students-directory', {
+      const timer = window.setTimeout(() => controller.abort(), options.sync ? 3200 : 1800);
+      const url = options.sync ? '/api/students-directory?sync=1' : '/api/students-directory';
+      const resp = await fetch(url, {
         method: 'GET',
+        cache: 'no-store',
         signal: controller.signal,
       }).finally(() => window.clearTimeout(timer));
 
@@ -668,14 +729,65 @@ export async function fetchServerStudentsDirectoryFallback(): Promise<StudentUse
 
       const data = await resp.json();
       if (!data || !Array.isArray(data.students)) return null;
-      return data.students.filter((st: StudentUser) => Boolean(st && st.id && !st.isDeleted));
+      const cleanStudents = data.students.filter((st: StudentUser) => Boolean(st && st.id && !st.isDeleted));
+      return {
+        students: cleanStudents,
+        count: typeof data.count === 'number' ? data.count : cleanStudents.length,
+        version: typeof data.version === 'number' ? data.version : Date.now(),
+        firestoreCount: typeof data.firestoreCount === 'number' ? data.firestoreCount : null,
+      };
     } catch {
       return null;
     } finally {
-      inFlightServerStudentsFetch = null;
+      if (!options.sync) {
+        inFlightServerStudentsSnapshotFetch = null;
+      }
     }
   })();
 
-  return inFlightServerStudentsFetch;
+  if (!options.sync) {
+    inFlightServerStudentsSnapshotFetch = runFetch;
+  }
+  return runFetch;
 }
 
+/**
+ * Fetches the latest active students directory from the shared Express server endpoint (0 Firestore ops when cached).
+ */
+export async function fetchServerStudentsDirectoryFallback(
+  options: { sync?: boolean } = {}
+): Promise<StudentUser[] | null> {
+  const snap = await fetchServerStudentsDirectorySnapshot(options);
+  return snap ? snap.students : null;
+}
+
+/**
+ * Lightweight check of student count and version from Express server (0 Firestore reads unless checkFirestore=true).
+ */
+export async function fetchServerStudentsDirectoryMeta(
+  checkFirestore = false
+): Promise<ServerStudentsDirectoryMeta | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), checkFirestore ? 2500 : 1200);
+    const url = checkFirestore
+      ? '/api/students-directory/meta?checkFirestore=1'
+      : '/api/students-directory/meta';
+    const resp = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    }).finally(() => window.clearTimeout(timer));
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (!data || !data.ok) return null;
+    return {
+      count: typeof data.count === 'number' ? data.count : 0,
+      version: typeof data.version === 'number' ? data.version : 0,
+      firestoreCount: typeof data.firestoreCount === 'number' ? data.firestoreCount : null,
+    };
+  } catch {
+    return null;
+  }
+}
