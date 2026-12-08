@@ -4,6 +4,7 @@ import {
   buildCustomBackgroundResolvedStyle,
   getBackgroundOption,
 } from '../utils/backgroundTheme';
+import { isLowEndDevice } from '../utils/performanceMode';
 
 interface PortalBackgroundCanvasProps {
   theme?: PortalBackgroundTheme;
@@ -12,12 +13,13 @@ interface PortalBackgroundCanvasProps {
   isBlackTheme?: boolean;
 }
 
-export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = ({
+export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = React.memo(({
   theme = 'natural',
   customHex,
   isDarkMode,
   isBlackTheme = false,
 }) => {
+  const lowEnd = isLowEndDevice();
   const option = getBackgroundOption(theme);
   const useDarkPalette = isDarkMode || (isBlackTheme && theme === 'natural');
 
@@ -89,14 +91,18 @@ export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = ({
           >
             <circle cx="2" cy="2" r="1.15" fill="currentColor" opacity="0.52" />
           </pattern>
-          <radialGradient id="raad-grid-fade" cx="50%" cy="45%" r="65%">
-            <stop offset="0%" stopColor="white" stopOpacity="0.9" />
-            <stop offset="75%" stopColor="white" stopOpacity="0.38" />
-            <stop offset="100%" stopColor="white" stopOpacity="0.08" />
-          </radialGradient>
-          <mask id="raad-grid-mask">
-            <rect width="1440" height="900" fill="url(#raad-grid-fade)" />
-          </mask>
+          {!lowEnd && (
+            <>
+              <radialGradient id="raad-grid-fade" cx="50%" cy="45%" r="65%">
+                <stop offset="0%" stopColor="white" stopOpacity="0.9" />
+                <stop offset="75%" stopColor="white" stopOpacity="0.38" />
+                <stop offset="100%" stopColor="white" stopOpacity="0.08" />
+              </radialGradient>
+              <mask id="raad-grid-mask">
+                <rect width="1440" height="900" fill="url(#raad-grid-fade)" />
+              </mask>
+            </>
+          )}
         </defs>
 
         {/* Soft architectural dot matrix */}
@@ -104,7 +110,7 @@ export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = ({
           width="1440"
           height="900"
           fill="url(#raad-portal-dot-grid)"
-          mask="url(#raad-grid-mask)"
+          {...(lowEnd ? { opacity: 0.28 } : { mask: 'url(#raad-grid-mask)' })}
         />
 
         {/* Top-Right: Celestial compass arcs & geometric protractor */}
@@ -253,4 +259,4 @@ export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = ({
       </svg>
     </div>
   );
-};
+});

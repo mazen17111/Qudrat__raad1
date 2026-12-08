@@ -13,6 +13,32 @@ import { removeCachedTelegramUser } from './telegramUserCache';
 
 export type StudentLifecycleAction = 'normal_delete' | 'permanent_delete';
 
+/**
+ * Epoch timestamp marking the fresh-start release where all legacy pre-existing bans,
+ * blocks, suspensions, and lock flags were lifted so previously banned accounts begin fresh.
+ */
+export const LEGACY_BAN_RESET_CUTOFF_MS = Date.parse('2026-12-08T15:53:00.000Z');
+
+const BAN_FRESH_RESET_DONE_KEY = 'raad_bans_fresh_reset_v1_done';
+const BAN_FRESH_RESET_AT_KEY = 'raad_bans_fresh_reset_v1_at';
+export const CACHED_BANNED_ACCOUNTS_KEY = 'raad_cached_banned_accounts_v1';
+export const CACHED_BANNED_ACCOUNTS_SYNCED_AT_KEY = 'raad_cached_banned_accounts_synced_at_v1';
+
+export interface BannedAccountMetaEntry {
+  key: string;
+  userId?: string;
+  name?: string;
+  email?: string;
+  telegramId?: string;
+  banType: 'permanent_ban' | 'individual_block' | 'status_ban';
+  reason?: string;
+  bannedAt: string;
+  source?: 'local' | 'server' | 'directory' | 'firestore';
+  keptConfirmedAt?: string;
+  keptBannedAfterReset?: boolean;
+  firestoreDocIds?: string[];
+}
+
 interface LocalLifecycleRegistry {
   permanentBans: {
     emails: Record<string, number>;
@@ -24,10 +50,13 @@ interface LocalLifecycleRegistry {
     telegramIds: Record<string, number>;
     userIds: Record<string, number>;
   };
+  bannedAccountsMeta?: Record<string, BannedAccountMetaEntry>;
 }
 
 const LOCAL_LIFECYCLE_STORAGE_KEY = 'raad_student_lifecycle_local_v1';
 export const STUDENT_LIFECYCLE_UPDATED_EVENT = 'raad-student-lifecycle-updated';
+
+let inMemoryLegacyBanResetChecked = false;
 
 function normalizeEmail(email?: string | null): string {
   return String(email || '').trim().toLowerCase();
@@ -44,14 +73,293 @@ function normalizeUid(userId?: string | null): string {
 export function parseIsoTimestampMs(val?: string | number | null): number {
   if (typeof val === 'number' && Number.isFinite(val)) return val;
   if (typeof val !== 'string' || !val) return 0;
-  const ms = Date.parse(val);
-  return Number.isFinite(ms) ? ms : 0;
+  const parsed = Date.parse(val);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function buildBannedAccountKey(params: {
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+}): string {
+  const tgId = normalizeTgId(params.telegramId);
+  if (tgId) return `tg:${tgId}`;
+  const email = normalizeEmail(params.email);
+  if (email) return `email:${email}`;
+  const uid = normalizeUid(params.userId);
+  if (uid) return `uid:${uid}`;
+  return '';
+}
+
+export function isLegacyBanStatusString(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const s = val.trim().toLowerCase();
+  return (
+    s === 'banned' ||
+    s === 'blocked' ||
+    s === 'suspended' ||
+    s === 'locked' ||
+    s === 'permanently_banned'
+  );
+}
+
+/**
+ * Checks if a Firestore `banned_emails` document (or `isDeleted` user record) is still effective
+ * after the one-time fresh-start reset. Pre-reset legacy docs are treated as cleared with 0 writes.
+ */
+export function isBanDocEffectiveAfterReset(
+  data: {
+    bannedAt?: unknown;
+    deletedAt?: unknown;
+    keptBannedAfterReset?: unknown;
+  } | null | undefined,
+  cutoffMs: number = LEGACY_BAN_RESET_CUTOFF_MS
+): boolean {
+  if (!data || typeof data !== 'object') return false;
+  if (data.keptBannedAfterReset === true) return true;
+  const ts = Math.max(
+    parseIsoTimestampMs((data.bannedAt as string | number | undefined) ?? null),
+    parseIsoTimestampMs((data.deletedAt as string | number | undefined) ?? null)
+  );
+  return ts >= cutoffMs;
+}
+
+/**
+ * Checks whether an individual lock/block or status flag on a StudentUser record is genuinely active
+ * post-reset (preventing stale pre-reset Firestore blocks from locking out fresh-start accounts).
+ */
+export function isStudentBlockedAfterReset(
+  student: (Partial<StudentUser> & Record<string, any>) | null | undefined,
+  cutoffMs: number = LEGACY_BAN_RESET_CUTOFF_MS
+): boolean {
+  if (!student || typeof student !== 'object') return false;
+  if (student.keptBannedAfterReset === true) {
+    return Boolean(
+      student.isIndividuallyBlocked ||
+        student.isDeleted ||
+        student.banned === true ||
+        student.blocked === true ||
+        student.suspended === true ||
+        student.locked === true ||
+        isLegacyBanStatusString(student.status) ||
+        isLegacyBanStatusString(student.accountStatus)
+    );
+  }
+  const hasExplicitPostResetBlockTimestamp =
+    parseIsoTimestampMs(student.blockedAt) >= cutoffMs ||
+    parseIsoTimestampMs(student.deletedAt) >= cutoffMs;
+
+  if (!hasExplicitPostResetBlockTimestamp) {
+    return false;
+  }
+
+  return Boolean(
+    student.isIndividuallyBlocked ||
+      student.isDeleted ||
+      student.banned === true ||
+      student.blocked === true ||
+      student.suspended === true ||
+      student.locked === true ||
+      isLegacyBanStatusString(student.status) ||
+      isLegacyBanStatusString(student.accountStatus)
+  );
+}
+
+/**
+ * Clears ban/block/suspend/lock flags from a student object in memory, leaving an active account.
+ */
+export function clearBanFlagsFromStudentObject<T extends Record<string, any>>(
+  rec: T,
+  options: { preserveEmailAndId?: boolean } = {}
+): { cleaned: T; changed: boolean } {
+  if (!rec || typeof rec !== 'object') return { cleaned: rec, changed: false };
+  let changed = false;
+  const copy: Record<string, any> = { ...rec };
+
+  if (copy.isIndividuallyBlocked) {
+    copy.isIndividuallyBlocked = false;
+    changed = true;
+  }
+  if (copy.blockedReason !== undefined && copy.blockedReason !== null) {
+    delete copy.blockedReason;
+    changed = true;
+  }
+  if (copy.blockedCustomMessage) {
+    copy.blockedCustomMessage = '';
+    changed = true;
+  }
+  if (copy.isDeleted) {
+    copy.isDeleted = false;
+    changed = true;
+  }
+  if (copy.deletedAt) {
+    delete copy.deletedAt;
+    changed = true;
+  }
+  if (copy.blockedAt) {
+    delete copy.blockedAt;
+    changed = true;
+  }
+  if (copy.keptBannedAfterReset) {
+    delete copy.keptBannedAfterReset;
+    changed = true;
+  }
+  for (const legacyBoolField of ['banned', 'blocked', 'suspended', 'locked', 'isBanned', 'isBlocked']) {
+    if (copy[legacyBoolField]) {
+      delete copy[legacyBoolField];
+      changed = true;
+    }
+  }
+  if (isLegacyBanStatusString(copy.status)) {
+    copy.status = 'active';
+    changed = true;
+  }
+  if (isLegacyBanStatusString(copy.accountStatus)) {
+    copy.accountStatus = 'active';
+    changed = true;
+  }
+  void options;
+  return { cleaned: copy as T, changed };
+}
+
+/**
+ * Normalizes a StudentUser retrieved from Firestore or cache: if it carries only a stale pre-reset
+ * lock/ban tag without a post-reset timestamp or admin keep confirmation, restores it cleanly to active.
+ */
+export function normalizeStudentPostBanReset(student: StudentUser): StudentUser {
+  if (!student || typeof student !== 'object') return student;
+  const reg = readLocalLifecycle();
+  const lifecycle = checkRawLocalLifecycle(reg, {
+    userId: student.id,
+    email: student.email,
+    telegramId: student.telegramId,
+  });
+  if (lifecycle.status === 'permanently_banned') {
+    return student;
+  }
+  const hasAnyLegacyTag = Boolean(
+    student.isIndividuallyBlocked ||
+      student.isDeleted ||
+      (student as any).banned ||
+      (student as any).blocked ||
+      (student as any).suspended ||
+      (student as any).locked ||
+      isLegacyBanStatusString(student.status) ||
+      isLegacyBanStatusString((student as any).accountStatus)
+  );
+  if (!hasAnyLegacyTag) return student;
+  if (isStudentBlockedAfterReset(student)) return student;
+  return clearBanFlagsFromStudentObject(student).cleaned;
+}
+
+/**
+ * One-time automatic migration: immediately clears all legacy permanentBans, blocked/banned/suspended/locked
+ * tags across localStorage caches so previously banned students begin fresh as active accounts (0 Firestore ops).
+ */
+export function ensureLegacyBansResetOnce(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (inMemoryLegacyBanResetChecked) return false;
+  inMemoryLegacyBanResetChecked = true;
+
+  try {
+    if (localStorage.getItem(BAN_FRESH_RESET_DONE_KEY) === '1') {
+      return false;
+    }
+
+    // 1. Wipe old permanentBans & bannedAccountsMeta in local lifecycle while preserving normalDeletes
+    const regRaw = localStorage.getItem(LOCAL_LIFECYCLE_STORAGE_KEY);
+    if (regRaw) {
+      try {
+        const parsed = JSON.parse(regRaw);
+        const resetRegistry: LocalLifecycleRegistry = {
+          permanentBans: { emails: {}, telegramIds: {}, userIds: {} },
+          normalDeletes: {
+            emails: parsed?.normalDeletes?.emails || {},
+            telegramIds: parsed?.normalDeletes?.telegramIds || {},
+            userIds: parsed?.normalDeletes?.userIds || {},
+          },
+          bannedAccountsMeta: {},
+        };
+        localStorage.setItem(LOCAL_LIFECYCLE_STORAGE_KEY, JSON.stringify(resetRegistry));
+      } catch {}
+    }
+
+    // 2. Clean student array caches (admin directory + persistent backup + telegram cached profiles)
+    const arrayKeys = [
+      'raad_cached_admin_students',
+      'raad_persist_admin_students_v1',
+      'raad_cached_tg_profiles',
+    ];
+    for (const key of arrayKeys) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          let anyChanged = false;
+          const nextArr = parsed.map((item) => {
+            const { cleaned, changed } = clearBanFlagsFromStudentObject(item);
+            if (changed) anyChanged = true;
+            return cleaned;
+          });
+          if (anyChanged) {
+            localStorage.setItem(key, JSON.stringify(nextArr));
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Clean student map cache (raad_persist_accounts_v1)
+    try {
+      const accountsRaw = localStorage.getItem('raad_persist_accounts_v1');
+      if (accountsRaw) {
+        const parsed = JSON.parse(accountsRaw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          let anyChanged = false;
+          const nextMap: Record<string, any> = {};
+          for (const [k, val] of Object.entries(parsed)) {
+            const { cleaned, changed } = clearBanFlagsFromStudentObject(val as Record<string, any>);
+            if (changed) anyChanged = true;
+            nextMap[k] = cleaned;
+          }
+          if (anyChanged) {
+            localStorage.setItem('raad_persist_accounts_v1', JSON.stringify(nextMap));
+          }
+        }
+      }
+    } catch {}
+
+    // 4. Clean single-session student objects if present
+    for (const sessionKey of ['raad_student_auth_session', 'raad_student_session']) {
+      try {
+        const raw = localStorage.getItem(sessionKey);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const { cleaned, changed } = clearBanFlagsFromStudentObject(parsed);
+          if (changed) {
+            localStorage.setItem(sessionKey, JSON.stringify(cleaned));
+          }
+        }
+      } catch {}
+    }
+
+    // 5. Reset cached banned accounts list & mark migration complete
+    localStorage.setItem(CACHED_BANNED_ACCOUNTS_KEY, JSON.stringify([]));
+    localStorage.setItem(BAN_FRESH_RESET_DONE_KEY, '1');
+    localStorage.setItem(BAN_FRESH_RESET_AT_KEY, String(Date.now()));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readLocalLifecycle(): LocalLifecycleRegistry {
+  ensureLegacyBansResetOnce();
   const empty: LocalLifecycleRegistry = {
     permanentBans: { emails: {}, telegramIds: {}, userIds: {} },
     normalDeletes: { emails: {}, telegramIds: {}, userIds: {} },
+    bannedAccountsMeta: {},
   };
   if (typeof window === 'undefined') return empty;
   try {
@@ -69,6 +377,7 @@ function readLocalLifecycle(): LocalLifecycleRegistry {
         telegramIds: parsed?.normalDeletes?.telegramIds || {},
         userIds: parsed?.normalDeletes?.userIds || {},
       },
+      bannedAccountsMeta: parsed?.bannedAccountsMeta || {},
     };
   } catch {
     return empty;
@@ -83,12 +392,14 @@ function writeLocalLifecycle(registry: LocalLifecycleRegistry): void {
   } catch {}
 }
 
-export function checkLocalStudentLifecycle(params: {
-  userId?: string | null;
-  email?: string | null;
-  telegramId?: string | number | null;
-}): { status: 'ok' | 'permanently_banned' | 'normal_deleted'; deletedAt?: number } {
-  const reg = readLocalLifecycle();
+function checkRawLocalLifecycle(
+  reg: LocalLifecycleRegistry,
+  params: {
+    userId?: string | null;
+    email?: string | null;
+    telegramId?: string | number | null;
+  }
+): { status: 'ok' | 'permanently_banned' | 'normal_deleted'; deletedAt?: number } {
   const uid = normalizeUid(params.userId);
   const email = normalizeEmail(params.email);
   const tgId = normalizeTgId(params.telegramId);
@@ -118,22 +429,365 @@ export function checkLocalStudentLifecycle(params: {
   return { status: 'ok' };
 }
 
+export function checkLocalStudentLifecycle(params: {
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+}): { status: 'ok' | 'permanently_banned' | 'normal_deleted'; deletedAt?: number } {
+  const reg = readLocalLifecycle();
+  return checkRawLocalLifecycle(reg, params);
+}
+
+export function loadCachedBannedAccounts(): BannedAccountMetaEntry[] {
+  ensureLegacyBansResetOnce();
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(CACHED_BANNED_ACCOUNTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCachedBannedAccounts(list: BannedAccountMetaEntry[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CACHED_BANNED_ACCOUNTS_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+/**
+ * Merges banned/blocked account records from local cache, local lifecycle permanentBans,
+ * server directory/banned-accounts endpoint, active student directory (`isIndividuallyBlocked`),
+ * and optional Firestore `banned_emails` snapshot into a clean deduplicated list.
+ */
+export function mergeBannedAccountsLists(params: {
+  students?: StudentUser[];
+  cached?: BannedAccountMetaEntry[];
+  serverAccounts?: BannedAccountMetaEntry[];
+  firestoreAccounts?: BannedAccountMetaEntry[];
+}): BannedAccountMetaEntry[] {
+  ensureLegacyBansResetOnce();
+  const reg = readLocalLifecycle();
+  const byKey = new Map<string, BannedAccountMetaEntry>();
+
+  const upsert = (entry: BannedAccountMetaEntry) => {
+    const key =
+      entry.key ||
+      buildBannedAccountKey({
+        userId: entry.userId,
+        email: entry.email,
+        telegramId: entry.telegramId,
+      });
+    if (!key) return;
+
+    // Also try matching existing entry by email / tgId / userId so duplicates merge cleanly
+    let matchedKey = key;
+    if (!byKey.has(matchedKey)) {
+      const cleanEmail = normalizeEmail(entry.email);
+      const tgId = normalizeTgId(entry.telegramId);
+      const uid = normalizeUid(entry.userId);
+      for (const [existingKey, existing] of byKey.entries()) {
+        if (
+          (tgId && normalizeTgId(existing.telegramId) === tgId) ||
+          (cleanEmail &&
+            normalizeEmail(existing.email) === cleanEmail &&
+            !cleanEmail.endsWith('@telegram.user')) ||
+          (uid && normalizeUid(existing.userId) === uid)
+        ) {
+          matchedKey = existingKey;
+          break;
+        }
+      }
+    }
+
+    const prev = byKey.get(matchedKey);
+    if (!prev) {
+      byKey.set(matchedKey, { ...entry, key: matchedKey });
+      return;
+    }
+
+    const mergedDocIds = Array.from(
+      new Set([...(prev.firestoreDocIds || []), ...(entry.firestoreDocIds || [])])
+    );
+    byKey.set(matchedKey, {
+      ...prev,
+      ...entry,
+      key: matchedKey,
+      name: entry.name || prev.name,
+      email: entry.email || prev.email,
+      telegramId: entry.telegramId || prev.telegramId,
+      userId: entry.userId || prev.userId,
+      reason: entry.reason || prev.reason,
+      keptConfirmedAt: entry.keptConfirmedAt || prev.keptConfirmedAt,
+      keptBannedAfterReset: Boolean(prev.keptBannedAfterReset || entry.keptBannedAfterReset),
+      banType:
+        prev.banType === 'permanent_ban' || entry.banType === 'permanent_ban'
+          ? 'permanent_ban'
+          : entry.banType || prev.banType,
+      firestoreDocIds: mergedDocIds.length > 0 ? mergedDocIds : undefined,
+    });
+  };
+
+  for (const item of params.cached || []) upsert(item);
+
+  // Include local lifecycle permanentBans metadata
+  for (const meta of Object.values(reg.bannedAccountsMeta || {})) {
+    upsert(meta);
+  }
+  for (const [email, ts] of Object.entries(reg.permanentBans.emails || {})) {
+    upsert({
+      key: `email:${email}`,
+      email,
+      banType: 'permanent_ban',
+      bannedAt: new Date(ts).toISOString(),
+      reason: 'حظر دائم على الحساب',
+      source: 'local',
+    });
+  }
+  for (const [tgId, ts] of Object.entries(reg.permanentBans.telegramIds || {})) {
+    upsert({
+      key: `tg:${tgId}`,
+      telegramId: tgId,
+      banType: 'permanent_ban',
+      bannedAt: new Date(ts).toISOString(),
+      reason: 'حظر دائم على حساب تليجرام',
+      source: 'local',
+    });
+  }
+  for (const [uid, ts] of Object.entries(reg.permanentBans.userIds || {})) {
+    upsert({
+      key: `uid:${uid}`,
+      userId: uid,
+      banType: 'permanent_ban',
+      bannedAt: new Date(ts).toISOString(),
+      reason: 'حظر دائم على الحساب',
+      source: 'local',
+    });
+  }
+
+  for (const item of params.serverAccounts || []) upsert(item);
+  for (const item of params.firestoreAccounts || []) upsert(item);
+
+  // Include individually blocked / post-reset banned students from active directory
+  for (const st of params.students || []) {
+    if (!st || !st.id) continue;
+    if (!isStudentBlockedAfterReset(st)) continue;
+    const key = buildBannedAccountKey({
+      userId: st.id,
+      email: st.email,
+      telegramId: st.telegramId,
+    });
+    const reasonText =
+      st.blockedCustomMessage?.trim() ||
+      (st.blockedReason === 'maintenance'
+        ? 'قفل فردي بسبب الصيانة'
+        : st.blockedReason === 'subscription'
+          ? 'قفل فردي بسبب انتهاء الاشتراك'
+          : 'قفل فردي من المشرف');
+    upsert({
+      key,
+      userId: st.id,
+      name: st.name,
+      email: st.email,
+      telegramId: st.telegramId ? String(st.telegramId) : undefined,
+      banType: st.isDeleted ? 'permanent_ban' : 'individual_block',
+      reason: reasonText,
+      bannedAt: st.blockedAt || st.deletedAt || st.createdAt || new Date().toISOString(),
+      keptBannedAfterReset: Boolean(st.keptBannedAfterReset),
+      source: 'directory',
+    });
+  }
+
+  return Array.from(byKey.values()).sort(
+    (a, b) => parseIsoTimestampMs(b.bannedAt) - parseIsoTimestampMs(a.bannedAt)
+  );
+}
+
+/**
+ * Unbans an account locally across lifecycle registry, cached banned list, and local student records.
+ */
+export function unbanAccountInLocalCaches(target: {
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+  key?: string | null;
+}): void {
+  const uid = normalizeUid(target.userId);
+  const cleanEmail = normalizeEmail(target.email);
+  const tgId = normalizeTgId(target.telegramId);
+  const key = target.key || buildBannedAccountKey({ userId: uid, email: cleanEmail, telegramId: tgId });
+
+  const reg = readLocalLifecycle();
+  let regChanged = false;
+
+  if (uid && reg.permanentBans.userIds[uid]) {
+    delete reg.permanentBans.userIds[uid];
+    regChanged = true;
+  }
+  if (cleanEmail && reg.permanentBans.emails[cleanEmail]) {
+    delete reg.permanentBans.emails[cleanEmail];
+    regChanged = true;
+  }
+  if (tgId && reg.permanentBans.telegramIds[tgId]) {
+    delete reg.permanentBans.telegramIds[tgId];
+    regChanged = true;
+  }
+  if (reg.bannedAccountsMeta) {
+    for (const [mKey, meta] of Object.entries(reg.bannedAccountsMeta)) {
+      const matches =
+        (key && mKey === key) ||
+        (uid && normalizeUid(meta.userId) === uid) ||
+        (cleanEmail && normalizeEmail(meta.email) === cleanEmail) ||
+        (tgId && normalizeTgId(meta.telegramId) === tgId);
+      if (matches) {
+        delete reg.bannedAccountsMeta[mKey];
+        regChanged = true;
+      }
+    }
+  }
+  if (regChanged) {
+    writeLocalLifecycle(reg);
+  }
+
+  // Prune from cached banned accounts list
+  const cachedList = loadCachedBannedAccounts();
+  const filteredBanned = cachedList.filter((item) => {
+    if (key && item.key === key) return false;
+    if (uid && normalizeUid(item.userId) === uid) return false;
+    if (cleanEmail && normalizeEmail(item.email) === cleanEmail) return false;
+    if (tgId && normalizeTgId(item.telegramId) === tgId) return false;
+    return true;
+  });
+  saveCachedBannedAccounts(filteredBanned);
+
+  // Also clear ban/block flags on matching student records in local fallback stores
+  if (typeof window !== 'undefined') {
+    const matchesStudent = (st: any): boolean => {
+      if (!st || typeof st !== 'object') return false;
+      if (uid && normalizeUid(st.id) === uid) return true;
+      if (cleanEmail && normalizeEmail(st.email) === cleanEmail) return true;
+      if (tgId && normalizeTgId(st.telegramId) === tgId) return true;
+      return false;
+    };
+
+    for (const arrKey of ['raad_cached_admin_students', 'raad_persist_admin_students_v1', 'raad_cached_tg_profiles']) {
+      try {
+        const raw = localStorage.getItem(arrKey);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          let changed = false;
+          const next = parsed.map((st) => {
+            if (!matchesStudent(st)) return st;
+            const res = clearBanFlagsFromStudentObject(st);
+            if (res.changed) changed = true;
+            return res.cleaned;
+          });
+          if (changed) {
+            localStorage.setItem(arrKey, JSON.stringify(next));
+          }
+        }
+      } catch {}
+    }
+
+    try {
+      const accRaw = localStorage.getItem('raad_persist_accounts_v1');
+      if (accRaw) {
+        const parsed = JSON.parse(accRaw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          let changed = false;
+          for (const [k, st] of Object.entries(parsed)) {
+            if (matchesStudent(st)) {
+              const res = clearBanFlagsFromStudentObject(st as Record<string, any>);
+              if (res.changed) {
+                parsed[k] = res.cleaned;
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            localStorage.setItem('raad_persist_accounts_v1', JSON.stringify(parsed));
+          }
+        }
+      }
+    } catch {}
+  }
+}
+
+/**
+ * Confirms keeping an account banned in local caches without triggering unnecessary Firestore writes.
+ */
+export function confirmKeepBanInLocalCaches(entry: BannedAccountMetaEntry): BannedAccountMetaEntry {
+  const confirmedAt = new Date().toISOString();
+  const updatedEntry: BannedAccountMetaEntry = {
+    ...entry,
+    keptConfirmedAt: confirmedAt,
+    keptBannedAfterReset: true,
+  };
+
+  const reg = readLocalLifecycle();
+  const ts = Date.now();
+  if (entry.banType === 'permanent_ban') {
+    if (entry.userId) reg.permanentBans.userIds[normalizeUid(entry.userId)] = ts;
+    if (entry.email) reg.permanentBans.emails[normalizeEmail(entry.email)] = ts;
+    if (entry.telegramId) reg.permanentBans.telegramIds[normalizeTgId(entry.telegramId)] = ts;
+  }
+  reg.bannedAccountsMeta = reg.bannedAccountsMeta || {};
+  reg.bannedAccountsMeta[entry.key] = updatedEntry;
+  writeLocalLifecycle(reg);
+
+  const cached = loadCachedBannedAccounts();
+  const exists = cached.some((item) => item.key === entry.key);
+  const nextCached = exists
+    ? cached.map((item) => (item.key === entry.key ? { ...item, ...updatedEntry } : item))
+    : [updatedEntry, ...cached];
+  saveCachedBannedAccounts(nextCached);
+  return updatedEntry;
+}
+
 export async function registerStudentLifecycleAction(params: {
   action: StudentLifecycleAction;
   userId?: string | null;
   email?: string | null;
   telegramId?: string | number | null;
+  name?: string | null;
+  reason?: string | null;
 }): Promise<number> {
   const ts = Date.now();
   const uid = normalizeUid(params.userId);
   const cleanEmail = normalizeEmail(params.email);
   const tgId = normalizeTgId(params.telegramId);
+  const cleanName = String(params.name || '').trim();
+  const cleanReason = String(params.reason || 'حذف دائم وحظر من لوحة الإدارة').trim();
 
   const reg = readLocalLifecycle();
   if (params.action === 'permanent_delete') {
     if (uid) reg.permanentBans.userIds[uid] = ts;
     if (cleanEmail) reg.permanentBans.emails[cleanEmail] = ts;
     if (tgId) reg.permanentBans.telegramIds[tgId] = ts;
+
+    const metaKey = buildBannedAccountKey({ userId: uid, email: cleanEmail, telegramId: tgId });
+    if (metaKey) {
+      reg.bannedAccountsMeta = reg.bannedAccountsMeta || {};
+      const metaEntry: BannedAccountMetaEntry = {
+        key: metaKey,
+        userId: uid || undefined,
+        name: cleanName || undefined,
+        email: cleanEmail || undefined,
+        telegramId: tgId || undefined,
+        banType: 'permanent_ban',
+        reason: cleanReason,
+        bannedAt: new Date(ts).toISOString(),
+        keptBannedAfterReset: true,
+        source: 'local',
+      };
+      reg.bannedAccountsMeta[metaKey] = metaEntry;
+      const existingCached = loadCachedBannedAccounts().filter((i) => i.key !== metaKey);
+      saveCachedBannedAccounts([metaEntry, ...existingCached]);
+    }
   } else {
     if (uid) reg.normalDeletes.userIds[uid] = ts;
     if (cleanEmail) reg.normalDeletes.emails[cleanEmail] = ts;
@@ -152,6 +806,8 @@ export async function registerStudentLifecycleAction(params: {
         userId: uid || undefined,
         email: cleanEmail || undefined,
         telegramId: tgId || undefined,
+        name: cleanName || undefined,
+        reason: cleanReason,
         timestamp: ts,
       }),
       signal: controller.signal,

@@ -1632,6 +1632,21 @@ const telegramUsersCachePath = path.join(uploadBaseDir, '.telegram-users-cache.j
 const telegramUsersCache = new Map<string, any>();
 
 // Persistent Student Lifecycle Registry (tracks normal deletes & permanent bans across quota exhaustion/restarts)
+const SERVER_BAN_FRESH_START_CUTOFF_MS = Date.parse('2026-12-08T15:53:00.000Z');
+
+interface ServerBannedAccountMeta {
+  key: string;
+  userId?: string;
+  name?: string;
+  email?: string;
+  telegramId?: string;
+  banType: 'permanent_ban' | 'individual_block' | 'status_ban';
+  reason?: string;
+  bannedAt: string;
+  keptConfirmedAt?: string;
+  keptBannedAfterReset?: boolean;
+}
+
 interface StudentLifecycleRegistry {
   permanentBans: {
     emails: Record<string, number>;
@@ -1643,12 +1658,18 @@ interface StudentLifecycleRegistry {
     telegramIds: Record<string, number>;
     userIds: Record<string, number>;
   };
+  banResetV1Done?: boolean;
+  banResetV1At?: number;
+  bannedAccountsMeta?: Record<string, ServerBannedAccountMeta>;
 }
 
 const studentLifecyclePath = path.join(uploadBaseDir, '.student-lifecycle.json');
 const studentLifecycleRegistry: StudentLifecycleRegistry = {
   permanentBans: { emails: {}, telegramIds: {}, userIds: {} },
   normalDeletes: { emails: {}, telegramIds: {}, userIds: {} },
+  banResetV1Done: false,
+  banResetV1At: 0,
+  bannedAccountsMeta: {},
 };
 
 function normalizeLifecycleEmail(email?: string | null): string {
@@ -1663,11 +1684,96 @@ function normalizeLifecycleUserId(userId?: string | null): string {
   return String(userId || '').trim();
 }
 
+function buildServerBannedAccountKey(params: {
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+}): string {
+  const tgId = normalizeLifecycleTelegramId(params.telegramId);
+  if (tgId) return `tg:${tgId}`;
+  const cleanEmail = normalizeLifecycleEmail(params.email);
+  if (cleanEmail) return `email:${cleanEmail}`;
+  const uid = normalizeLifecycleUserId(params.userId);
+  if (uid) return `uid:${uid}`;
+  return '';
+}
+
 function parseIsoMs(iso?: unknown): number {
   if (typeof iso === 'number' && Number.isFinite(iso)) return iso;
   if (typeof iso !== 'string' || !iso) return 0;
   const parsed = Date.parse(iso);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isServerBanStatusString(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const s = val.trim().toLowerCase();
+  return (
+    s === 'banned' ||
+    s === 'blocked' ||
+    s === 'suspended' ||
+    s === 'locked' ||
+    s === 'permanently_banned'
+  );
+}
+
+function isServerBanDocEffectiveAfterReset(data: any): boolean {
+  if (!data || typeof data !== 'object') return false;
+  if (data.keptBannedAfterReset === true) return true;
+  const cutoff = Math.max(
+    SERVER_BAN_FRESH_START_CUTOFF_MS,
+    Number(studentLifecycleRegistry.banResetV1At || 0)
+  );
+  const ts = Math.max(parseIsoMs(data.bannedAt), parseIsoMs(data.deletedAt));
+  return ts >= cutoff;
+}
+
+function clearLegacyBanFieldsOnServerStudent(st: any): boolean {
+  if (!st || typeof st !== 'object') return false;
+  let changed = false;
+  if (st.isIndividuallyBlocked) {
+    st.isIndividuallyBlocked = false;
+    changed = true;
+  }
+  if (st.blockedReason !== undefined && st.blockedReason !== null) {
+    delete st.blockedReason;
+    changed = true;
+  }
+  if (st.blockedCustomMessage) {
+    st.blockedCustomMessage = '';
+    changed = true;
+  }
+  if (st.isDeleted) {
+    st.isDeleted = false;
+    changed = true;
+  }
+  if (st.deletedAt) {
+    delete st.deletedAt;
+    changed = true;
+  }
+  if (st.blockedAt) {
+    delete st.blockedAt;
+    changed = true;
+  }
+  if (st.keptBannedAfterReset) {
+    delete st.keptBannedAfterReset;
+    changed = true;
+  }
+  for (const field of ['banned', 'blocked', 'suspended', 'locked', 'isBanned', 'isBlocked']) {
+    if (st[field]) {
+      delete st[field];
+      changed = true;
+    }
+  }
+  if (isServerBanStatusString(st.status)) {
+    st.status = 'active';
+    changed = true;
+  }
+  if (isServerBanStatusString(st.accountStatus)) {
+    st.accountStatus = 'active';
+    changed = true;
+  }
+  return changed;
 }
 
 function loadStudentLifecycleRegistry() {
@@ -1684,6 +1790,15 @@ function loadStudentLifecycleRegistry() {
           Object.assign(studentLifecycleRegistry.normalDeletes.emails, parsed.normalDeletes.emails || {});
           Object.assign(studentLifecycleRegistry.normalDeletes.telegramIds, parsed.normalDeletes.telegramIds || {});
           Object.assign(studentLifecycleRegistry.normalDeletes.userIds, parsed.normalDeletes.userIds || {});
+        }
+        if (parsed.banResetV1Done === true) {
+          studentLifecycleRegistry.banResetV1Done = true;
+        }
+        if (typeof parsed.banResetV1At === 'number' && Number.isFinite(parsed.banResetV1At)) {
+          studentLifecycleRegistry.banResetV1At = parsed.banResetV1At;
+        }
+        if (parsed.bannedAccountsMeta && typeof parsed.bannedAccountsMeta === 'object') {
+          studentLifecycleRegistry.bannedAccountsMeta = parsed.bannedAccountsMeta;
         }
       }
     }
@@ -2017,6 +2132,167 @@ function getCombinedActiveStudentsDirectory(): any[] {
 }
 
 loadServerStudentsDirectory();
+
+function applyServerLegacyBanResetOnce() {
+  if (studentLifecycleRegistry.banResetV1Done) return;
+
+  studentLifecycleRegistry.permanentBans = { emails: {}, telegramIds: {}, userIds: {} };
+  studentLifecycleRegistry.bannedAccountsMeta = {};
+
+  let tgCacheChanged = false;
+  telegramUsersCache.forEach((st) => {
+    if (clearLegacyBanFieldsOnServerStudent(st)) {
+      tgCacheChanged = true;
+    }
+  });
+  if (tgCacheChanged) {
+    try {
+      const obj: Record<string, any> = {};
+      telegramUsersCache.forEach((val, k) => {
+        obj[k] = val;
+      });
+      const tmpPath = `${telegramUsersCachePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(obj), 'utf8');
+      fs.renameSync(tmpPath, telegramUsersCachePath);
+    } catch (err: any) {
+      console.warn('[Ban Reset] Could not persist cleaned Telegram cache:', err.message);
+    }
+  }
+
+  let dirChanged = false;
+  studentsDirectoryCache.forEach((st) => {
+    if (clearLegacyBanFieldsOnServerStudent(st)) {
+      dirChanged = true;
+    }
+  });
+  if (dirChanged) {
+    saveServerStudentsDirectory();
+  }
+
+  studentLifecycleRegistry.banResetV1Done = true;
+  studentLifecycleRegistry.banResetV1At = Date.now();
+  saveStudentLifecycleRegistry();
+  console.log('[Ban Reset] Legacy pre-reset bans & locks cleared on server for fresh start.');
+}
+
+applyServerLegacyBanResetOnce();
+
+function collectServerBannedAccounts(): ServerBannedAccountMeta[] {
+  const byKey = new Map<string, ServerBannedAccountMeta>();
+
+  const upsert = (entry: ServerBannedAccountMeta) => {
+    const key =
+      entry.key ||
+      buildServerBannedAccountKey({
+        userId: entry.userId,
+        email: entry.email,
+        telegramId: entry.telegramId,
+      });
+    if (!key) return;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, { ...entry, key });
+      return;
+    }
+    byKey.set(key, {
+      ...prev,
+      ...entry,
+      key,
+      name: entry.name || prev.name,
+      email: entry.email || prev.email,
+      telegramId: entry.telegramId || prev.telegramId,
+      userId: entry.userId || prev.userId,
+      reason: entry.reason || prev.reason,
+      keptConfirmedAt: entry.keptConfirmedAt || prev.keptConfirmedAt,
+      keptBannedAfterReset: Boolean(prev.keptBannedAfterReset || entry.keptBannedAfterReset),
+      banType:
+        prev.banType === 'permanent_ban' || entry.banType === 'permanent_ban'
+          ? 'permanent_ban'
+          : entry.banType || prev.banType,
+    });
+  };
+
+  Object.values(studentLifecycleRegistry.bannedAccountsMeta || {}).forEach((meta) => {
+    if (meta) upsert(meta);
+  });
+
+  Object.entries(studentLifecycleRegistry.permanentBans.emails || {}).forEach(([email, ts]) => {
+    upsert({
+      key: `email:${email}`,
+      email,
+      banType: 'permanent_ban',
+      reason: 'حظر دائم على الحساب',
+      bannedAt: new Date(ts).toISOString(),
+    });
+  });
+
+  Object.entries(studentLifecycleRegistry.permanentBans.telegramIds || {}).forEach(([tgId, ts]) => {
+    upsert({
+      key: `tg:${tgId}`,
+      telegramId: tgId,
+      banType: 'permanent_ban',
+      reason: 'حظر دائم على حساب تليجرام',
+      bannedAt: new Date(ts).toISOString(),
+    });
+  });
+
+  Object.entries(studentLifecycleRegistry.permanentBans.userIds || {}).forEach(([uid, ts]) => {
+    upsert({
+      key: `uid:${uid}`,
+      userId: uid,
+      banType: 'permanent_ban',
+      reason: 'حظر دائم على الحساب',
+      bannedAt: new Date(ts).toISOString(),
+    });
+  });
+
+  const scanStudent = (st: any) => {
+    if (!st || !st.id) return;
+    const hasBan = Boolean(
+      st.isIndividuallyBlocked ||
+        st.isDeleted ||
+        st.banned ||
+        st.blocked ||
+        st.suspended ||
+        st.locked ||
+        isServerBanStatusString(st.status)
+    );
+    if (!hasBan) return;
+    const isEffective =
+      st.keptBannedAfterReset === true ||
+      parseIsoMs(st.blockedAt) >= SERVER_BAN_FRESH_START_CUTOFF_MS ||
+      parseIsoMs(st.deletedAt) >= SERVER_BAN_FRESH_START_CUTOFF_MS;
+    if (!isEffective) return;
+
+    const key = buildServerBannedAccountKey({
+      userId: st.id,
+      email: st.email,
+      telegramId: st.telegramId,
+    });
+    upsert({
+      key,
+      userId: String(st.id),
+      name: st.name ? String(st.name) : undefined,
+      email: st.email ? String(st.email) : undefined,
+      telegramId: st.telegramId !== undefined && st.telegramId !== null ? String(st.telegramId) : undefined,
+      banType: st.isDeleted ? 'permanent_ban' : 'individual_block',
+      reason:
+        (typeof st.blockedCustomMessage === 'string' && st.blockedCustomMessage.trim()) ||
+        (st.blockedReason === 'maintenance'
+          ? 'قفل فردي بسبب الصيانة'
+          : st.blockedReason === 'subscription'
+            ? 'قفل فردي بسبب انتهاء الاشتراك'
+            : 'قفل فردي من المشرف'),
+      bannedAt: String(st.blockedAt || st.deletedAt || st.createdAt || new Date().toISOString()),
+      keptBannedAfterReset: Boolean(st.keptBannedAfterReset),
+    });
+  };
+
+  telegramUsersCache.forEach(scanStudent);
+  studentsDirectoryCache.forEach(scanStudent);
+
+  return Array.from(byKey.values()).sort((a, b) => parseIsoMs(b.bannedAt) - parseIsoMs(a.bannedAt));
+}
 
 // Helper to resolve bot token from env or Firestore (parallelized & deduplicated)
 let botTokenLookupPromise: Promise<string | null> | null = null;
@@ -2489,7 +2765,7 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
           : Promise.resolve(null),
       ]);
 
-      if (banSnap && banSnap.exists()) {
+      if (banSnap && banSnap.exists() && isServerBanDocEffectiveAfterReset(banSnap.data())) {
         studentLifecycleRegistry.permanentBans.telegramIds[tgIdStr] = Date.now();
         saveStudentLifecycleRegistry();
         res.status(403).json({
@@ -2508,7 +2784,13 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
         if (seenDocIds.has(d.id)) continue;
         seenDocIds.add(d.id);
         const data = d.data();
-        if (data.isDeleted) {
+        if (
+          data.isDeleted &&
+          isServerBanDocEffectiveAfterReset({
+            deletedAt: data.deletedAt,
+            keptBannedAfterReset: data.keptBannedAfterReset,
+          })
+        ) {
           studentLifecycleRegistry.permanentBans.telegramIds[tgIdStr] = Date.now();
           saveStudentLifecycleRegistry();
           res.status(403).json({
@@ -2523,7 +2805,10 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
           deleteDoc(doc(telegramDb, 'users', d.id)).catch((e) => noteServerFirestoreError(e));
           continue;
         }
-        const resolved = { id: d.id, ...data, telegramId: tgIdStr, lastLoginAt: new Date().toISOString() };
+        const resolved: any = { id: d.id, ...data, telegramId: tgIdStr, lastLoginAt: new Date().toISOString() };
+        if (resolved.isDeleted || (resolved.isIndividuallyBlocked && !resolved.keptBannedAfterReset && parseIsoMs(resolved.blockedAt) < SERVER_BAN_FRESH_START_CUTOFF_MS)) {
+          clearLegacyBanFieldsOnServerStudent(resolved);
+        }
         persistTelegramUserEntry(resolved);
         res.json({ ok: true, user: resolved, source: 'firestore' });
         return;
@@ -2567,16 +2852,36 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
 
 // Admin Student Lifecycle Endpoint: records normal delete reset or permanent ban on disk + purges caches
 app.post('/api/admin/student-lifecycle', (req: Request, res: Response) => {
-  const { action, userId, email, telegramId, timestamp } = req.body || {};
+  const { action, userId, email, telegramId, name, reason, timestamp } = req.body || {};
   const ts = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : Date.now();
   const uid = normalizeLifecycleUserId(userId);
   const cleanEmail = normalizeLifecycleEmail(email);
   const tgId = normalizeLifecycleTelegramId(telegramId);
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  const cleanReason =
+    typeof reason === 'string' && reason.trim()
+      ? reason.trim()
+      : 'حذف نهائي وحظر دائم من قبل الإدارة';
 
   if (action === 'permanent_delete') {
     if (uid) studentLifecycleRegistry.permanentBans.userIds[uid] = ts;
     if (cleanEmail) studentLifecycleRegistry.permanentBans.emails[cleanEmail] = ts;
     if (tgId) studentLifecycleRegistry.permanentBans.telegramIds[tgId] = ts;
+    const metaKey = buildServerBannedAccountKey({ userId: uid, email: cleanEmail, telegramId: tgId });
+    if (metaKey) {
+      studentLifecycleRegistry.bannedAccountsMeta = studentLifecycleRegistry.bannedAccountsMeta || {};
+      studentLifecycleRegistry.bannedAccountsMeta[metaKey] = {
+        key: metaKey,
+        userId: uid || undefined,
+        name: cleanName || undefined,
+        email: cleanEmail || undefined,
+        telegramId: tgId || undefined,
+        banType: 'permanent_ban',
+        reason: cleanReason,
+        bannedAt: new Date(ts).toISOString(),
+        keptBannedAfterReset: true,
+      };
+    }
   } else {
     if (uid) studentLifecycleRegistry.normalDeletes.userIds[uid] = ts;
     if (cleanEmail) studentLifecycleRegistry.normalDeletes.emails[cleanEmail] = ts;
@@ -2596,10 +2901,14 @@ app.post('/api/admin/student-lifecycle', (req: Request, res: Response) => {
     if (action === 'permanent_delete') {
       if (cleanEmail) {
         serverWithTimeout(
-          setDoc(doc(telegramDb, 'banned_emails', cleanEmail), {
+          setDoc(doc(telegramDb, 'banned_emails', cleanEmail.replace(/[@.]/g, '_')), {
             email: cleanEmail,
+            name: cleanName || undefined,
+            userId: uid || undefined,
+            telegramId: tgId || undefined,
             bannedAt: new Date(ts).toISOString(),
-            reason: 'حذف نهائي وحظر دائم من قبل الإدارة',
+            reason: cleanReason,
+            keptBannedAfterReset: true,
           }),
           2500
         ).catch((e) => noteServerFirestoreError(e));
@@ -2609,8 +2918,11 @@ app.post('/api/admin/student-lifecycle', (req: Request, res: Response) => {
           setDoc(doc(telegramDb, 'banned_emails', `tg_${tgId}`), {
             telegramId: tgId,
             email: cleanEmail || `tg_${tgId}@raad.platform`,
+            name: cleanName || undefined,
+            userId: uid || undefined,
             bannedAt: new Date(ts).toISOString(),
-            reason: 'حذف نهائي وحظر دائم من قبل الإدارة',
+            reason: cleanReason,
+            keptBannedAfterReset: true,
           }),
           2500
         ).catch((e) => noteServerFirestoreError(e));
@@ -2619,6 +2931,138 @@ app.post('/api/admin/student-lifecycle', (req: Request, res: Response) => {
   }
 
   res.json({ ok: true, purged, timestamp: ts });
+});
+
+app.get('/api/admin/banned-accounts', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const accounts = collectServerBannedAccounts();
+  res.json({
+    ok: true,
+    accounts,
+    banResetV1At: studentLifecycleRegistry.banResetV1At || SERVER_BAN_FRESH_START_CUTOFF_MS,
+  });
+});
+
+app.post('/api/admin/banned-accounts/decision', (req: Request, res: Response) => {
+  const { decision, key, userId, email, telegramId, name, reason, banType } = req.body || {};
+  const uid = normalizeLifecycleUserId(userId);
+  const cleanEmail = normalizeLifecycleEmail(email);
+  const tgId = normalizeLifecycleTelegramId(telegramId);
+  const resolvedKey =
+    typeof key === 'string' && key.trim()
+      ? key.trim()
+      : buildServerBannedAccountKey({ userId: uid, email: cleanEmail, telegramId: tgId });
+
+  const matchesTarget = (st: any): boolean => {
+    if (!st || typeof st !== 'object') return false;
+    const stUid = normalizeLifecycleUserId(st.id);
+    const stEmail = normalizeLifecycleEmail(st.email);
+    const stTg = normalizeLifecycleTelegramId(st.telegramId);
+    if (uid && stUid === uid) return true;
+    if (cleanEmail && stEmail === cleanEmail) return true;
+    if (tgId && stTg === tgId) return true;
+    return false;
+  };
+
+  if (decision === 'unban') {
+    if (uid) delete studentLifecycleRegistry.permanentBans.userIds[uid];
+    if (cleanEmail) delete studentLifecycleRegistry.permanentBans.emails[cleanEmail];
+    if (tgId) delete studentLifecycleRegistry.permanentBans.telegramIds[tgId];
+
+    if (studentLifecycleRegistry.bannedAccountsMeta) {
+      for (const [mKey, meta] of Object.entries(studentLifecycleRegistry.bannedAccountsMeta)) {
+        const matchesMeta =
+          (resolvedKey && mKey === resolvedKey) ||
+          (uid && normalizeLifecycleUserId(meta?.userId) === uid) ||
+          (cleanEmail && normalizeLifecycleEmail(meta?.email) === cleanEmail) ||
+          (tgId && normalizeLifecycleTelegramId(meta?.telegramId) === tgId);
+        if (matchesMeta) {
+          delete studentLifecycleRegistry.bannedAccountsMeta[mKey];
+        }
+      }
+    }
+    saveStudentLifecycleRegistry();
+
+    let tgChanged = false;
+    telegramUsersCache.forEach((st) => {
+      if (matchesTarget(st) && clearLegacyBanFieldsOnServerStudent(st)) {
+        tgChanged = true;
+      }
+    });
+    if (tgChanged) {
+      try {
+        const obj: Record<string, any> = {};
+        telegramUsersCache.forEach((val, k) => {
+          obj[k] = val;
+        });
+        const tmpPath = `${telegramUsersCachePath}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(obj), 'utf8');
+        fs.renameSync(tmpPath, telegramUsersCachePath);
+      } catch {}
+    }
+
+    let dirChanged = false;
+    studentsDirectoryCache.forEach((st) => {
+      if (matchesTarget(st) && clearLegacyBanFieldsOnServerStudent(st)) {
+        dirChanged = true;
+      }
+    });
+    if (dirChanged) {
+      saveServerStudentsDirectory();
+    }
+
+    res.json({ ok: true, decision: 'unban', accounts: collectServerBannedAccounts() });
+    return;
+  }
+
+  if (decision === 'keep') {
+    const confirmedIso = new Date().toISOString();
+    const ts = Date.now();
+    if (banType === 'permanent_ban') {
+      if (uid) studentLifecycleRegistry.permanentBans.userIds[uid] = ts;
+      if (cleanEmail) studentLifecycleRegistry.permanentBans.emails[cleanEmail] = ts;
+      if (tgId) studentLifecycleRegistry.permanentBans.telegramIds[tgId] = ts;
+    }
+
+    if (resolvedKey) {
+      studentLifecycleRegistry.bannedAccountsMeta = studentLifecycleRegistry.bannedAccountsMeta || {};
+      const prev = studentLifecycleRegistry.bannedAccountsMeta[resolvedKey];
+      studentLifecycleRegistry.bannedAccountsMeta[resolvedKey] = {
+        key: resolvedKey,
+        userId: uid || prev?.userId,
+        name: (typeof name === 'string' && name.trim()) || prev?.name,
+        email: cleanEmail || prev?.email,
+        telegramId: tgId || prev?.telegramId,
+        banType: banType === 'permanent_ban' ? 'permanent_ban' : prev?.banType || 'individual_block',
+        reason: (typeof reason === 'string' && reason.trim()) || prev?.reason || 'إبقاء الحظر من لوحة الإدارة',
+        bannedAt: prev?.bannedAt || confirmedIso,
+        keptConfirmedAt: confirmedIso,
+        keptBannedAfterReset: true,
+      };
+    }
+    saveStudentLifecycleRegistry();
+
+    let dirChanged = false;
+    studentsDirectoryCache.forEach((st) => {
+      if (matchesTarget(st)) {
+        st.isIndividuallyBlocked = true;
+        st.keptBannedAfterReset = true;
+        if (!st.blockedAt) st.blockedAt = confirmedIso;
+        dirChanged = true;
+      }
+    });
+    if (dirChanged) saveServerStudentsDirectory();
+
+    res.json({
+      ok: true,
+      decision: 'keep',
+      keptConfirmedAt: confirmedIso,
+      accounts: collectServerBannedAccounts(),
+    });
+    return;
+  }
+
+  res.status(400).json({ ok: false, error: 'Invalid decision' });
 });
 
 app.post('/api/student-lifecycle/check', (req: Request, res: Response) => {
@@ -2739,11 +3183,22 @@ function mergeServerCatalogEntities<T extends { id?: string }>(
   return Array.from(map.values());
 }
 
-app.get('/api/catalog-snapshot', (_req: Request, res: Response) => {
+app.get('/api/catalog-snapshot', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (!serverCatalogSnapshotCache || !Array.isArray(serverCatalogSnapshotCache.courses) || serverCatalogSnapshotCache.courses.length === 0) {
+    if (String(req.query.metaOnly || '') === '1') {
+      return res.json({ ok: true, hasSnapshot: false, version: 0, updatedAt: 0 });
+    }
     return res.status(404).json({ ok: false, snapshot: null });
   }
-  res.setHeader('Cache-Control', 'no-store');
+  if (String(req.query.metaOnly || '') === '1') {
+    return res.json({
+      ok: true,
+      hasSnapshot: true,
+      version: Number(serverCatalogSnapshotCache.version) || 0,
+      updatedAt: Number(serverCatalogSnapshotCache.updatedAt) || 0,
+    });
+  }
   return res.json({ ok: true, snapshot: serverCatalogSnapshotCache });
 });
 
@@ -2786,7 +3241,7 @@ app.post('/api/catalog-snapshot', (req: Request, res: Response) => {
     fs.writeFile(catalogSnapshotFilePath, JSON.stringify(next), 'utf-8', () => {});
     if (Array.isArray(next.courses) && next.courses.length > 0) {
       void Promise.all(
-        next.courses.map((c: any) => cacheServerCourseCover(c?.id, c?.imageUrl))
+        next.courses.map((c: any) => cacheServerCourseCover(c?.id, c?.imageUrl, c?.imageVersion || next.version))
       ).catch(() => {});
     }
     return res.json({ ok: true });
@@ -2944,6 +3399,24 @@ interface ServerCourseCoverEntry {
   updatedAt: number;
 }
 
+function buildVersionedServerCoverUrl(courseId: string, updatedAt: number): string {
+  return `/api/course-covers/${encodeURIComponent(courseId)}/image?v=${updatedAt}`;
+}
+
+function cleanupOldCourseCoverFiles(safeId: string, keepFileName?: string) {
+  try {
+    const prefix = `course_cover_${safeId}.`;
+    const files = fs.readdirSync(imagesDir);
+    for (const f of files) {
+      if (f.startsWith(prefix) && f !== keepFileName) {
+        try {
+          fs.unlinkSync(path.join(imagesDir, f));
+        } catch {}
+      }
+    }
+  } catch {}
+}
+
 const serverCourseCoversCache = new Map<string, ServerCourseCoverEntry>();
 try {
   if (fs.existsSync(courseCoversFilePath)) {
@@ -2952,7 +3425,13 @@ try {
     if (parsed && typeof parsed === 'object') {
       Object.values(parsed as Record<string, ServerCourseCoverEntry>).forEach((entry) => {
         if (entry?.courseId) {
-          serverCourseCoversCache.set(entry.courseId, entry);
+          const ts = Number(entry.updatedAt) || Date.now();
+          const versionedUrl = buildVersionedServerCoverUrl(entry.courseId, ts);
+          serverCourseCoversCache.set(entry.courseId, {
+            ...entry,
+            updatedAt: ts,
+            serverImageUrl: versionedUrl,
+          });
         }
       });
     }
@@ -3003,7 +3482,11 @@ function isSafeExternalImageUrl(rawUrl: string): boolean {
   }
 }
 
-async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): Promise<ServerCourseCoverEntry | null> {
+async function cacheServerCourseCover(
+  courseId?: string,
+  rawImageUrl?: string,
+  incomingVersion?: number | string
+): Promise<ServerCourseCoverEntry | null> {
   if (!courseId || !rawImageUrl || typeof courseId !== 'string' || typeof rawImageUrl !== 'string') {
     return null;
   }
@@ -3012,15 +3495,29 @@ async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): 
   if (!cleanId || !cleanUrl) return null;
 
   const safeId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const serverImageUrl = `/api/course-covers/${encodeURIComponent(cleanId)}/image`;
   const existing = serverCourseCoversCache.get(cleanId);
 
   if (existing && existing.imageUrl === cleanUrl && existing.localFileName) {
     const existingDiskPath = path.join(imagesDir, path.basename(existing.localFileName));
     if (fs.existsSync(existingDiskPath)) {
+      const ts = Number(existing.updatedAt) || Date.now();
+      const versioned = buildVersionedServerCoverUrl(cleanId, ts);
+      if (existing.serverImageUrl !== versioned || existing.updatedAt !== ts) {
+        const refreshed: ServerCourseCoverEntry = {
+          ...existing,
+          updatedAt: ts,
+          serverImageUrl: versioned,
+        };
+        serverCourseCoversCache.set(cleanId, refreshed);
+        saveCourseCoversMetadataToDisk();
+        return refreshed;
+      }
       return existing;
     }
   }
+
+  const nextVersion = Math.max(Number(incomingVersion) || 0, Date.now());
+  const serverImageUrl = buildVersionedServerCoverUrl(cleanId, nextVersion);
 
   // Case 1: Inline Data URI uploaded from Admin device
   const dataUriMatch = cleanUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
@@ -3031,6 +3528,7 @@ async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): 
       if (buffer.length > 0 && buffer.length <= 6 * 1024 * 1024) {
         const ext = getExtFromImageMime(mimeType);
         const fileName = `course_cover_${safeId}.${ext}`;
+        cleanupOldCourseCoverFiles(safeId, fileName);
         fs.writeFileSync(path.join(imagesDir, fileName), buffer);
         const entry: ServerCourseCoverEntry = {
           courseId: cleanId,
@@ -3039,7 +3537,7 @@ async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): 
           mimeType,
           dataUrl: cleanUrl.length <= 360_000 ? cleanUrl : undefined,
           serverImageUrl,
-          updatedAt: Date.now(),
+          updatedAt: nextVersion,
         };
         serverCourseCoversCache.set(cleanId, entry);
         saveCourseCoversMetadataToDisk();
@@ -3070,6 +3568,7 @@ async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): 
           if (buffer.length > 0 && buffer.length <= 6 * 1024 * 1024) {
             const ext = getExtFromImageMime(ctype);
             const fileName = `course_cover_${safeId}.${ext}`;
+            cleanupOldCourseCoverFiles(safeId, fileName);
             fs.writeFileSync(path.join(imagesDir, fileName), buffer);
             const inlineFallback =
               buffer.length <= 240_000 ? `data:${ctype};base64,${buffer.toString('base64')}` : undefined;
@@ -3080,7 +3579,7 @@ async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): 
               mimeType: ctype,
               ...(inlineFallback ? { dataUrl: inlineFallback } : {}),
               serverImageUrl,
-              updatedAt: Date.now(),
+              updatedAt: nextVersion,
             };
             serverCourseCoversCache.set(cleanId, entry);
             saveCourseCoversMetadataToDisk();
@@ -3091,15 +3590,19 @@ async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): 
     } catch {}
   }
 
-  // Always record metadata even if remote download failed temporarily
+  // Record updated URL even if remote download failed temporarily; drop stale cached file if URL changed
+  const urlChanged = existing && existing.imageUrl !== cleanUrl;
+  if (urlChanged) {
+    cleanupOldCourseCoverFiles(safeId);
+  }
   const fallbackEntry: ServerCourseCoverEntry = {
     courseId: cleanId,
     imageUrl: cleanUrl,
-    ...(existing?.localFileName ? { localFileName: existing.localFileName } : {}),
-    ...(existing?.mimeType ? { mimeType: existing.mimeType } : {}),
-    ...(existing?.dataUrl ? { dataUrl: existing.dataUrl } : {}),
+    ...(!urlChanged && existing?.localFileName ? { localFileName: existing.localFileName } : {}),
+    ...(!urlChanged && existing?.mimeType ? { mimeType: existing.mimeType } : {}),
+    ...(!urlChanged && existing?.dataUrl ? { dataUrl: existing.dataUrl } : {}),
     serverImageUrl,
-    updatedAt: Date.now(),
+    updatedAt: nextVersion,
   };
   serverCourseCoversCache.set(cleanId, fallbackEntry);
   saveCourseCoversMetadataToDisk();
@@ -3120,10 +3623,14 @@ app.post('/api/course-covers', async (req: Request, res: Response) => {
     const incoming = Array.isArray(req.body?.covers)
       ? req.body.covers
       : req.body?.courseId
-      ? [{ courseId: req.body.courseId, imageUrl: req.body.imageUrl }]
+      ? [{ courseId: req.body.courseId, imageUrl: req.body.imageUrl, imageVersion: req.body.imageVersion }]
       : [];
     const results = await Promise.all(
-      incoming.slice(0, 50).map((item: any) => cacheServerCourseCover(item?.courseId, item?.imageUrl))
+      incoming
+        .slice(0, 50)
+        .map((item: any) =>
+          cacheServerCourseCover(item?.courseId, item?.imageUrl, item?.imageVersion || item?.updatedAt)
+        )
     );
     const covers: Record<string, ServerCourseCoverEntry> = {};
     results.forEach((entry) => {
@@ -3145,15 +3652,26 @@ app.get('/api/course-covers/:courseId/image', async (req: Request, res: Response
   if (!entry && serverCatalogSnapshotCache?.courses) {
     const foundCourse = serverCatalogSnapshotCache.courses.find((c: any) => c?.id === courseId);
     if (foundCourse?.imageUrl) {
-      entry = (await cacheServerCourseCover(courseId, foundCourse.imageUrl)) || undefined;
+      entry =
+        (await cacheServerCourseCover(
+          courseId,
+          foundCourse.imageUrl,
+          foundCourse.imageVersion || serverCatalogSnapshotCache.version
+        )) || undefined;
     }
   }
+
+  const reqVersion = typeof req.query.v === 'string' ? req.query.v.trim() : '';
+  const hasMatchingVersion = Boolean(reqVersion && entry?.updatedAt && reqVersion === String(entry.updatedAt));
+  const cacheHeader = hasMatchingVersion
+    ? 'public, max-age=31536000, immutable'
+    : 'no-cache, no-store, must-revalidate';
 
   if (entry?.localFileName) {
     const diskPath = path.join(imagesDir, path.basename(entry.localFileName));
     if (fs.existsSync(diskPath)) {
       res.setHeader('Content-Type', entry.mimeType || 'image/jpeg');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', cacheHeader);
       return res.sendFile(diskPath);
     }
   }
@@ -3162,18 +3680,23 @@ app.get('/api/course-covers/:courseId/image', async (req: Request, res: Response
     const m = entry.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
     if (m) {
       res.setHeader('Content-Type', m[1]);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', cacheHeader);
       return res.send(Buffer.from(m[2], 'base64'));
     }
   }
 
   if (entry?.imageUrl && isSafeExternalImageUrl(entry.imageUrl)) {
-    const refreshed = await cacheServerCourseCover(courseId, entry.imageUrl);
+    const refreshed = await cacheServerCourseCover(courseId, entry.imageUrl, entry.updatedAt);
     if (refreshed?.localFileName) {
       const diskPath = path.join(imagesDir, path.basename(refreshed.localFileName));
       if (fs.existsSync(diskPath)) {
         res.setHeader('Content-Type', refreshed.mimeType || 'image/jpeg');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader(
+          'Cache-Control',
+          reqVersion && reqVersion === String(refreshed.updatedAt)
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache, no-store, must-revalidate'
+        );
         return res.sendFile(diskPath);
       }
     }

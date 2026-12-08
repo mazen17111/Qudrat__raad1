@@ -50,6 +50,9 @@ export interface StudentUser {
   avatarUrl?: string;
   isDeleted?: boolean; // علامة الحذف لتسجيل الخروج الفوري للطالب في وقتها
   deletedAt?: string;
+  blockedAt?: string;
+  keptBannedAfterReset?: boolean;
+  status?: string;
   isVip?: boolean; // حساب VIP ماسي
   subscriptionStatus?: 'unspecified' | 'active' | 'paused' | 'expired' | 'vip'; // حالة الاشتراك في المنصة
   isCounterPaused?: boolean; // هل تم قفل وتجميد العداد مؤقتاً
@@ -72,6 +75,7 @@ export interface CourseItem {
   title: string;
   description?: string;
   imageUrl?: string;
+  imageVersion?: number;
   isLocked: boolean; // مقفول أو مفتوح
   price?: string; // تفاصيل سعر الكورس
   bankAccountImage1?: string; // صورة رقم الحساب 1
@@ -81,6 +85,7 @@ export interface CourseItem {
   features?: FeaturesConfig;
   order: number;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface BannedEmail {
@@ -88,6 +93,11 @@ export interface BannedEmail {
   email: string;
   bannedAt: string;
   reason?: string;
+  name?: string;
+  telegramId?: string;
+  userId?: string;
+  keptBannedAfterReset?: boolean;
+  keptBannedAt?: string;
 }
 
 export interface ExamQuestion {

@@ -52,6 +52,9 @@ import {
 import {
   checkLocalStudentLifecycle,
   checkStudentLifecycle,
+  ensureLegacyBansResetOnce,
+  isBanDocEffectiveAfterReset,
+  normalizeStudentPostBanReset,
   parseIsoTimestampMs,
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
@@ -59,6 +62,7 @@ import { createLocalFolder } from '../utils/studentFoldersStore';
 import {
   findPersistentStudentProfile,
   mergeUserWithPersistentEnrollments,
+  saveAccountEnrolledCourses,
   savePersistentStudentProfile,
 } from '../utils/studentPersistenceFallback';
 import { queuePendingUserPatch } from '../utils/firestoreSyncQueue';
@@ -533,14 +537,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
             ),
           ]);
 
-          if (!bannedRes.snap.empty) {
+          if (bannedRes.snap.docs.some((d: any) => isBanDocEffectiveAfterReset(d.data()))) {
             isAccountBlocked = true;
           } else {
             const nowIso = new Date().toISOString();
             let activeUserDoc: any = null;
             for (const d of userRes.snap.docs) {
               const existingData = d.data() as Partial<StudentUser>;
-              if (existingData.isDeleted) {
+              if (
+                existingData.isDeleted &&
+                isBanDocEffectiveAfterReset({
+                  deletedAt: existingData.deletedAt,
+                  keptBannedAfterReset: existingData.keptBannedAfterReset,
+                })
+              ) {
                 isAccountBlocked = true;
                 break;
               }
@@ -563,7 +573,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 const nextName = (firstName || lastName) ? fullName : (existingData.name || fullName);
                 const nextUsername = username || existingData.telegramUsername || '';
                 const nextPhotoUrl = photoUrl || existingData.photoUrl || '';
-                const mergedUser: StudentUser = {
+                const mergedUser: StudentUser = normalizeStudentPostBanReset({
                   ...(existingData as StudentUser),
                   id: activeUserDoc.id,
                   name: nextName,
@@ -571,7 +581,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   telegramUsername: nextUsername,
                   photoUrl: nextPhotoUrl,
                   lastLoginAt: nowIso,
-                };
+                });
                 const hasNameDelta = Boolean(
                   (firstName || lastName) && nextName && nextName !== (existingData.name || '')
                 );
@@ -631,6 +641,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     });
                   }
                 });
+                saveAccountEnrolledCourses(newUser, []);
                 createLocalFolder(newDocRef.id, {
                   courseId: 'course_default_1',
                   title: 'مجلد الأخطاء',
@@ -801,6 +812,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       return;
     }
 
+    ensureLegacyBansResetOnce();
     const attemptId = ++authSubmitAttemptRef.current;
     setLoading(true);
 
@@ -826,7 +838,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         if (attemptId !== authSubmitAttemptRef.current) return;
 
-        if (!bannedResult.snap.empty) {
+        if (bannedResult.snap.docs.some((d: any) => isBanDocEffectiveAfterReset(d.data()))) {
           setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول أو التسجيل به مرة أخرى.');
           return;
         }
@@ -836,7 +848,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
         let hasBannedDoc = false;
         userResult.snap.docs.forEach((d) => {
           const u = d.data() as Partial<StudentUser>;
-          if (u.isDeleted) {
+          if (
+            u.isDeleted &&
+            isBanDocEffectiveAfterReset({
+              deletedAt: u.deletedAt,
+              keptBannedAfterReset: u.keptBannedAfterReset,
+            })
+          ) {
             hasBannedDoc = true;
             return;
           }
@@ -892,6 +910,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           lastLoginAt: nowIso,
         };
 
+        saveAccountEnrolledCourses(newUser, []);
         createLocalFolder(newUser.id, {
           courseId: 'course_default_1',
           title: 'مجلد الأخطاء',
@@ -940,7 +959,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 3000,
                 'signin-banned-check'
               );
-              if (!bannedRes.snap.empty) {
+              if (bannedRes.snap.docs.some((d: any) => isBanDocEffectiveAfterReset(d.data() as any))) {
                 setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
                 return;
               }
@@ -960,10 +979,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
               return;
             }
             const nowIso = new Date().toISOString();
-            const restoredUser = mergeUserWithPersistentEnrollments({
-              ...localAccount,
-              lastLoginAt: nowIso,
-            });
+            const restoredUser = normalizeStudentPostBanReset(
+              mergeUserWithPersistentEnrollments({
+                ...localAccount,
+                lastLoginAt: nowIso,
+              })
+            );
             savePersistentStudentProfile(restoredUser);
             try {
               localStorage.setItem('raad_student_auth_session', JSON.stringify(restoredUser));
@@ -990,7 +1011,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
         userSnap.forEach((d) => {
           const rawData = d.data() as Partial<StudentUser> | undefined;
           const u = { ...(rawData || {}), id: d.id } as StudentUser;
-          if (u.isDeleted) {
+          if (
+            u.isDeleted &&
+            isBanDocEffectiveAfterReset({
+              deletedAt: u.deletedAt,
+              keptBannedAfterReset: u.keptBannedAfterReset,
+            })
+          ) {
             foundDeleted = true;
             return;
           }
@@ -1005,7 +1032,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
           if (u.password === password) {
-            foundUser = u;
+            foundUser = normalizeStudentPostBanReset(u);
           }
         });
 
@@ -1026,10 +1053,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
 
         const nowIso = new Date().toISOString();
-        const rawAuthenticatedUser: StudentUser = {
+        const rawAuthenticatedUser: StudentUser = normalizeStudentPostBanReset({
           ...(foundUser as StudentUser),
           lastLoginAt: nowIso,
-        };
+        });
         const authenticatedUser = mergeUserWithPersistentEnrollments(rawAuthenticatedUser);
         savePersistentStudentProfile(authenticatedUser);
 
@@ -1148,7 +1175,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       >
         {/* Soft Radial Ambient Color Blooms */}
         <div
-          className="absolute -top-28 -right-24 w-[34rem] h-[34rem] rounded-full blur-3xl"
+          className="absolute -top-28 -right-24 w-[34rem] h-[34rem] rounded-full"
           style={{
             background: isDarkMode
               ? 'radial-gradient(circle, rgba(56, 189, 248, 0.24) 0%, transparent 70%)'
@@ -1156,7 +1183,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           }}
         />
         <div
-          className="absolute top-1/3 -left-28 w-[32rem] h-[32rem] rounded-full blur-3xl"
+          className="absolute top-1/3 -left-28 w-[32rem] h-[32rem] rounded-full"
           style={{
             background: isDarkMode
               ? 'radial-gradient(circle, rgba(16, 185, 129, 0.20) 0%, transparent 70%)'
@@ -1164,7 +1191,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           }}
         />
         <div
-          className="absolute -bottom-32 right-1/4 w-[36rem] h-[28rem] rounded-full blur-3xl"
+          className="absolute -bottom-32 right-1/4 w-[36rem] h-[28rem] rounded-full"
           style={{
             background: isDarkMode
               ? 'radial-gradient(circle, rgba(129, 140, 248, 0.22) 0%, transparent 70%)'

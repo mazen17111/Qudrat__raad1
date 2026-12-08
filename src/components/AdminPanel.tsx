@@ -135,9 +135,20 @@ import {
 } from '../utils/notificationsCache';
 import { removeCachedTelegramUser, saveCachedTelegramUser } from '../utils/telegramUserCache';
 import {
+  BannedAccountMetaEntry,
+  CACHED_BANNED_ACCOUNTS_SYNCED_AT_KEY,
   checkLocalStudentLifecycle,
+  confirmKeepBanInLocalCaches,
+  ensureLegacyBansResetOnce,
+  isBanDocEffectiveAfterReset,
+  isStudentBlockedAfterReset,
+  loadCachedBannedAccounts,
+  mergeBannedAccountsLists,
+  normalizeStudentPostBanReset,
   parseIsoTimestampMs,
   registerStudentLifecycleAction,
+  saveCachedBannedAccounts,
+  unbanAccountInLocalCaches,
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import {
@@ -161,7 +172,8 @@ import {
   addDoc,
   getDocs,
   query,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import {
   AdminViewTab,
@@ -173,7 +185,9 @@ import {
 const ADMIN_STUDENTS_SYNCED_AT_KEY = 'raad_cached_admin_students_at';
 const ADMIN_ATTEMPTS_CACHE_KEY = 'raad_cached_admin_exam_attempts';
 const ADMIN_STUDENTS_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const ADMIN_BANNED_ACCOUNTS_TTL_MS = 30 * 60 * 1000; // 30 minutes
 let adminStudentsSyncedThisSession = false;
+let adminBannedAccountsSyncedThisSession = false;
 const syncedAdminStudentAttemptIds = new Set<string>();
 
 interface AdminPanelProps {
@@ -225,11 +239,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Students list initialized immediately from persistent local directory cache (0 Firestore reads)
   const [students, setStudents] = useState<StudentUser[]>(() => {
-    return loadAdminStudentsDirectory();
+    ensureLegacyBansResetOnce();
+    return loadAdminStudentsDirectory().map(normalizeStudentPostBanReset);
   });
-  const [stableStudentCount, setStableStudentCount] = useState<number>(() =>
-    Math.max(loadAdminStudentsDirectory().length, loadCachedStudentsCount())
-  );
+  const [stableStudentCount, setStableStudentCount] = useState<number>(() => {
+    ensureLegacyBansResetOnce();
+    return Math.max(loadAdminStudentsDirectory().length, loadCachedStudentsCount());
+  });
   const studentsRef = useRef<StudentUser[]>(students);
   useEffect(() => {
     studentsRef.current = students;
@@ -251,6 +267,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(40);
   const [isRefreshingData, setIsRefreshingData] = useState<boolean>(false);
+
+  // Banned Accounts Manager Modal ("الحسابات المحظورة") - cache-first (0 unnecessary Firestore reads)
+  const [showBannedAccountsModal, setShowBannedAccountsModal] = useState<boolean>(false);
+  const [bannedAccountsList, setBannedAccountsList] = useState<BannedAccountMetaEntry[]>(() =>
+    mergeBannedAccountsLists({
+      students: loadAdminStudentsDirectory().map(normalizeStudentPostBanReset),
+      cached: loadCachedBannedAccounts(),
+    })
+  );
+  const [isLoadingBannedAccounts, setIsLoadingBannedAccounts] = useState<boolean>(false);
+  const [processingBannedKey, setProcessingBannedKey] = useState<string | null>(null);
+  const [bannedSearchQuery, setBannedSearchQuery] = useState<string>('');
+
+  useEffect(() => {
+    const merged = mergeBannedAccountsLists({
+      students,
+      cached: loadCachedBannedAccounts(),
+    });
+    setBannedAccountsList(merged);
+  }, [students]);
   
   // Student Password View State
   const [showAllPasswords, setShowAllPasswords] = useState<boolean>(false);
@@ -561,24 +597,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Helper to filter out deleted/banned students from any fetched list
+  // Helper to filter out deleted/permanently banned students and normalize legacy pre-reset block flags
   const filterActiveStudentsList = (rawList: StudentUser[]): StudentUser[] => {
-    return rawList.filter((u) => {
-      if (!u || !u.id || u.isDeleted) return false;
+    ensureLegacyBansResetOnce();
+    const activeList: StudentUser[] = [];
+    for (const rawUser of rawList) {
+      if (!rawUser || !rawUser.id) continue;
+      const u = normalizeStudentPostBanReset(rawUser);
+      if (u.isDeleted && isBanDocEffectiveAfterReset({ deletedAt: u.deletedAt, keptBannedAfterReset: u.keptBannedAfterReset })) {
+        continue;
+      }
       const lifecycle = checkLocalStudentLifecycle({
         userId: u.id,
         email: u.email,
         telegramId: u.telegramId,
       });
-      if (lifecycle.status === 'permanently_banned') return false;
+      if (lifecycle.status === 'permanently_banned') continue;
       if (
         lifecycle.status === 'normal_deleted' &&
         parseIsoTimestampMs(u.createdAt) <= (lifecycle.deletedAt || 0)
       ) {
-        return false;
+        continue;
       }
-      return true;
-    });
+      activeList.push(u);
+    }
+    return activeList;
   };
 
   // Helper to update students in React state, persistent directory cache, and notify App.tsx cleanly
@@ -1073,10 +1116,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!studentForBlockModal) return;
     const targetId = studentForBlockModal.id;
     const targetName = studentForBlockModal.name;
+    const nowIso = new Date().toISOString();
     const patch: Partial<StudentUser> = {
       isIndividuallyBlocked: true,
       blockedReason: blockReasonType,
       blockedCustomMessage: blockCustomMessage.trim(),
+      blockedAt: nowIso,
+      keptBannedAfterReset: true,
     };
     setStudentForBlockModal(null);
     notifySave(`تم قفل المنصة على الطالب "${targetName}" بنجاح.`);
@@ -1087,12 +1133,283 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (studentForBlockModal?.id === studentId) {
       setStudentForBlockModal(null);
     }
+    const targetStudent = studentsRef.current.find((s) => s.id === studentId);
+    unbanAccountInLocalCaches({
+      userId: studentId,
+      email: targetStudent?.email,
+      telegramId: targetStudent?.telegramId,
+    });
+    fetch('/api/admin/banned-accounts/decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        decision: 'unban',
+        userId: studentId,
+        email: targetStudent?.email,
+        telegramId: targetStudent?.telegramId,
+      }),
+    }).catch(() => {});
     notifySave('تم فك القفل وفتح المنصة للطالب بنجاح');
     await persistStudentPatch(
       studentId,
-      { isIndividuallyBlocked: false, blockedReason: undefined, blockedCustomMessage: '' },
-      { isIndividuallyBlocked: false, blockedReason: null, blockedCustomMessage: '' }
+      {
+        isIndividuallyBlocked: false,
+        blockedReason: undefined,
+        blockedCustomMessage: '',
+        blockedAt: undefined,
+        keptBannedAfterReset: false,
+        status: 'active',
+      },
+      {
+        isIndividuallyBlocked: false,
+        blockedReason: null,
+        blockedCustomMessage: '',
+        blockedAt: null,
+        keptBannedAfterReset: false,
+        status: 'active',
+      }
     );
+  };
+
+  // Banned Accounts Manager Modal Handlers ("الحسابات المحظورة" - cache-first & 0 unnecessary Firestore ops)
+  const loadBannedAccountsData = async (forceFirestoreSync = false) => {
+    setIsLoadingBannedAccounts(true);
+    try {
+      let serverAccounts: BannedAccountMetaEntry[] = [];
+      try {
+        const res = await fetch('/api/admin/banned-accounts');
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.accounts)) {
+            serverAccounts = data.accounts;
+          }
+        }
+      } catch {}
+
+      let firestoreAccounts: BannedAccountMetaEntry[] = [];
+      let shouldReadFirestore = false;
+      if (forceFirestoreSync) {
+        shouldReadFirestore = !isQuotaExceededActive();
+      } else if (!adminBannedAccountsSyncedThisSession && !isQuotaExceededActive()) {
+        try {
+          const lastSynced = Number(localStorage.getItem(CACHED_BANNED_ACCOUNTS_SYNCED_AT_KEY) || '0');
+          if (!lastSynced || Date.now() - lastSynced >= ADMIN_BANNED_ACCOUNTS_TTL_MS) {
+            shouldReadFirestore = true;
+          }
+        } catch {
+          shouldReadFirestore = true;
+        }
+      }
+
+      if (shouldReadFirestore) {
+        try {
+          const bannedSnap = await Promise.race([
+            getDocs(collection(db, 'banned_emails')),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+          ]);
+          if (bannedSnap) {
+            bannedSnap.forEach((d) => {
+              const data = d.data() as Record<string, any>;
+              if (!isBanDocEffectiveAfterReset(data)) return;
+              const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : undefined;
+              const tgId = data.telegramId ? String(data.telegramId).trim() : undefined;
+              const uid = typeof data.userId === 'string' ? data.userId.trim() : undefined;
+              const key = tgId ? `tg:${tgId}` : email ? `email:${email}` : uid ? `uid:${uid}` : `doc:${d.id}`;
+              firestoreAccounts.push({
+                key,
+                userId: uid,
+                name: typeof data.name === 'string' ? data.name : undefined,
+                email,
+                telegramId: tgId,
+                banType: 'permanent_ban',
+                reason: typeof data.reason === 'string' ? data.reason : 'حظر دائم على الحساب',
+                bannedAt: typeof data.bannedAt === 'string' ? data.bannedAt : new Date().toISOString(),
+                keptBannedAfterReset: Boolean(data.keptBannedAfterReset),
+                keptConfirmedAt: typeof data.keptBannedAt === 'string' ? data.keptBannedAt : undefined,
+                source: 'firestore',
+                firestoreDocIds: [d.id],
+              });
+            });
+            adminBannedAccountsSyncedThisSession = true;
+            try {
+              localStorage.setItem(CACHED_BANNED_ACCOUNTS_SYNCED_AT_KEY, String(Date.now()));
+            } catch {}
+          }
+        } catch (err) {
+          reportFirestoreListenerError(err, OperationType.LIST, 'banned_emails');
+        }
+      }
+
+      const merged = mergeBannedAccountsLists({
+        students: studentsRef.current,
+        cached: loadCachedBannedAccounts(),
+        serverAccounts,
+        firestoreAccounts,
+      });
+      saveCachedBannedAccounts(merged);
+      setBannedAccountsList(merged);
+    } finally {
+      setIsLoadingBannedAccounts(false);
+    }
+  };
+
+  const handleOpenBannedAccountsModal = () => {
+    setBannedSearchQuery('');
+    setShowBannedAccountsModal(true);
+    void loadBannedAccountsData(false);
+  };
+
+  const handleUnbanFromBannedModal = async (entry: BannedAccountMetaEntry) => {
+    setProcessingBannedKey(entry.key);
+    try {
+      // 1. Immediate local & cache clear (0 Firestore cost)
+      unbanAccountInLocalCaches({
+        key: entry.key,
+        userId: entry.userId,
+        email: entry.email,
+        telegramId: entry.telegramId,
+      });
+
+      // 2. Server disk & directory clear
+      try {
+        await fetch('/api/admin/banned-accounts/decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            decision: 'unban',
+            key: entry.key,
+            userId: entry.userId,
+            email: entry.email,
+            telegramId: entry.telegramId,
+          }),
+        });
+      } catch {}
+
+      // 3. Update active students directory state if student exists there
+      const matchingStudent = studentsRef.current.find(
+        (s) =>
+          (entry.userId && s.id === entry.userId) ||
+          (entry.email && s.email?.trim().toLowerCase() === entry.email.trim().toLowerCase()) ||
+          (entry.telegramId && s.telegramId && String(s.telegramId).trim() === String(entry.telegramId).trim())
+      );
+      if (matchingStudent) {
+        const cleanStudent: StudentUser = {
+          ...matchingStudent,
+          isIndividuallyBlocked: false,
+          blockedReason: undefined,
+          blockedCustomMessage: '',
+          blockedAt: undefined,
+          keptBannedAfterReset: false,
+          isDeleted: false,
+          status: 'active',
+        };
+        savePersistentStudentProfile(cleanStudent);
+        pushStudentToServerDirectorySilent(cleanStudent, { fromAdmin: true });
+        updateLocalStudents(
+          (prev) => prev.map((s) => (s.id === matchingStudent.id ? cleanStudent : s)),
+          cleanStudent
+        );
+      }
+
+      setBannedAccountsList((prev) => prev.filter((item) => item.key !== entry.key));
+      notifySave(`تم فك الحظر عن "${entry.name || entry.email || entry.telegramId || 'الطالب'}" وإعادته حساباً نشطاً ✓`);
+
+      // 4. Single minimal Firestore batch ONLY on explicit Admin click (guarded against quota & offline)
+      if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        const docIdsToDelete = new Set<string>(entry.firestoreDocIds || []);
+        if (entry.email) {
+          const cleanEmail = entry.email.trim().toLowerCase();
+          docIdsToDelete.add(cleanEmail.replace(/[@.]/g, '_'));
+          docIdsToDelete.add(cleanEmail);
+        }
+        if (entry.telegramId) {
+          docIdsToDelete.add(`tg_${String(entry.telegramId).trim()}`);
+        }
+        const targetUid = matchingStudent?.id || entry.userId;
+
+        if (docIdsToDelete.size > 0 || (targetUid && !targetUid.startsWith('tg_'))) {
+          void runResilientFirestoreWrite(
+            async () => {
+              const batch = writeBatch(db);
+              docIdsToDelete.forEach((docId) => {
+                if (docId) batch.delete(doc(db, 'banned_emails', docId));
+              });
+              if (targetUid && !targetUid.startsWith('tg_')) {
+                batch.set(
+                  doc(db, 'users', targetUid),
+                  {
+                    isIndividuallyBlocked: false,
+                    blockedReason: null,
+                    blockedCustomMessage: '',
+                    blockedAt: null,
+                    keptBannedAfterReset: false,
+                    isDeleted: false,
+                    status: 'active',
+                  },
+                  { merge: true }
+                );
+              }
+              await batch.commit();
+            },
+            OperationType.WRITE,
+            `unban/${entry.key}`
+          );
+        }
+      }
+    } finally {
+      setProcessingBannedKey(null);
+    }
+  };
+
+  const handleKeepBannedFromModal = async (entry: BannedAccountMetaEntry) => {
+    setProcessingBannedKey(entry.key);
+    try {
+      const updated = confirmKeepBanInLocalCaches(entry);
+      setBannedAccountsList((prev) =>
+        prev.map((item) => (item.key === entry.key ? { ...item, ...updated } : item))
+      );
+
+      try {
+        await fetch('/api/admin/banned-accounts/decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            decision: 'keep',
+            key: entry.key,
+            userId: entry.userId,
+            name: entry.name,
+            email: entry.email,
+            telegramId: entry.telegramId,
+            banType: entry.banType,
+            reason: entry.reason,
+          }),
+        });
+      } catch {}
+
+      // Only write to Firestore if this individual-block wasn't already flagged keptBannedAfterReset
+      if (
+        !entry.keptBannedAfterReset &&
+        entry.banType === 'individual_block' &&
+        entry.userId &&
+        !entry.userId.startsWith('tg_') &&
+        !isQuotaExceededActive()
+      ) {
+        void runResilientFirestoreWrite(
+          () =>
+            updateDoc(doc(db, 'users', entry.userId!), {
+              isIndividuallyBlocked: true,
+              keptBannedAfterReset: true,
+              blockedAt: entry.bannedAt || new Date().toISOString(),
+            }),
+          OperationType.UPDATE,
+          `users/${entry.userId}`
+        );
+      }
+
+      notifySave(`تم تأكيد إبقاء الحظر على "${entry.name || entry.email || entry.telegramId || 'الحساب'}" 🔒`);
+    } finally {
+      setProcessingBannedKey(null);
+    }
   };
 
   // Handler for activating student course from Admin Panel
@@ -1116,12 +1433,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           isIndividuallyBlocked: false,
           blockedReason: undefined,
           blockedCustomMessage: '',
+          blockedAt: undefined,
+          keptBannedAfterReset: false,
         },
         {
           enrolledCourseIds: nextCourses,
           isIndividuallyBlocked: false,
           blockedReason: null,
           blockedCustomMessage: '',
+          blockedAt: null,
+          keptBannedAfterReset: false,
         }
       );
     } finally {
@@ -1152,6 +1473,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         userId: targetStudent.id,
         email: targetStudent.email,
         telegramId: targetStudent.telegramId,
+        name: targetStudent.name,
+        reason: isPermanent ? 'حذف دائم وحظر من لوحة الإدارة' : undefined,
       });
 
       // 2. Completely wipe ALL client-side data (courses, colors, custom hex, background, radius, IDB mistake folders, stats, sessions)
@@ -1179,9 +1502,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             () =>
               setDoc(doc(db, 'banned_emails', cleanEmailId), {
                 email: cleanEmail,
+                name: targetStudent.name || '',
+                userId: targetStudent.id,
                 telegramId: targetStudent.telegramId ? String(targetStudent.telegramId) : '',
                 bannedAt: new Date().toISOString(),
                 reason: 'حذف دائم وحظر من لوحة الإدارة',
+                keptBannedAfterReset: true,
               }),
             OperationType.CREATE,
             `banned_emails/${cleanEmailId}`
@@ -1194,8 +1520,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               setDoc(doc(db, 'banned_emails', tgBanDocId), {
                 telegramId: String(targetStudent.telegramId).trim(),
                 email: cleanEmail,
+                name: targetStudent.name || '',
+                userId: targetStudent.id,
                 bannedAt: new Date().toISOString(),
                 reason: 'حذف دائم وحظر من لوحة الإدارة',
+                keptBannedAfterReset: true,
               }),
             OperationType.CREATE,
             `banned_emails/${tgBanDocId}`
@@ -1690,10 +2019,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
+      const catalogVersion = Date.now();
       const updatedCourseWithIntro = { ...targetCourse, introLesson: cleanIntro };
       const mergedCatalog = mergeUpsertCatalog(
         { courses: [updatedCourseWithIntro] },
-        { emit: true, markSynced: true, syncServer: true }
+        { version: catalogVersion, emit: true, markSynced: true, syncServer: true }
       );
       setCourses(mergedCatalog.courses);
       notifySave(`تم حفظ وتحديث الحصة التعريفية الخاصة بكورس "${targetCourse.title}" بنجاح 🎬`);
@@ -1720,7 +2050,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         );
       }
 
-      const catalogVersion = Date.now();
       if (targetCourse.id === 'course_default_1') {
         void persistGlobalSettingsPatch({
           introLesson: cleanIntro,
@@ -1926,6 +2255,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const finalImageUrl =
         courseFormImage.trim() ||
         'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80';
+      const catalogVersion = Date.now();
+      const imageVersion =
+        hasCourseImageChanged || !editingCourse?.imageVersion
+          ? catalogVersion
+          : editingCourse.imageVersion;
 
       // CRITICAL: NEVER pass undefined values to setDoc in Firestore
       const cleanData: Record<string, any> = {
@@ -1933,6 +2267,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         title: courseFormTitle.trim(),
         description: courseFormDesc.trim(),
         imageUrl: finalImageUrl,
+        imageVersion,
         isLocked: Boolean(courseFormIsLocked),
         price: courseFormPrice.trim() || '199 ريال',
         order: Number(courseFormOrder) || (courses.length + 1),
@@ -1952,9 +2287,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         queuePendingCatalogDoc('courses', courseId, cleanData, true);
       }
 
-      // Persist course cover across browser localStorage, Cache Storage, and server vault for all old & new students
-      saveCourseCoverLocally(courseId, finalImageUrl);
-      void cacheCourseCoverAssets(courseId, finalImageUrl);
+      // Persist course cover across browser localStorage, Cache Storage, and server vault with cache-busting version
+      saveCourseCoverLocally(courseId, finalImageUrl, {
+        version: imageVersion,
+        forceRefresh: hasCourseImageChanged,
+        emit: true,
+      });
+      void cacheCourseCoverAssets(courseId, finalImageUrl, {
+        forceRefresh: hasCourseImageChanged,
+        version: imageVersion,
+      });
       pushCourseCoversToServerSilent([cleanData as CourseItem]);
       try {
         const prewarmImg = new Image();
@@ -1964,7 +2306,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const mergedCatalog = mergeUpsertCatalog(
         { courses: [cleanData as CourseItem] },
-        { emit: true, markSynced: true, syncServer: true }
+        { version: catalogVersion, emit: true, markSynced: true, syncServer: true }
       );
       setCourses(mergedCatalog.courses);
       setSelectedCourseId(courseId);
@@ -1978,7 +2320,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚'
           : 'تم إضافة الكورس الجديد بنجاح 📚'
       );
-      void bumpCatalogVersion();
+      void bumpCatalogVersion(undefined, { version: catalogVersion });
     } catch (err) {
       console.error('Error saving course:', err);
       notifySave('حدث خطأ أثناء حفظ الكورس — تأكد من حجم الصورة أو الاتصال بالإنترنت');
@@ -2709,7 +3051,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       }
 
-      let linkedVideoPatch: { id: string; linkedExamIds: string[]; linkedFileIds: string[] } | null = null;
+      let linkedVideoPatch: { id: string; linkedExamIds: string[]; linkedFileIds: string[]; updatedAt: string } | null = null;
+      let linkedVideoWritePromise: Promise<{ synced: boolean }> | null = null;
       if (attachToVideoId && (itemType === 'exam' || itemType === 'file')) {
         const vid = items.find((i) => i.id === attachToVideoId);
         if (vid) {
@@ -2721,14 +3064,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const newFileIds = itemType === 'file' && !currentFileIds.includes(targetId)
             ? [...currentFileIds, targetId]
             : currentFileIds;
+          const patchUpdatedAt = new Date().toISOString();
 
-          linkedVideoPatch = { id: attachToVideoId, linkedExamIds: newExamIds, linkedFileIds: newFileIds };
-          void runResilientFirestoreWrite(
+          linkedVideoPatch = {
+            id: attachToVideoId,
+            linkedExamIds: newExamIds,
+            linkedFileIds: newFileIds,
+            updatedAt: patchUpdatedAt,
+          };
+          linkedVideoWritePromise = runResilientFirestoreWrite(
             () =>
               updateDoc(doc(db, 'content_items', attachToVideoId), {
                 linkedExamIds: newExamIds,
                 linkedFileIds: newFileIds,
-                updatedAt: new Date().toISOString(),
+                updatedAt: patchUpdatedAt,
               }),
             OperationType.UPDATE,
             `content_items/${attachToVideoId}`
@@ -2772,37 +3121,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           });
         }
       }
-      const mergedCatalog = mergeUpsertCatalog({
-        contentItems: itemsToMerge,
-        ...(createdAutoResource ? { resources: [createdAutoResource] } : {}),
-      });
+      const catalogVersion = Date.now();
+      const mergedCatalog = mergeUpsertCatalog(
+        {
+          contentItems: itemsToMerge,
+          ...(createdAutoResource ? { resources: [createdAutoResource] } : {}),
+        },
+        { version: catalogVersion }
+      );
       setItems(mergedCatalog.contentItems);
       if (createdAutoResource) {
         setResources(mergedCatalog.resources);
       }
 
-      // 3. Persist to Firestore reliably (non-hanging; queues automatically if offline/quota exceeded)
-      const itemWriteRes = await runResilientFirestoreWrite(
-        () => setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true }),
-        OperationType.WRITE,
-        `content_items/${targetId}`
-      );
+      // 3. Persist to Firestore reliably (non-hanging; queues ONLY if direct write did not sync)
+      const [itemWriteRes, linkedVideoWriteRes] = await Promise.all([
+        runResilientFirestoreWrite(
+          () => setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true }),
+          OperationType.WRITE,
+          `content_items/${targetId}`
+        ),
+        linkedVideoWritePromise ?? Promise.resolve(null),
+      ]);
       if (!itemWriteRes.synced) {
         queuePendingCatalogDoc('content_items', targetId, sanitizedPayload, true);
       }
-      if (linkedVideoPatch) {
+      if (linkedVideoPatch && !linkedVideoWriteRes?.synced) {
         queuePendingCatalogDoc(
           'content_items',
           linkedVideoPatch.id,
           {
             linkedExamIds: linkedVideoPatch.linkedExamIds,
             linkedFileIds: linkedVideoPatch.linkedFileIds,
-            updatedAt: new Date().toISOString(),
+            updatedAt: linkedVideoPatch.updatedAt,
           },
           true
         );
       }
-      void bumpCatalogVersion();
+      void bumpCatalogVersion(undefined, { version: catalogVersion });
 
       try {
         localStorage.removeItem('admin_draft_item_title');
@@ -3250,10 +3606,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
+      const catalogVersion = Date.now();
       const updatedCourseForFeatures = { ...targetCourse, features: cleanFeatures };
       const mergedCatalog = mergeUpsertCatalog(
         { courses: [updatedCourseForFeatures] },
-        { emit: true, markSynced: true, syncServer: true }
+        { version: catalogVersion, emit: true, markSynced: true, syncServer: true }
       );
       setCourses(mergedCatalog.courses);
       notifySave(`تم حفظ روابط التليجرام والمميزات الخاصة بكورس "${targetCourse.title}" بنجاح ⚡`);
@@ -3280,7 +3637,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         );
       }
 
-      const catalogVersion = Date.now();
       if (targetCourse.id === 'course_default_1') {
         void persistGlobalSettingsPatch({
           features: cleanFeatures,
@@ -3387,11 +3743,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     for (let i = 0; i < students.length; i++) {
       const st = students[i];
       const unspec = isStudentUnspecified(st);
+      const isBlocked = isStudentBlockedAfterReset(st);
       if (unspec) unspecifiedCount++;
       if (st.isVip) vipCount++;
       if (st.isCounterPaused) pausedCount++;
-      if (st.isIndividuallyBlocked) blockedCount++;
-      if (!unspec && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip) activeCount++;
+      if (isBlocked) blockedCount++;
+      if (!unspec && !st.isCounterPaused && !isBlocked && !st.isVip) activeCount++;
     }
     return { unspecifiedCount, vipCount, pausedCount, activeCount, blockedCount };
   }, [students]);
@@ -3405,11 +3762,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const matchId = st.id?.toLowerCase().includes(q);
         if (!matchName && !matchEmail && !matchId) return false;
       }
+      const isBlocked = isStudentBlockedAfterReset(st);
       if (studentFilter === 'unspecified') return isStudentUnspecified(st);
-      if (studentFilter === 'active') return !isStudentUnspecified(st) && !st.isCounterPaused && !st.isIndividuallyBlocked && !st.isVip;
+      if (studentFilter === 'active') return !isStudentUnspecified(st) && !st.isCounterPaused && !isBlocked && !st.isVip;
       if (studentFilter === 'vip') return st.isVip;
       if (studentFilter === 'paused') return st.isCounterPaused;
-      if (studentFilter === 'blocked') return st.isIndividuallyBlocked;
+      if (studentFilter === 'blocked') return isBlocked;
       return true;
     });
   }, [students, studentSearchQuery, studentFilter]);
@@ -3504,6 +3862,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <span className="tabular-nums whitespace-nowrap">
               {`عدد الطلاب: ${students.length > 0 ? students.length : stableStudentCount}`}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenBannedAccountsModal}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-black transition cursor-pointer bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300 shrink-0"
+            title="عرض وإدارة الحسابات المحظورة (فك الحظر أو إبقاء الحظر)"
+          >
+            <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400" />
+            <span className="whitespace-nowrap">الحسابات المحظورة</span>
+            {bannedAccountsList.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-500/30 text-rose-100 text-[10px] font-black tabular-nums">
+                {bannedAccountsList.length}
+              </span>
+            )}
           </button>
 
           {toggleDarkMode && (
@@ -3882,7 +4255,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {/* Top Controls Header */}
               <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-3xl bg-slate-900/90 border border-slate-800 shadow-xl">
                 <div>
-                  <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2.5">
+                  <h2 className="text-xl md:text-2xl font-black text-white flex flex-wrap items-center gap-2.5">
                     <Users className="w-6 h-6 text-indigo-400 shrink-0" />
                     <span>إدارة الطلاب والاشتراكات</span>
                     <span className="text-xs px-3 py-1 rounded-full border font-black tabular-nums inline-flex items-center gap-1.5 bg-indigo-500/20 text-indigo-300 border-indigo-500/35 whitespace-nowrap">
@@ -3890,6 +4263,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <span>{students.length > 0 ? students.length : stableStudentCount}</span>
                       <span>طالب</span>
                     </span>
+                    <button
+                      type="button"
+                      onClick={handleOpenBannedAccountsModal}
+                      className="text-xs px-3 py-1.5 rounded-full border font-black inline-flex items-center gap-1.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/40 transition cursor-pointer whitespace-nowrap shadow-sm"
+                      title="عرض جميع الحسابات المحظورة واختيار فك الحظر أو إبقائه لكل حساب"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span>الحسابات المحظورة</span>
+                      <span className="px-1.5 py-0.2 rounded-full bg-rose-950/60 border border-rose-500/40 text-[10px] tabular-nums">
+                        {bannedAccountsList.length}
+                      </span>
+                    </button>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
                     تعيين الأيام، تفعيل وضع VIP، قفل العداد واستئنافه، وحالة (غير محدد) للتحكم الدقيق في صلاحيات الطلاب.
@@ -4175,7 +4560,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                       مستثنى
                                     </span>
                                   )}
-                                  {st.isIndividuallyBlocked && (
+                                  {isStudentBlockedAfterReset(st) && (
                                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
                                       محظور ({st.blockedReason === 'maintenance' ? 'صيانة' : st.blockedReason === 'subscription' ? 'اشتراك' : 'مشرف'})
                                     </span>
@@ -4379,7 +4764,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               {/* Selective Individual Lock Button */}
                               <td className="p-4">
                                 <div className="flex items-center gap-2">
-                                  {st.isIndividuallyBlocked ? (
+                                  {isStudentBlockedAfterReset(st) ? (
                                     <button
                                       onClick={() => handleUnblockStudent(st.id)}
                                       className="px-3 py-1 text-xs font-bold rounded-xl bg-rose-600 hover:bg-rose-500 text-white shadow-sm transition flex items-center gap-1"
@@ -10398,6 +10783,211 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* ================= MODAL: BANNED ACCOUNTS MANAGER ("الحسابات المحظورة") ================= */}
+      {showBannedAccountsModal && (() => {
+        const cleanQ = bannedSearchQuery.trim().toLowerCase();
+        const visibleBanned = bannedAccountsList.filter((item) => {
+          if (!cleanQ) return true;
+          return (
+            (item.name || '').toLowerCase().includes(cleanQ) ||
+            (item.email || '').toLowerCase().includes(cleanQ) ||
+            (item.telegramId || '').toLowerCase().includes(cleanQ) ||
+            (item.userId || '').toLowerCase().includes(cleanQ) ||
+            (item.reason || '').toLowerCase().includes(cleanQ)
+          );
+        });
+
+        return (
+          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-sm animate-in fade-in duration-200">
+            <div className="bg-slate-900 border border-rose-500/35 rounded-3xl p-5 md:p-7 max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl text-right gap-4">
+              {/* Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
+                <div className="flex items-center gap-3">
+                  <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 shrink-0">
+                    <ShieldAlert className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg md:text-xl font-black text-white flex items-center gap-2">
+                      <span>الحسابات المحظورة</span>
+                      <span className="text-xs px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/35 font-black tabular-nums">
+                        {bannedAccountsList.length}
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      يمكنك مراجعة كل حساب محظور واختيار «فك الحظر» لإعادته حساباً عادياً نشطاً أو «إبقاء الحظر» كما هو.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isLoadingBannedAccounts}
+                    onClick={() => void loadBannedAccountsData(true)}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer disabled:opacity-50"
+                    title="تحديث قائمة الحسابات المحظورة"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isLoadingBannedAccounts ? 'animate-spin' : ''}`} />
+                    <span>تحديث</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBannedAccountsModal(false)}
+                    className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                    aria-label="إغلاق نافذة الحسابات المحظورة"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Search Bar */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={bannedSearchQuery}
+                  onChange={(e) => setBannedSearchQuery(e.target.value)}
+                  placeholder="ابحث بالاسم أو البريد الإلكتروني أو معرف تليجرام..."
+                  className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-slate-950 border border-slate-800 text-white placeholder-slate-500 text-xs font-bold focus:outline-none focus:border-rose-500 transition"
+                />
+                {bannedSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setBannedSearchQuery('')}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* List */}
+              <div className="flex-1 overflow-y-auto space-y-3 pr-1 min-h-[200px]">
+                {isLoadingBannedAccounts && visibleBanned.length === 0 ? (
+                  <div className="py-12 text-center text-slate-400 text-sm flex flex-col items-center gap-3">
+                    <RefreshCw className="w-7 h-7 animate-spin text-rose-400" />
+                    <span>جاري فحص الحسابات المحظورة...</span>
+                  </div>
+                ) : visibleBanned.length === 0 ? (
+                  <div className="py-12 px-4 text-center rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-2">
+                    <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                      <CheckCircle2 className="w-6 h-6" />
+                    </div>
+                    <h4 className="text-sm md:text-base font-black text-white">
+                      لا توجد حسابات محظورة حالياً
+                    </h4>
+                    <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                      تمت تهيئة جميع الحسابات السابقة لتبدأ من جديد كحسابات عادية نشطة، وأي حساب يتم حظره لاحقاً سيظهر هنا للتحكم فيه مباشرة.
+                    </p>
+                  </div>
+                ) : (
+                  visibleBanned.map((entry) => {
+                    const isBusy = processingBannedKey === entry.key;
+                    const isPermanent = entry.banType === 'permanent_ban';
+                    const displayTitle =
+                      entry.name ||
+                      entry.email ||
+                      (entry.telegramId ? `حساب تليجرام (${entry.telegramId})` : entry.userId || 'حساب محظور');
+
+                    return (
+                      <div
+                        key={entry.key}
+                        className="p-4 rounded-2xl bg-slate-950/85 border border-slate-800 hover:border-rose-500/35 transition flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-black text-white truncate">
+                              {displayTitle}
+                            </span>
+                            <span
+                              className={`text-[10px] px-2.5 py-0.5 rounded-full font-black border ${
+                                isPermanent
+                                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                              }`}
+                            >
+                              {isPermanent ? 'حظر دائم 🚫' : 'قفل فردي 🔒'}
+                            </span>
+                            {entry.keptConfirmedAt && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-bold">
+                                تم تأكيد إبقاء الحظر ✓
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                            {entry.email && (
+                              <span className="font-mono text-slate-300" dir="ltr">
+                                {entry.email}
+                              </span>
+                            )}
+                            {entry.telegramId && (
+                              <span>تليجرام: #{entry.telegramId}</span>
+                            )}
+                            {entry.bannedAt && (
+                              <span>
+                                بتاريخ: {new Date(entry.bannedAt).toLocaleDateString('ar-SA')}
+                              </span>
+                            )}
+                          </div>
+
+                          {entry.reason && (
+                            <p className="text-xs text-rose-300/90 font-medium">
+                              السبب: {entry.reason}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleUnbanFromBannedModal(entry)}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition flex items-center gap-1.5 shadow-md shadow-emerald-600/25 cursor-pointer disabled:opacity-50"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            <span>{isBusy ? 'جارٍ التنفيذ...' : 'فك الحظر'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleKeepBannedFromModal(entry)}
+                            className={`px-3.5 py-2 rounded-xl border font-black text-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                              entry.keptConfirmedAt
+                                ? 'bg-rose-500/20 border-rose-500/50 text-rose-200'
+                                : 'bg-slate-800 hover:bg-rose-500/20 border-slate-700 hover:border-rose-500/40 text-slate-200 hover:text-rose-200'
+                            }`}
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>إبقاء الحظر</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="pt-3 border-t border-slate-800 flex items-center justify-between gap-3">
+                <span className="text-[11px] text-slate-400">
+                  يعتمد على التخزين المحلي ودليل الخادم لتقليل استهلاك قاعدة البيانات ⚡
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowBannedAccountsModal(false)}
+                  className="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-black text-slate-200 transition cursor-pointer"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ================= MODAL: PREVIEW & PRINT OFFICIAL CERTIFICATE ================= */}
       {previewCertModalData && (

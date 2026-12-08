@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useMemo } from 'react';
 import {
   StudentUser,
   SystemSettings,
@@ -24,6 +24,7 @@ import {
 import { signOut, onAuthStateChanged } from 'firebase/auth';
 import {
   CatalogAvailabilityStatus,
+  checkAndSyncNewerServerCatalog,
   getCatalogAvailabilityStatus,
   loadCachedCourses,
   loadCachedSections,
@@ -79,6 +80,9 @@ import {
 import {
   checkLocalStudentLifecycle,
   checkStudentLifecycle,
+  ensureLegacyBansResetOnce,
+  isBanDocEffectiveAfterReset,
+  normalizeStudentPostBanReset,
   parseIsoTimestampMs,
   STUDENT_LIFECYCLE_UPDATED_EVENT,
   wipeAllClientDataForDeletedStudent,
@@ -92,16 +96,26 @@ import {
 } from './utils/studentPersistenceFallback';
 import { doc, getDoc, getDocFromServer, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
-import { CoursesPortal } from './components/CoursesPortal';
-import { StudentHome } from './components/StudentHome';
-import { AdminPanel } from './components/AdminPanel';
-import { AdminPasswordModal } from './components/AdminPasswordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
 import {
   PlatformAccessLockScreen,
   getStudentAccessLockState,
 } from './components/PlatformAccessLockScreen';
+import { applyPerformanceModeClass, isLowEndDevice } from './utils/performanceMode';
+
+const CoursesPortal = React.lazy(() =>
+  import('./components/CoursesPortal').then((m) => ({ default: m.CoursesPortal }))
+);
+const StudentHome = React.lazy(() =>
+  import('./components/StudentHome').then((m) => ({ default: m.StudentHome }))
+);
+const AdminPanel = React.lazy(() =>
+  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
+const AdminPasswordModal = React.lazy(() =>
+  import('./components/AdminPasswordModal').then((m) => ({ default: m.AdminPasswordModal }))
+);
 import {
   BorderRadiusStyle,
   BORDER_RADIUS_STORAGE_KEY,
@@ -209,8 +223,17 @@ function extractPendingTelegramRedirectPayload(): TelegramRedirectPayload | null
 }
 
 function isSessionStaleOrBanned(user: Partial<StudentUser> | null): boolean {
+  ensureLegacyBansResetOnce();
   if (!user || typeof user !== 'object' || !user.id) return true;
-  if (user.isDeleted) return true;
+  if (
+    user.isDeleted &&
+    isBanDocEffectiveAfterReset({
+      deletedAt: user.deletedAt,
+      keptBannedAfterReset: user.keptBannedAfterReset,
+    })
+  ) {
+    return true;
+  }
   const lifecycle = checkLocalStudentLifecycle({
     userId: user.id,
     email: user.email,
@@ -596,14 +619,16 @@ export default function App() {
     setSplashProgress(18);
 
     const startedAt = Date.now();
-    const MIN_SPLASH_MS = 1450;
-    const MAX_PRELOAD_WAIT_MS = 4000;
+    const lowEnd = isLowEndDevice();
+    const MIN_SPLASH_MS = lowEnd ? 750 : 1200;
+    const MAX_PRELOAD_WAIT_MS = lowEnd ? 2500 : 3800;
 
     const preloadWork = async () => {
       // Always check the server for the newest system_settings, notifications & catalog version on platform open
       const [freshSettings] = await Promise.all([
         fetchLatestGlobalSettingsFromServer(2400),
         syncNotificationsFromServerFallback({ emit: true }),
+        checkAndSyncNewerServerCatalog(false),
       ]);
       if (seqId !== splashSequenceIdRef.current) return;
 
@@ -614,7 +639,7 @@ export default function App() {
       setSplashProgress(40);
 
       if (resolvedLogo) {
-        await preloadImageUrl(resolvedLogo, 1200);
+        await preloadImageUrl(resolvedLogo, 1000);
       }
 
       if (seqId !== splashSequenceIdRef.current) return;
@@ -638,9 +663,11 @@ export default function App() {
             setContentItems(catalogSnap.contentItems);
             setSplashProgress(84);
 
-            await Promise.all(
-              catalogSnap.courses.slice(0, 8).map((c) => preloadImageUrl(c.imageUrl, 1000))
-            );
+            if (!lowEnd) {
+              await Promise.all(
+                catalogSnap.courses.slice(0, 3).map((c) => preloadImageUrl(c.imageUrl, 800))
+              );
+            }
           }
         } catch {}
       } else {
@@ -684,6 +711,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    applyPerformanceModeClass();
     void runEntryPreloadSequence(currentUser?.id);
     return () => {
       clearSplashTimers();
@@ -755,12 +783,16 @@ export default function App() {
         setResources(snapshot.resources);
         setContentItems(snapshot.contentItems);
 
-        hydratedCourses.forEach((c) => {
+        const lowEnd = isLowEndDevice();
+        const coverTargets = lowEnd ? hydratedCourses.slice(0, 3) : hydratedCourses;
+        coverTargets.forEach((c) => {
           if (c.imageUrl) {
-            void cacheCourseCoverAssets(c.id, c.imageUrl);
-            const img = new Image();
-            img.referrerPolicy = 'no-referrer';
-            img.src = c.imageUrl;
+            void cacheCourseCoverAssets(c.id, c.imageUrl, { version: c.imageVersion });
+            if (!lowEnd) {
+              const img = new Image();
+              img.referrerPolicy = 'no-referrer';
+              img.src = c.imageUrl;
+            }
           }
         });
       })
@@ -945,15 +977,21 @@ export default function App() {
             return;
           }
 
-          if ((docSnap.data() as any)?.isDeleted) {
+          const rawRemote = docSnap.data() as Partial<StudentUser>;
+          if (
+            rawRemote?.isDeleted &&
+            isBanDocEffectiveAfterReset({
+              deletedAt: rawRemote.deletedAt,
+              keptBannedAfterReset: rawRemote.keptBannedAfterReset,
+            })
+          ) {
             void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
               performFullBrowserLogoutCleanup()
             );
             return;
           }
 
-          const rawRemote = docSnap.data() as Partial<StudentUser>;
-          const updated = { id: docSnap.id, ...rawRemote } as StudentUser;
+          const updated = normalizeStudentPostBanReset({ id: docSnap.id, ...rawRemote } as StudentUser);
           const lifecycle = checkLocalStudentLifecycle({
             userId: updated.id,
             email: updated.email,
@@ -1731,18 +1769,20 @@ export default function App() {
       >
       {/* If Admin Panel is open */}
       {isAdminOpen ? (
-        <AdminPanel
-          systemSettings={systemSettings}
-          isDarkMode={isDarkMode}
-          toggleDarkMode={toggleDarkMode}
-          onExit={() => {
-            setIsAdminUnlocked(false);
-            try {
-              sessionStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
-            } catch {}
-            navigateTo(preAdminPathRef.current || '/', { replace: true });
-          }}
-        />
+        <Suspense fallback={<div className="min-h-screen" />}>
+          <AdminPanel
+            systemSettings={systemSettings}
+            isDarkMode={isDarkMode}
+            toggleDarkMode={toggleDarkMode}
+            onExit={() => {
+              setIsAdminUnlocked(false);
+              try {
+                sessionStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
+              } catch {}
+              navigateTo(preAdminPathRef.current || '/', { replace: true });
+            }}
+          />
+        </Suspense>
       ) : currentUser ? (
         (() => {
           const accessLock = getStudentAccessLockState(currentUser, systemSettings);
@@ -1761,64 +1801,68 @@ export default function App() {
           return !activeCourse ? (
             /* Student Courses Portal (واجهة الكورسات) */
             <ErrorBoundary fallbackTitle="واجهة الكورسات">
-              <CoursesPortal
-                currentUser={currentUser}
-                courses={isWaitingForCatalogDueToQuota ? [] : courses}
-                systemSettings={systemSettings}
-                isDarkMode={isDarkMode}
-                toggleDarkMode={toggleDarkMode}
-                onLogout={handleStudentLogout}
-                onSecretTriggerAdmin={handleSecretTriggerAdmin}
-                onActivateCourse={handleActivateCourse}
-                onSelectCourse={handleSelectCourse}
-                isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
-                isRetryingCatalog={isRetryingCatalog}
-                onRetryCatalogSync={handleRetryCatalogSync}
-                currentThemeColor={courseThemeColor}
-                onSelectThemeColor={handleSelectCourseThemeColor}
-                customThemeHex={customThemeHex}
-                onSelectCustomThemeHex={handleSelectCustomThemeHex}
-                borderRadiusStyle={borderRadiusStyle}
-                onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
-                backgroundTheme={backgroundTheme}
-                onSelectBackgroundTheme={handleSelectBackgroundTheme}
-                customBackgroundHex={customBackgroundHex}
-                onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
-              />
+              <Suspense fallback={<div className="min-h-screen" />}>
+                <CoursesPortal
+                  currentUser={currentUser}
+                  courses={isWaitingForCatalogDueToQuota ? [] : courses}
+                  systemSettings={systemSettings}
+                  isDarkMode={isDarkMode}
+                  toggleDarkMode={toggleDarkMode}
+                  onLogout={handleStudentLogout}
+                  onSecretTriggerAdmin={handleSecretTriggerAdmin}
+                  onActivateCourse={handleActivateCourse}
+                  onSelectCourse={handleSelectCourse}
+                  isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
+                  isRetryingCatalog={isRetryingCatalog}
+                  onRetryCatalogSync={handleRetryCatalogSync}
+                  currentThemeColor={courseThemeColor}
+                  onSelectThemeColor={handleSelectCourseThemeColor}
+                  customThemeHex={customThemeHex}
+                  onSelectCustomThemeHex={handleSelectCustomThemeHex}
+                  borderRadiusStyle={borderRadiusStyle}
+                  onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
+                  backgroundTheme={backgroundTheme}
+                  onSelectBackgroundTheme={handleSelectBackgroundTheme}
+                  customBackgroundHex={customBackgroundHex}
+                  onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
+                />
+              </Suspense>
             </ErrorBoundary>
           ) : (
             /* Student Main Course Platform */
             <ErrorBoundary fallbackTitle="تنبيه في المنصة">
-              <StudentHome
-                currentUser={currentUser}
-                onLogout={handleStudentLogout}
-                systemSettings={systemSettings}
-                isDarkMode={isDarkMode}
-                toggleDarkMode={toggleDarkMode}
-                onSecretTriggerAdmin={handleSecretTriggerAdmin}
-                activeCourse={activeCourse}
-                onBackToCourses={() => {
-                  setActiveCourseId(null);
-                  try {
-                    sessionStorage.removeItem(ACTIVE_COURSE_STORAGE_KEY);
-                  } catch {}
-                  navigateTo('/courses');
-                }}
-                isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
-                isRetryingCatalog={isRetryingCatalog}
-                onRetryCatalogSync={handleRetryCatalogSync}
-                currentThemeColor={courseThemeColor}
-                onSelectThemeColor={handleSelectCourseThemeColor}
-                customThemeHex={customThemeHex}
-                onSelectCustomThemeHex={handleSelectCustomThemeHex}
-                borderRadiusStyle={borderRadiusStyle}
-                onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
-                backgroundTheme={backgroundTheme}
-                customBackgroundHex={customBackgroundHex}
-                preloadedSections={sections}
-                preloadedResources={resources}
-                preloadedContentItems={contentItems}
-              />
+              <Suspense fallback={<div className="min-h-screen" />}>
+                <StudentHome
+                  currentUser={currentUser}
+                  onLogout={handleStudentLogout}
+                  systemSettings={systemSettings}
+                  isDarkMode={isDarkMode}
+                  toggleDarkMode={toggleDarkMode}
+                  onSecretTriggerAdmin={handleSecretTriggerAdmin}
+                  activeCourse={activeCourse}
+                  onBackToCourses={() => {
+                    setActiveCourseId(null);
+                    try {
+                      sessionStorage.removeItem(ACTIVE_COURSE_STORAGE_KEY);
+                    } catch {}
+                    navigateTo('/courses');
+                  }}
+                  isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
+                  isRetryingCatalog={isRetryingCatalog}
+                  onRetryCatalogSync={handleRetryCatalogSync}
+                  currentThemeColor={courseThemeColor}
+                  onSelectThemeColor={handleSelectCourseThemeColor}
+                  customThemeHex={customThemeHex}
+                  onSelectCustomThemeHex={handleSelectCustomThemeHex}
+                  borderRadiusStyle={borderRadiusStyle}
+                  onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
+                  backgroundTheme={backgroundTheme}
+                  customBackgroundHex={customBackgroundHex}
+                  preloadedSections={sections}
+                  preloadedResources={resources}
+                  preloadedContentItems={contentItems}
+                />
+              </Suspense>
             </ErrorBoundary>
           );
         })()
@@ -1834,16 +1878,20 @@ export default function App() {
       )}
 
       {/* Secret 7-Clicks Admin Password Modal */}
-      <AdminPasswordModal
-        isOpen={isAdminPasswordModalOpen}
-        onClose={() => {
-          setIsAdminPasswordModalOpen(false);
-          if (route.kind === 'admin' && !isAdminUnlocked) {
-            navigateBack('/');
-          }
-        }}
-        onSuccess={handleAdminSuccess}
-      />
+      {isAdminPasswordModalOpen && (
+        <Suspense fallback={null}>
+          <AdminPasswordModal
+            isOpen={isAdminPasswordModalOpen}
+            onClose={() => {
+              setIsAdminPasswordModalOpen(false);
+              if (route.kind === 'admin' && !isAdminUnlocked) {
+                navigateBack('/');
+              }
+            }}
+            onSuccess={handleAdminSuccess}
+          />
+        </Suspense>
+      )}
 
       {/* Platform Startup & Preload Splash Screen */}
       {showSplashScreen && !isAdminOpen && (

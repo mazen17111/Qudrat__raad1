@@ -16,8 +16,8 @@ export interface PersistedCourseCoverEntry {
 
 type CourseCoversStoreMap = Record<string, PersistedCourseCoverEntry>;
 
-let inMemoryBlobUrls = new Map<string, string>();
-let inFlightCacheRequests = new Set<string>();
+const inMemoryBlobUrls = new Map<string, { blobUrl: string; imageUrl: string; version: number }>();
+const inFlightCacheRequests = new Set<string>();
 
 function readCoversStore(): CourseCoversStoreMap {
   if (typeof window === 'undefined') return {};
@@ -75,10 +75,52 @@ export function isGenericDefaultCoverUrl(url?: string | null): boolean {
   return !clean || clean.startsWith(GENERIC_DEFAULT_COVER_PREFIX);
 }
 
+export function getVersionedCoverUrl(
+  courseId?: string | null,
+  rawUrl?: string | null,
+  version?: number
+): string {
+  const clean = (rawUrl || '').trim();
+  const ts = Number(version) || 0;
+  if (!clean) {
+    return courseId
+      ? `/api/course-covers/${encodeURIComponent(courseId)}/image${ts ? `?v=${ts}` : ''}`
+      : '';
+  }
+  if (clean.startsWith('/api/course-covers/')) {
+    const base = clean.split('?')[0];
+    return ts ? `${base}?v=${ts}` : clean;
+  }
+  return clean;
+}
+
+export async function invalidateCourseCoverBrowserCache(courseId?: string | null): Promise<void> {
+  if (typeof window === 'undefined' || !courseId) return;
+  const cachedBlob = inMemoryBlobUrls.get(courseId);
+  if (cachedBlob) {
+    try {
+      URL.revokeObjectURL(cachedBlob.blobUrl);
+    } catch {}
+    inMemoryBlobUrls.delete(courseId);
+  }
+  if ('caches' in window) {
+    try {
+      const cache = await window.caches.open(COURSE_COVERS_CACHE_NAME);
+      await cache.delete(`/__raad_course_cover__/${encodeURIComponent(courseId)}`);
+    } catch {}
+  }
+}
+
 export function saveCourseCoverLocally(
   courseId: string,
   imageUrl: string,
-  options: { dataUrl?: string; serverImageUrl?: string; emit?: boolean } = {}
+  options: {
+    dataUrl?: string;
+    serverImageUrl?: string;
+    emit?: boolean;
+    version?: number;
+    forceRefresh?: boolean;
+  } = {}
 ): void {
   if (!courseId || typeof window === 'undefined') return;
   const cleanUrl = (imageUrl || '').trim();
@@ -86,13 +128,26 @@ export function saveCourseCoverLocally(
 
   const store = readCoversStore();
   const prev = store[courseId];
+  const urlChanged = Boolean(cleanUrl && prev?.imageUrl && prev.imageUrl !== cleanUrl);
+  const incomingVersion = Number(options.version) || 0;
+  const versionAdvanced = Boolean(incomingVersion && incomingVersion > (prev?.updatedAt || 0));
+
+  if (options.forceRefresh || urlChanged || versionAdvanced) {
+    void invalidateCourseCoverBrowserCache(courseId);
+  }
+
+  const nextUpdatedAt = Math.max(incomingVersion, Date.now());
+  const rawServerUrl = options.serverImageUrl || (!urlChanged ? prev?.serverImageUrl : undefined);
+  const resolvedServerUrl = rawServerUrl
+    ? getVersionedCoverUrl(courseId, rawServerUrl, nextUpdatedAt)
+    : undefined;
 
   const resolvedDataUrl =
     options.dataUrl && options.dataUrl.length <= MAX_LOCALSTORAGE_DATAURL_CHARS
       ? options.dataUrl
       : cleanUrl.startsWith('data:image/') && cleanUrl.length <= MAX_LOCALSTORAGE_DATAURL_CHARS
       ? cleanUrl
-      : prev?.imageUrl === cleanUrl
+      : !urlChanged && !options.forceRefresh && prev?.imageUrl === cleanUrl
       ? prev?.dataUrl
       : undefined;
 
@@ -100,10 +155,8 @@ export function saveCourseCoverLocally(
     courseId,
     imageUrl: cleanUrl || prev?.imageUrl || '',
     ...(resolvedDataUrl ? { dataUrl: resolvedDataUrl } : {}),
-    ...(options.serverImageUrl || prev?.serverImageUrl
-      ? { serverImageUrl: options.serverImageUrl || prev?.serverImageUrl }
-      : {}),
-    updatedAt: Date.now(),
+    ...(resolvedServerUrl ? { serverImageUrl: resolvedServerUrl } : {}),
+    updatedAt: nextUpdatedAt,
   };
 
   store[courseId] = nextEntry;
@@ -122,7 +175,8 @@ export function getPersistedCourseCoverEntry(courseId?: string | null): Persiste
 
 export function getFallbackCourseCoverCandidates(
   courseId?: string | null,
-  primaryUrl?: string | null
+  primaryUrl?: string | null,
+  imageVersion?: number
 ): string[] {
   const candidates: string[] = [];
   const pushUnique = (u?: string | null) => {
@@ -133,19 +187,42 @@ export function getFallbackCourseCoverCandidates(
   };
 
   const entry = getPersistedCourseCoverEntry(courseId);
-  if (courseId) {
-    const blobUrl = inMemoryBlobUrls.get(courseId);
-    if (blobUrl) pushUnique(blobUrl);
+  const cleanPrimary = (primaryUrl || '').trim();
+  const primaryIsCustom = Boolean(cleanPrimary && !isGenericDefaultCoverUrl(cleanPrimary));
+  const versionToUse = Math.max(Number(imageVersion) || 0, entry?.updatedAt || 0);
+  const localMatchesPrimary =
+    !primaryIsCustom ||
+    (entry?.imageUrl === cleanPrimary &&
+      (!imageVersion || (entry?.updatedAt || 0) >= imageVersion));
+
+  if (localMatchesPrimary) {
+    if (courseId) {
+      const mem = inMemoryBlobUrls.get(courseId);
+      if (mem && (!primaryIsCustom || mem.imageUrl === cleanPrimary)) {
+        pushUnique(mem.blobUrl);
+      }
+    }
+    if (entry?.dataUrl) {
+      pushUnique(entry.dataUrl);
+    }
   }
-  if (entry?.dataUrl) {
-    pushUnique(entry.dataUrl);
+
+  if (cleanPrimary) {
+    pushUnique(
+      cleanPrimary.startsWith('/api/course-covers/')
+        ? getVersionedCoverUrl(courseId, cleanPrimary, versionToUse)
+        : cleanPrimary
+    );
   }
-  pushUnique(primaryUrl);
+
   if (entry?.serverImageUrl) {
-    pushUnique(entry.serverImageUrl);
+    pushUnique(getVersionedCoverUrl(courseId, entry.serverImageUrl, versionToUse));
   }
   if (courseId) {
-    pushUnique(`/api/course-covers/${encodeURIComponent(courseId)}/image`);
+    pushUnique(getVersionedCoverUrl(courseId, undefined, versionToUse));
+  }
+  if (entry?.dataUrl && !candidates.includes(entry.dataUrl)) {
+    pushUnique(entry.dataUrl);
   }
   if (entry?.imageUrl) {
     pushUnique(entry.imageUrl);
@@ -162,19 +239,48 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
   const next = courses.map((course) => {
     const entry = store[course.id];
     const currentUrl = (course.imageUrl || '').trim();
+    const courseVersion = Number(course.imageVersion) || 0;
+
+    // If server cover store has a strictly newer non-generic image (pushed via /api/course-covers across devices)
+    if (
+      entry &&
+      !isGenericDefaultCoverUrl(entry.imageUrl) &&
+      entry.updatedAt > courseVersion &&
+      entry.imageUrl !== currentUrl &&
+      courseVersion > 0
+    ) {
+      const replacement =
+        entry.dataUrl ||
+        getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt) ||
+        entry.imageUrl;
+      if (replacement && replacement !== currentUrl) {
+        changed = true;
+        return { ...course, imageUrl: replacement, imageVersion: entry.updatedAt };
+      }
+    }
 
     if (currentUrl && !isGenericDefaultCoverUrl(currentUrl)) {
       if (!entry || entry.imageUrl !== currentUrl) {
-        saveCourseCoverLocally(course.id, currentUrl, { emit: false });
+        saveCourseCoverLocally(course.id, currentUrl, {
+          emit: false,
+          version: courseVersion || undefined,
+        });
+      }
+      if (!course.imageVersion && entry?.updatedAt) {
+        changed = true;
+        return { ...course, imageVersion: entry.updatedAt };
       }
       return course;
     }
 
     if (entry) {
-      const replacement = entry.dataUrl || entry.serverImageUrl || entry.imageUrl;
+      const replacement =
+        entry.dataUrl ||
+        getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt) ||
+        entry.imageUrl;
       if (replacement && replacement !== currentUrl) {
         changed = true;
-        return { ...course, imageUrl: replacement };
+        return { ...course, imageUrl: replacement, imageVersion: entry.updatedAt };
       }
     }
     return course;
@@ -236,7 +342,12 @@ function blobToCompressedDataUrl(blob: Blob): Promise<string | null> {
   });
 }
 
-async function storeBlobInCacheStorage(courseId: string, blob: Blob): Promise<void> {
+async function storeBlobInCacheStorage(
+  courseId: string,
+  blob: Blob,
+  imageUrl: string,
+  version: number
+): Promise<void> {
   if (typeof window === 'undefined' || !('caches' in window)) return;
   try {
     const cache = await window.caches.open(COURSE_COVERS_CACHE_NAME);
@@ -247,25 +358,61 @@ async function storeBlobInCacheStorage(courseId: string, blob: Blob): Promise<vo
         headers: {
           'Content-Type': blob.type || 'image/jpeg',
           'Cache-Control': 'max-age=31536000',
+          'X-Raad-Image-Url': encodeURIComponent(imageUrl),
+          'X-Raad-Version': String(version),
         },
       })
     );
   } catch {}
 }
 
-export async function readCourseCoverBlobFromCacheStorage(courseId: string): Promise<string | null> {
+export async function readCourseCoverBlobFromCacheStorage(
+  courseId: string,
+  expectedImageUrl?: string | null,
+  expectedVersion?: number
+): Promise<string | null> {
   if (typeof window === 'undefined' || !courseId) return null;
+  const cleanExpected = (expectedImageUrl || '').trim();
+  const hasExpectedUrl = Boolean(cleanExpected && !isGenericDefaultCoverUrl(cleanExpected));
+  const minVersion = Number(expectedVersion) || 0;
+
   const existing = inMemoryBlobUrls.get(courseId);
-  if (existing) return existing;
+  if (existing) {
+    const urlMatches = !hasExpectedUrl || existing.imageUrl === cleanExpected;
+    const versionMatches = !minVersion || existing.version >= minVersion;
+    if (urlMatches && versionMatches) {
+      return existing.blobUrl;
+    }
+  }
+
   if (!('caches' in window)) return null;
   try {
     const cache = await window.caches.open(COURSE_COVERS_CACHE_NAME);
     const match = await cache.match(`/__raad_course_cover__/${encodeURIComponent(courseId)}`);
     if (!match) return null;
+
+    const cachedImageUrlHeader = match.headers.get('X-Raad-Image-Url');
+    const cachedVersionHeader = Number(match.headers.get('X-Raad-Version') || '0') || 0;
+    const entry = getPersistedCourseCoverEntry(courseId);
+    const resolvedCachedUrl = cachedImageUrlHeader
+      ? decodeURIComponent(cachedImageUrlHeader)
+      : entry?.imageUrl || '';
+
+    if (hasExpectedUrl && resolvedCachedUrl && resolvedCachedUrl !== cleanExpected) {
+      return null;
+    }
+    if (minVersion && cachedVersionHeader && cachedVersionHeader < minVersion) {
+      return null;
+    }
+
     const blob = await match.blob();
     if (!blob || blob.size === 0) return null;
     const blobUrl = URL.createObjectURL(blob);
-    inMemoryBlobUrls.set(courseId, blobUrl);
+    inMemoryBlobUrls.set(courseId, {
+      blobUrl,
+      imageUrl: resolvedCachedUrl || cleanExpected,
+      version: cachedVersionHeader || entry?.updatedAt || Date.now(),
+    });
     return blobUrl;
   } catch {
     return null;
@@ -278,35 +425,66 @@ export async function readCourseCoverBlobFromCacheStorage(courseId: string): Pro
  * 2. Browser localStorage (compressed JPEG DataURL fallback)
  * 3. Express server disk vault (/api/course-covers) for all old and brand-new students
  */
-export async function cacheCourseCoverAssets(courseId: string, imageUrl?: string | null): Promise<void> {
+export async function cacheCourseCoverAssets(
+  courseId: string,
+  imageUrl?: string | null,
+  options: { forceRefresh?: boolean; version?: number } = {}
+): Promise<void> {
   if (typeof window === 'undefined' || !courseId) return;
   const cleanUrl = (imageUrl || '').trim();
   if (!cleanUrl) return;
 
-  saveCourseCoverLocally(courseId, cleanUrl, { emit: false });
-
-  if (inFlightCacheRequests.has(courseId)) return;
+  const { forceRefresh = false, version } = options;
   const existing = getPersistedCourseCoverEntry(courseId);
-  if (existing?.dataUrl && existing.imageUrl === cleanUrl) {
-    return;
+  const urlChanged = Boolean(existing?.imageUrl && existing.imageUrl !== cleanUrl);
+
+  saveCourseCoverLocally(courseId, cleanUrl, {
+    emit: false,
+    version,
+    forceRefresh: forceRefresh || urlChanged,
+  });
+
+  if (!forceRefresh && !urlChanged) {
+    if (inFlightCacheRequests.has(courseId)) return;
+    if (existing?.dataUrl && existing.imageUrl === cleanUrl) {
+      return;
+    }
   }
 
   inFlightCacheRequests.add(courseId);
+  const effectiveVersion = Number(version) || Date.now();
   try {
     if (cleanUrl.startsWith('data:image/')) {
       try {
         const res = await fetch(cleanUrl);
         const blob = await res.blob();
-        await storeBlobInCacheStorage(courseId, blob);
+        await storeBlobInCacheStorage(courseId, blob, cleanUrl, effectiveVersion);
+        const objUrl = URL.createObjectURL(blob);
+        const prevMem = inMemoryBlobUrls.get(courseId);
+        if (prevMem) {
+          try {
+            URL.revokeObjectURL(prevMem.blobUrl);
+          } catch {}
+        }
+        inMemoryBlobUrls.set(courseId, {
+          blobUrl: objUrl,
+          imageUrl: cleanUrl,
+          version: effectiveVersion,
+        });
       } catch {}
-      saveCourseCoverLocally(courseId, cleanUrl, { dataUrl: cleanUrl, emit: false });
+      saveCourseCoverLocally(courseId, cleanUrl, {
+        dataUrl: cleanUrl,
+        version: effectiveVersion,
+        emit: forceRefresh || urlChanged,
+      });
       return;
     }
 
-    // Try fetching same-origin / server-cached copy first (no CORS issue)
+    // Try fetching primary URL or versioned server copy
+    const versionedServerTarget = getVersionedCoverUrl(courseId, undefined, effectiveVersion);
     const fetchTargets = cleanUrl.startsWith('/')
-      ? [cleanUrl]
-      : [cleanUrl, `/api/course-covers/${encodeURIComponent(courseId)}/image`];
+      ? [getVersionedCoverUrl(courseId, cleanUrl, effectiveVersion)]
+      : [cleanUrl, versionedServerTarget];
 
     for (const target of fetchTargets) {
       try {
@@ -315,6 +493,7 @@ export async function cacheCourseCoverAssets(courseId: string, imageUrl?: string
         const resp = await fetch(target, {
           method: 'GET',
           signal: controller.signal,
+          cache: forceRefresh || urlChanged ? 'no-store' : 'default',
         }).finally(() => window.clearTimeout(timer));
 
         if (!resp.ok) continue;
@@ -324,14 +503,25 @@ export async function cacheCourseCoverAssets(courseId: string, imageUrl?: string
         const blob = await resp.blob();
         if (!blob || blob.size === 0) continue;
 
-        await storeBlobInCacheStorage(courseId, blob);
+        await storeBlobInCacheStorage(courseId, blob, cleanUrl, effectiveVersion);
         const objUrl = URL.createObjectURL(blob);
-        inMemoryBlobUrls.set(courseId, objUrl);
+        const prevMem = inMemoryBlobUrls.get(courseId);
+        if (prevMem) {
+          try {
+            URL.revokeObjectURL(prevMem.blobUrl);
+          } catch {}
+        }
+        inMemoryBlobUrls.set(courseId, {
+          blobUrl: objUrl,
+          imageUrl: cleanUrl,
+          version: effectiveVersion,
+        });
 
         const dataUrl = await blobToCompressedDataUrl(blob);
         saveCourseCoverLocally(courseId, cleanUrl, {
           dataUrl: dataUrl || undefined,
-          serverImageUrl: `/api/course-covers/${encodeURIComponent(courseId)}/image`,
+          serverImageUrl: versionedServerTarget,
+          version: effectiveVersion,
           emit: true,
         });
         return;
@@ -349,6 +539,7 @@ export function pushCourseCoversToServerSilent(courses: CourseItem[]): void {
     .map((c) => ({
       courseId: c.id,
       imageUrl: c.imageUrl!.trim(),
+      imageVersion: c.imageVersion || undefined,
     }));
   if (payload.length === 0) return;
 
@@ -370,6 +561,7 @@ export function pushCourseCoversToServerSilent(courses: CourseItem[]): void {
               saveCourseCoverLocally(entry.courseId, entry.imageUrl || '', {
                 dataUrl: entry.dataUrl,
                 serverImageUrl: entry.serverImageUrl,
+                version: entry.updatedAt,
                 emit: false,
               });
             }
@@ -389,6 +581,7 @@ export async function syncCourseCoversFromServerFallback(): Promise<CourseCovers
     const timer = window.setTimeout(() => controller.abort(), 2000);
     const resp = await fetch('/api/course-covers', {
       method: 'GET',
+      cache: 'no-store',
       signal: controller.signal,
     }).finally(() => window.clearTimeout(timer));
 
@@ -400,15 +593,22 @@ export async function syncCourseCoversFromServerFallback(): Promise<CourseCovers
     const covers = data?.covers as Record<string, PersistedCourseCoverEntry> | undefined;
     if (!covers || typeof covers !== 'object') return null;
 
+    const localBefore = readCoversStore();
     let updated = false;
     Object.values(covers).forEach((entry) => {
       if (entry?.courseId && (entry.imageUrl || entry.serverImageUrl || entry.dataUrl)) {
-        saveCourseCoverLocally(entry.courseId, entry.imageUrl || '', {
-          dataUrl: entry.dataUrl,
-          serverImageUrl: entry.serverImageUrl,
-          emit: false,
-        });
-        updated = true;
+        const prev = localBefore[entry.courseId];
+        const isNewer = !prev || entry.updatedAt > (prev.updatedAt || 0) || entry.imageUrl !== prev.imageUrl;
+        if (isNewer) {
+          saveCourseCoverLocally(entry.courseId, entry.imageUrl || '', {
+            dataUrl: entry.dataUrl,
+            serverImageUrl: entry.serverImageUrl,
+            version: entry.updatedAt,
+            forceRefresh: Boolean(prev && entry.imageUrl !== prev.imageUrl),
+            emit: false,
+          });
+          updated = true;
+        }
       }
     });
 

@@ -102,29 +102,32 @@ interface CoursesPortalProps {
 const CourseCoverImage: React.FC<{
   courseId?: string;
   imageUrl?: string;
+  imageVersion?: number;
+  priority?: boolean;
   title: string;
   variant: 'enrolled' | 'available';
-}> = ({ courseId, imageUrl, title, variant }) => {
+}> = ({ courseId, imageUrl, imageVersion, priority = false, title, variant }) => {
   const [cacheBlobUrl, setCacheBlobUrl] = useState<string | null>(null);
   const [coverVersion, setCoverVersion] = useState(0);
   const [candidateIdx, setCandidateIdx] = useState(0);
 
   const candidates = React.useMemo(() => {
-    const base = getFallbackCourseCoverCandidates(courseId, imageUrl);
+    const base = getFallbackCourseCoverCandidates(courseId, imageUrl, imageVersion);
     if (cacheBlobUrl && !base.includes(cacheBlobUrl)) {
       return [cacheBlobUrl, ...base];
     }
     return base;
-  }, [courseId, imageUrl, cacheBlobUrl, coverVersion]);
+  }, [courseId, imageUrl, imageVersion, cacheBlobUrl, coverVersion]);
 
   useEffect(() => {
     setCandidateIdx(0);
-  }, [courseId, imageUrl]);
+    setCacheBlobUrl(null);
+  }, [courseId, imageUrl, imageVersion]);
 
   useEffect(() => {
     if (!courseId) return;
     let cancelled = false;
-    void readCourseCoverBlobFromCacheStorage(courseId).then((blobUrl) => {
+    void readCourseCoverBlobFromCacheStorage(courseId, imageUrl, imageVersion).then((blobUrl) => {
       if (!cancelled && blobUrl) {
         setCacheBlobUrl(blobUrl);
       }
@@ -138,27 +141,27 @@ const CourseCoverImage: React.FC<{
       cancelled = true;
       unsub();
     };
-  }, [courseId]);
+  }, [courseId, imageUrl, imageVersion]);
 
   const activeSrc = candidates[candidateIdx];
 
   if (activeSrc) {
     return (
       <img
-        key={`${courseId || 'c'}_${activeSrc}`}
+        key={`${courseId || 'c'}_${activeSrc}_${imageVersion || 0}`}
         src={activeSrc}
         alt={title}
         referrerPolicy="no-referrer"
         onLoad={() => {
           if (courseId && (imageUrl || activeSrc)) {
-            void cacheCourseCoverAssets(courseId, imageUrl || activeSrc);
+            void cacheCourseCoverAssets(courseId, imageUrl || activeSrc, { version: imageVersion });
           }
         }}
         onError={() => {
           setCandidateIdx((idx) => idx + 1);
         }}
         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-        loading="eager"
+        loading={priority ? 'eager' : 'lazy'}
         decoding="async"
       />
     );
@@ -205,7 +208,14 @@ const MemoEnrolledCourseCard = React.memo<{
     }`}
   >
     <div className="w-full aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-800/80 shrink-0 relative group">
-      <CourseCoverImage courseId={course.id} imageUrl={course.imageUrl} title={course.title} variant="enrolled" />
+      <CourseCoverImage
+        courseId={course.id}
+        imageUrl={course.imageUrl}
+        imageVersion={course.imageVersion}
+        priority
+        title={course.title}
+        variant="enrolled"
+      />
       <span
         data-preserve-colors="true"
         className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-emerald-950/90 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold flex items-center gap-1"
@@ -298,7 +308,14 @@ const MemoAvailableCourseCard = React.memo<{
     }`}
   >
     <div className="w-full aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-800/80 shrink-0 relative group">
-      <CourseCoverImage courseId={course.id} imageUrl={course.imageUrl} title={course.title} variant="available" />
+      <CourseCoverImage
+        courseId={course.id}
+        imageUrl={course.imageUrl}
+        imageVersion={course.imageVersion}
+        priority={idx < 3}
+        title={course.title}
+        variant="available"
+      />
 
       <div
         data-preserve-colors="true"

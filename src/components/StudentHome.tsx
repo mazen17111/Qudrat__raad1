@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Play,
   PlayCircle,
@@ -54,6 +54,7 @@ import {
   getBackgroundSurfacePalette,
 } from '../utils/backgroundTheme';
 import { useDialect } from '../utils/dialect';
+import { isStudentBlockedAfterReset } from '../utils/studentAccountLifecycle';
 import {
   StudentUser,
   SystemSettings,
@@ -80,12 +81,7 @@ import {
   getDocFromCache,
 } from 'firebase/firestore';
 import { queuePendingUserPatch, flushPendingFirestoreSync } from '../utils/firestoreSyncQueue';
-import { StatsModal } from './StatsModal';
-import { FoldersModal } from './FoldersModal';
-import { FeaturesModal } from './FeaturesModal';
-import { ExamRunner } from './ExamRunner';
 import { ErrorBoundary } from './ErrorBoundary';
-import { CertificateModal } from './CertificateModal';
 import { SmartVideoPlayer } from './SmartVideoPlayer';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
 import { getEffectiveCourseTheme, getLinkedExamCardTheme, getLinkedFileCardTheme } from '../utils/courseThemes';
@@ -98,8 +94,26 @@ import { loadCachedContentItems, saveCatalogToCache, syncCatalogFromFirestore } 
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
 import { FileOpenChoiceModal } from './FileOpenChoiceModal';
-import { InteractiveFileViewerModal } from './InteractiveFileViewerModal';
 import { CatalogWaitingCard } from './CatalogWaitingCard';
+
+const StatsModal = React.lazy(() =>
+  import('./StatsModal').then((m) => ({ default: m.StatsModal }))
+);
+const FoldersModal = React.lazy(() =>
+  import('./FoldersModal').then((m) => ({ default: m.FoldersModal }))
+);
+const FeaturesModal = React.lazy(() =>
+  import('./FeaturesModal').then((m) => ({ default: m.FeaturesModal }))
+);
+const ExamRunner = React.lazy(() =>
+  import('./ExamRunner').then((m) => ({ default: m.ExamRunner }))
+);
+const CertificateModal = React.lazy(() =>
+  import('./CertificateModal').then((m) => ({ default: m.CertificateModal }))
+);
+const InteractiveFileViewerModal = React.lazy(() =>
+  import('./InteractiveFileViewerModal').then((m) => ({ default: m.InteractiveFileViewerModal }))
+);
 import {
   CourseViewTab,
   getCourseRoutePath,
@@ -1513,7 +1527,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
   // ================= 1. CHECK PLATFORM LOCK & SELECTIVE ACCESS =================
   const isWhitelisted = currentUser.isIndividuallyWhitelisted === true;
-  const isBlacklisted = currentUser.isIndividuallyBlocked === true;
+  const isBlacklisted = isStudentBlockedAfterReset(currentUser);
 
   // Case A: Platform is Locked globally
   if (systemSettings.isPlatformLocked && !isWhitelisted) {
@@ -1707,36 +1721,44 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             navigateBack(getCourseRoutePath(resolvedCourseId, 'exams'));
           }}
         >
-          <ExamRunner
-            examTitle={activeExam.title}
-            examId={activeExam.id}
-            questions={activeExam.questions}
-            currentUser={currentUser}
-            defaultFolders={courseFolders}
-            courseId={activeCourse?.id || 'course_default_1'}
-            courseTitle={activeCourse?.title}
-            isTimedInitial={activeExam.isTimed}
-            examSystem={activeExam.examSystem || 'nimr'}
-            resultDisplayMode={activeExam.resultDisplayMode || 'immediate'}
-            durationMinutes={activeExam.durationMinutes}
-            targetPercentage={activeExam.targetPercentage}
-            isDarkMode={examDark}
-            onToggleDarkMode={() => {
-              const nextDark = !(activeExam.examIsDarkMode ?? isDarkMode);
-              setActiveExam({ ...activeExam, examIsDarkMode: nextDark });
-            }}
-            isFolderExam={activeExam.isFolderExam}
-            folderId={activeExam.folderId}
-            folderTitle={activeExam.folderTitle}
-            onFinishExam={() => {}}
-            onExit={() => {
-              setActiveExam(null);
-              navigateBack(getCourseRoutePath(resolvedCourseId, 'exams'));
-            }}
-            onOpenMyResults={() => {
-              navigateTo('/results');
-            }}
-          />
+          <Suspense
+            fallback={
+              <div className="min-h-screen flex items-center justify-center text-sm font-bold opacity-80">
+                جاري تجهيز الاختبار...
+              </div>
+            }
+          >
+            <ExamRunner
+              examTitle={activeExam.title}
+              examId={activeExam.id}
+              questions={activeExam.questions}
+              currentUser={currentUser}
+              defaultFolders={courseFolders}
+              courseId={activeCourse?.id || 'course_default_1'}
+              courseTitle={activeCourse?.title}
+              isTimedInitial={activeExam.isTimed}
+              examSystem={activeExam.examSystem || 'nimr'}
+              resultDisplayMode={activeExam.resultDisplayMode || 'immediate'}
+              durationMinutes={activeExam.durationMinutes}
+              targetPercentage={activeExam.targetPercentage}
+              isDarkMode={examDark}
+              onToggleDarkMode={() => {
+                const nextDark = !(activeExam.examIsDarkMode ?? isDarkMode);
+                setActiveExam({ ...activeExam, examIsDarkMode: nextDark });
+              }}
+              isFolderExam={activeExam.isFolderExam}
+              folderId={activeExam.folderId}
+              folderTitle={activeExam.folderTitle}
+              onFinishExam={() => {}}
+              onExit={() => {
+                setActiveExam(null);
+                navigateBack(getCourseRoutePath(resolvedCourseId, 'exams'));
+              }}
+              onOpenMyResults={() => {
+                navigateTo('/results');
+              }}
+            />
+          </Suspense>
         </ErrorBoundary>
       </div>
     );
@@ -3566,25 +3588,29 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       )}
 
       {/* احصائياتي Modal */}
-      <StatsModal
-        isOpen={showStatsModal}
-        onClose={() => navigateBack(courseFallbackPath)}
-        currentUser={currentUser}
-        isDarkMode={isDarkMode}
-        items={contentItems}
-        sections={sections}
-        resources={resources}
-        watchedVideoIds={optimisticWatchedVideoIds}
-        onSelectVideo={(videoItem) => {
-          const res = resources.find((r) => r.id === videoItem.resourceId);
-          if (res) {
-            setSelectedSectionId(res.sectionId);
-            setSelectedResourceId(res.id);
-          }
-          handleSelectVideo(videoItem);
-          navigateTo(getCourseRoutePath(resolvedCourseId, 'videos', false));
-        }}
-      />
+      {showStatsModal && (
+        <Suspense fallback={null}>
+          <StatsModal
+            isOpen={showStatsModal}
+            onClose={() => navigateBack(courseFallbackPath)}
+            currentUser={currentUser}
+            isDarkMode={isDarkMode}
+            items={contentItems}
+            sections={sections}
+            resources={resources}
+            watchedVideoIds={optimisticWatchedVideoIds}
+            onSelectVideo={(videoItem) => {
+              const res = resources.find((r) => r.id === videoItem.resourceId);
+              if (res) {
+                setSelectedSectionId(res.sectionId);
+                setSelectedResourceId(res.id);
+              }
+              handleSelectVideo(videoItem);
+              navigateTo(getCourseRoutePath(resolvedCourseId, 'videos', false));
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* مجلداتي Modal */}
       {showFoldersModal && (
@@ -3592,55 +3618,61 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           fallbackTitle="تعذر عرض نافذة المجلدات"
           onReset={() => navigateBack(courseFallbackPath)}
         >
-          <FoldersModal
-            isOpen={showFoldersModal}
-            onClose={() => navigateBack(courseFallbackPath)}
-            currentUser={currentUser}
-            onStartFolderExam={handleStartFolderExam}
-            isDarkMode={isDarkMode}
-            courseId={activeCourse?.id || 'course_default_1'}
-            courseTitle={activeCourse?.title}
-          />
+          <Suspense fallback={null}>
+            <FoldersModal
+              isOpen={showFoldersModal}
+              onClose={() => navigateBack(courseFallbackPath)}
+              currentUser={currentUser}
+              onStartFolderExam={handleStartFolderExam}
+              isDarkMode={isDarkMode}
+              courseId={activeCourse?.id || 'course_default_1'}
+              courseTitle={activeCourse?.title}
+            />
+          </Suspense>
         </ErrorBoundary>
       )}
 
       {/* المميزات Modal */}
-      <FeaturesModal
-        isOpen={showFeaturesModal}
-        onClose={() => navigateBack(courseFallbackPath)}
-        currentUser={currentUser}
-        systemSettings={{
-          ...systemSettings,
-          features: effectiveFeatures,
-          introLesson: effectiveIntroLesson,
-        }}
-        courseTitle={activeCourse?.title}
-        courseId={activeCourse?.id}
-        featuresConfig={effectiveFeatures}
-        isDarkMode={isDarkMode}
-        sections={courseSections}
-        resources={courseResources}
-        contentItems={courseContentItems}
-        initialView={featuresInitialView}
-        onStartDiagnosticExam={(examData) => {
-          pauseAllVideos();
-          const diagExam: ActiveExamPayload = {
-            id: `diag_${Date.now()}`,
-            title: examData.title,
-            questions: examData.questions,
-            isTimed: examData.isTimed,
-            durationMinutes: examData.durationMinutes,
-            targetPercentage: examData.targetPercentage || 85,
-          };
-          setExamToStart(null);
-          setActiveExam(diagExam);
-          navigateTo(`/exam/${encodeURIComponent(diagExam.id)}`);
-        }}
-        onSelectExam={(exam) => {
-          pauseAllVideos();
-          handleOpenExamPrompt(exam);
-        }}
-      />
+      {showFeaturesModal && (
+        <Suspense fallback={null}>
+          <FeaturesModal
+            isOpen={showFeaturesModal}
+            onClose={() => navigateBack(courseFallbackPath)}
+            currentUser={currentUser}
+            systemSettings={{
+              ...systemSettings,
+              features: effectiveFeatures,
+              introLesson: effectiveIntroLesson,
+            }}
+            courseTitle={activeCourse?.title}
+            courseId={activeCourse?.id}
+            featuresConfig={effectiveFeatures}
+            isDarkMode={isDarkMode}
+            sections={courseSections}
+            resources={courseResources}
+            contentItems={courseContentItems}
+            initialView={featuresInitialView}
+            onStartDiagnosticExam={(examData) => {
+              pauseAllVideos();
+              const diagExam: ActiveExamPayload = {
+                id: `diag_${Date.now()}`,
+                title: examData.title,
+                questions: examData.questions,
+                isTimed: examData.isTimed,
+                durationMinutes: examData.durationMinutes,
+                targetPercentage: examData.targetPercentage || 85,
+              };
+              setExamToStart(null);
+              setActiveExam(diagExam);
+              navigateTo(`/exam/${encodeURIComponent(diagExam.id)}`);
+            }}
+            onSelectExam={(exam) => {
+              pauseAllVideos();
+              handleOpenExamPrompt(exam);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* ================= FULL-SCREEN THEATER: الحصة التعريفية ================= */}
       {showIntroModal && (
@@ -3863,14 +3895,16 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       )}
 
       {/* ================= MODAL: VIEW & PRINT OFFICIAL CERTIFICATE ================= */}
-      {currentUser.certificateIssued && (
-        <CertificateModal
-          isOpen={showCertificateModal}
-          onClose={() => navigateBack(courseFallbackPath)}
-          certificate={currentUser.certificateIssued}
-          logoUrl={systemSettings.logoUrl}
-          primaryColor={activeTheme?.primary || '#2563eb'}
-        />
+      {currentUser.certificateIssued && showCertificateModal && (
+        <Suspense fallback={null}>
+          <CertificateModal
+            isOpen={showCertificateModal}
+            onClose={() => navigateBack(courseFallbackPath)}
+            certificate={currentUser.certificateIssued}
+            logoUrl={systemSettings.logoUrl}
+            primaryColor={activeTheme?.primary || '#2563eb'}
+          />
+        </Suspense>
       )}
 
       {/* ================= FILE OPEN CHOICE & INTERACTIVE FILE VIEWER ================= */}
@@ -3884,12 +3918,16 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         }}
       />
 
-      <InteractiveFileViewerModal
-        file={viewingFile}
-        currentUser={currentUser}
-        isDarkMode={isDarkMode}
-        onClose={() => setViewingFile(null)}
-      />
+      {viewingFile && (
+        <Suspense fallback={null}>
+          <InteractiveFileViewerModal
+            file={viewingFile}
+            currentUser={currentUser}
+            isDarkMode={isDarkMode}
+            onClose={() => setViewingFile(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

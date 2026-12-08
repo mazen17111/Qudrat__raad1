@@ -785,7 +785,7 @@ export function mergeUpsertCatalog(
   }
   snapshot.courses.forEach((c) => {
     if (c?.id && c?.imageUrl) {
-      void cacheCourseCoverAssets(c.id, c.imageUrl);
+      void cacheCourseCoverAssets(c.id, c.imageUrl, { version: c.imageVersion || version });
     }
   });
 
@@ -997,6 +997,78 @@ async function getCollectionFreshOrFallback(colName: string, force = false) {
   }
 }
 
+let lastServerSnapshotCheckAt = 0;
+let inFlightServerSnapshotCheck: Promise<CatalogSnapshot | null> | null = null;
+
+/**
+ * Zero-Firestore-read cross-device check: asks the local Express snapshot endpoint if a newer
+ * catalog version was saved by Admin on another device/browser and syncs it immediately.
+ */
+export async function checkAndSyncNewerServerCatalog(forceCheck = false): Promise<CatalogSnapshot | null> {
+  if (typeof window === 'undefined') return null;
+  const now = Date.now();
+  if (!forceCheck && inFlightServerSnapshotCheck) {
+    return inFlightServerSnapshotCheck;
+  }
+  if (!forceCheck && now - lastServerSnapshotCheckAt < 15_000 && hasRealCatalogData()) {
+    return null;
+  }
+  lastServerSnapshotCheckAt = now;
+
+  inFlightServerSnapshotCheck = (async () => {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 900);
+      const metaResp = await fetch('/api/catalog-snapshot?metaOnly=1', {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      }).finally(() => window.clearTimeout(timer));
+
+      if (!metaResp.ok) return null;
+      const ctype = metaResp.headers.get('content-type') || '';
+      if (!ctype.includes('application/json')) return null;
+
+      const meta = await metaResp.json().catch(() => null);
+      const serverVersion = Number(meta?.version) || 0;
+      if (!meta?.hasSnapshot || !serverVersion) return null;
+
+      const localMeta = readMeta();
+      const unified = readUnifiedCatalogFromStorage();
+      const localVersion = Math.max(Number(localMeta.version) || 0, Number(unified?.version) || 0);
+
+      if (hasRealCatalogData() && serverVersion <= localVersion) {
+        return null;
+      }
+
+      const [serverSnap] = await Promise.all([
+        fetchServerCatalogSnapshotFallback(),
+        syncCourseCoversFromServerFallback().catch(() => null),
+      ]);
+      if (!serverSnap) return null;
+
+      const mergedSnap = saveCatalogToCache(serverSnap, {
+        version: serverVersion,
+        emit: true,
+        markSynced: true,
+        isRealData: true,
+      });
+      mergedSnap.courses.forEach((c) => {
+        if (c?.id && c?.imageUrl) {
+          void cacheCourseCoverAssets(c.id, c.imageUrl, { version: serverVersion });
+        }
+      });
+      return mergedSnap;
+    } catch {
+      return null;
+    } finally {
+      inFlightServerSnapshotCheck = null;
+    }
+  })();
+
+  return inFlightServerSnapshotCheck;
+}
+
 export async function syncCatalogFromFirestore({
   force = false,
   remoteVersion,
@@ -1007,10 +1079,11 @@ export async function syncCatalogFromFirestore({
   includeContent?: boolean;
 } = {}): Promise<CatalogSnapshot> {
   if (!force && isCatalogCacheFresh(remoteVersion, includeContent) && hasRealCatalogData()) {
+    const serverUpdated = await checkAndSyncNewerServerCatalog(false);
     catalogSyncedThisSession = true;
     catalogQuotaBlockedState = false;
     emitCatalogAvailabilityStatus();
-    return getCachedCatalogSnapshot();
+    return serverUpdated || getCachedCatalogSnapshot();
   }
 
   // If Firestore free daily quota is already known to be exceeded, serve immediately from local/IndexedDB/Server snapshot (0 Firestore reads)
@@ -1135,7 +1208,9 @@ export async function syncCatalogFromFirestore({
           pushCourseCoversToServerSilent(savedSnap.courses);
           savedSnap.courses.forEach((c) => {
             if (c?.id && c?.imageUrl) {
-              void cacheCourseCoverAssets(c.id, c.imageUrl);
+              void cacheCourseCoverAssets(c.id, c.imageUrl, {
+                version: c.imageVersion || remoteVersion,
+              });
             }
           });
         }
@@ -1192,9 +1267,9 @@ export async function syncCatalogFromFirestore({
  */
 export async function bumpCatalogVersion(
   updatedSnapshot?: Partial<CatalogSnapshot>,
-  options: { merge?: boolean } = {}
+  options: { merge?: boolean; version?: number } = {}
 ): Promise<void> {
-  const version = Date.now();
+  const version = options.version || Date.now();
   const { merge = true } = options;
   if (updatedSnapshot) {
     if (merge) {

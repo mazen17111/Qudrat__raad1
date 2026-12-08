@@ -2,6 +2,7 @@ import React from 'react';
 import { Wrench, MessageCircle, ShieldAlert, Clock, Send } from 'lucide-react';
 import { StudentUser, SystemSettings } from '../types';
 import { PlatformFooter } from './PlatformFooter';
+import { isStudentBlockedAfterReset } from '../utils/studentAccountLifecycle';
 
 export type AccessLockReason =
   | 'global_maintenance'
@@ -18,7 +19,7 @@ export function getStudentAccessLockState(
   if (!currentUser) return null;
 
   const isWhitelisted = currentUser.isIndividuallyWhitelisted === true;
-  const isBlacklisted = currentUser.isIndividuallyBlocked === true;
+  const isBlacklisted = isStudentBlockedAfterReset(currentUser);
 
   // 1. Global platform lock (unless individually whitelisted)
   if (systemSettings.isPlatformLocked && !isWhitelisted) {
