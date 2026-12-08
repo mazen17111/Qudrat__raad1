@@ -16,6 +16,7 @@ import {
   Info,
   ShieldCheck,
   CheckCircle2,
+  Clock,
 } from 'lucide-react';
 import { StudentUser, SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
@@ -1008,7 +1009,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
 
-          if (userResult.timedOut) {
+          if (isQuotaExceededActive()) {
+            setError('');
+            setShowUnderDevModal(true);
+          } else if (userResult.timedOut) {
             setError('استغرقت استجابة الخادم وقتاً طويلاً، يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
           } else {
             setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو الحساب غير موجود');
@@ -1867,38 +1871,37 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <X className="w-4 h-4" />
             </button>
 
-            <div className="w-14 h-14 mx-auto mb-4 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center">
-              <Wrench className="w-7 h-7 text-indigo-400" />
+            <div className="w-14 h-14 mx-auto mb-4 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center">
+              <Sparkles className="w-7 h-7 text-amber-400" />
             </div>
 
-            <h3 className="text-xl font-extrabold mb-2">
-              عذراً، هذه الميزة حالياً تحت التطوير
+            <h3 className="text-xl font-extrabold mb-3 leading-snug">
+              تعالى بعد شوية .. بنظبط المحتوى والمنصة ⚡😉
             </h3>
+
+            <div
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border text-sm font-black mb-4 ${
+                isDarkMode
+                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
+                  : 'bg-amber-50 border-amber-300 text-amber-800'
+              }`}
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>تعال الساعة 11</span>
+            </div>
+
             <p className={`text-xs sm:text-sm leading-relaxed mb-6 ${isDarkMode ? 'text-slate-300' : 'text-slate-600 font-medium'}`}>
-              نعمل حالياً على تطوير وتحسين هذه الخدمة لتقديم تجربة أسرع وأكثر سلاسة لجميع طلاب منصة أقسام رعد. يمكنك المحاولة مرة أخرى بعد قليل أو الدخول بالبريد الإلكتروني.
+              حسابك وبياناتك محفوظة بالكامل، ونُكمل حالياً تجهيز وتحديث المنصة لتعمل معك بأفضل شكل.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-2.5">
               <button
                 type="button"
-                data-preserve-colors="true"
-                onClick={() => {
-                  setShowUnderDevModal(false);
-                  setAuthMode('email');
-                  setError('');
-                }}
-                className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs sm:text-sm transition cursor-pointer flex items-center justify-center gap-2"
-              >
-                <Mail className="w-4 h-4" />
-                <span>الدخول بالبريد الإلكتروني</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => setShowUnderDevModal(false)}
-                className={`py-3 px-5 rounded-xl font-bold text-xs sm:text-sm border transition cursor-pointer ${
+                className={`flex-1 py-3 px-5 rounded-xl font-bold text-xs sm:text-sm border transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                    ? 'bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white'
+                    : 'bg-indigo-600 hover:bg-indigo-500 border-indigo-600 text-white'
                 }`}
               >
                 حسناً

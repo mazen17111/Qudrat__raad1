@@ -39,7 +39,19 @@ import {
   markSettingsSynced,
   isUserProfileCacheFresh,
   markUserProfileSynced,
+  UNIFIED_CATALOG_KEY,
+  CACHED_COURSES_KEY,
+  CACHED_SECTIONS_KEY,
+  CACHED_RESOURCES_KEY,
+  CACHED_CONTENT_ITEMS_KEY,
 } from './utils/firestoreCache';
+import {
+  COURSE_COVERS_STORAGE_KEY,
+  cacheCourseCoverAssets,
+  hydrateCoursesWithPersistedCovers,
+  subscribeCourseCoversUpdated,
+  syncCourseCoversFromServerFallback,
+} from './utils/courseCoversCache';
 import {
   attachAutoFirestoreSync,
   flushPendingFirestoreSync,
@@ -89,6 +101,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { AdminPasswordModal } from './components/AdminPasswordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
+import { CatalogWaitingCard } from './components/CatalogWaitingCard';
 import {
   PlatformAccessLockScreen,
   getStudentAccessLockState,
@@ -376,6 +389,8 @@ export default function App() {
   }, [currentUser, route, courses, activeCourseId]);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(() => isQuotaExceededActive());
   const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
+  const [showPostAuthQuotaModal, setShowPostAuthQuotaModal] = useState<boolean>(false);
+  const lastAuthAtMsRef = useRef<number>(0);
   const [catalogStatus, setCatalogStatus] = useState<CatalogAvailabilityStatus>(() =>
     getCatalogAvailabilityStatus()
   );
@@ -726,6 +741,21 @@ export default function App() {
   useEffect(() => {
     return subscribeQuotaExceeded((exceeded) => {
       setIsQuotaExceeded(exceeded);
+      if (exceeded && lastAuthAtMsRef.current > 0 && Date.now() - lastAuthAtMsRef.current < 8000) {
+        setShowPostAuthQuotaModal(true);
+      }
+      if (!exceeded) {
+        setShowPostAuthQuotaModal(false);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    void syncCourseCoversFromServerFallback().then(() => {
+      setCourses((prev) => hydrateCoursesWithPersistedCovers(prev));
+    });
+    return subscribeCourseCoversUpdated(() => {
+      setCourses((prev) => hydrateCoursesWithPersistedCovers(prev));
     });
   }, []);
 
@@ -768,14 +798,17 @@ export default function App() {
     })
       .then((snapshot) => {
         if (cancelled) return;
-        setCourses(snapshot.courses);
+        const hydratedCourses = hydrateCoursesWithPersistedCovers(snapshot.courses);
+        setCourses(hydratedCourses);
         setSections(snapshot.sections);
         setResources(snapshot.resources);
         setContentItems(snapshot.contentItems);
 
-        snapshot.courses.forEach((c) => {
+        hydratedCourses.forEach((c) => {
           if (c.imageUrl) {
+            void cacheCourseCoverAssets(c.id, c.imageUrl);
             const img = new Image();
+            img.referrerPolicy = 'no-referrer';
             img.src = c.imageUrl;
           }
         });
@@ -1233,6 +1266,14 @@ export default function App() {
       PERSISTENT_STORAGE_PREFIX,
       PERSISTENT_NOTIFICATIONS_KEY,
       CACHED_SETTINGS_KEY,
+      UNIFIED_CATALOG_KEY,
+      CACHED_COURSES_KEY,
+      CACHED_SECTIONS_KEY,
+      CACHED_RESOURCES_KEY,
+      CACHED_CONTENT_ITEMS_KEY,
+      COURSE_COVERS_STORAGE_KEY,
+      'raad_catalog_cache_meta',
+      'raad_platform_seeder_initialized',
       'raad_settings_fetched_at_v1',
       'raad_pending_firestore_sync_v1',
       'raad_read_notifications_',
@@ -1336,6 +1377,10 @@ export default function App() {
   const handleStudentLoginSuccess = (user: StudentUser) => {
     isLoggingOutRef.current = false;
     authEpochRef.current += 1;
+    lastAuthAtMsRef.current = Date.now();
+    if (isQuotaExceededActive()) {
+      setShowPostAuthQuotaModal(true);
+    }
     const savedLocal = getSavedThemeForUser(user.id);
     const remoteColor = normalizeThemeColor(user.preferredThemeColor);
     const resolvedColor: CourseThemeColor = savedLocal || remoteColor || 'default';
@@ -1955,6 +2000,25 @@ export default function App() {
         }}
         onSuccess={handleAdminSuccess}
       />
+
+      {/* Post-Auth Waiting Notice when student logs in / signs up during Firestore free quota exhaustion */}
+      {currentUser && !isAdminOpen && showPostAuthQuotaModal && isQuotaExceeded && !isWaitingForCatalogDueToQuota && (
+        <div
+          className="fixed inset-0 z-[140] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setShowPostAuthQuotaModal(false)}
+        >
+          <div className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <CatalogWaitingCard
+              isDarkMode={isDarkMode}
+              primaryColor={systemSettings.activeTheme?.primary || '#2563eb'}
+              isRetrying={isRetryingCatalog}
+              onRetry={handleRetryCatalogSync}
+              onContinue={() => setShowPostAuthQuotaModal(false)}
+              continueLabel="حسناً، متابعة للمنصة"
+            />
+          </div>
+        </div>
+      )}
 
       {/* Platform Startup & Preload Splash Screen */}
       {showSplashScreen && !isAdminOpen && (

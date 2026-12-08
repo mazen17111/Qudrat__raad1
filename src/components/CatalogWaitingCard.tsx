@@ -1,5 +1,5 @@
 import React from 'react';
-import { RefreshCw, Zap, ChevronRight } from 'lucide-react';
+import { RefreshCw, Zap, ChevronRight, Clock, CheckCircle2 } from 'lucide-react';
 import { BackgroundSurfacePalette } from '../utils/backgroundTheme';
 
 interface CatalogWaitingCardProps {
@@ -7,8 +7,10 @@ interface CatalogWaitingCardProps {
   bgSurface?: BackgroundSurfacePalette | null;
   primaryColor?: string;
   isRetrying?: boolean;
-  onRetry: () => void;
+  onRetry?: () => void;
   onBackToCourses?: () => void;
+  onContinue?: () => void;
+  continueLabel?: string;
 }
 
 export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
@@ -18,6 +20,8 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
   isRetrying = false,
   onRetry,
   onBackToCourses,
+  onContinue,
+  continueLabel = 'حسناً، متابعة للمنصة',
 }) => {
   return (
     <div
@@ -58,7 +62,7 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
           <Zap className="w-8 h-8 fill-white/90" />
         </div>
 
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           <h3
             className={`text-xl sm:text-2xl font-black tracking-tight leading-snug ${
               bgSurface ? '' : isDarkMode ? 'text-white' : 'text-slate-950'
@@ -66,6 +70,18 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
           >
             تعالى بعد شوية .. بنظبط المحتوى والمنصة ⚡😉
           </h3>
+
+          <div
+            className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-2xl border text-sm sm:text-base font-black ${
+              isDarkMode
+                ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
+                : 'bg-amber-50 border-amber-300 text-amber-800'
+            }`}
+          >
+            <Clock className="w-4 h-4 shrink-0" />
+            <span>تعال الساعة 11</span>
+          </div>
+
           <p
             className={`text-xs sm:text-sm leading-relaxed max-w-md mx-auto ${
               bgSurface
@@ -80,17 +96,38 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
         </div>
 
         <div className="pt-1 flex flex-wrap items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onRetry}
-            disabled={isRetrying}
-            data-preserve-colors="true"
-            style={{ backgroundColor: primaryColor }}
-            className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl text-white font-extrabold text-sm shadow-md hover:opacity-95 active:scale-[0.98] transition cursor-pointer disabled:opacity-70"
-          >
-            <RefreshCw className={`w-4 h-4 ${isRetrying ? 'animate-spin' : ''}`} />
-            <span>{isRetrying ? 'جاري التحقق...' : 'إعادة المحاولة'}</span>
-          </button>
+          {onContinue && (
+            <button
+              type="button"
+              onClick={onContinue}
+              data-preserve-colors="true"
+              style={{ backgroundColor: primaryColor }}
+              className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl text-white font-extrabold text-sm shadow-md hover:opacity-95 active:scale-[0.98] transition cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{continueLabel}</span>
+            </button>
+          )}
+
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              disabled={isRetrying}
+              data-preserve-colors={!onContinue ? 'true' : undefined}
+              style={!onContinue ? { backgroundColor: primaryColor } : undefined}
+              className={`inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl font-extrabold text-sm transition cursor-pointer disabled:opacity-70 ${
+                !onContinue
+                  ? 'text-white shadow-md hover:opacity-95 active:scale-[0.98]'
+                  : isDarkMode
+                  ? 'bg-slate-900/70 border border-slate-700 text-slate-200 hover:bg-slate-800'
+                  : 'bg-white border border-slate-300 text-slate-800 hover:bg-slate-100'
+              }`}
+            >
+              <RefreshCw className={`w-4 h-4 ${isRetrying ? 'animate-spin' : ''}`} />
+              <span>{isRetrying ? 'جاري التحقق...' : 'إعادة المحاولة'}</span>
+            </button>
+          )}
 
           {onBackToCourses && (
             <button

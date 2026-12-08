@@ -2837,6 +2837,11 @@ app.post('/api/catalog-snapshot', (req: Request, res: Response) => {
     };
     serverCatalogSnapshotCache = next;
     fs.writeFile(catalogSnapshotFilePath, JSON.stringify(next), 'utf-8', () => {});
+    if (Array.isArray(next.courses) && next.courses.length > 0) {
+      void Promise.all(
+        next.courses.map((c: any) => cacheServerCourseCover(c?.id, c?.imageUrl))
+      ).catch(() => {});
+    }
     return res.json({ ok: true });
   } catch {
     return res.status(400).json({ ok: false });
@@ -2978,6 +2983,256 @@ app.post('/api/notifications-snapshot', (req: Request, res: Response) => {
   } catch {
     return res.status(400).json({ ok: false });
   }
+});
+
+// Persistent Course Cover Images Vault (saves uploaded & external course cover images on disk + metadata so old & new students never lose course covers)
+const courseCoversFilePath = path.join(uploadBaseDir, 'course_covers.json');
+interface ServerCourseCoverEntry {
+  courseId: string;
+  imageUrl: string;
+  localFileName?: string;
+  mimeType?: string;
+  dataUrl?: string;
+  serverImageUrl: string;
+  updatedAt: number;
+}
+
+const serverCourseCoversCache = new Map<string, ServerCourseCoverEntry>();
+try {
+  if (fs.existsSync(courseCoversFilePath)) {
+    const raw = fs.readFileSync(courseCoversFilePath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      Object.values(parsed as Record<string, ServerCourseCoverEntry>).forEach((entry) => {
+        if (entry?.courseId) {
+          serverCourseCoversCache.set(entry.courseId, entry);
+        }
+      });
+    }
+  }
+} catch {}
+
+function saveCourseCoversMetadataToDisk() {
+  try {
+    const obj: Record<string, ServerCourseCoverEntry> = {};
+    serverCourseCoversCache.forEach((val, key) => {
+      obj[key] = val;
+    });
+    const tmpPath = `${courseCoversFilePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(obj), 'utf-8');
+    fs.renameSync(tmpPath, courseCoversFilePath);
+  } catch {}
+}
+
+function getExtFromImageMime(mimeType: string): string {
+  const m = mimeType.toLowerCase();
+  if (m.includes('png')) return 'png';
+  if (m.includes('webp')) return 'webp';
+  if (m.includes('gif')) return 'gif';
+  if (m.includes('svg')) return 'svg';
+  return 'jpg';
+}
+
+function isSafeExternalImageUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function cacheServerCourseCover(courseId?: string, rawImageUrl?: string): Promise<ServerCourseCoverEntry | null> {
+  if (!courseId || !rawImageUrl || typeof courseId !== 'string' || typeof rawImageUrl !== 'string') {
+    return null;
+  }
+  const cleanId = courseId.trim();
+  const cleanUrl = rawImageUrl.trim();
+  if (!cleanId || !cleanUrl) return null;
+
+  const safeId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const serverImageUrl = `/api/course-covers/${encodeURIComponent(cleanId)}/image`;
+  const existing = serverCourseCoversCache.get(cleanId);
+
+  if (existing && existing.imageUrl === cleanUrl && existing.localFileName) {
+    const existingDiskPath = path.join(imagesDir, path.basename(existing.localFileName));
+    if (fs.existsSync(existingDiskPath)) {
+      return existing;
+    }
+  }
+
+  // Case 1: Inline Data URI uploaded from Admin device
+  const dataUriMatch = cleanUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (dataUriMatch) {
+    try {
+      const mimeType = dataUriMatch[1].toLowerCase();
+      const buffer = Buffer.from(dataUriMatch[2], 'base64');
+      if (buffer.length > 0 && buffer.length <= 6 * 1024 * 1024) {
+        const ext = getExtFromImageMime(mimeType);
+        const fileName = `course_cover_${safeId}.${ext}`;
+        fs.writeFileSync(path.join(imagesDir, fileName), buffer);
+        const entry: ServerCourseCoverEntry = {
+          courseId: cleanId,
+          imageUrl: cleanUrl,
+          localFileName: fileName,
+          mimeType,
+          dataUrl: cleanUrl.length <= 360_000 ? cleanUrl : undefined,
+          serverImageUrl,
+          updatedAt: Date.now(),
+        };
+        serverCourseCoversCache.set(cleanId, entry);
+        saveCourseCoversMetadataToDisk();
+        return entry;
+      }
+    } catch {}
+  }
+
+  // Case 2: External HTTP/HTTPS URL -> download and vault on server disk
+  if (isSafeExternalImageUrl(cleanUrl)) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5500);
+      const resp = await fetch(cleanUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; RaadPlatform/1.0)',
+          Accept: 'image/*,*/*;q=0.8',
+        },
+      }).finally(() => clearTimeout(timer));
+
+      if (resp.ok) {
+        const ctype = (resp.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+        if (ctype.startsWith('image/')) {
+          const arrBuf = await resp.arrayBuffer();
+          const buffer = Buffer.from(arrBuf);
+          if (buffer.length > 0 && buffer.length <= 6 * 1024 * 1024) {
+            const ext = getExtFromImageMime(ctype);
+            const fileName = `course_cover_${safeId}.${ext}`;
+            fs.writeFileSync(path.join(imagesDir, fileName), buffer);
+            const inlineFallback =
+              buffer.length <= 240_000 ? `data:${ctype};base64,${buffer.toString('base64')}` : undefined;
+            const entry: ServerCourseCoverEntry = {
+              courseId: cleanId,
+              imageUrl: cleanUrl,
+              localFileName: fileName,
+              mimeType: ctype,
+              ...(inlineFallback ? { dataUrl: inlineFallback } : {}),
+              serverImageUrl,
+              updatedAt: Date.now(),
+            };
+            serverCourseCoversCache.set(cleanId, entry);
+            saveCourseCoversMetadataToDisk();
+            return entry;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // Always record metadata even if remote download failed temporarily
+  const fallbackEntry: ServerCourseCoverEntry = {
+    courseId: cleanId,
+    imageUrl: cleanUrl,
+    ...(existing?.localFileName ? { localFileName: existing.localFileName } : {}),
+    ...(existing?.mimeType ? { mimeType: existing.mimeType } : {}),
+    ...(existing?.dataUrl ? { dataUrl: existing.dataUrl } : {}),
+    serverImageUrl,
+    updatedAt: Date.now(),
+  };
+  serverCourseCoversCache.set(cleanId, fallbackEntry);
+  saveCourseCoversMetadataToDisk();
+  return fallbackEntry;
+}
+
+app.get('/api/course-covers', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const covers: Record<string, ServerCourseCoverEntry> = {};
+  serverCourseCoversCache.forEach((entry, id) => {
+    covers[id] = entry;
+  });
+  return res.json({ ok: true, covers });
+});
+
+app.post('/api/course-covers', async (req: Request, res: Response) => {
+  try {
+    const incoming = Array.isArray(req.body?.covers)
+      ? req.body.covers
+      : req.body?.courseId
+      ? [{ courseId: req.body.courseId, imageUrl: req.body.imageUrl }]
+      : [];
+    const results = await Promise.all(
+      incoming.slice(0, 50).map((item: any) => cacheServerCourseCover(item?.courseId, item?.imageUrl))
+    );
+    const covers: Record<string, ServerCourseCoverEntry> = {};
+    results.forEach((entry) => {
+      if (entry) {
+        covers[entry.courseId] = entry;
+      }
+    });
+    return res.json({ ok: true, covers });
+  } catch {
+    return res.status(400).json({ ok: false });
+  }
+});
+
+app.get('/api/course-covers/:courseId/image', async (req: Request, res: Response) => {
+  const courseId = String(req.params.courseId || '').trim();
+  if (!courseId) return res.status(404).end();
+
+  let entry = serverCourseCoversCache.get(courseId);
+  if (!entry && serverCatalogSnapshotCache?.courses) {
+    const foundCourse = serverCatalogSnapshotCache.courses.find((c: any) => c?.id === courseId);
+    if (foundCourse?.imageUrl) {
+      entry = (await cacheServerCourseCover(courseId, foundCourse.imageUrl)) || undefined;
+    }
+  }
+
+  if (entry?.localFileName) {
+    const diskPath = path.join(imagesDir, path.basename(entry.localFileName));
+    if (fs.existsSync(diskPath)) {
+      res.setHeader('Content-Type', entry.mimeType || 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.sendFile(diskPath);
+    }
+  }
+
+  if (entry?.dataUrl) {
+    const m = entry.dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (m) {
+      res.setHeader('Content-Type', m[1]);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(Buffer.from(m[2], 'base64'));
+    }
+  }
+
+  if (entry?.imageUrl && isSafeExternalImageUrl(entry.imageUrl)) {
+    const refreshed = await cacheServerCourseCover(courseId, entry.imageUrl);
+    if (refreshed?.localFileName) {
+      const diskPath = path.join(imagesDir, path.basename(refreshed.localFileName));
+      if (fs.existsSync(diskPath)) {
+        res.setHeader('Content-Type', refreshed.mimeType || 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.sendFile(diskPath);
+      }
+    }
+  }
+
+  return res.status(404).end();
 });
 
 async function startServer() {

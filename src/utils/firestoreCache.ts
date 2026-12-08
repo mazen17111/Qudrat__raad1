@@ -15,6 +15,13 @@ import {
 } from '../firebase';
 import { CourseItem, SectionItem, ResourceItem, ContentItem } from '../types';
 import { getPendingCatalogState, queueCatalogVersionBump } from './firestoreSyncQueue';
+import {
+  cacheCourseCoverAssets,
+  hydrateCoursesWithPersistedCovers,
+  isGenericDefaultCoverUrl,
+  pushCourseCoversToServerSilent,
+  syncCourseCoversFromServerFallback,
+} from './courseCoversCache';
 
 export const CACHED_COURSES_KEY = 'raad_cached_courses';
 export const CACHED_SECTIONS_KEY = 'raad_cached_sections';
@@ -254,6 +261,7 @@ function stripHeavyInlineDataFromContent(items: ContentItem[]): ContentItem[] {
 
 function persistUnifiedAndLegacyKeys(unified: UnifiedCatalogStorage): void {
   if (typeof window === 'undefined') return;
+  unified.courses = hydrateCoursesWithPersistedCovers(unified.courses);
   const serializedUnified = JSON.stringify(unified);
   if (!safeSetLocalStorage(UNIFIED_CATALOG_KEY, serializedUnified)) {
     const compactUnified: UnifiedCatalogStorage = {
@@ -308,10 +316,17 @@ function mergeById<T extends { id: string }>(
 }
 
 function mergeCourseRecord(prev: CourseItem, next: CourseItem): CourseItem {
+  const nextImg = (next.imageUrl || '').trim();
+  const prevImg = (prev.imageUrl || '').trim();
+  const resolvedImageUrl =
+    nextImg && (!isGenericDefaultCoverUrl(nextImg) || isGenericDefaultCoverUrl(prevImg))
+      ? next.imageUrl
+      : prev.imageUrl || next.imageUrl;
+
   return {
     ...prev,
     ...next,
-    imageUrl: next.imageUrl !== undefined ? next.imageUrl : prev.imageUrl,
+    imageUrl: resolvedImageUrl,
     introLesson: next.introLesson ?? prev.introLesson,
     features: next.features ?? prev.features,
   };
@@ -321,18 +336,18 @@ export function loadCachedCourses(): CourseItem[] {
   if (typeof window === 'undefined') return INITIAL_COURSES;
   const unified = readUnifiedCatalogFromStorage();
   if (unified && unified.courses.length > 0) {
-    return sortCourses(unified.courses);
+    return sortCourses(hydrateCoursesWithPersistedCovers(unified.courses));
   }
   try {
     const saved = localStorage.getItem(CACHED_COURSES_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return sortCourses(parsed);
+        return sortCourses(hydrateCoursesWithPersistedCovers(parsed));
       }
     }
   } catch {}
-  return INITIAL_COURSES;
+  return hydrateCoursesWithPersistedCovers(INITIAL_COURSES);
 }
 
 export function loadCachedSections(): SectionItem[] {
@@ -766,7 +781,13 @@ export function mergeUpsertCatalog(
 
   if (syncServer) {
     pushServerCatalogSnapshotSilent(snapshot, version, nextDeleted);
+    pushCourseCoversToServerSilent(snapshot.courses);
   }
+  snapshot.courses.forEach((c) => {
+    if (c?.id && c?.imageUrl) {
+      void cacheCourseCoverAssets(c.id, c.imageUrl);
+    }
+  });
 
   return snapshot;
 }
@@ -994,6 +1015,7 @@ export async function syncCatalogFromFirestore({
 
   // If Firestore free daily quota is already known to be exceeded, serve immediately from local/IndexedDB/Server snapshot (0 Firestore reads)
   if (!force && isQuotaExceededActive()) {
+    void syncCourseCoversFromServerFallback();
     if (hasRealCatalogData()) {
       catalogQuotaBlockedState = false;
       emitCatalogAvailabilityStatus();
@@ -1110,6 +1132,12 @@ export async function syncCatalogFromFirestore({
         );
         if (hasSyncedPayload) {
           pushServerCatalogSnapshotSilent(savedSnap, remoteVersion);
+          pushCourseCoversToServerSilent(savedSnap.courses);
+          savedSnap.courses.forEach((c) => {
+            if (c?.id && c?.imageUrl) {
+              void cacheCourseCoverAssets(c.id, c.imageUrl);
+            }
+          });
         }
       }
 

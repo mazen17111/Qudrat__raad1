@@ -101,6 +101,8 @@ import {
   OperationType,
   reportFirestoreListenerError,
   isQuotaExceededActive,
+  isQuotaExceededError,
+  subscribeQuotaExceeded,
   runResilientFirestoreWrite,
 } from '../firebase';
 import {
@@ -113,6 +115,11 @@ import {
   removeCatalogEntitiesFromCache,
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
+import {
+  cacheCourseCoverAssets,
+  pushCourseCoversToServerSilent,
+  saveCourseCoverLocally,
+} from '../utils/courseCoversCache';
 import {
   clearPendingNotificationsSync,
   queuePendingCatalogDelete,
@@ -135,8 +142,6 @@ import {
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import {
-  fetchServerStudentsDirectoryFallback,
-  getAllLocalFallbackStudents,
   loadAdminStudentsDirectory,
   loadCachedStudentsCount,
   pushStudentToServerDirectorySilent,
@@ -144,7 +149,6 @@ import {
   saveAccountEnrolledCourses,
   saveAdminStudentsDirectory,
   savePersistentStudentProfile,
-  subscribeStudentsDirectory,
 } from '../utils/studentPersistenceFallback';
 import {
   collection,
@@ -154,6 +158,7 @@ import {
   setDoc,
   addDoc,
   getDocs,
+  getDocsFromServer,
   query,
   where
 } from 'firebase/firestore';
@@ -217,7 +222,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showCourseImageConfirmModal, setShowCourseImageConfirmModal] = useState(false);
   const [isRestoringCourses, setIsRestoringCourses] = useState(false);
 
-  // Students list from Firestore with instant persistent cached rendering
+  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(() => isQuotaExceededActive());
+  useEffect(() => {
+    return subscribeQuotaExceeded((exceeded) => {
+      setIsQuotaExceeded(exceeded);
+    });
+  }, []);
+
+  // Students list strictly built from Firebase users collection
   const [students, setStudents] = useState<StudentUser[]>(() => {
     return loadAdminStudentsDirectory();
   });
@@ -227,9 +239,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const studentsRef = useRef<StudentUser[]>(students);
   useEffect(() => {
     studentsRef.current = students;
-    if (students.length > 0) {
-      setStableStudentCount(students.length);
-    }
+    setStableStudentCount(students.length);
   }, [students]);
   const [studentFilter, setStudentFilter] = useState<'all' | 'unspecified' | 'active' | 'vip' | 'paused' | 'blocked'>('all');
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
@@ -650,20 +660,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return Boolean(res.synced);
   };
 
-  // Manual Full Data Refresh with instant feedback & strict timeout guard
+  // Manual Full Data Refresh directly from Firebase with strict quota & timeout guard
   const handleManualRefreshAllData = async () => {
     setIsRefreshingData(true);
     try {
       const usersReadPromise = isQuotaExceededActive()
         ? Promise.resolve(null)
         : Promise.race([
-            getDocs(collection(db, 'users')),
-            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+            getDocsFromServer(collection(db, 'users')).catch((err) => {
+              if (isQuotaExceededError(err)) {
+                reportFirestoreListenerError(err, OperationType.LIST, 'users');
+                return null;
+              }
+              return getDocs(collection(db, 'users')).catch((fallbackErr) => {
+                reportFirestoreListenerError(fallbackErr, OperationType.LIST, 'users');
+                return null;
+              });
+            }),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
           ]);
 
-      const [uSnap, serverStudents, catalogSnap] = await Promise.all([
+      const [uSnap, catalogSnap] = await Promise.all([
         usersReadPromise,
-        fetchServerStudentsDirectoryFallback(),
         syncCatalogFromFirestore({
           force: !isQuotaExceededActive(),
           remoteVersion: systemSettings.catalogUpdatedAt,
@@ -672,14 +690,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ]);
 
       let finalCount = stableStudentCount;
-      const remoteCombined: StudentUser[] = [...(serverStudents || [])];
       if (uSnap) {
-        uSnap.forEach((d) => remoteCombined.push({ id: d.id, ...d.data() } as StudentUser));
-      }
-      const activeUsers = filterActiveStudentsList(
-        getAllLocalFallbackStudents(remoteCombined)
-      );
-      if (activeUsers.length > 0 || (uSnap && !uSnap.metadata?.fromCache) || serverStudents !== null) {
+        const firebaseList: StudentUser[] = [];
+        uSnap.forEach((d) => firebaseList.push({ id: d.id, ...d.data() } as StudentUser));
+        const activeUsers = filterActiveStudentsList(firebaseList);
         studentsRef.current = activeUsers;
         setStudents(activeUsers);
         setStableStudentCount(activeUsers.length);
@@ -687,7 +701,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         adminStudentsSyncedThisSession = true;
         syncedAdminStudentAttemptIds.clear();
         saveAdminStudentsDirectory(activeUsers, { emit: false });
-        if (uSnap && activeUsers.length > 0) {
+        if (activeUsers.length > 0) {
           pushStudentsListToServerDirectorySilent(activeUsers);
         }
         try {
@@ -700,22 +714,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setItems(catalogSnap.contentItems);
       if (catalogSnap.courses.length > 0) {
         setCourses(catalogSnap.courses);
+        pushCourseCoversToServerSilent(catalogSnap.courses);
       }
 
       notifySave(
         isQuotaExceededActive()
-          ? `تم تحديث البيانات من النسخة المحلية (${finalCount} طالب و ${catalogSnap.contentItems.length} عنصر).`
+          ? 'انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي'
           : `تم التحديث بنجاح! متصل بـ ${finalCount} طالب و ${catalogSnap.contentItems.length} عنصر.`
       );
     } catch (err: any) {
-      console.warn('Manual refresh error:', err);
-      notifySave('حدث خطأ أثناء جلب التحديثات');
+      if (isQuotaExceededError(err)) {
+        reportFirestoreListenerError(err, OperationType.LIST, 'users');
+        notifySave('انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي');
+      } else {
+        console.warn('Manual refresh error:', err);
+        notifySave('حدث خطأ أثناء جلب التحديثات');
+      }
     } finally {
       setIsRefreshingData(false);
     }
   };
 
-  // Load catalog (0 reads when cache matches catalogUpdatedAt) + load students at most once per session/TTL
+  // Load catalog + authoritative Firebase student list & count
   useEffect(() => {
     let cancelled = false;
 
@@ -730,6 +750,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setItems(snap.contentItems);
       if (snap.courses.length > 0) {
         setCourses(snap.courses);
+        pushCourseCoversToServerSilent(snap.courses);
         const validIntroId = snap.courses.some((c) => c.id === selectedIntroCourseIdRef.current)
           ? selectedIntroCourseIdRef.current
           : snap.courses[0].id;
@@ -753,42 +774,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     });
 
-    const applyCombinedDirectoryList = (incomingUsers: StudentUser[]) => {
-      const mergedActive = filterActiveStudentsList(
-        getAllLocalFallbackStudents(incomingUsers)
-      );
-      if (mergedActive.length > 0 || incomingUsers.length > 0) {
-        studentsRef.current = mergedActive;
-        setStudents(mergedActive);
-        setStableStudentCount(mergedActive.length);
-        saveAdminStudentsDirectory(mergedActive, { emit: false });
-      }
-      return mergedActive;
-    };
-
-    // 2. Always sync instantly from shared server directory (0 Firestore reads — picks up recent logins across all browsers)
-    void fetchServerStudentsDirectoryFallback().then((serverList) => {
-      if (cancelled || !serverList) return;
-      applyCombinedDirectoryList(serverList);
-    });
-
-    // 3. Load Firestore users once per session / 30m TTL when quota allows
-    const cachedAtRaw = (() => {
-      try {
-        return Number(localStorage.getItem(ADMIN_STUDENTS_SYNCED_AT_KEY) || '0');
-      } catch {
-        return 0;
-      }
-    })();
-    const hasFreshStudentsCache =
-      adminStudentsSyncedThisSession ||
-      isQuotaExceededActive() ||
-      (students.length > 0 && cachedAtRaw > 0 && Date.now() - cachedAtRaw < ADMIN_STUDENTS_TTL_MS);
-
-    if (!hasFreshStudentsCache) {
+    // 2. Always fetch authoritative student count & list from Firebase users collection when quota allows
+    if (!isQuotaExceededActive()) {
       Promise.race([
-        getDocs(collection(db, 'users')),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+        getDocsFromServer(collection(db, 'users')).catch((err) => {
+          if (isQuotaExceededError(err)) {
+            throw err;
+          }
+          return getDocs(collection(db, 'users'));
+        }),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
       ])
         .then((snapshot) => {
           if (cancelled || !snapshot) return;
@@ -796,89 +791,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           snapshot.forEach((d) => {
             list.push({ id: d.id, ...d.data() } as StudentUser);
           });
-          const mergedActive = applyCombinedDirectoryList(list);
-          if (mergedActive.length > 0 || !snapshot.metadata?.fromCache) {
-            adminStudentsSyncedThisSession = true;
-            if (mergedActive.length > 0) {
-              pushStudentsListToServerDirectorySilent(mergedActive);
-            }
-            try {
-              localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-            } catch (e) {}
+          const activeFirebaseUsers = filterActiveStudentsList(list);
+          studentsRef.current = activeFirebaseUsers;
+          setStudents(activeFirebaseUsers);
+          setStableStudentCount(activeFirebaseUsers.length);
+          saveAdminStudentsDirectory(activeFirebaseUsers, { emit: false });
+          adminStudentsSyncedThisSession = true;
+          if (activeFirebaseUsers.length > 0) {
+            pushStudentsListToServerDirectorySilent(activeFirebaseUsers);
           }
+          try {
+            localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+          } catch (e) {}
         })
         .catch((error) => {
           reportFirestoreListenerError(error, OperationType.LIST, 'users');
         });
-    } else {
-      adminStudentsSyncedThisSession = true;
-      const activeLocal = filterActiveStudentsList(loadAdminStudentsDirectory());
-      if (activeLocal.length > 0) {
-        studentsRef.current = activeLocal;
-        setStudents(activeLocal);
-        setStableStudentCount(activeLocal.length);
-      }
     }
 
-    const unsubDir = subscribeStudentsDirectory((nextList) => {
-      if (cancelled) return;
-      const filtered = filterActiveStudentsList(nextList);
-      studentsRef.current = filtered;
-      setStudents(filtered);
-      setStableStudentCount(filtered.length);
-    });
-
     return () => {
       cancelled = true;
-      unsubDir();
     };
   }, [systemSettings.catalogUpdatedAt]);
-
-  // Keep student list & count automatically up-to-date via zero-Firestore server directory on tab switch, window focus, and gentle interval
-  useEffect(() => {
-    let cancelled = false;
-    const buildStudentsFingerprint = (list: StudentUser[]) =>
-      list
-        .map(
-          (s) =>
-            `${s.id}|${s.name || ''}|${s.lastLoginAt || ''}|${s.subscriptionStatus || ''}|${(s.enrolledCourseIds || []).join(',')}`
-        )
-        .sort()
-        .join(';;');
-
-    const pullServerStudents = () => {
-      void fetchServerStudentsDirectoryFallback().then((serverList) => {
-        if (cancelled || !serverList) return;
-        const merged = filterActiveStudentsList(getAllLocalFallbackStudents(serverList));
-        const nextFp = buildStudentsFingerprint(merged);
-        const prevFp = buildStudentsFingerprint(studentsRef.current);
-        if (nextFp !== prevFp) {
-          studentsRef.current = merged;
-          setStudents(merged);
-          setStableStudentCount(merged.length);
-          saveAdminStudentsDirectory(merged, { emit: false });
-        }
-      });
-    };
-
-    pullServerStudents();
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        pullServerStudents();
-      }
-    };
-    window.addEventListener('focus', pullServerStudents);
-    document.addEventListener('visibilitychange', handleVisibility);
-    const intervalId = window.setInterval(pullServerStudents, 12000);
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener('focus', pullServerStudents);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.clearInterval(intervalId);
-    };
-  }, [activeTab]);
 
   // Lazy load exam_attempts ONLY for the single student whose dossier the admin expands (0 reads on Admin open!)
   useEffect(() => {
@@ -2002,7 +1936,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         queuePendingCatalogDoc('courses', courseId, cleanData, true);
       }
 
-      // Pre-warm image in browser and broadcast immediately to local unified catalog + remote students
+      // Persist course cover across browser localStorage, Cache Storage, and server vault for all old & new students
+      saveCourseCoverLocally(courseId, finalImageUrl);
+      void cacheCourseCoverAssets(courseId, finalImageUrl);
+      pushCourseCoversToServerSilent([cleanData as CourseItem]);
       try {
         const prewarmImg = new Image();
         prewarmImg.referrerPolicy = 'no-referrer';
@@ -3544,12 +3481,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('students')}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/40 text-blue-300 text-xs font-black transition cursor-pointer shrink-0"
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-black transition cursor-pointer ${
+              isQuotaExceeded
+                ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-200 max-w-xs text-right leading-snug'
+                : 'bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/40 text-blue-300 shrink-0'
+            }`}
             title="عرض وإدارة قائمة الطلاب"
           >
-            <Users className="w-4 h-4 text-blue-400 shrink-0" />
-            <span className="tabular-nums whitespace-nowrap">
-              عدد الطلاب: {students.length > 0 ? students.length : stableStudentCount}
+            <Users className={`w-4 h-4 shrink-0 ${isQuotaExceeded ? 'text-amber-300' : 'text-blue-400'}`} />
+            <span className={`tabular-nums ${isQuotaExceeded ? 'whitespace-normal' : 'whitespace-nowrap'}`}>
+              {isQuotaExceeded
+                ? 'انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي'
+                : `عدد الطلاب: ${students.length > 0 ? students.length : stableStudentCount}`}
             </span>
           </button>
 
@@ -3617,7 +3560,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <Users className="w-4 h-4 shrink-0" />
             <span className="tabular-nums whitespace-nowrap">
-              الطلاب ({students.length > 0 ? students.length : stableStudentCount})
+              {isQuotaExceeded
+                ? 'الطلاب'
+                : `الطلاب (${students.length > 0 ? students.length : stableStudentCount})`}
             </span>
           </button>
 
@@ -3932,10 +3877,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2.5">
                     <Users className="w-6 h-6 text-indigo-400 shrink-0" />
                     <span>إدارة الطلاب والاشتراكات</span>
-                    <span className="text-xs px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/35 font-black tabular-nums whitespace-nowrap inline-flex items-center gap-1.5">
+                    <span
+                      className={`text-xs px-3 py-1 rounded-full border font-black tabular-nums inline-flex items-center gap-1.5 ${
+                        isQuotaExceeded
+                          ? 'bg-amber-500/15 text-amber-200 border-amber-500/35 whitespace-normal'
+                          : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/35 whitespace-nowrap'
+                      }`}
+                    >
                       <span>عدد الطلاب:</span>
-                      <span>{students.length > 0 ? students.length : stableStudentCount}</span>
-                      <span>طالب</span>
+                      {isQuotaExceeded ? (
+                        <span>انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي</span>
+                      ) : (
+                        <>
+                          <span>{students.length > 0 ? students.length : stableStudentCount}</span>
+                          <span>طالب</span>
+                        </>
+                      )}
                     </span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
@@ -4000,7 +3957,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }`}
                   >
                     <span className="tabular-nums">
-                      الكل ({students.length > 0 ? students.length : stableStudentCount})
+                      {isQuotaExceeded
+                        ? 'الكل'
+                        : `الكل (${students.length > 0 ? students.length : stableStudentCount})`}
                     </span>
                   </button>
 
