@@ -32,9 +32,9 @@ const CATALOG_META_KEY = 'raad_catalog_cache_meta';
 
 // When systemSettings.catalogUpdatedAt matches our cached version, cache stays valid indefinitely (0 reads until real admin update).
 // Fallback TTL applies only when no catalogUpdatedAt exists yet on system_settings/global.
-const UNVERSIONED_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-export const SETTINGS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-export const USER_PROFILE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const UNVERSIONED_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+export const SETTINGS_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
+export const USER_PROFILE_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
 const SETTINGS_FETCHED_AT_KEY = 'raad_settings_fetched_at_v1';
 const getUserProfileFetchedAtKey = (userId: string) => `raad_user_profile_fetched_at_${userId}`;
 const CATALOG_UPDATED_EVENT = 'raad-catalog-updated';

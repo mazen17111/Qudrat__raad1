@@ -1179,7 +1179,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
         const batch = writeBatch(db);
         batch.set(attemptRef, attemptPayload);
-        batch.set(doc(db, 'users', currentUser.id), userUpdatePayload, { merge: true });
+        if (!currentUser.id.startsWith('tg_')) {
+          batch.set(doc(db, 'users', currentUser.id), userUpdatePayload, { merge: true });
+        }
         const batchRes = await runResilientFirestoreWrite(
           () => batch.commit(),
           OperationType.WRITE,

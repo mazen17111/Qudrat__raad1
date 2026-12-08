@@ -11,7 +11,6 @@ import {
   getDoc,
   setDoc,
   collection,
-  onSnapshot,
   query,
   where,
   getDocs,
@@ -675,7 +674,7 @@ export const INITIAL_RESOURCES: ResourceItem[] = [
 export const INITIAL_CONTENT_ITEMS: ContentItem[] = [];
 
 
-// Test Firestore connection on boot (skip extra server read if cached settings/seeder already exist and onSnapshot handles sync)
+// Test Firestore connection on boot (skip extra server read if cached settings/seeder already exist)
 export async function testConnection(): Promise<boolean> {
   if (quotaExceededState) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;

@@ -572,37 +572,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   photoUrl: nextPhotoUrl,
                   lastLoginAt: nowIso,
                 };
-                const hasProfileDelta =
-                  nextName !== (existingData.name || '') ||
-                  nextUsername !== (existingData.telegramUsername || '') ||
-                  nextPhotoUrl !== (existingData.photoUrl || '');
-                if (hasProfileDelta) {
+                const hasNameDelta = Boolean(
+                  (firstName || lastName) && nextName && nextName !== (existingData.name || '')
+                );
+                if (hasNameDelta) {
                   void runResilientFirestoreWrite(
                     () =>
                       setDoc(
                         doc(db, 'users', activeUserDoc.id),
-                        {
-                          name: nextName,
-                          telegramUsername: nextUsername,
-                          photoUrl: nextPhotoUrl,
-                        },
+                        { name: nextName },
                         { merge: true }
                       ),
                     OperationType.UPDATE,
                     `users/${activeUserDoc.id}`,
                     1200
-                  ).then((res) => {
-                    if (!res.synced) {
-                      queuePendingUserPatch({
-                        userId: activeUserDoc.id,
-                        fields: {
-                          name: nextName,
-                          telegramUsername: nextUsername,
-                          photoUrl: nextPhotoUrl,
-                        },
-                      });
-                    }
-                  });
+                  );
                 }
                 firestoreResolvedUser = mergedUser;
               } else if (!userRes.timedOut) {
@@ -985,26 +969,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
               localStorage.setItem('raad_student_auth_session', JSON.stringify(restoredUser));
               localStorage.setItem('raad_student_session', JSON.stringify(restoredUser));
             } catch {}
-            if (
-              !restoredUser.id.startsWith('tg_') &&
-              !userResult.timedOut &&
-              !userResult.fromCache &&
-              (typeof navigator === 'undefined' || navigator.onLine !== false)
-            ) {
-              void runResilientFirestoreWrite(
-                () => setDoc(doc(db, 'users', restoredUser.id), restoredUser, { merge: true }),
-                OperationType.WRITE,
-                `users/${restoredUser.id}`,
-                1200
-              ).then((res) => {
-                if (!res.synced) {
-                  queuePendingUserPatch({
-                    userId: restoredUser.id,
-                    fields: restoredUser as unknown as Record<string, unknown>,
-                  });
-                }
-              });
-            }
             onSuccessAuth(restoredUser);
             return;
           }
@@ -1876,19 +1840,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </div>
 
             <h3 className="text-xl font-extrabold mb-3 leading-snug">
-              تعالى بعد شوية .. بنظبط المحتوى والمنصة ⚡😉
+              تعالى الساعة 11 الصبح (الظهر) .. بنظبط المحتوى والمنصة ⚡😉
             </h3>
-
-            <div
-              className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border text-sm font-black mb-4 ${
-                isDarkMode
-                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
-                  : 'bg-amber-50 border-amber-300 text-amber-800'
-              }`}
-            >
-              <Clock className="w-4 h-4 shrink-0" />
-              <span>تعال الساعة 11</span>
-            </div>
 
             <p className={`text-xs sm:text-sm leading-relaxed mb-6 ${isDarkMode ? 'text-slate-300' : 'text-slate-600 font-medium'}`}>
               حسابك وبياناتك محفوظة بالكامل، ونُكمل حالياً تجهيز وتحديث المنصة لتعمل معك بأفضل شكل.

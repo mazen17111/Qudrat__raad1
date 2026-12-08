@@ -102,7 +102,6 @@ import {
   reportFirestoreListenerError,
   isQuotaExceededActive,
   isQuotaExceededError,
-  subscribeQuotaExceeded,
   runResilientFirestoreWrite,
 } from '../firebase';
 import {
@@ -142,6 +141,8 @@ import {
   wipeAllClientDataForDeletedStudent,
 } from '../utils/studentAccountLifecycle';
 import {
+  fetchServerStudentsDirectoryFallback,
+  getAllLocalFallbackStudents,
   loadAdminStudentsDirectory,
   loadCachedStudentsCount,
   pushStudentToServerDirectorySilent,
@@ -149,6 +150,7 @@ import {
   saveAccountEnrolledCourses,
   saveAdminStudentsDirectory,
   savePersistentStudentProfile,
+  subscribeStudentsDirectory,
 } from '../utils/studentPersistenceFallback';
 import {
   collection,
@@ -158,7 +160,6 @@ import {
   setDoc,
   addDoc,
   getDocs,
-  getDocsFromServer,
   query,
   where
 } from 'firebase/firestore';
@@ -222,14 +223,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showCourseImageConfirmModal, setShowCourseImageConfirmModal] = useState(false);
   const [isRestoringCourses, setIsRestoringCourses] = useState(false);
 
-  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(() => isQuotaExceededActive());
-  useEffect(() => {
-    return subscribeQuotaExceeded((exceeded) => {
-      setIsQuotaExceeded(exceeded);
-    });
-  }, []);
-
-  // Students list strictly built from Firebase users collection
+  // Students list initialized immediately from persistent local directory cache (0 Firestore reads)
   const [students, setStudents] = useState<StudentUser[]>(() => {
     return loadAdminStudentsDirectory();
   });
@@ -239,8 +233,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const studentsRef = useRef<StudentUser[]>(students);
   useEffect(() => {
     studentsRef.current = students;
-    setStableStudentCount(students.length);
+    if (students.length > 0 || adminStudentsSyncedThisSession) {
+      setStableStudentCount(students.length);
+    }
   }, [students]);
+
+  // Live sync whenever a student logs in, registers, or is deleted locally
+  useEffect(() => {
+    return subscribeStudentsDirectory((updatedList) => {
+      const active = filterActiveStudentsList(updatedList);
+      studentsRef.current = active;
+      setStudents(active);
+      setStableStudentCount(active.length);
+    });
+  }, []);
   const [studentFilter, setStudentFilter] = useState<'all' | 'unspecified' | 'active' | 'vip' | 'paused' | 'blocked'>('all');
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(40);
@@ -667,15 +673,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const usersReadPromise = isQuotaExceededActive()
         ? Promise.resolve(null)
         : Promise.race([
-            getDocsFromServer(collection(db, 'users')).catch((err) => {
-              if (isQuotaExceededError(err)) {
-                reportFirestoreListenerError(err, OperationType.LIST, 'users');
-                return null;
-              }
-              return getDocs(collection(db, 'users')).catch((fallbackErr) => {
-                reportFirestoreListenerError(fallbackErr, OperationType.LIST, 'users');
-                return null;
-              });
+            getDocs(collection(db, 'users')).catch((fallbackErr) => {
+              reportFirestoreListenerError(fallbackErr, OperationType.LIST, 'users');
+              return null;
             }),
             new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
           ]);
@@ -718,14 +718,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       notifySave(
-        isQuotaExceededActive()
-          ? 'انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي'
-          : `تم التحديث بنجاح! متصل بـ ${finalCount} طالب و ${catalogSnap.contentItems.length} عنصر.`
+        `تم التحديث بنجاح! إجمالي الطلاب: ${finalCount} طالب و ${catalogSnap.contentItems.length} عنصر.`
       );
     } catch (err: any) {
       if (isQuotaExceededError(err)) {
         reportFirestoreListenerError(err, OperationType.LIST, 'users');
-        notifySave('انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي');
+        notifySave(`تم التحديث من النسخة المحلية المحفوظة (${stableStudentCount} طالب).`);
       } else {
         console.warn('Manual refresh error:', err);
         notifySave('حدث خطأ أثناء جلب التحديثات');
@@ -774,15 +772,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     });
 
-    // 2. Always fetch authoritative student count & list from Firebase users collection when quota allows
-    if (!isQuotaExceededActive()) {
+    // 2. Sync shared server student directory immediately (0 Firestore reads)
+    void fetchServerStudentsDirectoryFallback().then((serverUsers) => {
+      if (cancelled || !serverUsers || serverUsers.length === 0) return;
+      const merged = filterActiveStudentsList(getAllLocalFallbackStudents(serverUsers));
+      if (merged.length > 0) {
+        studentsRef.current = merged;
+        setStudents(merged);
+        setStableStudentCount(merged.length);
+        saveAdminStudentsDirectory(merged, { emit: false });
+      }
+    });
+
+    // 3. Cache-first Firestore users read: only read when cache TTL expired & not already synced this session
+    let studentsCacheFresh = adminStudentsSyncedThisSession;
+    if (!studentsCacheFresh) {
+      try {
+        const lastSyncedAt = Number(localStorage.getItem(ADMIN_STUDENTS_SYNCED_AT_KEY) || '0');
+        if (lastSyncedAt > 0 && Date.now() - lastSyncedAt < ADMIN_STUDENTS_TTL_MS && studentsRef.current.length > 0) {
+          studentsCacheFresh = true;
+          adminStudentsSyncedThisSession = true;
+        }
+      } catch {}
+    }
+
+    if (!studentsCacheFresh && !isQuotaExceededActive()) {
       Promise.race([
-        getDocsFromServer(collection(db, 'users')).catch((err) => {
-          if (isQuotaExceededError(err)) {
-            throw err;
-          }
-          return getDocs(collection(db, 'users'));
-        }),
+        getDocs(collection(db, 'users')),
         new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
       ])
         .then((snapshot) => {
@@ -791,7 +807,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           snapshot.forEach((d) => {
             list.push({ id: d.id, ...d.data() } as StudentUser);
           });
-          const activeFirebaseUsers = filterActiveStudentsList(list);
+          const activeFirebaseUsers = filterActiveStudentsList(getAllLocalFallbackStudents(list));
           studentsRef.current = activeFirebaseUsers;
           setStudents(activeFirebaseUsers);
           setStableStudentCount(activeFirebaseUsers.length);
@@ -3481,18 +3497,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('students')}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-black transition cursor-pointer ${
-              isQuotaExceeded
-                ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-200 max-w-xs text-right leading-snug'
-                : 'bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/40 text-blue-300 shrink-0'
-            }`}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-black transition cursor-pointer bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/40 text-blue-300 shrink-0"
             title="عرض وإدارة قائمة الطلاب"
           >
-            <Users className={`w-4 h-4 shrink-0 ${isQuotaExceeded ? 'text-amber-300' : 'text-blue-400'}`} />
-            <span className={`tabular-nums ${isQuotaExceeded ? 'whitespace-normal' : 'whitespace-nowrap'}`}>
-              {isQuotaExceeded
-                ? 'انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي'
-                : `عدد الطلاب: ${students.length > 0 ? students.length : stableStudentCount}`}
+            <Users className="w-4 h-4 shrink-0 text-blue-400" />
+            <span className="tabular-nums whitespace-nowrap">
+              {`عدد الطلاب: ${students.length > 0 ? students.length : stableStudentCount}`}
             </span>
           </button>
 
@@ -3560,9 +3570,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <Users className="w-4 h-4 shrink-0" />
             <span className="tabular-nums whitespace-nowrap">
-              {isQuotaExceeded
-                ? 'الطلاب'
-                : `الطلاب (${students.length > 0 ? students.length : stableStudentCount})`}
+              {`الطلاب (${students.length > 0 ? students.length : stableStudentCount})`}
             </span>
           </button>
 
@@ -3877,22 +3885,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2.5">
                     <Users className="w-6 h-6 text-indigo-400 shrink-0" />
                     <span>إدارة الطلاب والاشتراكات</span>
-                    <span
-                      className={`text-xs px-3 py-1 rounded-full border font-black tabular-nums inline-flex items-center gap-1.5 ${
-                        isQuotaExceeded
-                          ? 'bg-amber-500/15 text-amber-200 border-amber-500/35 whitespace-normal'
-                          : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/35 whitespace-nowrap'
-                      }`}
-                    >
+                    <span className="text-xs px-3 py-1 rounded-full border font-black tabular-nums inline-flex items-center gap-1.5 bg-indigo-500/20 text-indigo-300 border-indigo-500/35 whitespace-nowrap">
                       <span>عدد الطلاب:</span>
-                      {isQuotaExceeded ? (
-                        <span>انتظر حتى تجديد باقة فاير باس المجانية وستشوف عدد الطلاب الحقيقي</span>
-                      ) : (
-                        <>
-                          <span>{students.length > 0 ? students.length : stableStudentCount}</span>
-                          <span>طالب</span>
-                        </>
-                      )}
+                      <span>{students.length > 0 ? students.length : stableStudentCount}</span>
+                      <span>طالب</span>
                     </span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-1">
@@ -3957,9 +3953,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }`}
                   >
                     <span className="tabular-nums">
-                      {isQuotaExceeded
-                        ? 'الكل'
-                        : `الكل (${students.length > 0 ? students.length : stableStudentCount})`}
+                      {`الكل (${students.length > 0 ? students.length : stableStudentCount})`}
                     </span>
                   </button>
 

@@ -58,7 +58,6 @@ import {
   getDoc,
   getDocs,
   updateDoc,
-  onSnapshot,
   query,
   where
 } from 'firebase/firestore';
@@ -137,6 +136,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [isRegeneratingCode, setIsRegeneratingCode] = useState<boolean>(false);
   const [codeRegeneratedNotice, setCodeRegeneratedNotice] = useState<string>('');
+  const [isRefreshingChallenge, setIsRefreshingChallenge] = useState<boolean>(false);
   const [challengeShuffleCounter, setChallengeShuffleCounter] = useState<number>(0);
   const [challengeShuffleNotice, setChallengeShuffleNotice] = useState<string>('');
   const [challengeActionError, setChallengeActionError] = useState<string>('');
@@ -166,37 +166,36 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     ? allPlatformExams
     : allPlatformExams.filter((item) => item.resourceId === selectedDiagnosticResource);
 
-  // Real-time listener when inside an active challenge room or waiting room
-  useEffect(() => {
+  // On-demand challenge room refresh (replaces continuous onSnapshot listener to save Firestore quota)
+  const handleRefreshChallengeRoom = async () => {
     const targetRoomId = activeChallengeRoom?.id || createdChallenge?.id;
-    if (!targetRoomId) return;
-
-    const unsub = onSnapshot(
-      doc(db, 'challenges', targetRoomId),
-      (docSnap) => {
-        if (docSnap.exists()) {
-          const data = { id: docSnap.id, ...docSnap.data() } as FriendChallengeDoc;
-          if (createdChallenge && !activeChallengeRoom) {
-            setCreatedChallenge(data);
-            // If a guest just joined and status is active, enter arena!
-            if (data.status === 'active' || (data.guestId && data.status !== 'waiting')) {
-              setActiveChallengeRoom(data);
-            }
-          } else if (activeChallengeRoom) {
+    if (!targetRoomId || isRefreshingChallenge || isQuotaExceededActive()) return;
+    setIsRefreshingChallenge(true);
+    try {
+      const docSnap = await Promise.race([
+        getDoc(doc(db, 'challenges', targetRoomId)),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3000)),
+      ]);
+      if (docSnap && docSnap.exists()) {
+        const data = { id: docSnap.id, ...docSnap.data() } as FriendChallengeDoc;
+        if (createdChallenge && !activeChallengeRoom) {
+          setCreatedChallenge(data);
+          if (data.status === 'active' || (data.guestId && data.status !== 'waiting')) {
             setActiveChallengeRoom(data);
           }
-        }
-      },
-      (error) => {
-        reportFirestoreListenerError(error, OperationType.GET, `challenges/${targetRoomId}`);
-        if (isQuotaExceededError(error) || isTransientFirestoreError(error)) {
-          setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
+        } else if (activeChallengeRoom) {
+          setActiveChallengeRoom(data);
         }
       }
-    );
-
-    return () => unsub();
-  }, [activeChallengeRoom?.id, createdChallenge?.id]);
+    } catch (error) {
+      reportFirestoreListenerError(error, OperationType.GET, `challenges/${targetRoomId}`);
+      if (isQuotaExceededError(error) || isTransientFirestoreError(error)) {
+        setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
+      }
+    } finally {
+      setIsRefreshingChallenge(false);
+    }
+  };
 
   // ================= IN-GAME: Hydrated Challenge Questions Hook (Always called unconditionally at top level) =================
   const activeQuestions: ExamQuestion[] = React.useMemo(() => {
@@ -667,19 +666,17 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
     try {
       const roomRef = doc(db, 'challenges', activeChallengeRoom.id);
-      const participantUpdate: Record<string, any> = {
+      const participantUpdate: FriendChallengeParticipant = {
         ...currentParticipant,
         score: newCorrect,
         correctAnswers: newCorrect,
         wrongAnswers: newWrong,
         answers: newAnswers,
         isFinished: isLastQuestion,
+        ...(isLastQuestion ? { finishedAt: new Date().toISOString() } : {}),
       };
-      if (isLastQuestion) {
-        participantUpdate.finishedAt = new Date().toISOString();
-      }
 
-      const updatedParticipants = {
+      const updatedParticipants: FriendChallengeDoc['participants'] = {
         ...activeChallengeRoom.participants,
         [currentUser.id]: participantUpdate,
       };
@@ -709,15 +706,28 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         }
       }
 
+      const updatedChallengePayload = {
+        participants: updatedParticipants,
+        status: newStatus,
+        ...(winnerId ? { winnerId, winnerName } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+
       await Promise.race([
-        updateDoc(roomRef, cleanFirestoreObject({
-          participants: updatedParticipants,
-          status: newStatus,
-          ...(winnerId ? { winnerId, winnerName } : {}),
-          updatedAt: new Date().toISOString(),
-        })),
+        updateDoc(roomRef, cleanFirestoreObject(updatedChallengePayload)),
         new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3000)),
       ]);
+
+      setActiveChallengeRoom((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: updatedParticipants,
+              status: newStatus,
+              ...(winnerId ? { winnerId, winnerName } : {}),
+            }
+          : prev
+      );
 
       if (!isLastQuestion) {
         setTimeout(() => {
@@ -775,6 +785,9 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         })),
         new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3000)),
       ]);
+      setActiveChallengeRoom((prev) =>
+        prev ? { ...prev, status: 'finished', winnerId, winnerName } : prev
+      );
     } catch (e) {
       if (isQuotaExceededError(e)) {
         handleFirestoreError(e, OperationType.UPDATE, `challenges/${activeChallengeRoom.id}`);
@@ -1573,13 +1586,29 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleForceFinishChallenge}
-                      className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition cursor-pointer shadow-md"
-                    >
-                      إعلان الفائز وعرض النتيجة الآن
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleRefreshChallengeRoom}
+                        disabled={isRefreshingChallenge}
+                        className={`px-5 py-3 rounded-xl border font-black text-xs transition flex items-center gap-2 cursor-pointer disabled:opacity-60 ${
+                          isDarkMode
+                            ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                            : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                        }`}
+                      >
+                        <RefreshCw className={`w-4 h-4 ${isRefreshingChallenge ? 'animate-spin' : ''}`} />
+                        <span>{isRefreshingChallenge ? 'جاري التحقق...' : 'تحديث حالة التحدي'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleForceFinishChallenge}
+                        className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition cursor-pointer shadow-md"
+                      >
+                        إعلان الفائز وعرض النتيجة الآن
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   /* Active Question Card */
@@ -1744,8 +1773,17 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                   </a>
                 </div>
 
-                <div className={`p-3 rounded-2xl border text-xs font-bold ${subSurface} ${mutedText}`}>
-                  في انتظار انضمام صديقك ودخوله للغرفة...
+                <div className={`p-3 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${subSurface} ${mutedText}`}>
+                  <span>شارك الكود مع صديقك، وعند انضمامه اضغط تحديث للدخول فوراً</span>
+                  <button
+                    type="button"
+                    onClick={handleRefreshChallengeRoom}
+                    disabled={isRefreshingChallenge}
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingChallenge ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingChallenge ? 'جاري التحقق...' : 'تحديث وبدء التحدي'}</span>
+                  </button>
                 </div>
               </div>
             ) : (

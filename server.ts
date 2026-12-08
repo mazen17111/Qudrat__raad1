@@ -2147,29 +2147,6 @@ async function resolveOrCreateTelegramStudent(params: {
         lastLoginAt: nowIso,
       };
 
-      // Only write changed profile fields to Firestore if backed by a real doc ID & changed
-      if (
-        telegramDb &&
-        !isServerFirestoreQuotaBackedOff() &&
-        cached.id &&
-        !String(cached.id).startsWith('tg_')
-      ) {
-        const diffPayload: Record<string, any> = {};
-        if (updatedCached.name !== (cached.name || '')) diffPayload.name = updatedCached.name;
-        if (updatedCached.telegramUsername !== (cached.telegramUsername || '')) {
-          diffPayload.telegramUsername = updatedCached.telegramUsername;
-        }
-        if (updatedCached.photoUrl !== (cached.photoUrl || '')) diffPayload.photoUrl = updatedCached.photoUrl;
-        if (resolvedChatId && resolvedChatId !== String(cached.telegramChatId || '')) {
-          diffPayload.telegramChatId = resolvedChatId;
-        }
-        if (Object.keys(diffPayload).length > 0) {
-          diffPayload.lastLoginAt = nowIso;
-          updateDoc(doc(telegramDb, 'users', String(cached.id)), diffPayload)
-            .catch((e) => noteServerFirestoreError(e));
-        }
-      }
-
       persistTelegramUserEntry(updatedCached);
       return { user: updatedCached };
     }
@@ -2245,28 +2222,6 @@ async function resolveOrCreateTelegramStudent(params: {
           lastLoginAt: nowIso,
         };
 
-        const updatePayload: Record<string, any> = {};
-        if (resolvedUser.name && resolvedUser.name !== (existingData.name || '')) {
-          updatePayload.name = resolvedUser.name;
-        }
-        if (resolvedUser.telegramUsername && resolvedUser.telegramUsername !== (existingData.telegramUsername || '')) {
-          updatePayload.telegramUsername = resolvedUser.telegramUsername;
-        }
-        if (resolvedUser.photoUrl && resolvedUser.photoUrl !== (existingData.photoUrl || '')) {
-          updatePayload.photoUrl = resolvedUser.photoUrl;
-        }
-        if (resolvedChatId && resolvedChatId !== String(existingData.telegramChatId || '')) {
-          updatePayload.telegramChatId = resolvedChatId;
-        }
-
-        if (Object.keys(updatePayload).length > 0) {
-          updatePayload.lastLoginAt = nowIso;
-          // Non-blocking profile sync so Telegram login returns immediately
-          updateDoc(doc(telegramDb, 'users', userDoc.id), updatePayload).catch((e) =>
-            noteServerFirestoreError(e)
-          );
-        }
-
         persistTelegramUserEntry(resolvedUser);
         return { user: resolvedUser };
       }
@@ -2304,14 +2259,6 @@ async function resolveOrCreateTelegramStudent(params: {
         setUserPromise,
         new Promise<void>((resolve) => setTimeout(resolve, 650)),
       ]);
-
-      addDoc(collection(telegramDb, 'folders'), {
-        userId: newDocRef.id,
-        courseId: 'course_default_1',
-        title: 'مجلد الاخطاء',
-        isDefaultMistakesFolder: true,
-        createdAt: nowIso,
-      }).catch((e) => noteServerFirestoreError(e));
 
       const createdUser = { ...newUserData, id: newDocRef.id };
       persistTelegramUserEntry(createdUser);

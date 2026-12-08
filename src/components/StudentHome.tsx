@@ -94,7 +94,7 @@ import {
   getStudentFoldersSnapshot,
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
-import { saveCatalogToCache, syncCatalogFromFirestore } from '../utils/firestoreCache';
+import { loadCachedContentItems, saveCatalogToCache, syncCatalogFromFirestore } from '../utils/firestoreCache';
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
 import { FileOpenChoiceModal } from './FileOpenChoiceModal';
@@ -1103,7 +1103,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     }
     watchedSyncTimerRef.current = window.setTimeout(() => {
       void flushPendingFirestoreSync();
-    }, 1500);
+    }, 8000);
   };
 
   // Toggle watch confirmation manually with optimistic 0ms latency + debounced/queued Firestore sync
@@ -1158,11 +1158,16 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
     let finalQuestions: ExamQuestion[] = Array.isArray(examToStart.questions) ? [...examToStart.questions] : [];
 
-    // 1. Check if contentItems in memory has questions first
+    // 1. Check contentItems in memory and unified localStorage catalog first (0 Firestore reads)
     if (finalQuestions.length === 0) {
       const matchInState = contentItems.find((i) => i.id === examToStart.id);
       if (matchInState && Array.isArray(matchInState.questions) && matchInState.questions.length > 0) {
         finalQuestions = [...matchInState.questions];
+      } else {
+        const matchInLocal = loadCachedContentItems().find((i) => i.id === examToStart.id);
+        if (matchInLocal && Array.isArray(matchInLocal.questions) && matchInLocal.questions.length > 0) {
+          finalQuestions = [...matchInLocal.questions];
+        }
       }
     }
 

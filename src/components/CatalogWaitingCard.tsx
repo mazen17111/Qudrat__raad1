@@ -1,5 +1,5 @@
 import React from 'react';
-import { RefreshCw, Zap, ChevronRight, Clock, CheckCircle2 } from 'lucide-react';
+import { RefreshCw, Zap, ChevronRight, CheckCircle2 } from 'lucide-react';
 import { BackgroundSurfacePalette } from '../utils/backgroundTheme';
 
 interface CatalogWaitingCardProps {
@@ -68,19 +68,8 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
               bgSurface ? '' : isDarkMode ? 'text-white' : 'text-slate-950'
             }`}
           >
-            تعالى بعد شوية .. بنظبط المحتوى والمنصة ⚡😉
+            تعالى الساعة 11 الصبح (الظهر) .. بنظبط المحتوى والمنصة ⚡😉
           </h3>
-
-          <div
-            className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-2xl border text-sm sm:text-base font-black ${
-              isDarkMode
-                ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
-                : 'bg-amber-50 border-amber-300 text-amber-800'
-            }`}
-          >
-            <Clock className="w-4 h-4 shrink-0" />
-            <span>تعال الساعة 11</span>
-          </div>
 
           <p
             className={`text-xs sm:text-sm leading-relaxed max-w-md mx-auto ${

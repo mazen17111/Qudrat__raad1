@@ -17,12 +17,9 @@ import {
   DEFAULT_SETTINGS,
   OperationType,
   reportFirestoreListenerError,
-  subscribeQuotaExceeded,
   isQuotaExceededActive,
   prepareFirestoreRetryProbe,
   runResilientFirestoreWrite,
-  FIRESTORE_PRICING_URL,
-  FIRESTORE_UPGRADE_URL,
 } from './firebase';
 import { signOut, onAuthStateChanged } from 'firebase/auth';
 import {
@@ -101,7 +98,6 @@ import { AdminPanel } from './components/AdminPanel';
 import { AdminPasswordModal } from './components/AdminPasswordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
-import { CatalogWaitingCard } from './components/CatalogWaitingCard';
 import {
   PlatformAccessLockScreen,
   getStudentAccessLockState,
@@ -134,7 +130,6 @@ import {
   resetHistoryBoundary,
   useAppRoute,
 } from './utils/appRouter';
-import { AlertTriangle, X } from 'lucide-react';
 
 const STUDENT_SESSION_KEY = 'raad_student_auth_session';
 const ACTIVE_COURSE_STORAGE_KEY = 'raad_active_course_id';
@@ -387,10 +382,6 @@ export default function App() {
     }
     return null;
   }, [currentUser, route, courses, activeCourseId]);
-  const [isQuotaExceeded, setIsQuotaExceeded] = useState<boolean>(() => isQuotaExceededActive());
-  const [isQuotaBannerDismissed, setIsQuotaBannerDismissed] = useState<boolean>(false);
-  const [showPostAuthQuotaModal, setShowPostAuthQuotaModal] = useState<boolean>(false);
-  const lastAuthAtMsRef = useRef<number>(0);
   const [catalogStatus, setCatalogStatus] = useState<CatalogAvailabilityStatus>(() =>
     getCatalogAvailabilityStatus()
   );
@@ -403,14 +394,10 @@ export default function App() {
   const [splashProgress, setSplashProgress] = useState<number>(15);
   const splashTimersRef = useRef<number[]>([]);
   const splashSequenceIdRef = useRef<number>(0);
-  const pendingThemeRef = useRef<{ userId: string; color: CourseThemeColor } | null>(null);
-  const themeColorSyncTimerRef = useRef<number | null>(null);
   const inFlightSettingsFetchRef = useRef<Promise<SystemSettings | null> | null>(null);
   const inFlightProfileFetchRef = useRef<Map<string, Promise<void>>>(new Map());
   const isLoggingOutRef = useRef<boolean>(false);
   const authEpochRef = useRef<number>(0);
-  const lastSettingsServerCheckAtRef = useRef<number>(0);
-  const fetchStudentProfileRef = useRef<((targetUid: string, force?: boolean) => Promise<void>) | null>(null);
 
   const normalizeSystemSettings = (
     fetched: Partial<SystemSettings> & { updatedAt?: string },
@@ -521,8 +508,6 @@ export default function App() {
     if (!force && inFlightSettingsFetchRef.current) {
       return inFlightSettingsFetchRef.current;
     }
-
-    lastSettingsServerCheckAtRef.current = Date.now();
 
     const runFetch = (async (): Promise<SystemSettings | null> => {
       try {
@@ -705,49 +690,15 @@ export default function App() {
     };
   }, []);
 
-  // Refresh settings only when TTL expired (15m) & flush queued writes if any when returning to tab
+  // Flush pending queued writes silently when connection returns (no background Firestore reads on tab switch)
   useEffect(() => {
     const detachAutoSync = attachAutoFirestoreSync();
     if (!isQuotaExceededActive() && getPendingSyncCount() > 0) {
       void flushPendingFirestoreSync();
     }
-
-    const handleWakeSync = () => {
-      if (isAdminOpen) return;
-      if (document.visibilityState && document.visibilityState !== 'visible') return;
-      if (!isQuotaExceededActive() && getPendingSyncCount() > 0) {
-        void flushPendingFirestoreSync();
-      }
-      if (!currentUser?.id) return;
-      if (!currentUser.id.startsWith('tg_') && !isUserProfileCacheFresh(currentUser.id)) {
-        void fetchStudentProfileRef.current?.(currentUser.id, false);
-      }
-      if (isSettingsCacheFresh(15 * 60 * 1000)) return;
-      if (Date.now() - lastSettingsServerCheckAtRef.current < 15 * 60 * 1000) return;
-      void fetchLatestGlobalSettingsFromServer(2400, false);
-    };
-
-    document.addEventListener('visibilitychange', handleWakeSync);
-    window.addEventListener('pageshow', handleWakeSync);
-    window.addEventListener('online', handleWakeSync);
     return () => {
       detachAutoSync();
-      document.removeEventListener('visibilitychange', handleWakeSync);
-      window.removeEventListener('pageshow', handleWakeSync);
-      window.removeEventListener('online', handleWakeSync);
     };
-  }, [isAdminOpen, currentUser?.id]);
-
-  useEffect(() => {
-    return subscribeQuotaExceeded((exceeded) => {
-      setIsQuotaExceeded(exceeded);
-      if (exceeded && lastAuthAtMsRef.current > 0 && Date.now() - lastAuthAtMsRef.current < 8000) {
-        setShowPostAuthQuotaModal(true);
-      }
-      if (!exceeded) {
-        setShowPostAuthQuotaModal(false);
-      }
-    });
   }, []);
 
   useEffect(() => {
@@ -840,9 +791,6 @@ export default function App() {
     try {
       await prepareFirestoreRetryProbe();
       const freshSettings = await fetchLatestGlobalSettingsFromServer(2400, true);
-      if (!isQuotaExceededActive()) {
-        setIsQuotaExceeded(false);
-      }
       const snapshot = await syncCatalogFromFirestore({
         force: true,
         remoteVersion: freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt,
@@ -1024,15 +972,9 @@ export default function App() {
 
           const savedLocal = getSavedThemeForUser(targetUid);
           const remoteColor = normalizeThemeColor(updated.preferredThemeColor);
-          const pending = pendingThemeRef.current;
 
           let resolvedColor: CourseThemeColor;
-          if (pending && pending.userId === targetUid) {
-            resolvedColor = pending.color;
-            if (remoteColor === pending.color) {
-              pendingThemeRef.current = null;
-            }
-          } else if (savedLocal) {
+          if (savedLocal) {
             resolvedColor = savedLocal;
           } else if (remoteColor) {
             resolvedColor = remoteColor;
@@ -1090,16 +1032,11 @@ export default function App() {
       await task;
     };
 
-    fetchStudentProfileRef.current = fetchAndApplyStudentProfile;
-
-    if (!uid.startsWith('tg_')) {
+    if (!uid.startsWith('tg_') && !isUserProfileCacheFresh(uid)) {
       void fetchAndApplyStudentProfile(uid, false);
     }
 
     return () => {
-      if (fetchStudentProfileRef.current === fetchAndApplyStudentProfile) {
-        fetchStudentProfileRef.current = null;
-      }
       window.removeEventListener(STUDENT_LIFECYCLE_UPDATED_EVENT, handleLifecycleEvent);
       window.removeEventListener('raad-students-updated', handleLocalStudentUpdate);
       window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
@@ -1245,7 +1182,6 @@ export default function App() {
   const performFullBrowserLogoutCleanup = async () => {
     authEpochRef.current += 1;
     isLoggingOutRef.current = true;
-    pendingThemeRef.current = null;
 
     // 1. Immediately transition React state back to Landing / Auth screen
     splashSequenceIdRef.current += 1;
@@ -1377,10 +1313,6 @@ export default function App() {
   const handleStudentLoginSuccess = (user: StudentUser) => {
     isLoggingOutRef.current = false;
     authEpochRef.current += 1;
-    lastAuthAtMsRef.current = Date.now();
-    if (isQuotaExceededActive()) {
-      setShowPostAuthQuotaModal(true);
-    }
     const savedLocal = getSavedThemeForUser(user.id);
     const remoteColor = normalizeThemeColor(user.preferredThemeColor);
     const resolvedColor: CourseThemeColor = savedLocal || remoteColor || 'default';
@@ -1494,15 +1426,6 @@ export default function App() {
         setContentItems(catalogSnap.contentItems);
       } catch {}
     })();
-
-    if (savedLocal && remoteColor !== savedLocal) {
-      void runResilientFirestoreWrite(
-        () => setDoc(doc(db, 'users', user.id), { preferredThemeColor: savedLocal }, { merge: true }),
-        OperationType.UPDATE,
-        `users/${user.id}`,
-        1200
-      );
-    }
   };
 
   // Course activation handler (persists per account across reload & logout/re-login without auto-entering the course)
@@ -1591,7 +1514,6 @@ export default function App() {
   const [customThemeHex, setCustomThemeHex] = useState<string>(() =>
     loadSavedCustomThemeHex(currentUser?.id)
   );
-  const customThemeSyncTimerRef = useRef<number | null>(null);
 
   const [backgroundTheme, setBackgroundTheme] = useState<PortalBackgroundTheme>(() =>
     loadSavedBackgroundTheme(currentUser?.id)
@@ -1627,7 +1549,7 @@ export default function App() {
     document.documentElement.classList.toggle('theme-black', isAllBlack);
   }, [currentUser, isAdminOpen, courseThemeColor]);
 
-  const handleSelectCourseThemeColor = async (color: CourseThemeColor) => {
+  const handleSelectCourseThemeColor = (color: CourseThemeColor) => {
     const previousColor = courseThemeColor;
     setCourseThemeColor(color);
     saveThemeForUser(currentUser?.id, color);
@@ -1637,8 +1559,6 @@ export default function App() {
     }
 
     if (currentUser?.id && previousColor !== color) {
-      const targetUserId = currentUser.id;
-      pendingThemeRef.current = { userId: targetUserId, color };
       setCurrentUser((prev) => {
         if (!prev) return prev;
         const updated = { ...prev, preferredThemeColor: color };
@@ -1647,26 +1567,6 @@ export default function App() {
         } catch (e) {}
         return updated;
       });
-      if (!targetUserId.startsWith('tg_')) {
-        if (themeColorSyncTimerRef.current) {
-          window.clearTimeout(themeColorSyncTimerRef.current);
-        }
-        themeColorSyncTimerRef.current = window.setTimeout(() => {
-          void runResilientFirestoreWrite(
-            () => setDoc(doc(db, 'users', targetUserId), { preferredThemeColor: color }, { merge: true }),
-            OperationType.UPDATE,
-            `users/${targetUserId}`,
-            1200
-          ).then((res) => {
-            if (!res.synced) {
-              queuePendingUserPatch({
-                userId: targetUserId,
-                fields: { preferredThemeColor: color },
-              });
-            }
-          });
-        }, 1500);
-      }
     }
   };
 
@@ -1677,8 +1577,6 @@ export default function App() {
     saveThemeForUser(currentUser?.id, 'custom');
 
     if (currentUser?.id) {
-      const targetUserId = currentUser.id;
-      pendingThemeRef.current = { userId: targetUserId, color: 'custom' };
       setCurrentUser((prev) => {
         if (!prev) return prev;
         const updated = {
@@ -1691,32 +1589,6 @@ export default function App() {
         } catch (e) {}
         return updated;
       });
-
-      if (customThemeSyncTimerRef.current) {
-        window.clearTimeout(customThemeSyncTimerRef.current);
-      }
-      customThemeSyncTimerRef.current = window.setTimeout(() => {
-        if (!targetUserId.startsWith('tg_')) {
-          void runResilientFirestoreWrite(
-            () =>
-              setDoc(
-                doc(db, 'users', targetUserId),
-                { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
-                { merge: true }
-              ),
-            OperationType.UPDATE,
-            `users/${targetUserId}`,
-            1200
-          ).then((res) => {
-            if (!res.synced) {
-              queuePendingUserPatch({
-                userId: targetUserId,
-                fields: { preferredThemeColor: 'custom', preferredCustomThemeHex: normalized },
-              });
-            }
-          });
-        }
-      }, 1500);
     }
   };
 
@@ -1857,34 +1729,6 @@ export default function App() {
         className={isDarkMode ? 'dark min-h-screen bg-slate-950 text-white w-full max-w-full overflow-x-hidden' : 'light min-h-screen bg-white text-slate-900 w-full max-w-full overflow-x-hidden'}
         dir="rtl"
       >
-      {isAdminOpen && isQuotaExceeded && !isQuotaBannerDismissed && (
-        <div className="sticky top-0 z-[9999] bg-amber-500/95 text-slate-950 px-4 py-2.5 shadow-lg border-b border-amber-600">
-          <div className="max-w-6xl mx-auto flex items-start sm:items-center justify-between gap-3 text-xs sm:text-sm font-bold">
-            <div className="flex items-start sm:items-center gap-2.5 flex-wrap">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0 text-slate-950" />
-              <span>
-                تم تجاوز الحد اليومي المجاني لقراءات قاعدة البيانات (Firestore Free Daily Read Quota) — يتم العمل الآن من النسخة المحفوظة مؤقتاً، وسيتم إعادة تعيين الحصة تلقائياً في اليوم التالي.
-              </span>
-              <div className="flex items-center gap-3 underline font-black">
-                <a href={FIRESTORE_UPGRADE_URL} target="_blank" rel="noopener noreferrer" className="hover:opacity-80">
-                  ترقية قاعدة البيانات
-                </a>
-                <a href={FIRESTORE_PRICING_URL} target="_blank" rel="noopener noreferrer" className="hover:opacity-80">
-                  تفاصيل باقة Spark
-                </a>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsQuotaBannerDismissed(true)}
-              className="p-1 rounded-lg hover:bg-black/10 transition shrink-0"
-              aria-label="إغلاق التنبيه"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
       {/* If Admin Panel is open */}
       {isAdminOpen ? (
         <AdminPanel
@@ -2000,25 +1844,6 @@ export default function App() {
         }}
         onSuccess={handleAdminSuccess}
       />
-
-      {/* Post-Auth Waiting Notice when student logs in / signs up during Firestore free quota exhaustion */}
-      {currentUser && !isAdminOpen && showPostAuthQuotaModal && isQuotaExceeded && !isWaitingForCatalogDueToQuota && (
-        <div
-          className="fixed inset-0 z-[140] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
-          onClick={() => setShowPostAuthQuotaModal(false)}
-        >
-          <div className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-            <CatalogWaitingCard
-              isDarkMode={isDarkMode}
-              primaryColor={systemSettings.activeTheme?.primary || '#2563eb'}
-              isRetrying={isRetryingCatalog}
-              onRetry={handleRetryCatalogSync}
-              onContinue={() => setShowPostAuthQuotaModal(false)}
-              continueLabel="حسناً، متابعة للمنصة"
-            />
-          </div>
-        </div>
-      )}
 
       {/* Platform Startup & Preload Splash Screen */}
       {showSplashScreen && !isAdminOpen && (

@@ -1,11 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { Calendar, Pencil, Trash2, X, Sparkles, Check } from 'lucide-react';
-import { doc, setDoc } from 'firebase/firestore';
-import { db, OperationType, runResilientFirestoreWrite } from '../firebase';
 import { StudentUser } from '../types';
 import { useDialect } from '../utils/dialect';
-import { queuePendingUserPatch } from '../utils/firestoreSyncQueue';
 
 interface ExamCountdownCardProps {
   studentId?: string;
@@ -289,35 +286,8 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
           );
         } catch {}
       }
-
-      if (studentId && !studentId.startsWith('tg_')) {
-        void runResilientFirestoreWrite(
-          () =>
-            setDoc(
-              doc(db, 'users', studentId),
-              {
-                examCountdownDate: nextDate || '',
-                examCountdownStartDate: nextStart || '',
-              },
-              { merge: true }
-            ),
-          OperationType.UPDATE,
-          `users/${studentId}`,
-          1200
-        ).then((res) => {
-          if (!res.synced) {
-            queuePendingUserPatch({
-              userId: studentId,
-              fields: {
-                examCountdownDate: nextDate || '',
-                examCountdownStartDate: nextStart || '',
-              },
-            });
-          }
-        });
-      }
     },
-    [currentUser, studentId]
+    [currentUser]
   );
 
   const handleSave = useCallback(
