@@ -120,6 +120,7 @@ import {
 import {
   cacheCourseCoverAssets,
   getFallbackCourseCoverCandidates,
+  getImageProxyUrl,
   getPersistedCourseCoverEntry,
   getVersionedCoverUrl,
   hydrateCoursesWithPersistedCovers,
@@ -170,6 +171,7 @@ import {
   getAllLocalFallbackStudents,
   loadAdminStudentsDirectory,
   loadCachedStudentsCount,
+  markAdminStudentsPinned,
   pushStudentToServerDirectorySilent,
   pushStudentsListToServerDirectorySilent,
   removeStudentFromLocalDirectory,
@@ -282,7 +284,9 @@ const AdminCourseCoverPreview: React.FC<{
         alt={alt}
         onLoad={() => {
           if (courseId && !activeSrc.startsWith('blob:')) {
-            void cacheCourseCoverAssets(courseId, activeSrc, { version: imageVersion });
+            const sourceToCache =
+              activeSrc.startsWith('/api/image-proxy') && imageUrl ? imageUrl : activeSrc;
+            void cacheCourseCoverAssets(courseId, sourceToCache, { version: imageVersion });
           }
         }}
         onError={() => {
@@ -296,8 +300,10 @@ const AdminCourseCoverPreview: React.FC<{
   return (
     <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 text-center bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/60 text-slate-400">
       <BookOpen className="w-8 h-8 text-indigo-400/80" />
-      <span className="text-[11px] font-bold leading-snug max-w-[260px]">
-        {imageUrl?.trim() ? 'تعذر تحميل رابط الصورة المحدد' : emptyLabel}
+      <span className="text-[11px] font-bold leading-snug max-w-[270px]">
+        {imageUrl?.trim()
+          ? 'سيتم حفظ رابط الصورة المُدخل — يمكنك أيضاً استخدام الغلاف الافتراضي'
+          : emptyLabel}
       </span>
       {onUseDefaultCover && (
         <button
@@ -385,7 +391,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const incomingActive = filterActiveStudentsList(updatedList);
       const current = studentsRef.current;
 
-      // Never allow a partial 1-student login broadcast from another tab/component to shrink a loaded multi-student directory
+      // Never allow a partial 1-student login broadcast or empty transient event to wipe a loaded student directory
+      if (incomingActive.length === 0 && current.length > 0 && action !== 'remove') {
+        return;
+      }
       let nextActive = incomingActive;
       if (action === 'upsert' && current.length > 1 && incomingActive.length < current.length) {
         const byId = new Map<string, StudentUser>();
@@ -412,6 +421,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(500);
   const [isRefreshingData, setIsRefreshingData] = useState<boolean>(false);
+  const [studentsRefreshError, setStudentsRefreshError] = useState<string | null>(null);
   const [studentsQuotaBlockedNotice, setStudentsQuotaBlockedNotice] = useState<boolean>(false);
 
   // Banned Accounts Manager Modal ("الحسابات المحظورة") - cache-first (0 unnecessary Firestore reads)
@@ -950,29 +960,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const syncAuthoritativeStudentsCountAndDirectory = async (
     options: { forceFull?: boolean; bypassCooldown?: boolean; isCancelled?: () => boolean } = {}
-  ): Promise<number> => {
+  ): Promise<{ count: number; ok: boolean; error?: string; quotaBlocked?: boolean }> => {
     const { forceFull = false, bypassCooldown = false, isCancelled } = options;
 
-    // Step 1: Always load shared Express server directory immediately first (0 Firestore reads & instant 64-student response)
+    // Step 1: Always load shared Express server directory immediately first (0 Firestore reads)
     const serverSnap = await fetchServerStudentsDirectorySnapshot({
       sync: forceFull,
     });
-    if (isCancelled?.()) return studentsRef.current.length;
+    if (isCancelled?.()) {
+      return { count: studentsRef.current.length, ok: true };
+    }
 
     if (serverSnap) {
       serverDirectoryVersionRef.current = Math.max(
         serverDirectoryVersionRef.current,
         serverSnap.version || 0
       );
-      if (serverSnap.firestoreQuotaBlocked) {
+      if (serverSnap.firestoreQuotaBlocked && studentsRef.current.length === 0 && serverSnap.students.length === 0) {
         setStudentsQuotaBlockedNotice(true);
       }
-      if (serverSnap.students.length > 0 || serverSnap.firestoreCount === 0) {
+      if (serverSnap.students.length > 0) {
         const mergedServer =
           serverSnap.firestoreCount !== null
             ? mergeAuthoritativeRemoteStudents(serverSnap.students)
             : filterActiveStudentsList(getAllLocalFallbackStudents(serverSnap.students));
-        if (mergedServer.length > 0 || serverSnap.firestoreCount === 0) {
+        if (mergedServer.length > 0 && (mergedServer.length >= studentsRef.current.length || serverSnap.firestoreCount !== null)) {
           studentsRef.current = mergedServer;
           setStudents(mergedServer);
           const expectedCount =
@@ -983,6 +995,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             serverSnap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
           );
           saveAdminStudentsDirectory(mergedServer, { emit: false });
+          markAdminStudentsPinned(mergedServer.length);
+          setStudentsRefreshError(null);
           if (serverSnap.firestoreCount !== null) {
             saveSyncedFirestoreCountMeta(serverSnap.firestoreCount, mergedServer.length);
             if (mergedServer.length >= serverSnap.firestoreCount) {
@@ -992,6 +1006,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }
         }
       } else if (studentsRef.current.length > 0) {
+        // Never wipe locally saved students if server memory is cold/empty; re-seed server quietly
         pushStudentsListToServerDirectorySilent(studentsRef.current);
       }
     }
@@ -1009,15 +1024,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } catch {}
     }
     if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      if (
-        isQuotaExceededActive() &&
-        (studentsRef.current.length <= 1 || studentsRef.current.length < stableStudentCount)
-      ) {
+      const quotaActive = isQuotaExceededActive();
+      if (quotaActive && studentsRef.current.length === 0) {
         setStudentsQuotaBlockedNotice(true);
       } else {
         setStudentsQuotaBlockedNotice(false);
       }
-      return Math.max(studentsRef.current.length, stableStudentCount);
+      return {
+        count: Math.max(studentsRef.current.length, stableStudentCount),
+        ok: Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0,
+        quotaBlocked: quotaActive,
+        error:
+          typeof navigator !== 'undefined' && navigator.onLine === false
+            ? 'لا يوجد اتصال بالإنترنت حالياً — تم الإبقاء على بيانات الطلاب المحفوظة مسبقاً دون مسحها.'
+            : undefined,
+      };
     }
 
     let lastCheckedAt = 0;
@@ -1032,7 +1053,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       studentsRef.current.length > 1;
     if (canUseCooldown) {
       setStudentsQuotaBlockedNotice(false);
-      return Math.max(studentsRef.current.length, stableStudentCount);
+      return {
+        count: Math.max(studentsRef.current.length, stableStudentCount),
+        ok: true,
+      };
     }
 
     try {
@@ -1045,7 +1069,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
       ]);
       if (isCancelled?.() || !countSnap) {
-        return Math.max(studentsRef.current.length, stableStudentCount);
+        return {
+          count: Math.max(studentsRef.current.length, stableStudentCount),
+          ok: Boolean(serverSnap) || studentsRef.current.length > 0,
+          error: !countSnap && !serverSnap
+            ? 'انتهت مهلة الاتصال بالخادم أثناء تحديث بيانات الطلاب — تم الاحتفاظ بالبيانات المحفوظة مسبقاً.'
+            : undefined,
+        };
       }
 
       const firestoreCount = Number(countSnap.data()?.count ?? 0);
@@ -1060,11 +1090,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (!needsFullDocsFetch) {
         adminStudentsSyncedThisSession = true;
         setStudentsQuotaBlockedNotice(false);
+        if (studentsRef.current.length > 0) {
+          markAdminStudentsPinned(studentsRef.current.length);
+        }
         setStableStudentCount(Math.max(studentsRef.current.length, firestoreCount));
         try {
           localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
         } catch {}
-        return Math.max(studentsRef.current.length, firestoreCount);
+        return {
+          count: Math.max(studentsRef.current.length, firestoreCount),
+          ok: true,
+        };
       }
 
       if (firestoreCount > studentsRef.current.length) {
@@ -1073,20 +1109,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const uSnap = await fetchAllFirestoreUsersFromServerFirst();
       if (isCancelled?.() || !uSnap) {
-        return Math.max(studentsRef.current.length, firestoreCount);
+        return {
+          count: Math.max(studentsRef.current.length, firestoreCount),
+          ok: Boolean(serverSnap) || studentsRef.current.length > 0,
+          error: !uSnap && !serverSnap
+            ? 'تعذر استكمال جلب القائمة من قاعدة البيانات الآن — تم الإبقاء على البيانات المحفوظة مسبقاً دون مسحها.'
+            : undefined,
+        };
       }
 
       const firebaseList: StudentUser[] = [];
       uSnap.forEach((d) => firebaseList.push({ id: d.id, ...d.data() } as StudentUser));
       const activeUsers = mergeAuthoritativeRemoteStudents(firebaseList);
 
+      // Guard against overwriting a populated saved list if Firestore returned empty unexpectedly
+      if (activeUsers.length === 0 && studentsRef.current.length > 0 && firestoreCount > 0) {
+        return {
+          count: Math.max(studentsRef.current.length, stableStudentCount),
+          ok: true,
+        };
+      }
+
       studentsRef.current = activeUsers;
       setStudents(activeUsers);
       setStableStudentCount(activeUsers.length);
       adminStudentsSyncedThisSession = true;
       setStudentsQuotaBlockedNotice(false);
+      setStudentsRefreshError(null);
       syncedAdminStudentAttemptIds.clear();
       saveAdminStudentsDirectory(activeUsers, { emit: false });
+      markAdminStudentsPinned(activeUsers.length);
       saveSyncedFirestoreCountMeta(firestoreCount, activeUsers.length);
       if (activeUsers.length > 0) {
         pushStudentsListToServerDirectorySilent(activeUsers);
@@ -1094,23 +1146,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       try {
         localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
       } catch {}
-      return activeUsers.length;
+      return { count: activeUsers.length, ok: true };
     } catch (err) {
       reportFirestoreListenerError(err, OperationType.LIST, 'users');
-      if (isQuotaExceededError(err) || isQuotaExceededActive()) {
+      const quotaHit = isQuotaExceededError(err) || isQuotaExceededActive();
+      if (quotaHit && studentsRef.current.length === 0) {
         setStudentsQuotaBlockedNotice(true);
       }
-      return Math.max(studentsRef.current.length, stableStudentCount);
+      return {
+        count: Math.max(studentsRef.current.length, stableStudentCount),
+        ok: Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0,
+        quotaBlocked: quotaHit,
+        error: !serverSnap
+          ? 'حدث خطأ أثناء الاتصال بقاعدة البيانات — تم الحفاظ على قائمة الطلاب المحفوظة مسبقاً دون مسحها.'
+          : undefined,
+      };
     }
   };
 
-  // Manual Full Data Refresh directly from Firebase with strict quota & timeout guard
+  // Manual Full Data Refresh ("تحديث بيانات الطلاب") — never wipes previously saved students on error
   const handleManualRefreshAllData = async () => {
+    setStudentsRefreshError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setStudentsRefreshError(
+        'لا يوجد اتصال بالإنترنت حالياً — تم الإبقاء على بيانات الطلاب المحفوظة مسبقاً دون مسحها.'
+      );
+      notifySave('لا يوجد اتصال بالإنترنت حالياً — تم الحفاظ على البيانات المحفوظة');
+      return;
+    }
+
     setIsRefreshingData(true);
     try {
       await prepareFirestoreRetryProbe();
 
-      const [finalCount, catalogSnap] = await Promise.all([
+      const [syncRes, catalogSnap] = await Promise.all([
         syncAuthoritativeStudentsCountAndDirectory({ forceFull: true, bypassCooldown: true }),
         syncCatalogFromFirestore({
           force: !isQuotaExceededActive(),
@@ -1123,21 +1192,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setResources(catalogSnap.resources);
       setItems(catalogSnap.contentItems);
       if (catalogSnap.courses.length > 0) {
-        setCourses(catalogSnap.courses);
+        setCourses(hydrateCoursesWithPersistedCovers(catalogSnap.courses));
         pushCourseCoversToServerSilent(catalogSnap.courses);
       }
 
-      notifySave(
-        `تم التحديث بنجاح! إجمالي الطلاب: ${finalCount} طالب و ${catalogSnap.contentItems.length} عنصر.`
-      );
+      if (studentsRef.current.length > 0) {
+        saveAdminStudentsDirectory(studentsRef.current, { emit: false });
+        markAdminStudentsPinned(studentsRef.current.length);
+      }
+
+      if (syncRes.error) {
+        setStudentsRefreshError(syncRes.error);
+      }
+
+      if (syncRes.ok) {
+        notifySave(
+          `تم تحديث بيانات الطلاب بنجاح! إجمالي الطلاب: ${syncRes.count} طالب و ${catalogSnap.contentItems.length} عنصر.`
+        );
+      } else {
+        setStudentsRefreshError(
+          syncRes.error ||
+            'تعذر تحديث بيانات الطلاب من الخادم حالياً — تم الحفاظ على البيانات المحفوظة مسبقاً دون مسحها.'
+        );
+        notifySave('تعذر التحديث الكامل الآن — تم الإبقاء على البيانات المحفوظة');
+      }
     } catch (err: any) {
       if (isQuotaExceededError(err)) {
         reportFirestoreListenerError(err, OperationType.LIST, 'users');
-        setStudentsQuotaBlockedNotice(true);
+        if (studentsRef.current.length === 0) {
+          setStudentsQuotaBlockedNotice(true);
+        }
+        setStudentsRefreshError(
+          studentsRef.current.length > 0
+            ? 'حصة قاعدة البيانات ممتلئة مؤقتاً — تم الإبقاء على آخر قائمة طلاب محفوظة لديك دون أي مسح.'
+            : 'حصة قاعدة البيانات ممتلئة مؤقتاً، يرجى المحاولة لاحقاً عند تجدد الحصة.'
+        );
         notifySave(`تم التحديث من النسخة المحلية المحفوظة (${Math.max(students.length, stableStudentCount)} طالب).`);
       } else {
         console.warn('Manual refresh error:', err);
-        notifySave('حدث خطأ أثناء جلب التحديثات');
+        setStudentsRefreshError(
+          'حدث خطأ أثناء تحديث بيانات الطلاب — لم يتم مسح أي بيانات محفوظة، يرجى المحاولة مرة أخرى.'
+        );
+        notifySave('حدث خطأ أثناء جلب التحديثات — تم الحفاظ على القائمة المحفوظة');
       }
     } finally {
       setIsRefreshingData(false);
@@ -1224,6 +1320,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 snap.firestoreCount !== null
                   ? mergeAuthoritativeRemoteStudents(snap.students)
                   : filterActiveStudentsList(getAllLocalFallbackStudents(snap.students));
+              // Never allow an empty or shrunk snapshot to erase previously loaded students unless explicitly purged
+              if (nextList.length === 0 && studentsRef.current.length > 0) return;
+              if (
+                payload.reason !== 'purge' &&
+                payload.reason !== 'unban' &&
+                nextList.length < studentsRef.current.length
+              ) {
+                return;
+              }
               studentsRef.current = nextList;
               setStudents(nextList);
               const expectedCount =
@@ -1234,7 +1339,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 snap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
               );
               saveAdminStudentsDirectory(nextList, { emit: false });
-              if (snap.firestoreQuotaBlocked) {
+              if (snap.firestoreQuotaBlocked && nextList.length === 0) {
                 setStudentsQuotaBlockedNotice(true);
               }
               if (snap.firestoreCount !== null) {
@@ -1250,35 +1355,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     } catch {}
 
-    // 4. Lightweight visibility/focus check (0 Firestore reads when unchanged)
+    // 4. Lightweight visibility/focus server check ONLY (0 Firestore reads/polling after 1-3 minutes — "نوفر نوفر نوفر")
     let lastFocusMetaCheckAt = 0;
     const handleVisibilityOrFocus = () => {
       if (cancelled || document.visibilityState === 'hidden') return;
       const now = Date.now();
-      if (now - lastFocusMetaCheckAt < 20_000) return;
+      if (now - lastFocusMetaCheckAt < 30_000) return;
       lastFocusMetaCheckAt = now;
 
       void fetchServerStudentsDirectoryMeta(false).then((meta) => {
-        if (cancelled) return;
-        if (
-          meta &&
-          (meta.version > serverDirectoryVersionRef.current || meta.count !== studentsRef.current.length)
-        ) {
-          void syncAuthoritativeStudentsCountAndDirectory({
-            bypassCooldown: false,
-            isCancelled: () => cancelled,
+        if (cancelled || !meta) return;
+        const hasNewStudentsOnServer =
+          meta.version > serverDirectoryVersionRef.current && meta.count > 0;
+        if (hasNewStudentsOnServer) {
+          void fetchServerStudentsDirectorySnapshot().then((snap) => {
+            if (cancelled || !snap || snap.students.length === 0) return;
+            serverDirectoryVersionRef.current = Math.max(
+              serverDirectoryVersionRef.current,
+              snap.version || 0
+            );
+            const merged = filterActiveStudentsList(
+              getAllLocalFallbackStudents([...studentsRef.current, ...snap.students])
+            );
+            if (merged.length >= studentsRef.current.length) {
+              studentsRef.current = merged;
+              setStudents(merged);
+              setStableStudentCount((prev) => Math.max(prev, merged.length));
+              saveAdminStudentsDirectory(merged, { emit: false });
+            }
           });
-          return;
         }
-        try {
-          const lastCountAt = Number(localStorage.getItem(ADMIN_COUNT_CHECKED_AT_KEY) || '0');
-          if (now - lastCountAt >= COUNT_CHECK_COOLDOWN_MS) {
-            void syncAuthoritativeStudentsCountAndDirectory({
-              bypassCooldown: false,
-              isCancelled: () => cancelled,
-            });
-          }
-        } catch {}
       });
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -5060,18 +5166,55 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </p>
                 </div>
 
-                {/* Instant Live Refresh Button */}
+                {/* Students Refresh Button */}
                 <button
                   type="button"
                   onClick={handleManualRefreshAllData}
                   disabled={isRefreshingData}
-                  className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs shadow-lg shadow-indigo-600/30 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                  title="تحديث فوري لجميع بيانات الطلاب والمحتوى من الخادم مباشرة"
+                  className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs sm:text-sm shadow-lg shadow-indigo-600/30 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  title="جلب وحفظ قائمة الطلاب كاملة في التخزين المحلي بشكل دائم"
                 >
                   <RefreshCw className={`w-4 h-4 ${isRefreshingData ? 'animate-spin' : ''}`} />
-                  <span>{isRefreshingData ? 'جارٍ التحديث الفوري...' : '🔄 تحديث فوري وسريع للطلاب'}</span>
+                  <span>{isRefreshingData ? 'جاري تحديث بيانات الطلاب...' : 'تحديث بيانات الطلاب'}</span>
                 </button>
               </div>
+
+              {studentsRefreshError && (
+                <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm font-bold text-rose-200">
+                  <div className="flex items-center gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>{studentsRefreshError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStudentsRefreshError(null)}
+                    className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
+                    title="إغلاق التنبيه"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {students.length === 0 && (
+                <div className="rounded-3xl border-2 border-indigo-500/40 bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-950 p-6 sm:p-8 text-center space-y-4 shadow-xl">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center mx-auto">
+                    <Users className="w-6 h-6" />
+                  </div>
+                  <p className="text-base sm:text-lg font-black text-white leading-relaxed">
+                    قم بالضغط على زر تحديث بيانات الطلاب لظهور الطلاب
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleManualRefreshAllData}
+                    disabled={isRefreshingData}
+                    className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-black text-xs sm:text-sm shadow-lg shadow-indigo-600/30 transition inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isRefreshingData ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingData ? 'جاري تحديث بيانات الطلاب...' : 'تحديث بيانات الطلاب'}</span>
+                  </button>
+                </div>
+              )}
 
               {/* Search Bar + Filter Tabs */}
               <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
@@ -5239,9 +5382,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <tbody className="divide-y divide-slate-800">
                       {filteredStudents.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="p-8 text-center text-slate-500 font-bold">
+                          <td colSpan={9} className="p-8 text-center text-slate-400 font-bold">
                             {students.length === 0
-                              ? 'لا يوجد طلاب مسجلين حتى الآن.'
+                              ? 'قم بالضغط على زر تحديث بيانات الطلاب لظهور الطلاب'
                               : 'لا يوجد طلاب يطابقون الفلتر أو البحث المحدد.'}
                           </td>
                         </tr>
@@ -5982,7 +6125,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               )}
               </div>
 
-              {(students.length <= 1 || students.length < stableStudentCount) &&
+              {students.length === 0 &&
                 (studentsQuotaBlockedNotice ||
                   (isQuotaExceededActive() && !adminStudentsSyncedThisSession)) && (
                 <div className="rounded-3xl border-2 border-amber-500/45 bg-gradient-to-br from-amber-500/15 via-slate-900 to-slate-950 p-6 sm:p-8 text-center shadow-xl">
@@ -11201,7 +11344,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     {courseFormBank1 && (
                       <div className="relative w-full max-h-40 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 mt-1">
-                        <img src={courseFormBank1} alt="صورة الحساب 1" className="w-full h-auto object-contain max-h-40" />
+                        <img
+                          src={courseFormBank1}
+                          referrerPolicy="no-referrer"
+                          onError={(ev) => {
+                            const imgEl = ev.currentTarget;
+                            if (imgEl.dataset.proxyTried === '1') return;
+                            const proxyUrl = getImageProxyUrl(courseFormBank1);
+                            if (proxyUrl) {
+                              imgEl.dataset.proxyTried = '1';
+                              imgEl.src = proxyUrl;
+                            }
+                          }}
+                          alt="صورة الحساب 1"
+                          className="w-full h-auto object-contain max-h-40"
+                        />
                       </div>
                     )}
                   </div>
@@ -11231,7 +11388,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     {courseFormBank2 && (
                       <div className="relative w-full max-h-40 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 mt-1">
-                        <img src={courseFormBank2} alt="صورة الحساب 2" className="w-full h-auto object-contain max-h-40" />
+                        <img
+                          src={courseFormBank2}
+                          referrerPolicy="no-referrer"
+                          onError={(ev) => {
+                            const imgEl = ev.currentTarget;
+                            if (imgEl.dataset.proxyTried === '1') return;
+                            const proxyUrl = getImageProxyUrl(courseFormBank2);
+                            if (proxyUrl) {
+                              imgEl.dataset.proxyTried = '1';
+                              imgEl.src = proxyUrl;
+                            }
+                          }}
+                          alt="صورة الحساب 2"
+                          className="w-full h-auto object-contain max-h-40"
+                        />
                       </div>
                     )}
                   </div>

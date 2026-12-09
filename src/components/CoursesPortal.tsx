@@ -69,6 +69,7 @@ import {
 import {
   cacheCourseCoverAssets,
   getFallbackCourseCoverCandidates,
+  getImageProxyUrl,
   readCourseCoverBlobFromCacheStorage,
   subscribeCourseCoversUpdated,
 } from '../utils/courseCoversCache';
@@ -159,7 +160,9 @@ const CourseCoverImage: React.FC<{
         referrerPolicy="no-referrer"
         onLoad={() => {
           if (courseId && activeSrc && !activeSrc.startsWith('blob:')) {
-            void cacheCourseCoverAssets(courseId, activeSrc, { version: imageVersion });
+            const sourceToCache =
+              activeSrc.startsWith('/api/image-proxy') && imageUrl ? imageUrl : activeSrc;
+            void cacheCourseCoverAssets(courseId, sourceToCache, { version: imageVersion });
           }
         }}
         onError={() => {
@@ -2106,6 +2109,16 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                         {selectedCourse.bankAccountImage1 ? (
                           <img
                             src={selectedCourse.bankAccountImage1}
+                            referrerPolicy="no-referrer"
+                            onError={(ev) => {
+                              const imgEl = ev.currentTarget;
+                              if (imgEl.dataset.proxyTried === '1') return;
+                              const proxyUrl = getImageProxyUrl(selectedCourse.bankAccountImage1);
+                              if (proxyUrl) {
+                                imgEl.dataset.proxyTried = '1';
+                                imgEl.src = proxyUrl;
+                              }
+                            }}
                             alt="صورة رقم الحساب 1"
                             loading="lazy"
                             decoding="async"
@@ -2141,6 +2154,16 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                         {selectedCourse.bankAccountImage2 ? (
                           <img
                             src={selectedCourse.bankAccountImage2}
+                            referrerPolicy="no-referrer"
+                            onError={(ev) => {
+                              const imgEl = ev.currentTarget;
+                              if (imgEl.dataset.proxyTried === '1') return;
+                              const proxyUrl = getImageProxyUrl(selectedCourse.bankAccountImage2);
+                              if (proxyUrl) {
+                                imgEl.dataset.proxyTried = '1';
+                                imgEl.src = proxyUrl;
+                              }
+                            }}
                             alt="صورة رقم الحساب 2"
                             loading="lazy"
                             decoding="async"

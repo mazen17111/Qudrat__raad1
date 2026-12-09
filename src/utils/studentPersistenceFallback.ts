@@ -8,8 +8,31 @@ const PERSISTENT_ACCOUNTS_KEY = 'raad_persist_accounts_v1';
 const PERSISTENT_ADMIN_STUDENTS_KEY = 'raad_persist_admin_students_v1';
 const PERSISTENT_STUDENTS_COUNT_KEY = 'raad_persist_students_count_v1';
 const ADMIN_STUDENTS_CACHE_KEY = 'raad_cached_admin_students';
+const ADMIN_STUDENTS_PINNED_KEY = 'raad_admin_students_pinned_v1';
 export const STUDENTS_DIRECTORY_UPDATED_EVENT = 'raad-students-directory-updated';
 const STUDENTS_BROADCAST_CHANNEL = 'raad_students_sync_v1';
+
+export function markAdminStudentsPinned(count: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(
+      ADMIN_STUDENTS_PINNED_KEY,
+      JSON.stringify({ count: Math.max(0, Math.floor(count)), pinnedAt: Date.now() })
+    );
+  } catch {}
+}
+
+export function getAdminStudentsPinnedAt(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(ADMIN_STUDENTS_PINNED_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    return Number(parsed?.pinnedAt) || 0;
+  } catch {
+    return 0;
+  }
+}
 
 interface EnrollmentRecord {
   courseIds: string[];
@@ -327,15 +350,25 @@ export function loadCachedStudentsCount(): number {
  */
 export function saveAdminStudentsDirectory(
   students: StudentUser[],
-  options: { emit?: boolean; action?: StudentsDirectoryAction } = {}
+  options: { emit?: boolean; action?: StudentsDirectoryAction; allowEmpty?: boolean } = {}
 ): StudentUser[] {
   const clean = dedupeAndSortStudents(students);
   if (typeof window !== 'undefined') {
+    // Protect previously persisted non-empty list from accidental overwrite by an empty response
+    if (clean.length === 0 && !options.allowEmpty) {
+      const existing = loadAdminStudentsDirectory();
+      if (existing.length > 0) {
+        return existing;
+      }
+    }
     try {
       const serialized = JSON.stringify(clean);
       localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
       localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, serialized);
       localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(clean.length));
+      if (clean.length > 0) {
+        markAdminStudentsPinned(clean.length);
+      }
     } catch {
       try {
         localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(clean.length));
@@ -395,7 +428,7 @@ export function removeStudentFromLocalDirectory(identity: StudentIdentityKeysInp
     if (tgId && st.telegramId && String(st.telegramId).trim() === tgId) return false;
     return true;
   });
-  return saveAdminStudentsDirectory(filtered, { emit: true, action: 'remove' });
+  return saveAdminStudentsDirectory(filtered, { emit: true, action: 'remove', allowEmpty: true });
 }
 
 export function subscribeStudentsDirectory(

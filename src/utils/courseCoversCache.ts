@@ -112,6 +112,30 @@ export function isLikelyNonDirectImageUrl(url?: string | null): boolean {
   return /\.(html?|php|aspx?|jsp)(\?.*|#.*)?$/i.test(clean);
 }
 
+export function normalizeDirectExternalImageUrl(rawUrl?: string | null): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  try {
+    const u = new URL(clean);
+    const host = u.hostname.toLowerCase();
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const fileMatch = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      const driveId = fileMatch?.[1] || u.searchParams.get('id') || '';
+      if (driveId) {
+        return `https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}`;
+      }
+    }
+  } catch {}
+  return clean;
+}
+
+export function getImageProxyUrl(rawUrl?: string | null, version?: number): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean || !/^https?:\/\//i.test(clean)) return '';
+  const ts = Number(version) || 0;
+  return `/api/image-proxy?url=${encodeURIComponent(clean)}${ts ? `&v=${ts}` : ''}`;
+}
+
 export function getVersionedCoverUrl(
   courseId?: string | null,
   rawUrl?: string | null,
@@ -124,7 +148,7 @@ export function getVersionedCoverUrl(
       ? `/api/course-covers/${encodeURIComponent(courseId)}/image${ts ? `?v=${ts}` : ''}`
       : '';
   }
-  if (clean.startsWith('data:') || clean.startsWith('blob:')) {
+  if (clean.startsWith('data:') || clean.startsWith('blob:') || clean.startsWith('/api/image-proxy')) {
     return clean;
   }
   if (clean.startsWith('/api/course-covers/')) {
@@ -244,9 +268,25 @@ export function getFallbackCourseCoverCandidates(
 
   const entry = getPersistedCourseCoverEntry(courseId);
   const cleanPrimary = (primaryUrl || '').trim();
+  const normalizedPrimary = normalizeDirectExternalImageUrl(cleanPrimary);
   const primaryIsNonDirect = isLikelyNonDirectImageUrl(cleanPrimary);
   const primaryIsCustom = Boolean(cleanPrimary && !isGenericDefaultCoverUrl(cleanPrimary) && !primaryIsNonDirect);
   const versionToUse = Math.max(Number(imageVersion) || 0, entry?.updatedAt || 0);
+  const primaryDiffersFromSaved = Boolean(
+    primaryIsCustom && entry?.imageUrl && entry.imageUrl !== cleanPrimary
+  );
+
+  // If the admin just pasted a brand-new custom image URL in the editor, prioritize that URL + same-origin proxy cleanly
+  if (primaryDiffersFromSaved) {
+    if (normalizedPrimary && normalizedPrimary !== cleanPrimary) {
+      pushUnique(normalizedPrimary);
+    }
+    pushUnique(cleanPrimary);
+    pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
+    pushUnique(getImageProxyUrl(cleanPrimary, versionToUse));
+    return candidates;
+  }
+
   const localMatchesPrimary =
     !primaryIsCustom ||
     primaryIsNonDirect ||
@@ -266,9 +306,16 @@ export function getFallbackCourseCoverCandidates(
   }
 
   if (cleanPrimary && !primaryIsNonDirect) {
-    pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
-    if (cleanPrimary !== getVersionedCoverUrl(courseId, cleanPrimary, versionToUse)) {
+    if (normalizedPrimary && normalizedPrimary !== cleanPrimary) {
+      pushUnique(normalizedPrimary);
+    }
+    // Keep exact external URL first (prevents breaking signed/strict CDN links), then versioned cache-busted form
+    if (cleanPrimary.startsWith('/')) {
+      pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
       pushUnique(cleanPrimary);
+    } else {
+      pushUnique(cleanPrimary);
+      pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
     }
   }
 
@@ -278,14 +325,15 @@ export function getFallbackCourseCoverCandidates(
   if (courseId) {
     pushUnique(getVersionedCoverUrl(courseId, undefined, versionToUse));
   }
+  if (cleanPrimary) {
+    pushUnique(getImageProxyUrl(cleanPrimary, versionToUse));
+  }
   if (entry?.dataUrl && !candidates.includes(entry.dataUrl)) {
     pushUnique(entry.dataUrl);
   }
   if (entry?.imageUrl && !isLikelyNonDirectImageUrl(entry.imageUrl)) {
+    pushUnique(entry.imageUrl);
     pushUnique(getVersionedCoverUrl(courseId, entry.imageUrl, entry.updatedAt || versionToUse));
-  }
-  if (cleanPrimary && primaryIsNonDirect) {
-    pushUnique(cleanPrimary);
   }
 
   return candidates;
@@ -554,16 +602,24 @@ export async function cacheCourseCoverAssets(
       return;
     }
 
-    // Try fetching primary URL or versioned server copy
+    // Try fetching primary URL directly, via same-origin image proxy (bypasses CORS/hotlink), or versioned server copy
     const versionedServerTarget = getVersionedCoverUrl(courseId, undefined, effectiveVersion);
+    const normalizedDirect = normalizeDirectExternalImageUrl(cleanUrl);
+    const proxyTarget = getImageProxyUrl(cleanUrl, effectiveVersion);
     const fetchTargets = cleanUrl.startsWith('/')
       ? [getVersionedCoverUrl(courseId, cleanUrl, effectiveVersion)]
-      : [cleanUrl, versionedServerTarget];
+      : Array.from(
+          new Set(
+            [normalizedDirect, cleanUrl, proxyTarget, versionedServerTarget].filter(
+              (u): u is string => Boolean(u)
+            )
+          )
+        );
 
     for (const target of fetchTargets) {
       try {
         const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 3500);
+        const timer = window.setTimeout(() => controller.abort(), 4000);
         const resp = await fetch(target, {
           method: 'GET',
           signal: controller.signal,

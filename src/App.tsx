@@ -1375,6 +1375,14 @@ export default function App() {
       'raad_platform_background_theme_',
       'raad_platform_custom_bg_hex_',
       'raad_platform_border_radius_',
+      'raad_cached_admin_students',
+      'raad_persist_admin_students_v1',
+      'raad_persist_students_count_v1',
+      'raad_cached_admin_students_at',
+      'raad_last_firestore_users_count_v1',
+      'raad_cached_admin_users_count_checked_at_v1',
+      'raad_admin_students_pinned_v1',
+      'raad_cached_admin_exam_attempts',
     ];
     try {
       preservedDarkTheme = localStorage.getItem(THEME_STORAGE_KEY);

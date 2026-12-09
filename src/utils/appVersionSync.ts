@@ -30,7 +30,11 @@ async function clearServiceWorkersAndCaches(): Promise<void> {
   try {
     if ('caches' in window) {
       const keys = await window.caches.keys();
-      await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+      await Promise.all(
+        keys
+          .filter((k) => !k.startsWith('raad-course-covers'))
+          .map((k) => window.caches.delete(k).catch(() => false))
+      );
     }
   } catch {}
 }

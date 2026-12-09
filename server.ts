@@ -9,6 +9,8 @@ import https from 'https';
 import { Readable } from 'stream';
 import { exec } from 'child_process';
 import crypto from 'crypto';
+import net from 'net';
+import dns from 'dns/promises';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore,
@@ -3839,6 +3841,24 @@ function getExtFromImageMime(mimeType: string): string {
   return 'jpg';
 }
 
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, '').trim().toLowerCase();
+  if (!clean) return true;
+  if (clean === '::1' || clean === '::' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
+    return true;
+  }
+  const parts = clean.split('.').map((n) => Number(n));
+  if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
 function isSafeExternalImageUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
@@ -3846,13 +3866,10 @@ function isSafeExternalImageUrl(rawUrl: string): boolean {
     const host = u.hostname.toLowerCase();
     if (
       host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      isPrivateOrReservedIp(host)
     ) {
       return false;
     }
@@ -3860,6 +3877,168 @@ function isSafeExternalImageUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+async function isSafeExternalImageHostResolved(rawUrl: string): Promise<boolean> {
+  if (!isSafeExternalImageUrl(rawUrl)) return false;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    if (net.isIP(host)) {
+      return !isPrivateOrReservedIp(host);
+    }
+    const lookedUp = await Promise.race([
+      dns.lookup(host, { all: true }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    if (Array.isArray(lookedUp) && lookedUp.length > 0) {
+      return lookedUp.every((rec) => !isPrivateOrReservedIp(rec.address));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeExternalImageFetchTargets(rawUrl: string): string[] {
+  const clean = rawUrl.trim();
+  const targets: string[] = [];
+  const pushTarget = (u: string) => {
+    if (u && !targets.includes(u)) targets.push(u);
+  };
+
+  try {
+    const u = new URL(clean);
+    const host = u.hostname.toLowerCase();
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const fileMatch = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      const driveId = fileMatch?.[1] || u.searchParams.get('id') || '';
+      if (driveId) {
+        pushTarget(`https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}`);
+        pushTarget(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}`);
+      }
+    }
+  } catch {}
+
+  pushTarget(clean);
+  return targets;
+}
+
+function detectImageMimeFromBuffer(buffer: Buffer, headerMime: string): string | null {
+  const ctype = (headerMime || '').toLowerCase().split(';')[0].trim();
+  if (ctype.startsWith('image/')) return ctype;
+  if (!buffer || buffer.length < 4) return null;
+
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38) {
+    return 'image/gif';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  const head = buffer.subarray(0, 256).toString('utf8').trimStart().toLowerCase();
+  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) {
+    return 'image/svg+xml';
+  }
+  return null;
+}
+
+function extractImageUrlFromHtml(html: string, baseUrl: string): string | null {
+  const patterns = [
+    /<meta[^>]+(?:property|name)=["'](?:og:image|og:image:secure_url|twitter:image|twitter:image:src)["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|og:image:secure_url|twitter:image|twitter:image:src)["']/i,
+    /<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']/i,
+    /<img[^>]+id=["'](?:main-image|image|full-image|direct-image)[^"']*["'][^>]+src=["']([^"']+)["']/i,
+  ];
+  for (const rx of patterns) {
+    const match = html.match(rx);
+    if (match?.[1]) {
+      try {
+        const resolved = new URL(match[1].replace(/&amp;/g, '&').trim(), baseUrl).toString();
+        if (isSafeExternalImageUrl(resolved)) {
+          return resolved;
+        }
+      } catch {}
+    }
+  }
+  return null;
+}
+
+const proxiedImageMemoryCache = new Map<
+  string,
+  { buffer: Buffer; mimeType: string; cachedAt: number }
+>();
+const PROXY_IMAGE_TTL_MS = 10 * 60 * 1000;
+const MAX_PROXY_IMAGE_ENTRIES = 40;
+
+async function fetchExternalImageBuffer(
+  rawUrl: string,
+  depth = 0
+): Promise<{ buffer: Buffer; mimeType: string; resolvedUrl: string } | null> {
+  if (depth > 4) return null;
+  const candidates = depth === 0 ? normalizeExternalImageFetchTargets(rawUrl) : [rawUrl];
+
+  for (const candidateUrl of candidates) {
+    if (!(await isSafeExternalImageHostResolved(candidateUrl))) continue;
+    let currentUrl = candidateUrl;
+
+    try {
+      for (let hop = 0; hop <= 4; hop++) {
+        if (!(await isSafeExternalImageHostResolved(currentUrl))) break;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        const resp = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          },
+        }).finally(() => clearTimeout(timer));
+
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc) break;
+          currentUrl = new URL(loc, currentUrl).toString();
+          continue;
+        }
+
+        if (!resp.ok) break;
+        const rawCtype = (resp.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+        const arrBuf = await resp.arrayBuffer();
+        const buffer = Buffer.from(arrBuf);
+        if (buffer.length === 0 || buffer.length > 6 * 1024 * 1024) break;
+
+        const detectedMime = detectImageMimeFromBuffer(buffer, rawCtype);
+        if (detectedMime) {
+          return { buffer, mimeType: detectedMime, resolvedUrl: currentUrl };
+        }
+
+        if (rawCtype.includes('text/html') || rawCtype === '' || rawCtype.includes('application/xhtml')) {
+          const htmlSample = buffer.subarray(0, 128 * 1024).toString('utf8');
+          const extracted = extractImageUrlFromHtml(htmlSample, currentUrl);
+          if (extracted && extracted !== currentUrl) {
+            const nested = await fetchExternalImageBuffer(extracted, depth + 1);
+            if (nested) return nested;
+          }
+        }
+        break;
+      }
+    } catch {}
+  }
+
+  return null;
 }
 
 async function cacheServerCourseCover(
@@ -4004,47 +4183,32 @@ async function cacheServerCourseCover(
     }
   }
 
-  // Case 4: External HTTP/HTTPS URL -> download and vault on server disk
+  // Case 4: External HTTP/HTTPS URL -> download cleanly via resilient fetcher and vault on server disk
   if (isSafeExternalImageUrl(cleanUrl)) {
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5500);
-      const resp = await fetch(cleanUrl, {
-        method: 'GET',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; RaadPlatform/1.0)',
-          Accept: 'image/*,*/*;q=0.8',
-        },
-      }).finally(() => clearTimeout(timer));
-
-      if (resp.ok) {
-        const ctype = (resp.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
-        if (ctype.startsWith('image/')) {
-          const arrBuf = await resp.arrayBuffer();
-          const buffer = Buffer.from(arrBuf);
-          if (buffer.length > 0 && buffer.length <= 6 * 1024 * 1024) {
-            const ext = getExtFromImageMime(ctype);
-            const fileName = `course_cover_${safeId}.${ext}`;
-            cleanupOldCourseCoverFiles(safeId, fileName);
-            fs.writeFileSync(path.join(imagesDir, fileName), buffer);
-            const inlineFallback =
-              buffer.length <= 240_000 ? `data:${ctype};base64,${buffer.toString('base64')}` : undefined;
-            const entry: ServerCourseCoverEntry = {
-              courseId: cleanId,
-              imageUrl: cleanUrl,
-              localFileName: fileName,
-              mimeType: ctype,
-              ...(inlineFallback ? { dataUrl: inlineFallback } : {}),
-              serverImageUrl,
-              updatedAt: nextVersion,
-            };
-            serverCourseCoversCache.set(cleanId, entry);
-            saveCourseCoversMetadataToDisk();
-            syncCoverIntoServerCatalog(entry);
-            return entry;
-          }
-        }
+      const fetched = await fetchExternalImageBuffer(cleanUrl);
+      if (fetched && fetched.buffer.length > 0 && fetched.buffer.length <= 6 * 1024 * 1024) {
+        const ext = getExtFromImageMime(fetched.mimeType);
+        const fileName = `course_cover_${safeId}.${ext}`;
+        cleanupOldCourseCoverFiles(safeId, fileName);
+        fs.writeFileSync(path.join(imagesDir, fileName), fetched.buffer);
+        const inlineFallback =
+          fetched.buffer.length <= 240_000
+            ? `data:${fetched.mimeType};base64,${fetched.buffer.toString('base64')}`
+            : undefined;
+        const entry: ServerCourseCoverEntry = {
+          courseId: cleanId,
+          imageUrl: cleanUrl,
+          localFileName: fileName,
+          mimeType: fetched.mimeType,
+          ...(inlineFallback ? { dataUrl: inlineFallback } : {}),
+          serverImageUrl,
+          updatedAt: nextVersion,
+        };
+        serverCourseCoversCache.set(cleanId, entry);
+        saveCourseCoversMetadataToDisk();
+        syncCoverIntoServerCatalog(entry);
+        return entry;
       }
     } catch {}
   }
@@ -4171,6 +4335,41 @@ app.get('/api/course-covers/:courseId/image', async (req: Request, res: Response
   }
 
   return res.status(404).end();
+});
+
+app.get('/api/image-proxy', async (req: Request, res: Response) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl || !isSafeExternalImageUrl(rawUrl)) {
+    return res.status(400).end();
+  }
+
+  const cached = proxiedImageMemoryCache.get(rawUrl);
+  if (cached && Date.now() - cached.cachedAt < PROXY_IMAGE_TTL_MS) {
+    res.setHeader('Content-Type', cached.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    return res.send(cached.buffer);
+  }
+
+  const fetched = await fetchExternalImageBuffer(rawUrl);
+  if (!fetched) {
+    return res.status(404).end();
+  }
+
+  if (proxiedImageMemoryCache.size >= MAX_PROXY_IMAGE_ENTRIES) {
+    const oldestKey = proxiedImageMemoryCache.keys().next().value;
+    if (oldestKey) proxiedImageMemoryCache.delete(oldestKey);
+  }
+  proxiedImageMemoryCache.set(rawUrl, {
+    buffer: fetched.buffer,
+    mimeType: fetched.mimeType,
+    cachedAt: Date.now(),
+  });
+
+  res.setHeader('Content-Type', fetched.mimeType);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  return res.send(fetched.buffer);
 });
 
 async function startServer() {
