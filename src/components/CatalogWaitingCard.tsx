@@ -68,7 +68,7 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
               bgSurface ? '' : isDarkMode ? 'text-white' : 'text-slate-950'
             }`}
           >
-            تعالى الساعة 11 الصبح (الظهر) .. بنظبط المحتوى والمنصة ⚡😉
+            استنى شوية .. بنظبط المحتوى والمنصة، تعالى الساعة 11 الصبح (الظهر) ⚡😉
           </h3>
 
           <p

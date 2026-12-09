@@ -267,6 +267,13 @@ function isServerQuotaError(err: any): boolean {
 }
 
 function isServerFirestoreQuotaBackedOff(): boolean {
+  if (firestoreQuotaBackoffUntil > 0 && Date.now() >= firestoreQuotaBackoffUntil) {
+    firestoreQuotaBackoffUntil = 0;
+    if (telegramDb) {
+      void enableNetwork(telegramDb).catch(() => {});
+    }
+    return false;
+  }
   return Date.now() < firestoreQuotaBackoffUntil;
 }
 
@@ -2267,8 +2274,15 @@ applyServerLegacyBanResetOnce();
  * Costs ONLY 1 Firestore read unit via `getCountFromServer(collection('users'))` on checks.
  * Only reads user documents (`getDocs`) if the count actually changed or server directory is empty.
  */
+let lastServerFirestoreQuotaBlocked = false;
+
 async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promise<void> {
-  if (!telegramDb || isServerFirestoreQuotaBackedOff()) return;
+  if (!telegramDb || isServerFirestoreQuotaBackedOff()) {
+    if (isServerFirestoreQuotaBackedOff()) {
+      lastServerFirestoreQuotaBlocked = true;
+    }
+    return;
+  }
   const now = Date.now();
   if (!forceFull && now - lastServerFirestoreCountCheckAt < 45_000) {
     return;
@@ -2284,6 +2298,7 @@ async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promis
         getCountFromServer(collection(telegramDb, 'users')),
         2500
       );
+      lastServerFirestoreQuotaBlocked = false;
       const firestoreCount = Number(countSnap?.data()?.count ?? 0);
       const prevUsersCount = lastServerFirestoreUsersCount;
       lastServerFirestoreUsersCount = firestoreCount;
@@ -2299,6 +2314,10 @@ async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promis
           saveServerStudentsSyncMeta();
         }
         return;
+      }
+
+      if (prevUsersCount !== firestoreCount) {
+        saveServerStudentsSyncMeta();
       }
 
       const usersSnap = await serverWithTimeout(getDocs(collection(telegramDb, 'users')), 6000);
@@ -2343,6 +2362,9 @@ async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promis
         `[Students Sync] Synchronized directory from Firestore (count=${firestoreCount}, active=${getCombinedActiveStudentsDirectory().length}).`
       );
     } catch (err) {
+      if (isServerQuotaError(err)) {
+        lastServerFirestoreQuotaBlocked = true;
+      }
       noteServerFirestoreError(err);
     } finally {
       inFlightServerFirestoreSync = null;
@@ -3293,6 +3315,7 @@ app.get('/api/students-directory/meta', async (req: Request, res: Response) => {
     count: students.length,
     version: studentsDirectoryVersion,
     firestoreCount: lastServerFirestoreUsersCount,
+    firestoreQuotaBlocked: isServerFirestoreQuotaBackedOff() || lastServerFirestoreQuotaBlocked,
   });
 });
 
@@ -3310,6 +3333,7 @@ app.get('/api/students-directory/events', (req: Request, res: Response) => {
       count: current.length,
       version: studentsDirectoryVersion,
       firestoreCount: lastServerFirestoreUsersCount,
+      firestoreQuotaBlocked: isServerFirestoreQuotaBackedOff() || lastServerFirestoreQuotaBlocked,
     })}\n\n`
   );
 
@@ -3345,6 +3369,7 @@ app.get('/api/students-directory', async (req: Request, res: Response) => {
     count: students.length,
     version: studentsDirectoryVersion,
     firestoreCount: lastServerFirestoreUsersCount,
+    firestoreQuotaBlocked: isServerFirestoreQuotaBackedOff() || lastServerFirestoreQuotaBlocked,
   });
 });
 
@@ -3414,7 +3439,79 @@ let serverCatalogSnapshotCache: ServerCatalogSnapshot | null = (() => {
   return null;
 })();
 
-function mergeServerCatalogEntities<T extends { id?: string }>(
+const platformSyncSseClients = new Set<Response>();
+const platformSyncVersions = {
+  catalogVersion: Number(serverCatalogSnapshotCache?.version) || 0,
+  notificationsVersion: 0,
+  coversVersion: 0,
+};
+
+function broadcastPlatformSyncUpdate(
+  kind: 'catalog' | 'notifications' | 'covers',
+  version: number
+) {
+  const safeVer = Math.max(Number(version) || Date.now(), 1);
+  if (kind === 'catalog') {
+    platformSyncVersions.catalogVersion = Math.max(platformSyncVersions.catalogVersion, safeVer);
+  } else if (kind === 'notifications') {
+    platformSyncVersions.notificationsVersion = Math.max(platformSyncVersions.notificationsVersion, safeVer);
+  } else if (kind === 'covers') {
+    platformSyncVersions.coversVersion = Math.max(platformSyncVersions.coversVersion, safeVer);
+  }
+
+  if (platformSyncSseClients.size === 0) return;
+  const payload = JSON.stringify({
+    type: 'sync',
+    kind,
+    ...platformSyncVersions,
+  });
+  platformSyncSseClients.forEach((clientRes) => {
+    try {
+      clientRes.write(`data: ${payload}\n\n`);
+    } catch {
+      platformSyncSseClients.delete(clientRes);
+    }
+  });
+}
+
+app.get('/api/platform-sync/meta', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    ...platformSyncVersions,
+  });
+});
+
+app.get('/api/platform-sync/events', (req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  platformSyncSseClients.add(res);
+  res.write(
+    `data: ${JSON.stringify({
+      type: 'init',
+      ...platformSyncVersions,
+    })}\n\n`
+  );
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+      platformSyncSseClients.delete(res);
+    }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    platformSyncSseClients.delete(res);
+  });
+});
+
+function mergeServerCatalogEntities<T extends { id?: string; imageVersion?: number; imageUrl?: string }>(
   existing: T[],
   incoming: T[],
   deletedIds: string[] = []
@@ -3429,7 +3526,20 @@ function mergeServerCatalogEntities<T extends { id?: string }>(
   for (const item of incoming) {
     if (!item?.id || deletedSet.has(item.id)) continue;
     const prev = map.get(item.id);
-    map.set(item.id, prev ? { ...prev, ...item } : item);
+    if (!prev) {
+      map.set(item.id, item);
+      continue;
+    }
+    const prevImgVer = Number((prev as any)?.imageVersion) || 0;
+    const nextImgVer = Number((item as any)?.imageVersion) || 0;
+    const merged: any = { ...prev, ...item };
+    if (prevImgVer > nextImgVer && (prev as any)?.imageUrl && (!item.imageUrl || nextImgVer === 0)) {
+      merged.imageUrl = (prev as any).imageUrl;
+      merged.imageVersion = prevImgVer;
+    } else if (nextImgVer > 0) {
+      merged.imageVersion = Math.max(prevImgVer, nextImgVer);
+    }
+    map.set(item.id, merged as T);
   }
   return Array.from(map.values());
 }
@@ -3471,9 +3581,11 @@ app.post('/api/catalog-snapshot', (req: Request, res: Response) => {
       resources: Array.isArray(body.deletedIds?.resources) ? body.deletedIds.resources : prev.deletedIds?.resources || [],
       contentItems: Array.isArray(body.deletedIds?.contentItems) ? body.deletedIds.contentItems : prev.deletedIds?.contentItems || [],
     };
+    const nextVersion = Math.max(Number(body.version) || Date.now(), Number(prev.version) || 0);
+    const nextUpdatedAt = Math.max(Number(body.updatedAt) || Date.now(), Number(prev.updatedAt) || 0);
     const next: ServerCatalogSnapshot = {
-      version: Number(body.version) || Date.now(),
-      updatedAt: Number(body.updatedAt) || Date.now(),
+      version: nextVersion,
+      updatedAt: nextUpdatedAt,
       courses: Array.isArray(body.courses)
         ? mergeServerCatalogEntities(prev.courses, body.courses, deletedIds.courses)
         : prev.courses,
@@ -3490,12 +3602,23 @@ app.post('/api/catalog-snapshot', (req: Request, res: Response) => {
     };
     serverCatalogSnapshotCache = next;
     fs.writeFile(catalogSnapshotFilePath, JSON.stringify(next), 'utf-8', () => {});
+    broadcastPlatformSyncUpdate('catalog', next.version);
     if (Array.isArray(next.courses) && next.courses.length > 0) {
       void Promise.all(
         next.courses.map((c: any) => cacheServerCourseCover(c?.id, c?.imageUrl, c?.imageVersion || next.version))
-      ).catch(() => {});
+      )
+        .then((entries) => {
+          let maxCoverVer = 0;
+          entries.forEach((e) => {
+            if (e?.updatedAt) maxCoverVer = Math.max(maxCoverVer, e.updatedAt);
+          });
+          if (maxCoverVer > platformSyncVersions.coversVersion) {
+            broadcastPlatformSyncUpdate('covers', maxCoverVer);
+          }
+        })
+        .catch(() => {});
     }
-    return res.json({ ok: true });
+    return res.json({ ok: true, version: next.version, updatedAt: next.updatedAt });
   } catch {
     return res.status(400).json({ ok: false });
   }
@@ -3632,11 +3755,16 @@ app.post('/api/notifications-snapshot', (req: Request, res: Response) => {
 
     serverNotificationsSnapshotCache = next;
     fs.writeFile(notificationsSnapshotFilePath, JSON.stringify(next), 'utf-8', () => {});
+    broadcastPlatformSyncUpdate('notifications', next.version);
     return res.json({ ok: true, snapshot: next });
   } catch {
     return res.status(400).json({ ok: false });
   }
 });
+
+if (serverNotificationsSnapshotCache?.version) {
+  platformSyncVersions.notificationsVersion = Number(serverNotificationsSnapshotCache.version) || 0;
+}
 
 // Persistent Course Cover Images Vault (saves uploaded & external course cover images on disk + metadata so old & new students never lose course covers)
 const courseCoversFilePath = path.join(uploadBaseDir, 'course_covers.json');
@@ -3683,6 +3811,7 @@ try {
             updatedAt: ts,
             serverImageUrl: versionedUrl,
           });
+          platformSyncVersions.coversVersion = Math.max(platformSyncVersions.coversVersion, ts);
         }
       });
     }
@@ -3747,8 +3876,11 @@ async function cacheServerCourseCover(
 
   const safeId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const existing = serverCourseCoversCache.get(cleanId);
+  const parsedIncomingVer = Number(incomingVersion) || 0;
+  const urlChanged = Boolean(existing && existing.imageUrl !== cleanUrl);
+  const versionAdvanced = Boolean(existing && parsedIncomingVer > (Number(existing.updatedAt) || 0));
 
-  if (existing && existing.imageUrl === cleanUrl && existing.localFileName) {
+  if (existing && !urlChanged && !versionAdvanced && existing.localFileName) {
     const existingDiskPath = path.join(imagesDir, path.basename(existing.localFileName));
     if (fs.existsSync(existingDiskPath)) {
       const ts = Number(existing.updatedAt) || Date.now();
@@ -3767,8 +3899,31 @@ async function cacheServerCourseCover(
     }
   }
 
-  const nextVersion = Math.max(Number(incomingVersion) || 0, Date.now());
+  const nextVersion = Math.max(parsedIncomingVer, Date.now(), Number(existing?.updatedAt || 0) + (urlChanged ? 1 : 0));
   const serverImageUrl = buildVersionedServerCoverUrl(cleanId, nextVersion);
+
+  const syncCoverIntoServerCatalog = (entry: ServerCourseCoverEntry) => {
+    if (!serverCatalogSnapshotCache || !Array.isArray(serverCatalogSnapshotCache.courses)) return;
+    let updatedCatalogCourse = false;
+    serverCatalogSnapshotCache.courses = serverCatalogSnapshotCache.courses.map((c: any) => {
+      if (c?.id === cleanId) {
+        if (c.imageUrl !== entry.imageUrl || (Number(c.imageVersion) || 0) < entry.updatedAt) {
+          updatedCatalogCourse = true;
+          return {
+            ...c,
+            imageUrl: entry.imageUrl,
+            imageVersion: entry.updatedAt,
+          };
+        }
+      }
+      return c;
+    });
+    if (updatedCatalogCourse) {
+      serverCatalogSnapshotCache.version = Math.max(Number(serverCatalogSnapshotCache.version) || 0, entry.updatedAt);
+      serverCatalogSnapshotCache.updatedAt = Math.max(Number(serverCatalogSnapshotCache.updatedAt) || 0, entry.updatedAt);
+      fs.writeFile(catalogSnapshotFilePath, JSON.stringify(serverCatalogSnapshotCache), 'utf-8', () => {});
+    }
+  };
 
   // Case 1: Inline Data URI uploaded from Admin device
   const dataUriMatch = cleanUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
@@ -3792,6 +3947,7 @@ async function cacheServerCourseCover(
         };
         serverCourseCoversCache.set(cleanId, entry);
         saveCourseCoversMetadataToDisk();
+        syncCoverIntoServerCatalog(entry);
         return entry;
       }
     } catch {}
@@ -3834,6 +3990,7 @@ async function cacheServerCourseCover(
             };
             serverCourseCoversCache.set(cleanId, entry);
             saveCourseCoversMetadataToDisk();
+            syncCoverIntoServerCatalog(entry);
             return entry;
           }
         }
@@ -3842,7 +3999,6 @@ async function cacheServerCourseCover(
   }
 
   // Record updated URL even if remote download failed temporarily; drop stale cached file if URL changed
-  const urlChanged = existing && existing.imageUrl !== cleanUrl;
   if (urlChanged) {
     cleanupOldCourseCoverFiles(safeId);
   }
@@ -3857,6 +4013,7 @@ async function cacheServerCourseCover(
   };
   serverCourseCoversCache.set(cleanId, fallbackEntry);
   saveCourseCoversMetadataToDisk();
+  syncCoverIntoServerCatalog(fallbackEntry);
   return fallbackEntry;
 }
 
@@ -3866,7 +4023,7 @@ app.get('/api/course-covers', (_req: Request, res: Response) => {
   serverCourseCoversCache.forEach((entry, id) => {
     covers[id] = entry;
   });
-  return res.json({ ok: true, covers });
+  return res.json({ ok: true, covers, version: platformSyncVersions.coversVersion });
 });
 
 app.post('/api/course-covers', async (req: Request, res: Response) => {
@@ -3884,12 +4041,17 @@ app.post('/api/course-covers', async (req: Request, res: Response) => {
         )
     );
     const covers: Record<string, ServerCourseCoverEntry> = {};
+    let maxCoverVer = 0;
     results.forEach((entry) => {
       if (entry) {
         covers[entry.courseId] = entry;
+        maxCoverVer = Math.max(maxCoverVer, Number(entry.updatedAt) || 0);
       }
     });
-    return res.json({ ok: true, covers });
+    if (maxCoverVer > 0) {
+      broadcastPlatformSyncUpdate('covers', maxCoverVer);
+    }
+    return res.json({ ok: true, covers, version: platformSyncVersions.coversVersion });
   } catch {
     return res.status(400).json({ ok: false });
   }

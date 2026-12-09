@@ -61,6 +61,8 @@ import {
   RotateCcw,
   Pin,
   PinOff,
+  Copy,
+  ArrowRightLeft,
 } from 'lucide-react';
 import {
   StudentUser,
@@ -117,6 +119,8 @@ import {
 } from '../utils/firestoreCache';
 import {
   cacheCourseCoverAssets,
+  getVersionedCoverUrl,
+  invalidateCourseCoverBrowserCache,
   pushCourseCoversToServerSilent,
   saveCourseCoverLocally,
 } from '../utils/courseCoversCache';
@@ -283,6 +287,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(40);
   const [isRefreshingData, setIsRefreshingData] = useState<boolean>(false);
+  const [studentsQuotaBlockedNotice, setStudentsQuotaBlockedNotice] = useState<boolean>(false);
 
   // Banned Accounts Manager Modal ("الحسابات المحظورة") - cache-first (0 unnecessary Firestore reads)
   const [showBannedAccountsModal, setShowBannedAccountsModal] = useState<boolean>(false);
@@ -511,6 +516,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isExpandedFullWidth, setIsExpandedFullWidth] = useState<boolean>(false);
   const [modalSectionId, setModalSectionId] = useState<string>('');
   const [modalResourceId, setModalResourceId] = useState<string>('');
+
+  // Move / Copy Content Item Between Resources Modal ("نقل إلى" / "نسخ إلى")
+  const [transferModalState, setTransferModalState] = useState<{
+    item: ContentItem;
+    mode: 'move' | 'copy';
+  } | null>(null);
+  const [transferTargetResourceId, setTransferTargetResourceId] = useState<string>('');
+  const [transferIncludeAttachments, setTransferIncludeAttachments] = useState<boolean>(true);
+  const [isExecutingTransfer, setIsExecutingTransfer] = useState<boolean>(false);
+  const [transferQuickResTitle, setTransferQuickResTitle] = useState<string>('');
+  const [isCreatingTransferQuickRes, setIsCreatingTransferQuickRes] = useState<boolean>(false);
 
   // Item Add & Edit Modals
   const [isAddingItem, setIsAddingItem] = useState(false);
@@ -823,6 +839,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         serverDirectoryVersionRef.current,
         serverSnap.version || 0
       );
+      if (serverSnap.firestoreQuotaBlocked) {
+        setStudentsQuotaBlockedNotice(true);
+      }
       if (serverSnap.students.length > 0 || serverSnap.firestoreCount === 0) {
         const mergedServer =
           serverSnap.firestoreCount !== null
@@ -831,11 +850,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (mergedServer.length > 0 || serverSnap.firestoreCount === 0) {
           studentsRef.current = mergedServer;
           setStudents(mergedServer);
-          setStableStudentCount(mergedServer.length);
+          const expectedCount =
+            serverSnap.firestoreCount !== null
+              ? Math.max(mergedServer.length, serverSnap.firestoreCount)
+              : mergedServer.length;
+          setStableStudentCount((prev) =>
+            serverSnap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
+          );
           saveAdminStudentsDirectory(mergedServer, { emit: false });
           if (serverSnap.firestoreCount !== null) {
             saveSyncedFirestoreCountMeta(serverSnap.firestoreCount, mergedServer.length);
-            adminStudentsSyncedThisSession = true;
+            if (mergedServer.length >= serverSnap.firestoreCount) {
+              adminStudentsSyncedThisSession = true;
+              setStudentsQuotaBlockedNotice(false);
+            }
           }
         }
       } else if (studentsRef.current.length > 0) {
@@ -856,6 +884,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } catch {}
     }
     if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      if (isQuotaExceededActive()) {
+        setStudentsQuotaBlockedNotice(true);
+      }
       return Math.max(studentsRef.current.length, stableStudentCount);
     }
 
@@ -870,7 +901,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       Date.now() - lastCheckedAt < COUNT_CHECK_COOLDOWN_MS &&
       studentsRef.current.length > 1;
     if (canUseCooldown) {
-      return studentsRef.current.length;
+      setStudentsQuotaBlockedNotice(false);
+      return Math.max(studentsRef.current.length, stableStudentCount);
     }
 
     try {
@@ -897,11 +929,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       if (!needsFullDocsFetch) {
         adminStudentsSyncedThisSession = true;
-        setStableStudentCount(studentsRef.current.length);
+        setStudentsQuotaBlockedNotice(false);
+        setStableStudentCount(Math.max(studentsRef.current.length, firestoreCount));
         try {
           localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
         } catch {}
-        return studentsRef.current.length;
+        return Math.max(studentsRef.current.length, firestoreCount);
       }
 
       if (firestoreCount > studentsRef.current.length) {
@@ -921,6 +954,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setStudents(activeUsers);
       setStableStudentCount(activeUsers.length);
       adminStudentsSyncedThisSession = true;
+      setStudentsQuotaBlockedNotice(false);
       syncedAdminStudentAttemptIds.clear();
       saveAdminStudentsDirectory(activeUsers, { emit: false });
       saveSyncedFirestoreCountMeta(firestoreCount, activeUsers.length);
@@ -933,6 +967,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return activeUsers.length;
     } catch (err) {
       reportFirestoreListenerError(err, OperationType.LIST, 'users');
+      if (isQuotaExceededError(err) || isQuotaExceededActive()) {
+        setStudentsQuotaBlockedNotice(true);
+      }
       return Math.max(studentsRef.current.length, stableStudentCount);
     }
   };
@@ -966,6 +1003,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err: any) {
       if (isQuotaExceededError(err)) {
         reportFirestoreListenerError(err, OperationType.LIST, 'users');
+        setStudentsQuotaBlockedNotice(true);
         notifySave(`تم التحديث من النسخة المحلية المحفوظة (${Math.max(students.length, stableStudentCount)} طالب).`);
       } else {
         console.warn('Manual refresh error:', err);
@@ -1053,11 +1091,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   : filterActiveStudentsList(getAllLocalFallbackStudents(snap.students));
               studentsRef.current = nextList;
               setStudents(nextList);
-              setStableStudentCount(nextList.length);
+              const expectedCount =
+                snap.firestoreCount !== null
+                  ? Math.max(nextList.length, snap.firestoreCount)
+                  : nextList.length;
+              setStableStudentCount((prev) =>
+                snap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
+              );
               saveAdminStudentsDirectory(nextList, { emit: false });
+              if (snap.firestoreQuotaBlocked) {
+                setStudentsQuotaBlockedNotice(true);
+              }
               if (snap.firestoreCount !== null) {
                 saveSyncedFirestoreCountMeta(snap.firestoreCount, nextList.length);
-                adminStudentsSyncedThisSession = true;
+                if (nextList.length >= snap.firestoreCount) {
+                  adminStudentsSyncedThisSession = true;
+                  setStudentsQuotaBlockedNotice(false);
+                }
               }
             });
           } catch {}
@@ -2538,6 +2588,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         queuePendingCatalogDoc('courses', courseId, cleanData, true);
       }
 
+      if (hasCourseImageChanged) {
+        await invalidateCourseCoverBrowserCache(courseId);
+      }
+
       // Persist course cover across browser localStorage, Cache Storage, and server vault with cache-busting version
       saveCourseCoverLocally(courseId, finalImageUrl, {
         version: imageVersion,
@@ -2552,7 +2606,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       try {
         const prewarmImg = new Image();
         prewarmImg.referrerPolicy = 'no-referrer';
-        prewarmImg.src = finalImageUrl;
+        prewarmImg.src = getVersionedCoverUrl(courseId, finalImageUrl, imageVersion);
       } catch {}
 
       const mergedCatalog = mergeUpsertCatalog(
@@ -2762,26 +2816,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     e.preventDefault();
     const targetSecId = selectedSectionId || effectiveSectionId;
     if (!newResourceTitle.trim() || !targetSecId) return;
+    const targetSec = sections.find((s) => s.id === targetSecId);
     const newRef = doc(collection(db, 'resources'));
     const secResources = resources.filter((r) => r.sectionId === targetSecId);
     const newRes: ResourceItem = {
       id: newRef.id,
-      courseId: selectedCourseId || 'course_default_1',
+      courseId: targetSec?.courseId || selectedCourseId || 'course_default_1',
       sectionId: targetSecId,
       title: newResourceTitle.trim(),
       description: newResourceDesc.trim(),
       order: Number(newResourceOrder) || secResources.length + 1,
       createdAt: new Date().toISOString(),
     };
-    const mergedCatalog = mergeUpsertCatalog({ resources: [newRes] });
+    const version = Date.now();
+    const mergedCatalog = mergeUpsertCatalog({ resources: [newRes] }, { version });
     setResources(mergedCatalog.resources);
     setNewResourceTitle('');
     setNewResourceDesc('');
     setNewResourceOrder(secResources.length + 2);
     setIsAddingResource(false);
     setSelectedResourceId(newRef.id);
-    notifySave('تم إضافة المصدر بنجاح لهذا الكورس 📚');
-    void bumpCatalogVersion();
+    notifySave(`تم إضافة المصدر "${newRes.title}" بنجاح دون المساس بأي محتوى سابق 📚`);
+    void bumpCatalogVersion(undefined, { version });
     const resCreateRes = await runResilientFirestoreWrite(
       () => setDoc(newRef, newRes),
       OperationType.CREATE,
@@ -2851,6 +2907,281 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       title: resTitle || res?.title || 'هذا المصدر',
       subtitle: 'سيتم حذف هذا المصدر وجميع العناصر التعليمية (الفيديوهات والاختبارات والملفات) المرتبطة به نهائياً.',
     });
+  };
+
+  // 10B. Move / Copy Content Item Between Resources ("نقل إلى" & "نسخ إلى")
+  const sanitizeContentPayloadForFirestore = (docItem: ContentItem): Record<string, any> => {
+    const clean: Record<string, any> = {};
+    for (const [k, v] of Object.entries(docItem)) {
+      if (v !== undefined) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  };
+
+  const handleOpenTransferModal = (item: ContentItem, mode: 'move' | 'copy') => {
+    const sourceRes = resources.find((r) => r.id === item.resourceId);
+    const sameSecOthers = resources
+      .filter((r) => r.sectionId === sourceRes?.sectionId && r.id !== item.resourceId)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const allOthers = resources
+      .filter((r) => r.id !== item.resourceId)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const defaultTargetId =
+      sameSecOthers[0]?.id ||
+      allOthers[0]?.id ||
+      (mode === 'copy' ? item.resourceId : '');
+    setTransferTargetResourceId(defaultTargetId);
+    setTransferIncludeAttachments(true);
+    setTransferQuickResTitle('');
+    setTransferModalState({ item, mode });
+  };
+
+  const handleCreateTransferQuickResource = async () => {
+    const title = transferQuickResTitle.trim();
+    if (!title || isCreatingTransferQuickRes) return;
+    const sourceRes = transferModalState
+      ? resources.find((r) => r.id === transferModalState.item.resourceId)
+      : null;
+    const targetSecId = sourceRes?.sectionId || effectiveSectionId || sections[0]?.id || '';
+    if (!targetSecId) return;
+    setIsCreatingTransferQuickRes(true);
+    try {
+      const targetSec = sections.find((s) => s.id === targetSecId);
+      const newRef = doc(collection(db, 'resources'));
+      const secResources = resources.filter((r) => r.sectionId === targetSecId);
+      const newRes: ResourceItem = {
+        id: newRef.id,
+        courseId: targetSec?.courseId || sourceRes?.courseId || selectedCourseId || 'course_default_1',
+        sectionId: targetSecId,
+        title,
+        description: '',
+        order: secResources.length + 1,
+        createdAt: new Date().toISOString(),
+      };
+      const version = Date.now();
+      const mergedCatalog = mergeUpsertCatalog({ resources: [newRes] }, { version });
+      setResources(mergedCatalog.resources);
+      setTransferTargetResourceId(newRes.id);
+      setTransferQuickResTitle('');
+      notifySave(`تم إنشاء المصدر "${title}" وتحديده كوجهة للعملية 📚`);
+      void bumpCatalogVersion(undefined, { version });
+      const resCreateRes = await runResilientFirestoreWrite(
+        () => setDoc(newRef, newRes),
+        OperationType.CREATE,
+        `resources/${newRef.id}`
+      );
+      if (!resCreateRes.synced) {
+        queuePendingCatalogDoc('resources', newRef.id, newRes, false);
+      }
+    } finally {
+      setIsCreatingTransferQuickRes(false);
+    }
+  };
+
+  const handleExecuteTransferItem = async () => {
+    if (!transferModalState || isExecutingTransfer) return;
+    const { item, mode } = transferModalState;
+    const targetRes = resources.find((r) => r.id === transferTargetResourceId);
+    if (!targetRes) {
+      notifySave('يرجى اختيار المصدر المستهدف أولاً');
+      return;
+    }
+    if (mode === 'move' && targetRes.id === item.resourceId) {
+      notifySave('العنصر موجود بالفعل في هذا المصدر؛ يرجى اختيار مصدر آخر للنقل');
+      return;
+    }
+
+    setIsExecutingTransfer(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const catalogVersion = Date.now();
+      const docsToUpsert: ContentItem[] = [];
+
+      const attachedExams: ContentItem[] =
+        item.type === 'video' && transferIncludeAttachments
+          ? Array.from(new Set(item.linkedExamIds || []))
+              .map((eid) => items.find((it) => it.id === eid && it.type === 'exam'))
+              .filter((x): x is ContentItem => Boolean(x))
+          : [];
+      const attachedFiles: ContentItem[] =
+        item.type === 'video' && transferIncludeAttachments
+          ? Array.from(new Set(item.linkedFileIds || []))
+              .map((fid) => items.find((it) => it.id === fid && it.type === 'file'))
+              .filter((x): x is ContentItem => Boolean(x))
+          : [];
+
+      const makeCloneId = (prefix: string) =>
+        `${prefix}_c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+      if (mode === 'move') {
+        const movedExamIdSet = new Set(attachedExams.map((e) => e.id));
+        const movedFileIdSet = new Set(attachedFiles.map((f) => f.id));
+
+        const movedMainItem: ContentItem = {
+          ...item,
+          resourceId: targetRes.id,
+          updatedAt: nowIso,
+          ...(item.type === 'video' && !transferIncludeAttachments
+            ? { linkedExamIds: [], linkedFileIds: [] }
+            : {}),
+        };
+        docsToUpsert.push(movedMainItem);
+
+        if (item.type === 'video' && transferIncludeAttachments) {
+          attachedExams.forEach((ex) => {
+            docsToUpsert.push({
+              ...ex,
+              resourceId: targetRes.id,
+              updatedAt: nowIso,
+            });
+          });
+          attachedFiles.forEach((fl) => {
+            docsToUpsert.push({
+              ...fl,
+              resourceId: targetRes.id,
+              updatedAt: nowIso,
+            });
+          });
+          // Clean up references from other videos remaining in the old source resource
+          items.forEach((other) => {
+            if (other.id === item.id || other.type !== 'video' || other.resourceId !== item.resourceId) return;
+            const hasMovedExam = (other.linkedExamIds || []).some((id) => movedExamIdSet.has(id));
+            const hasMovedFile = (other.linkedFileIds || []).some((id) => movedFileIdSet.has(id));
+            if (hasMovedExam || hasMovedFile) {
+              docsToUpsert.push({
+                ...other,
+                linkedExamIds: (other.linkedExamIds || []).filter((id) => !movedExamIdSet.has(id)),
+                linkedFileIds: (other.linkedFileIds || []).filter((id) => !movedFileIdSet.has(id)),
+                updatedAt: nowIso,
+              });
+            }
+          });
+        } else if (item.type === 'exam' || item.type === 'file') {
+          // Detach moved exam/file from any parent videos in the old source resource
+          items.forEach((other) => {
+            if (other.type !== 'video' || other.resourceId !== item.resourceId) return;
+            const hasExam = item.type === 'exam' && (other.linkedExamIds || []).includes(item.id);
+            const hasFile = item.type === 'file' && (other.linkedFileIds || []).includes(item.id);
+            if (hasExam || hasFile) {
+              docsToUpsert.push({
+                ...other,
+                linkedExamIds: hasExam
+                  ? (other.linkedExamIds || []).filter((id) => id !== item.id)
+                  : other.linkedExamIds,
+                linkedFileIds: hasFile
+                  ? (other.linkedFileIds || []).filter((id) => id !== item.id)
+                  : other.linkedFileIds,
+                updatedAt: nowIso,
+              });
+            }
+          });
+        }
+      } else {
+        // COPY MODE: Create brand new independent copies in targetRes without altering source items
+        const sameResourceCopy = targetRes.id === item.resourceId;
+        const clonedExamIds: string[] = [];
+        const clonedFileIds: string[] = [];
+
+        if (item.type === 'video' && transferIncludeAttachments) {
+          attachedExams.forEach((ex) => {
+            const newExId = makeCloneId('exam');
+            clonedExamIds.push(newExId);
+            docsToUpsert.push({
+              ...ex,
+              id: newExId,
+              resourceId: targetRes.id,
+              title: sameResourceCopy ? `${ex.title} (نسخة)` : ex.title,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          });
+          attachedFiles.forEach((fl) => {
+            const newFlId = makeCloneId('file');
+            clonedFileIds.push(newFlId);
+            docsToUpsert.push({
+              ...fl,
+              id: newFlId,
+              resourceId: targetRes.id,
+              title: sameResourceCopy ? `${fl.title} (نسخة)` : fl.title,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            });
+          });
+        }
+
+        const clonedMainId = makeCloneId(item.type);
+        const copiedMainItem: ContentItem = {
+          ...item,
+          id: clonedMainId,
+          resourceId: targetRes.id,
+          title: sameResourceCopy ? `${item.title} (نسخة)` : item.title,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          ...(item.type === 'video'
+            ? {
+                linkedExamIds: transferIncludeAttachments ? clonedExamIds : [],
+                linkedFileIds: transferIncludeAttachments ? clonedFileIds : [],
+              }
+            : {}),
+        };
+        docsToUpsert.push(copiedMainItem);
+      }
+
+      // 1. Instant localStorage + UI update + server snapshot broadcast
+      const mergedCatalog = mergeUpsertCatalog(
+        { contentItems: docsToUpsert },
+        { version: catalogVersion }
+      );
+      setItems(mergedCatalog.contentItems);
+      setTransferModalState(null);
+
+      const attachmentSummary =
+        transferIncludeAttachments && (attachedExams.length > 0 || attachedFiles.length > 0)
+          ? ` مع ملحقاته (${attachedExams.length} اختبار، ${attachedFiles.length} ملف)`
+          : ' (بدون ملحقات)';
+
+      notifySave(
+        mode === 'move'
+          ? `تم نقل "${item.title}"${attachmentSummary} إلى "${targetRes.title}" بنجاح ✓`
+          : `تم نسخ "${item.title}"${attachmentSummary} إلى "${targetRes.title}" بنجاح ✓`
+      );
+
+      // 2. Single batched Firestore write + version bump ("نوفر نوفر نوفر")
+      const batchRes = await runResilientFirestoreWrite(
+        async () => {
+          const batch = writeBatch(db);
+          docsToUpsert.forEach((docItem) => {
+            batch.set(
+              doc(db, 'content_items', docItem.id),
+              sanitizeContentPayloadForFirestore(docItem),
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        },
+        OperationType.WRITE,
+        `content_items/transfer_${item.id}`
+      );
+
+      if (!batchRes.synced) {
+        docsToUpsert.forEach((docItem) => {
+          queuePendingCatalogDoc(
+            'content_items',
+            docItem.id,
+            sanitizeContentPayloadForFirestore(docItem),
+            true
+          );
+        });
+      }
+      void bumpCatalogVersion(undefined, { version: catalogVersion });
+    } catch (err) {
+      console.error('Error transferring item:', err);
+      notifySave('حدث خطأ أثناء تنفيذ العملية، يرجى المحاولة مرة أخرى');
+    } finally {
+      setIsExecutingTransfer(false);
+    }
   };
 
   // 11. Content Item CRUD & Direct File Upload (Video, PDF, Exam files)
@@ -3938,23 +4269,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const currentResources = useMemo(() => {
     const filtered = effectiveSectionId
       ? resources.filter((r) => r.sectionId === effectiveSectionId)
-      : [];
-    const base = filtered.length > 0 ? filtered : resources;
-    return [...base].sort((a, b) => (a.order || 0) - (b.order || 0));
+      : resources;
+    return [...filtered].sort((a, b) => (a.order || 0) - (b.order || 0));
   }, [effectiveSectionId, resources]);
 
   const effectiveResource = useMemo(
-    () => currentResources.find((r) => r.id === selectedResourceId) || currentResources[0] || resources[0] || null,
-    [currentResources, selectedResourceId, resources]
+    () => currentResources.find((r) => r.id === selectedResourceId) || currentResources[0] || null,
+    [currentResources, selectedResourceId]
   );
   const effectiveResourceId = effectiveResource ? effectiveResource.id : '';
 
   const currentItems = useMemo(() => {
-    const filtered = effectiveResourceId
+    const filtered = showAllPlatformContent
+      ? items
+      : effectiveResourceId
       ? items.filter((i) => i.resourceId === effectiveResourceId)
       : [];
-    const base = showAllPlatformContent ? items : (filtered.length > 0 ? filtered : items);
-    return [...base].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       if (tA !== tB) return tA - tB;
@@ -4194,7 +4525,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <Users className="w-4 h-4 shrink-0" />
             <span className="tabular-nums whitespace-nowrap">
-              {`الطلاب (${students.length > 0 ? students.length : stableStudentCount})`}
+              {`الطلاب (${Math.max(students.length, stableStudentCount)})`}
             </span>
           </button>
 
@@ -4378,7 +4709,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <div className="relative h-44 w-full bg-slate-800 overflow-hidden">
                         {course.imageUrl ? (
                           <img
-                            src={course.imageUrl}
+                            src={getVersionedCoverUrl(course.id, course.imageUrl, course.imageVersion)}
                             alt={course.title}
                             className="w-full h-full object-cover transition duration-200"
                           />
@@ -4511,7 +4842,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span>إدارة الطلاب والاشتراكات</span>
                     <span className="text-xs px-3 py-1 rounded-full border font-black tabular-nums inline-flex items-center gap-1.5 bg-indigo-500/20 text-indigo-300 border-indigo-500/35 whitespace-nowrap">
                       <span>عدد الطلاب:</span>
-                      <span>{students.length > 0 ? students.length : stableStudentCount}</span>
+                      <span>{Math.max(students.length, stableStudentCount)}</span>
                       <span>طالب</span>
                     </span>
                     <button
@@ -4589,7 +4920,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }`}
                   >
                     <span className="tabular-nums">
-                      {`الكل (${students.length > 0 ? students.length : stableStudentCount})`}
+                      {`الكل (${Math.max(students.length, stableStudentCount)})`}
                     </span>
                   </button>
 
@@ -5012,41 +5343,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 </div>
                               </td>
 
-                              {/* Selective Individual Lock Button */}
+                              {/* Selective Individual Lock / Exempt / Unblock Buttons */}
                               <td className="p-4">
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
                                   {isStudentBlockedAfterReset(st) ? (
                                     <button
+                                      type="button"
                                       onClick={() => handleUnblockStudent(st.id)}
-                                      className="px-3 py-1 text-xs font-bold rounded-xl bg-rose-600 hover:bg-rose-500 text-white shadow-sm transition flex items-center gap-1"
+                                      className="px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                     >
-                                      <Unlock className="w-3 h-3" />
+                                      <Unlock className="w-3.5 h-3.5" />
                                       <span>فك القفل</span>
                                     </button>
                                   ) : (
                                     <button
+                                      type="button"
                                       onClick={() => {
                                         setStudentForBlockModal(st);
                                         setBlockReasonType(st.blockedReason || 'supervisor');
                                         setBlockCustomMessage(st.blockedCustomMessage || '');
                                       }}
-                                      className="px-3 py-1 text-xs font-bold rounded-xl bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-400 border border-slate-700 hover:border-rose-500/40 transition flex items-center gap-1"
+                                      className="px-3 py-1.5 text-xs font-bold rounded-xl bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-400 border border-slate-700 hover:border-rose-500/40 transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                     >
-                                      <Lock className="w-3 h-3" />
+                                      <Lock className="w-3.5 h-3.5" />
                                       <span>قفل المنصة عليه</span>
                                     </button>
                                   )}
 
                                   <button
+                                    type="button"
                                     onClick={() => handleToggleStudentWhitelist(st)}
-                                    className={`px-2 py-1 text-[11px] font-bold rounded-lg border transition ${
+                                    className={`px-2.5 py-1.5 text-[11px] font-bold rounded-xl border transition cursor-pointer whitespace-nowrap ${
                                       st.isIndividuallyWhitelisted
-                                        ? 'bg-emerald-600 text-white border-emerald-500'
-                                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-emerald-400'
+                                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-500'
+                                        : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-emerald-300 hover:border-emerald-500/40'
                                     }`}
-                                    title="فتح المنصة لهذا الطالب أثناء القفل العام"
+                                    title="استثناء الطالب من القفل العام وفتح المنصة له"
                                   >
-                                    استثناء
+                                    {st.isIndividuallyWhitelisted ? 'فك الاستثناء (مستثنى)' : 'استثناء من القفل'}
                                   </button>
                                 </div>
                               </td>
@@ -5054,11 +5388,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               {/* Deletion */}
                               <td className="p-4 text-center">
                                 <button
+                                  type="button"
                                   onClick={() => setDeletingStudent(st)}
-                                  className="p-2 rounded-xl text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition cursor-pointer"
-                                  title="حذف حساب الطالب"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/35 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                                  title="حذف الحساب نهائياً أو تصفيره"
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>حذف الحساب نهائياً</span>
                                 </button>
                               </td>
                             </tr>
@@ -5448,6 +5784,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               )}
               </div>
+
+              {(studentsQuotaBlockedNotice || (isQuotaExceededActive() && (!adminStudentsSyncedThisSession || students.length < stableStudentCount))) && (
+                <div className="rounded-3xl border-2 border-amber-500/45 bg-gradient-to-br from-amber-500/15 via-slate-900 to-slate-950 p-6 sm:p-8 text-center shadow-xl">
+                  <p className="text-lg sm:text-xl md:text-2xl font-black text-amber-300 leading-relaxed">
+                    استنى لحد أما الساعة 11 الظهر أو لحد ما الحصة المجانية تتجدد وبعد كده هتشوف حسابات الطلاب
+                  </p>
+                </div>
+              )}
             </div>
           );
         })()}
@@ -6396,11 +6740,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               {/* Resources Column */}
-              <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs font-bold text-slate-400">
-                  <span>المصادر</span>
+              <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3 flex flex-col">
+                <div className="flex items-center justify-between gap-1.5 pb-2 border-b border-slate-800 text-xs font-bold text-slate-400">
+                  <span className="flex items-center gap-1.5 text-white font-black">
+                    <span>المصادر</span>
+                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">
+                      {currentResources.length}
+                    </span>
+                  </span>
                   {effectiveSectionId && (
                     <button
+                      type="button"
                       onClick={() => {
                         setEditingResource(null);
                         setNewResourceTitle('');
@@ -6408,15 +6758,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         setNewResourceOrder(currentResources.length + 1);
                         setIsAddingResource(true);
                       }}
-                      className="text-emerald-400 hover:text-emerald-300 font-bold flex items-center gap-1 text-xs"
+                      className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold flex items-center gap-1 text-[11px] transition cursor-pointer"
+                      title="إضافة مصدر ثانٍ أو أكثر داخل هذا القسم"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>إضافة مصدر</span>
+                      <Plus className="w-3 h-3" />
+                      <span>{currentResources.length === 1 ? 'مصدر ثانٍ' : 'إضافة مصدر'}</span>
                     </button>
                   )}
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-2 flex-1">
                   {courseSections.length === 0 ? (
                     <div className="py-8 px-2 text-center text-xs text-slate-500 font-bold">
                       ابدأ بإضافة المحتوى المنفصل لهذا الكورس
@@ -6434,16 +6785,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             setNewResourceOrder(1);
                             setIsAddingResource(true);
                           }}
-                          className="px-3 py-1 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
-                          <span>إضافة مصدر</span>
+                          <span>إضافة أول مصدر</span>
                         </button>
                       )}
                     </div>
                   ) : (
                     currentResources.map((res, rIdx) => {
                       const isResSelected = effectiveResourceId === res.id;
+                      const resItems = items.filter((i) => i.resourceId === res.id);
+                      const vCount = resItems.filter((i) => i.type === 'video').length;
+                      const eCount = resItems.filter((i) => i.type === 'exam').length;
+                      const fCount = resItems.filter((i) => i.type === 'file').length;
                       return (
                         <div
                           key={res.id}
@@ -6480,21 +6835,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
 
                           <button
+                            type="button"
                             onClick={() => setSelectedResourceId(res.id)}
-                            className="flex-1 text-right truncate"
+                            className="flex-1 text-right truncate cursor-pointer"
                           >
-                            <div className="truncate">{res.title}</div>
+                            <div className="flex items-center gap-1.5 truncate">
+                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0 font-mono">
+                                مصدر {rIdx + 1}
+                              </span>
+                              <span className="truncate">{res.title}</span>
+                            </div>
                             {res.description && (
                               <div className="text-[10px] text-slate-400 font-normal mt-0.5 truncate">{res.description}</div>
                             )}
-                            <span className="text-[9px] text-slate-500 mt-1 block">
-                              {items.filter((i) => i.resourceId === res.id).length} عناصر
+                            <span className="text-[9px] text-slate-400 mt-1 block font-mono">
+                              🎥 {vCount} | 📝 {eCount} | 📁 {fCount}
                             </span>
                           </button>
 
                           {/* Edit & Delete Resource Buttons */}
                           <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 shrink-0">
                             <button
+                              type="button"
                               onClick={() => {
                                 setEditingResource(res);
                                 setNewResourceTitle(res.title);
@@ -6524,6 +6886,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     })
                   )}
                 </div>
+
+                {effectiveSectionId && currentResources.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingResource(null);
+                      setNewResourceTitle('');
+                      setNewResourceDesc('');
+                      setNewResourceOrder(currentResources.length + 1);
+                      setIsAddingResource(true);
+                    }}
+                    className="w-full py-2.5 px-3 rounded-2xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-dashed border-emerald-500/45 text-emerald-300 text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{currentResources.length === 1 ? 'إضافة مصدر ثانٍ للقسم' : 'إضافة مصدر جديد للقسم'}</span>
+                  </button>
+                )}
               </div>
 
               {/* Items Column: Partitioned into Videos, Exams, and Files each part completely on its own */}
@@ -6594,6 +6973,55 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Quick Resource Switcher Bar for Multi-Resource Management */}
+                {effectiveSectionId && currentResources.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-2xl bg-slate-800/50 border border-slate-700/70">
+                    <span className="text-[11px] font-black text-slate-300 px-1.5 shrink-0">
+                      المصدر النشط:
+                    </span>
+                    {currentResources.map((res, rIdx) => {
+                      const isActive = effectiveResourceId === res.id;
+                      const count = items.filter((i) => i.resourceId === res.id).length;
+                      return (
+                        <button
+                          key={res.id}
+                          type="button"
+                          onClick={() => setSelectedResourceId(res.id)}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                            isActive
+                              ? 'bg-emerald-600 text-white shadow-sm'
+                              : 'bg-slate-900/80 text-slate-300 border border-slate-700 hover:border-emerald-500/45 hover:text-white'
+                          }`}
+                        >
+                          <span className="text-[10px] opacity-80 font-mono">({rIdx + 1})</span>
+                          <span className="truncate max-w-[140px]">{res.title}</span>
+                          <span
+                            className={`text-[9px] px-1.5 rounded-full font-mono ${
+                              isActive ? 'bg-black/25 text-white' : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingResource(null);
+                        setNewResourceTitle('');
+                        setNewResourceDesc('');
+                        setNewResourceOrder(currentResources.length + 1);
+                        setIsAddingResource(true);
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-black flex items-center gap-1 transition cursor-pointer mr-auto"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{currentResources.length === 1 ? 'إضافة مصدر ثانٍ' : 'مصدر جديد'}</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* ================= CATEGORY SUB-TABS (فيديوهات، اختبارات، ملفات، أو الأجزاء الثلاثة معاً) ================= */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-800/80 border border-slate-700/80 text-xs">
@@ -6746,10 +7174,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
                         </div>
 
-                        {selectedResourceId && (
+                        {effectiveResourceId && (
                           <button
                             type="button"
-                            onClick={() => handleOpenAddItem('video')}
+                            onClick={() => handleOpenAddItem('video', effectiveResourceId)}
                             className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-[11px] flex items-center gap-1 shadow transition cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
@@ -6761,10 +7189,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {currentVideos.length === 0 ? (
                         <div className="py-6 px-4 rounded-xl bg-slate-900/60 border border-dashed border-blue-500/30 text-center space-y-2">
                           <p className="text-xs text-slate-400 font-bold">لا توجد فيديوهات في هذا المصدر حتى الآن</p>
-                          {selectedResourceId && (
+                          {effectiveResourceId && (
                             <button
                               type="button"
-                              onClick={() => handleOpenAddItem('video')}
+                              onClick={() => handleOpenAddItem('video', effectiveResourceId)}
                               className="px-3.5 py-1.5 rounded-xl bg-blue-600/30 hover:bg-blue-600/40 text-blue-300 border border-blue-500/40 text-[11px] font-black inline-flex items-center gap-1"
                             >
                               <Plus className="w-3.5 h-3.5" />
@@ -6777,9 +7205,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           {currentVideos.map((v, vIdx) => (
                             <div
                               key={v.id}
-                              className="p-3 rounded-xl bg-slate-900/90 border border-blue-500/20 hover:border-blue-500/50 flex items-center justify-between gap-3 text-xs transition"
+                              className="p-3 rounded-xl bg-slate-900/90 border border-blue-500/20 hover:border-blue-500/50 flex flex-wrap items-center justify-between gap-3 text-xs transition"
                             >
-                              <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                              <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
                                 <span
                                   className="w-5 h-5 rounded-full text-[10px] font-black font-mono flex items-center justify-center shrink-0 bg-blue-500/20 text-blue-300 border border-blue-500/40"
                                   title={`الفيديو رقم ${vIdx + 1} وفق تاريخ الإضافة (من الأقدم للأحدث)`}
@@ -6818,7 +7246,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenTransferModal(v, 'move')}
+                                  className="px-2 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                                  title="نقل هذا الفيديو (مع ملحقاته أو بدونها) إلى مصدر آخر"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                  <span>نقل إلى</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenTransferModal(v, 'copy')}
+                                  className="px-2 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                                  title="نسخ هذا الفيديو (مع ملحقاته أو بدونها) إلى مصدر آخر"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>نسخ إلى</span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -6878,11 +7324,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
                         </div>
 
-                        {selectedResourceId && (
+                        {effectiveResourceId && (
                           <div className="flex items-center gap-2 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => handleOpenAddItem('exam')}
+                              onClick={() => handleOpenAddItem('exam', effectiveResourceId)}
                               className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-black text-[11px] flex items-center gap-1 shadow transition cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
@@ -6891,7 +7337,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                handleOpenAddItem('exam');
+                                handleOpenAddItem('exam', effectiveResourceId);
                                 setTimeout(() => {
                                   const el = document.getElementById('exam-file-input');
                                   if (el) el.click();
@@ -6910,11 +7356,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {currentExams.length === 0 ? (
                         <div className="py-6 px-4 rounded-xl bg-slate-900/60 border border-dashed border-amber-500/30 text-center space-y-2">
                           <p className="text-xs text-slate-400 font-bold">لا توجد اختبارات في هذا المصدر حتى الآن</p>
-                          {selectedResourceId && (
+                          {effectiveResourceId && (
                             <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
                               <button
                                 type="button"
-                                onClick={() => handleOpenAddItem('exam')}
+                                onClick={() => handleOpenAddItem('exam', effectiveResourceId)}
                                 className="px-3.5 py-1.5 rounded-xl bg-amber-600/30 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-[11px] font-black inline-flex items-center gap-1"
                               >
                                 <Plus className="w-3.5 h-3.5" />
@@ -6923,7 +7369,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  handleOpenAddItem('exam');
+                                  handleOpenAddItem('exam', effectiveResourceId);
                                   setTimeout(() => {
                                     const el = document.getElementById('exam-file-input');
                                     if (el) el.click();
@@ -6942,9 +7388,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           {currentExams.map((ex, exIdx) => (
                             <div
                               key={ex.id}
-                              className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/20 hover:border-amber-500/50 flex items-center justify-between gap-3 text-xs transition"
+                              className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/20 hover:border-amber-500/50 flex flex-wrap items-center justify-between gap-3 text-xs transition"
                             >
-                              <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                              <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
                                 <span
                                   className="w-5 h-5 rounded-full text-[10px] font-black font-mono flex items-center justify-center shrink-0 bg-amber-500/20 text-amber-300 border border-amber-500/40"
                                   title={`الاختبار رقم ${exIdx + 1} وفق تاريخ الإضافة (من الأقدم للأحدث)`}
@@ -6975,7 +7421,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenTransferModal(ex, 'move')}
+                                  className="px-2 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                                  title="نقل هذا الاختبار إلى مصدر آخر"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                  <span>نقل إلى</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenTransferModal(ex, 'copy')}
+                                  className="px-2 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                                  title="نسخ هذا الاختبار إلى مصدر آخر"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  <span>نسخ إلى</span>
+                                </button>
                                 <button
                                   onClick={() => handleOpenEditItem(ex)}
                                   className="px-2.5 py-1 rounded-lg text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 border border-amber-500/30 transition text-[10px] font-bold flex items-center gap-1"
@@ -7024,10 +7488,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
                         </div>
 
-                        {selectedResourceId && (
+                        {effectiveResourceId && (
                           <button
                             type="button"
-                            onClick={() => handleOpenAddItem('file')}
+                            onClick={() => handleOpenAddItem('file', effectiveResourceId)}
                             className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] flex items-center gap-1 shadow transition cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
@@ -7039,10 +7503,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {currentFiles.length === 0 ? (
                         <div className="py-6 px-4 rounded-xl bg-slate-900/60 border border-dashed border-emerald-500/30 text-center space-y-2">
                           <p className="text-xs text-slate-400 font-bold">لا توجد ملفات في هذا المصدر حتى الآن</p>
-                          {selectedResourceId && (
+                          {effectiveResourceId && (
                             <button
                               type="button"
-                              onClick={() => handleOpenAddItem('file')}
+                              onClick={() => handleOpenAddItem('file', effectiveResourceId)}
                               className="px-3.5 py-1.5 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-[11px] font-black inline-flex items-center gap-1"
                             >
                               <Plus className="w-3.5 h-3.5" />
@@ -7057,9 +7521,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             return (
                               <div
                                 key={fl.id}
-                                className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/20 hover:border-emerald-500/50 flex items-center justify-between gap-3 text-xs transition"
+                                className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/20 hover:border-emerald-500/50 flex flex-wrap items-center justify-between gap-3 text-xs transition"
                               >
-                                <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                                <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
                                   <span
                                     className="w-5 h-5 rounded-full text-[10px] font-black font-mono flex items-center justify-center shrink-0 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
                                     title={`الملف رقم ${fIdx + 1} وفق تاريخ الإضافة (من الأقدم للأحدث)`}
@@ -7092,7 +7556,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenTransferModal(fl, 'move')}
+                                    className="px-2 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                                    title="نقل هذا الملف إلى مصدر آخر"
+                                  >
+                                    <ArrowRightLeft className="w-3 h-3" />
+                                    <span>نقل إلى</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenTransferModal(fl, 'copy')}
+                                    className="px-2 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
+                                    title="نسخ هذا الملف إلى مصدر آخر"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>نسخ إلى</span>
+                                  </button>
                                   {fileLink && (
                                     <a
                                       href={fileLink}
@@ -11233,6 +11715,273 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-black text-slate-200 transition cursor-pointer"
                 >
                   إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ================= MODAL: MOVE / COPY CONTENT ITEM BETWEEN RESOURCES ================= */}
+      {transferModalState && (() => {
+        const { item, mode } = transferModalState;
+        const isMove = mode === 'move';
+        const sourceResource = resources.find((r) => r.id === item.resourceId);
+        const sourceSection = sections.find((s) => s.id === sourceResource?.sectionId);
+        const sourceCourse = courses.find((c) => c.id === (sourceSection?.courseId || sourceResource?.courseId));
+
+        const linkedExams = item.type === 'video'
+          ? Array.from(new Set(item.linkedExamIds || []))
+              .map((eid) => items.find((x) => x.id === eid && x.type === 'exam'))
+              .filter((x): x is ContentItem => Boolean(x))
+          : [];
+        const linkedFiles = item.type === 'video'
+          ? Array.from(new Set(item.linkedFileIds || []))
+              .map((fid) => items.find((x) => x.id === fid && x.type === 'file'))
+              .filter((x): x is ContentItem => Boolean(x))
+          : [];
+        const totalAttachments = linkedExams.length + linkedFiles.length;
+
+        const sortedTargetResources = [...resources].sort((a, b) => {
+          const sameSecA = a.sectionId === sourceResource?.sectionId ? 0 : 1;
+          const sameSecB = b.sectionId === sourceResource?.sectionId ? 0 : 1;
+          if (sameSecA !== sameSecB) return sameSecA - sameSecB;
+          return (a.order || 0) - (b.order || 0);
+        });
+
+        const selectedTargetRes = resources.find((r) => r.id === transferTargetResourceId);
+        const canSubmit = Boolean(selectedTargetRes && !(isMove && selectedTargetRes.id === item.resourceId));
+
+        return (
+          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150 overflow-y-auto">
+            <div className="bg-slate-900 border border-slate-700/80 rounded-3xl p-5 md:p-6 max-w-xl w-full space-y-5 shadow-2xl my-auto">
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`p-2.5 rounded-2xl border shrink-0 ${
+                      isMove
+                        ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                        : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                    }`}
+                  >
+                    {isMove ? <ArrowRightLeft className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base md:text-lg font-black text-white">
+                      {isMove ? 'نقل المحتوى إلى مصدر آخر' : 'نسخ المحتوى إلى مصدر آخر'}
+                    </h3>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      العنصر: <span className="text-white font-bold">{item.title}</span>
+                      {sourceResource && (
+                        <span className="text-slate-500">
+                          {' '}
+                          ({sourceCourse?.title ? `${sourceCourse.title} ← ` : ''}
+                          {sourceSection?.title ? `${sourceSection.title} ← ` : ''}
+                          {sourceResource.title})
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTransferModalState(null)}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* 1. Choose Target Resource */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-black text-white">
+                    1. اختر المصدر المستهدف:
+                  </label>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {resources.length} مصدر متاح
+                  </span>
+                </div>
+
+                <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                  {sortedTargetResources.map((res, idx) => {
+                    const sec = sections.find((s) => s.id === res.sectionId);
+                    const crs = courses.find((c) => c.id === (sec?.courseId || res.courseId));
+                    const isCurrentSource = res.id === item.resourceId;
+                    const isDisabled = isMove && isCurrentSource;
+                    const isChosen = transferTargetResourceId === res.id && !isDisabled;
+                    const itemCount = items.filter((it) => it.resourceId === res.id).length;
+
+                    return (
+                      <button
+                        key={res.id}
+                        type="button"
+                        disabled={isDisabled}
+                        onClick={() => setTransferTargetResourceId(res.id)}
+                        className={`w-full p-2.5 rounded-2xl border text-right text-xs transition flex items-center justify-between gap-2 ${
+                          isDisabled
+                            ? 'bg-slate-950/60 border-slate-800/60 text-slate-500 opacity-60 cursor-not-allowed'
+                            : isChosen
+                            ? isMove
+                              ? 'bg-indigo-600/25 border-indigo-400 text-white shadow-md cursor-pointer'
+                              : 'bg-cyan-600/25 border-cyan-400 text-white shadow-md cursor-pointer'
+                            : 'bg-slate-800/50 border-slate-700/70 text-slate-300 hover:bg-slate-800 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span className="w-5 h-5 rounded-lg bg-slate-900 border border-slate-700 text-[10px] font-mono font-black flex items-center justify-center shrink-0 text-emerald-300">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-black truncate flex items-center gap-1.5">
+                              <span className="truncate">{res.title}</span>
+                              {isCurrentSource && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
+                                  المصدر الحالي
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                              {crs?.title ? `${crs.title} ← ` : ''}
+                              {sec?.title || 'القسم'} • {itemCount} عناصر
+                            </div>
+                          </div>
+                        </div>
+
+                        {isChosen && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Quick create 2nd resource directly if needed */}
+                <div className="p-2.5 rounded-2xl bg-slate-950/70 border border-dashed border-emerald-500/35 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={transferQuickResTitle}
+                    onChange={(e) => setTransferQuickResTitle(e.target.value)}
+                    placeholder="أو اكتب اسم مصدر جديد لإضافته فوراً (مثال: المصدر الثاني)..."
+                    className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={!transferQuickResTitle.trim() || isCreatingTransferQuickRes}
+                    onClick={() => void handleCreateTransferQuickResource()}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isCreatingTransferQuickRes ? 'جارٍ الإنشاء...' : 'إضافة مصدر جديد'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Explicit Attachments Choice ("بالملحقات" vs "بدون ملحقات") */}
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-slate-950/75 border border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black text-amber-300">
+                    2. هل تود {isMove ? 'النقل' : 'النسخ'} بالملحقات (الملف والاختبار) أم بدون؟
+                  </span>
+                  {item.type === 'video' && (
+                    <span className="text-[10px] text-slate-400 font-bold">
+                      {totalAttachments > 0
+                        ? `الملحقات المربوطة: ${linkedExams.length} اختبار، ${linkedFiles.length} ملف`
+                        : 'لا توجد ملحقات مربوطة حالياً بهذا الفيديو'}
+                    </span>
+                  )}
+                </div>
+
+                {item.type === 'video' && totalAttachments > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {linkedExams.map((ex) => (
+                      <span
+                        key={ex.id}
+                        className="text-[10px] px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold"
+                      >
+                        📝 اختبار: {ex.title}
+                      </span>
+                    ))}
+                    {linkedFiles.map((fl) => (
+                      <span
+                        key={fl.id}
+                        className="text-[10px] px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-bold"
+                      >
+                        📁 ملف: {fl.title}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setTransferIncludeAttachments(true)}
+                    className={`p-3 rounded-2xl border text-right transition cursor-pointer ${
+                      transferIncludeAttachments
+                        ? 'bg-emerald-600/20 border-emerald-400 text-white shadow-md'
+                        : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-black text-xs text-emerald-300">بالملحقات ✓</span>
+                      {transferIncludeAttachments && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {isMove
+                        ? 'نقل العنصر ومعه الملف والاختبار المربوطين به وإزالتهم من المصدر السابق.'
+                        : 'نسخ العنصر ومعه نسخ جديدة مستقلة من الملف والاختبار المربوطين به مع الحفاظ على الأصل.'}
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setTransferIncludeAttachments(false)}
+                    className={`p-3 rounded-2xl border text-right transition cursor-pointer ${
+                      !transferIncludeAttachments
+                        ? 'bg-amber-600/20 border-amber-400 text-white shadow-md'
+                        : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-black text-xs text-amber-300">بدون ملحقات</span>
+                      {!transferIncludeAttachments && <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {isMove
+                        ? 'نقل هذا العنصر فقط إلى المصدر المختار مع بقاء الملف والاختبار في المصدر الأصلي.'
+                        : 'نسخ هذا العنصر فقط إلى المصدر المختار دون نسخ الملف أو الاختبار المربوطين به.'}
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* Footer Actions */}
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setTransferModalState(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 transition cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={!canSubmit || isExecutingTransfer}
+                  onClick={() => void handleExecuteTransferItem()}
+                  className={`px-5 py-2 rounded-xl text-white font-black text-xs transition flex items-center gap-1.5 shadow-lg cursor-pointer disabled:opacity-50 ${
+                    isMove
+                      ? 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-600/25'
+                      : 'bg-cyan-600 hover:bg-cyan-500 shadow-cyan-600/25'
+                  }`}
+                >
+                  {isMove ? <ArrowRightLeft className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  <span>
+                    {isExecutingTransfer
+                      ? 'جارٍ التنفيذ...'
+                      : isMove
+                      ? 'تأكيد النقل الآن'
+                      : 'تأكيد النسخ الآن'}
+                  </span>
                 </button>
               </div>
             </div>

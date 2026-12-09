@@ -57,17 +57,46 @@ function writeCoversStore(store: CourseCoversStoreMap): void {
   }
 }
 
+const COURSE_COVERS_BROADCAST_CHANNEL = 'raad_course_covers_sync_v1';
+
 function emitCourseCoversUpdated(): void {
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(new CustomEvent(COURSE_COVERS_UPDATED_EVENT));
   } catch {}
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(COURSE_COVERS_BROADCAST_CHANNEL);
+      ch.postMessage({ type: 'covers_updated', at: Date.now() });
+      ch.close();
+    }
+  } catch {}
 }
 
 export function subscribeCourseCoversUpdated(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
-  window.addEventListener(COURSE_COVERS_UPDATED_EVENT, listener);
-  return () => window.removeEventListener(COURSE_COVERS_UPDATED_EVENT, listener);
+  const handler = () => listener();
+  window.addEventListener(COURSE_COVERS_UPDATED_EVENT, handler);
+  const storageHandler = (ev: StorageEvent) => {
+    if (ev.key === COURSE_COVERS_STORAGE_KEY) {
+      listener();
+    }
+  };
+  window.addEventListener('storage', storageHandler);
+  let channel: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel(COURSE_COVERS_BROADCAST_CHANNEL);
+      channel.onmessage = () => listener();
+    }
+  } catch {}
+  return () => {
+    window.removeEventListener(COURSE_COVERS_UPDATED_EVENT, handler);
+    window.removeEventListener('storage', storageHandler);
+    try {
+      channel?.close();
+    } catch {}
+  };
 }
 
 export function isGenericDefaultCoverUrl(url?: string | null): boolean {
@@ -87,11 +116,30 @@ export function getVersionedCoverUrl(
       ? `/api/course-covers/${encodeURIComponent(courseId)}/image${ts ? `?v=${ts}` : ''}`
       : '';
   }
+  if (clean.startsWith('data:') || clean.startsWith('blob:')) {
+    return clean;
+  }
   if (clean.startsWith('/api/course-covers/')) {
     const base = clean.split('?')[0];
     return ts ? `${base}?v=${ts}` : clean;
   }
-  return clean;
+  if (!ts) return clean;
+  // Preserve signed URLs so signatures remain valid
+  if (/[?&](X-Amz-|Signature=|Expires=|token=|GoogleAccessId=)/i.test(clean)) {
+    return clean;
+  }
+  try {
+    const hashIdx = clean.indexOf('#');
+    const hash = hashIdx >= 0 ? clean.slice(hashIdx) : '';
+    const withoutHash = hashIdx >= 0 ? clean.slice(0, hashIdx) : clean;
+    const [pathPart, queryPart = ''] = withoutHash.split('?');
+    const params = new URLSearchParams(queryPart);
+    params.set('v', String(ts));
+    const nextQuery = params.toString();
+    return `${pathPart}${nextQuery ? `?${nextQuery}` : ''}${hash}`;
+  } catch {
+    return clean;
+  }
 }
 
 export async function invalidateCourseCoverBrowserCache(courseId?: string | null): Promise<void> {
@@ -208,11 +256,10 @@ export function getFallbackCourseCoverCandidates(
   }
 
   if (cleanPrimary) {
-    pushUnique(
-      cleanPrimary.startsWith('/api/course-covers/')
-        ? getVersionedCoverUrl(courseId, cleanPrimary, versionToUse)
-        : cleanPrimary
-    );
+    pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
+    if (cleanPrimary !== getVersionedCoverUrl(courseId, cleanPrimary, versionToUse)) {
+      pushUnique(cleanPrimary);
+    }
   }
 
   if (entry?.serverImageUrl) {
@@ -225,7 +272,7 @@ export function getFallbackCourseCoverCandidates(
     pushUnique(entry.dataUrl);
   }
   if (entry?.imageUrl) {
-    pushUnique(entry.imageUrl);
+    pushUnique(getVersionedCoverUrl(courseId, entry.imageUrl, entry.updatedAt || versionToUse));
   }
 
   return candidates;
@@ -241,29 +288,30 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
     const currentUrl = (course.imageUrl || '').trim();
     const courseVersion = Number(course.imageVersion) || 0;
 
-    // If server cover store has a strictly newer non-generic image (pushed via /api/course-covers across devices)
+    // If local/server cover store has a newer custom image (or incoming course has no version or generic placeholder)
     if (
       entry &&
       !isGenericDefaultCoverUrl(entry.imageUrl) &&
-      entry.updatedAt > courseVersion &&
-      entry.imageUrl !== currentUrl &&
-      courseVersion > 0
+      (entry.updatedAt > courseVersion || (courseVersion === 0 && entry.imageUrl !== currentUrl))
     ) {
       const replacement =
         entry.dataUrl ||
         getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt) ||
-        entry.imageUrl;
-      if (replacement && replacement !== currentUrl) {
+        getVersionedCoverUrl(course.id, entry.imageUrl, entry.updatedAt);
+      if (replacement && (replacement !== currentUrl || courseVersion < entry.updatedAt)) {
         changed = true;
         return { ...course, imageUrl: replacement, imageVersion: entry.updatedAt };
       }
     }
 
     if (currentUrl && !isGenericDefaultCoverUrl(currentUrl)) {
-      if (!entry || entry.imageUrl !== currentUrl) {
+      const urlDiffers = Boolean(!entry || entry.imageUrl !== currentUrl);
+      const versionNewer = Boolean(courseVersion > (entry?.updatedAt || 0));
+      if (urlDiffers || versionNewer) {
         saveCourseCoverLocally(course.id, currentUrl, {
           emit: false,
           version: courseVersion || undefined,
+          forceRefresh: urlDiffers || versionNewer,
         });
       }
       if (!course.imageVersion && entry?.updatedAt) {
@@ -277,7 +325,7 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
       const replacement =
         entry.dataUrl ||
         getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt) ||
-        entry.imageUrl;
+        getVersionedCoverUrl(course.id, entry.imageUrl, entry.updatedAt);
       if (replacement && replacement !== currentUrl) {
         changed = true;
         return { ...course, imageUrl: replacement, imageVersion: entry.updatedAt };

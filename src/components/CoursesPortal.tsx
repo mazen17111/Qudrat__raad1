@@ -127,14 +127,19 @@ const CourseCoverImage: React.FC<{
   useEffect(() => {
     if (!courseId) return;
     let cancelled = false;
-    void readCourseCoverBlobFromCacheStorage(courseId, imageUrl, imageVersion).then((blobUrl) => {
-      if (!cancelled && blobUrl) {
-        setCacheBlobUrl(blobUrl);
-      }
-    });
+    const loadBlob = () => {
+      void readCourseCoverBlobFromCacheStorage(courseId, imageUrl, imageVersion).then((blobUrl) => {
+        if (!cancelled) {
+          setCacheBlobUrl(blobUrl);
+        }
+      });
+    };
+    loadBlob();
     const unsub = subscribeCourseCoversUpdated(() => {
       if (!cancelled) {
+        setCandidateIdx(0);
         setCoverVersion((v) => v + 1);
+        loadBlob();
       }
     });
     return () => {

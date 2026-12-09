@@ -96,6 +96,9 @@ import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/e
 import { FileOpenChoiceModal } from './FileOpenChoiceModal';
 import { CatalogWaitingCard } from './CatalogWaitingCard';
 
+import { ExamRunner } from './ExamRunner';
+import { InteractiveFileViewerModal } from './InteractiveFileViewerModal';
+
 const StatsModal = React.lazy(() =>
   import('./StatsModal').then((m) => ({ default: m.StatsModal }))
 );
@@ -105,14 +108,8 @@ const FoldersModal = React.lazy(() =>
 const FeaturesModal = React.lazy(() =>
   import('./FeaturesModal').then((m) => ({ default: m.FeaturesModal }))
 );
-const ExamRunner = React.lazy(() =>
-  import('./ExamRunner').then((m) => ({ default: m.ExamRunner }))
-);
 const CertificateModal = React.lazy(() =>
   import('./CertificateModal').then((m) => ({ default: m.CertificateModal }))
-);
-const InteractiveFileViewerModal = React.lazy(() =>
-  import('./InteractiveFileViewerModal').then((m) => ({ default: m.InteractiveFileViewerModal }))
 );
 import {
   CourseViewTab,
@@ -1721,44 +1718,36 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             navigateBack(getCourseRoutePath(resolvedCourseId, 'exams'));
           }}
         >
-          <Suspense
-            fallback={
-              <div className="min-h-screen flex items-center justify-center text-sm font-bold opacity-80">
-                جاري تجهيز الاختبار...
-              </div>
-            }
-          >
-            <ExamRunner
-              examTitle={activeExam.title}
-              examId={activeExam.id}
-              questions={activeExam.questions}
-              currentUser={currentUser}
-              defaultFolders={courseFolders}
-              courseId={activeCourse?.id || 'course_default_1'}
-              courseTitle={activeCourse?.title}
-              isTimedInitial={activeExam.isTimed}
-              examSystem={activeExam.examSystem || 'nimr'}
-              resultDisplayMode={activeExam.resultDisplayMode || 'immediate'}
-              durationMinutes={activeExam.durationMinutes}
-              targetPercentage={activeExam.targetPercentage}
-              isDarkMode={examDark}
-              onToggleDarkMode={() => {
-                const nextDark = !(activeExam.examIsDarkMode ?? isDarkMode);
-                setActiveExam({ ...activeExam, examIsDarkMode: nextDark });
-              }}
-              isFolderExam={activeExam.isFolderExam}
-              folderId={activeExam.folderId}
-              folderTitle={activeExam.folderTitle}
-              onFinishExam={() => {}}
-              onExit={() => {
-                setActiveExam(null);
-                navigateBack(getCourseRoutePath(resolvedCourseId, 'exams'));
-              }}
-              onOpenMyResults={() => {
-                navigateTo('/results');
-              }}
-            />
-          </Suspense>
+          <ExamRunner
+            examTitle={activeExam.title}
+            examId={activeExam.id}
+            questions={activeExam.questions}
+            currentUser={currentUser}
+            defaultFolders={courseFolders}
+            courseId={activeCourse?.id || 'course_default_1'}
+            courseTitle={activeCourse?.title}
+            isTimedInitial={activeExam.isTimed}
+            examSystem={activeExam.examSystem || 'nimr'}
+            resultDisplayMode={activeExam.resultDisplayMode || 'immediate'}
+            durationMinutes={activeExam.durationMinutes}
+            targetPercentage={activeExam.targetPercentage}
+            isDarkMode={examDark}
+            onToggleDarkMode={() => {
+              const nextDark = !(activeExam.examIsDarkMode ?? isDarkMode);
+              setActiveExam({ ...activeExam, examIsDarkMode: nextDark });
+            }}
+            isFolderExam={activeExam.isFolderExam}
+            folderId={activeExam.folderId}
+            folderTitle={activeExam.folderTitle}
+            onFinishExam={() => {}}
+            onExit={() => {
+              setActiveExam(null);
+              navigateBack(getCourseRoutePath(resolvedCourseId, 'exams'));
+            }}
+            onOpenMyResults={() => {
+              navigateTo('/results');
+            }}
+          />
         </ErrorBoundary>
       </div>
     );
@@ -3919,14 +3908,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       />
 
       {viewingFile && (
-        <Suspense fallback={null}>
-          <InteractiveFileViewerModal
-            file={viewingFile}
-            currentUser={currentUser}
-            isDarkMode={isDarkMode}
-            onClose={() => setViewingFile(null)}
-          />
-        </Suspense>
+        <InteractiveFileViewerModal
+          file={viewingFile}
+          currentUser={currentUser}
+          isDarkMode={isDarkMode}
+          onClose={() => setViewingFile(null)}
+        />
       )}
     </div>
   );

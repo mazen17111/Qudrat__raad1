@@ -203,6 +203,8 @@ export function loadCachedNotifications(): PlatformNotification[] {
   return loadPersistentNotificationsStore().notifications;
 }
 
+const NOTIFICATIONS_BROADCAST_CHANNEL = 'raad_notifications_sync_v1';
+
 function persistStore(
   store: PersistentNotificationsStore,
   options: { emit?: boolean; syncCachedSettings?: boolean } = {}
@@ -220,6 +222,13 @@ function persistStore(
         window.dispatchEvent(
           new CustomEvent(NOTIFICATIONS_UPDATED_EVENT, { detail: store.notifications })
         );
+      } catch {}
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel(NOTIFICATIONS_BROADCAST_CHANNEL);
+          ch.postMessage({ type: 'notifications_updated', notifications: store.notifications });
+          ch.close();
+        }
       } catch {}
     }
   }
@@ -419,6 +428,7 @@ export async function syncNotificationsFromServerFallback(options: {
       const timer = window.setTimeout(() => controller.abort(), 1400);
       const resp = await fetch('/api/notifications-snapshot', {
         method: 'GET',
+        cache: 'no-store',
         signal: controller.signal,
       }).finally(() => window.clearTimeout(timer));
 
@@ -492,6 +502,28 @@ export function subscribeNotificationsUpdated(
     const detail = (event as CustomEvent<PlatformNotification[]>).detail;
     listener(Array.isArray(detail) ? detail : loadCachedNotifications());
   };
+  const storageHandler = (ev: StorageEvent) => {
+    if (ev.key === PERSISTENT_NOTIFICATIONS_KEY) {
+      listener(loadCachedNotifications());
+    }
+  };
   window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, handler);
-  return () => window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, handler);
+  window.addEventListener('storage', storageHandler);
+  let channel: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel(NOTIFICATIONS_BROADCAST_CHANNEL);
+      channel.onmessage = (ev) => {
+        const list = ev.data?.notifications;
+        listener(Array.isArray(list) ? list : loadCachedNotifications());
+      };
+    }
+  } catch {}
+  return () => {
+    window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, handler);
+    window.removeEventListener('storage', storageHandler);
+    try {
+      channel?.close();
+    } catch {}
+  };
 }

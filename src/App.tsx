@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   StudentUser,
   SystemSettings,
@@ -104,18 +104,10 @@ import {
 } from './components/PlatformAccessLockScreen';
 import { applyPerformanceModeClass, isLowEndDevice } from './utils/performanceMode';
 
-const CoursesPortal = React.lazy(() =>
-  import('./components/CoursesPortal').then((m) => ({ default: m.CoursesPortal }))
-);
-const StudentHome = React.lazy(() =>
-  import('./components/StudentHome').then((m) => ({ default: m.StudentHome }))
-);
-const AdminPanel = React.lazy(() =>
-  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
-);
-const AdminPasswordModal = React.lazy(() =>
-  import('./components/AdminPasswordModal').then((m) => ({ default: m.AdminPasswordModal }))
-);
+import { CoursesPortal } from './components/CoursesPortal';
+import { StudentHome } from './components/StudentHome';
+import { AdminPanel } from './components/AdminPanel';
+import { AdminPasswordModal } from './components/AdminPasswordModal';
 import {
   BorderRadiusStyle,
   BORDER_RADIUS_STORAGE_KEY,
@@ -412,9 +404,16 @@ export default function App() {
     getCatalogAvailabilityStatus().hasRealData
   );
   const [isRetryingCatalog, setIsRetryingCatalog] = useState<boolean>(false);
-  const [showSplashScreen, setShowSplashScreen] = useState<boolean>(true);
+  const hasInstantLocalBootCache = (() => {
+    try {
+      return Boolean(localStorage.getItem(CACHED_SETTINGS_KEY) && getCatalogAvailabilityStatus().hasRealData);
+    } catch {
+      return false;
+    }
+  })();
+  const [showSplashScreen, setShowSplashScreen] = useState<boolean>(() => !hasInstantLocalBootCache);
   const [isSplashFading, setIsSplashFading] = useState<boolean>(false);
-  const [splashProgress, setSplashProgress] = useState<number>(15);
+  const [splashProgress, setSplashProgress] = useState<number>(hasInstantLocalBootCache ? 100 : 25);
   const splashTimersRef = useRef<number[]>([]);
   const splashSequenceIdRef = useRef<number>(0);
   const inFlightSettingsFetchRef = useRef<Promise<SystemSettings | null> | null>(null);
@@ -614,19 +613,34 @@ export default function App() {
   const runEntryPreloadSequence = async (userId?: string | null) => {
     const seqId = ++splashSequenceIdRef.current;
     clearSplashTimers();
-    setShowSplashScreen(true);
-    setIsSplashFading(false);
-    setSplashProgress(18);
+
+    const hasCachedReady = (() => {
+      try {
+        return Boolean(localStorage.getItem(CACHED_SETTINGS_KEY) && getCatalogAvailabilityStatus().hasRealData);
+      } catch {
+        return false;
+      }
+    })();
+
+    if (hasCachedReady || isAdminOpen) {
+      setShowSplashScreen(false);
+      setIsSplashFading(false);
+      setSplashProgress(100);
+    } else {
+      setShowSplashScreen(true);
+      setIsSplashFading(false);
+      setSplashProgress(25);
+    }
 
     const startedAt = Date.now();
     const lowEnd = isLowEndDevice();
-    const MIN_SPLASH_MS = lowEnd ? 750 : 1200;
-    const MAX_PRELOAD_WAIT_MS = lowEnd ? 2500 : 3800;
+    const MIN_SPLASH_MS = hasCachedReady || isAdminOpen ? 0 : lowEnd ? 180 : 280;
+    const MAX_PRELOAD_WAIT_MS = lowEnd ? 1800 : 2400;
 
     const preloadWork = async () => {
-      // Always check the server for the newest system_settings, notifications & catalog version on platform open
+      // Check server for newest settings, notifications & catalog version without blocking cached opens
       const [freshSettings] = await Promise.all([
-        fetchLatestGlobalSettingsFromServer(2400),
+        fetchLatestGlobalSettingsFromServer(2000),
         syncNotificationsFromServerFallback({ emit: true }),
         checkAndSyncNewerServerCatalog(false),
       ]);
@@ -636,14 +650,18 @@ export default function App() {
       const resolvedCatalogVersion =
         freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt;
 
-      setSplashProgress(40);
+      if (!hasCachedReady) {
+        setSplashProgress(55);
+      }
 
-      if (resolvedLogo) {
-        await preloadImageUrl(resolvedLogo, 1000);
+      if (resolvedLogo && !hasCachedReady) {
+        await preloadImageUrl(resolvedLogo, 600);
       }
 
       if (seqId !== splashSequenceIdRef.current) return;
-      setSplashProgress(60);
+      if (!hasCachedReady) {
+        setSplashProgress(75);
+      }
 
       if (userId) {
         try {
@@ -661,19 +679,25 @@ export default function App() {
             setSections(catalogSnap.sections);
             setResources(catalogSnap.resources);
             setContentItems(catalogSnap.contentItems);
-            setSplashProgress(84);
+            setSplashProgress(90);
 
-            if (!lowEnd) {
+            if (!lowEnd && !hasCachedReady) {
               await Promise.all(
-                catalogSnap.courses.slice(0, 3).map((c) => preloadImageUrl(c.imageUrl, 800))
+                catalogSnap.courses.slice(0, 3).map((c) => preloadImageUrl(c.imageUrl, 500))
               );
             }
           }
         } catch {}
-      } else {
-        setSplashProgress(85);
+      } else if (!hasCachedReady) {
+        setSplashProgress(90);
       }
     };
+
+    if (hasCachedReady || isAdminOpen) {
+      // Run background sync silently without delaying UI rendering
+      void preloadWork();
+      return;
+    }
 
     await Promise.race([
       preloadWork(),
@@ -704,9 +728,9 @@ export default function App() {
         if (seqId !== splashSequenceIdRef.current) return;
         setShowSplashScreen(false);
         setIsSplashFading(false);
-      }, 450);
+      }, 200);
       splashTimersRef.current.push(hideTimer);
-    }, 180);
+    }, 60);
     splashTimersRef.current.push(fadeTimer);
   };
 
@@ -729,6 +753,12 @@ export default function App() {
     };
   }, []);
 
+  const platformSyncVersionsRef = useRef({
+    catalogVersion: 0,
+    notificationsVersion: 0,
+    coversVersion: 0,
+  });
+
   useEffect(() => {
     void syncCourseCoversFromServerFallback().then(() => {
       setCourses((prev) => hydrateCoursesWithPersistedCovers(prev));
@@ -748,6 +778,86 @@ export default function App() {
         return next;
       });
     });
+  }, []);
+
+  // Zero-Firestore real-time cross-device sync (SSE + throttled focus check) for course covers, notifications & catalog content
+  useEffect(() => {
+    let cancelled = false;
+    let lastFocusCheckAt = 0;
+
+    const applyPlatformSyncPayload = (payload: any) => {
+      if (cancelled || !payload || typeof payload !== 'object') return;
+      const nextCatalogVer = Number(payload.catalogVersion) || 0;
+      const nextNotifVer = Number(payload.notificationsVersion) || 0;
+      const nextCoversVer = Number(payload.coversVersion) || 0;
+
+      if (nextNotifVer > platformSyncVersionsRef.current.notificationsVersion) {
+        platformSyncVersionsRef.current.notificationsVersion = nextNotifVer;
+        void syncNotificationsFromServerFallback({ emit: true });
+      }
+
+      if (nextCoversVer > platformSyncVersionsRef.current.coversVersion) {
+        platformSyncVersionsRef.current.coversVersion = nextCoversVer;
+        void syncCourseCoversFromServerFallback().then(() => {
+          if (!cancelled) {
+            setCourses((prev) => hydrateCoursesWithPersistedCovers(prev));
+          }
+        });
+      }
+
+      if (nextCatalogVer > platformSyncVersionsRef.current.catalogVersion) {
+        platformSyncVersionsRef.current.catalogVersion = nextCatalogVer;
+        void checkAndSyncNewerServerCatalog(true).then((snap) => {
+          if (cancelled || !snap) return;
+          setCourses(hydrateCoursesWithPersistedCovers(snap.courses));
+          setSections(snap.sections);
+          setResources(snap.resources);
+          setContentItems(snap.contentItems);
+        });
+      }
+    };
+
+    let eventSource: EventSource | null = null;
+    try {
+      if (typeof EventSource !== 'undefined') {
+        eventSource = new EventSource('/api/platform-sync/events');
+        eventSource.onmessage = (ev) => {
+          if (cancelled) return;
+          try {
+            const payload = JSON.parse(ev.data || '{}');
+            applyPlatformSyncPayload(payload);
+          } catch {}
+        };
+      }
+    } catch {}
+
+    const checkMetaOnFocus = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusCheckAt < 12_000) return;
+      lastFocusCheckAt = now;
+
+      fetch('/api/platform-sync/meta', { method: 'GET', cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.ok) applyPlatformSyncPayload(data);
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener('focus', checkMetaOnFocus);
+    document.addEventListener('visibilitychange', checkMetaOnFocus);
+
+    return () => {
+      cancelled = true;
+      if (eventSource) {
+        try {
+          eventSource.close();
+        } catch {}
+      }
+      window.removeEventListener('focus', checkMetaOnFocus);
+      document.removeEventListener('visibilitychange', checkMetaOnFocus);
+    };
   }, []);
 
   useEffect(() => {
@@ -805,7 +915,7 @@ export default function App() {
 
     const unsubLocalCatalog = subscribeCatalogUpdated((snapshot) => {
       if (cancelled) return;
-      setCourses(snapshot.courses);
+      setCourses(hydrateCoursesWithPersistedCovers(snapshot.courses));
       setSections(snapshot.sections);
       setResources(snapshot.resources);
       setContentItems(snapshot.contentItems);
@@ -1764,25 +1874,23 @@ export default function App() {
     <DialectProvider>
       <div
         style={themeCssVars}
-        className={isDarkMode ? 'dark min-h-screen bg-slate-950 text-white w-full max-w-full overflow-x-hidden' : 'light min-h-screen bg-white text-slate-900 w-full max-w-full overflow-x-hidden'}
+        className={isDarkMode ? 'dark min-h-screen bg-[#09090b] text-white w-full max-w-full overflow-x-hidden' : 'light min-h-screen bg-white text-slate-900 w-full max-w-full overflow-x-hidden'}
         dir="rtl"
       >
       {/* If Admin Panel is open */}
       {isAdminOpen ? (
-        <Suspense fallback={<div className="min-h-screen" />}>
-          <AdminPanel
-            systemSettings={systemSettings}
-            isDarkMode={isDarkMode}
-            toggleDarkMode={toggleDarkMode}
-            onExit={() => {
-              setIsAdminUnlocked(false);
-              try {
-                sessionStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
-              } catch {}
-              navigateTo(preAdminPathRef.current || '/', { replace: true });
-            }}
-          />
-        </Suspense>
+        <AdminPanel
+          systemSettings={systemSettings}
+          isDarkMode={isDarkMode}
+          toggleDarkMode={toggleDarkMode}
+          onExit={() => {
+            setIsAdminUnlocked(false);
+            try {
+              sessionStorage.removeItem(ADMIN_UNLOCKED_STORAGE_KEY);
+            } catch {}
+            navigateTo(preAdminPathRef.current || '/', { replace: true });
+          }}
+        />
       ) : currentUser ? (
         (() => {
           const accessLock = getStudentAccessLockState(currentUser, systemSettings);
@@ -1801,8 +1909,7 @@ export default function App() {
           return !activeCourse ? (
             /* Student Courses Portal (واجهة الكورسات) */
             <ErrorBoundary fallbackTitle="واجهة الكورسات">
-              <Suspense fallback={<div className="min-h-screen" />}>
-                <CoursesPortal
+              <CoursesPortal
                   currentUser={currentUser}
                   courses={isWaitingForCatalogDueToQuota ? [] : courses}
                   systemSettings={systemSettings}
@@ -1826,13 +1933,11 @@ export default function App() {
                   customBackgroundHex={customBackgroundHex}
                   onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
                 />
-              </Suspense>
             </ErrorBoundary>
           ) : (
             /* Student Main Course Platform */
             <ErrorBoundary fallbackTitle="تنبيه في المنصة">
-              <Suspense fallback={<div className="min-h-screen" />}>
-                <StudentHome
+              <StudentHome
                   currentUser={currentUser}
                   onLogout={handleStudentLogout}
                   systemSettings={systemSettings}
@@ -1861,8 +1966,7 @@ export default function App() {
                   preloadedSections={sections}
                   preloadedResources={resources}
                   preloadedContentItems={contentItems}
-                />
-              </Suspense>
+              />
             </ErrorBoundary>
           );
         })()
@@ -1879,18 +1983,16 @@ export default function App() {
 
       {/* Secret 7-Clicks Admin Password Modal */}
       {isAdminPasswordModalOpen && (
-        <Suspense fallback={null}>
-          <AdminPasswordModal
-            isOpen={isAdminPasswordModalOpen}
-            onClose={() => {
-              setIsAdminPasswordModalOpen(false);
-              if (route.kind === 'admin' && !isAdminUnlocked) {
-                navigateBack('/');
-              }
-            }}
-            onSuccess={handleAdminSuccess}
-          />
-        </Suspense>
+        <AdminPasswordModal
+          isOpen={isAdminPasswordModalOpen}
+          onClose={() => {
+            setIsAdminPasswordModalOpen(false);
+            if (route.kind === 'admin' && !isAdminUnlocked) {
+              navigateBack('/');
+            }
+          }}
+          onSuccess={handleAdminSuccess}
+        />
       )}
 
       {/* Platform Startup & Preload Splash Screen */}

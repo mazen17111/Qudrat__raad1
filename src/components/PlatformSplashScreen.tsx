@@ -29,11 +29,11 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
       role="status"
       aria-live="polite"
       aria-label="دقيقة بنحملك المحتوى"
-      className={`fixed inset-0 z-[9990] flex flex-col items-center justify-center p-6 transition-opacity duration-500 select-none ${
+      className={`fixed inset-0 z-[9990] flex flex-col items-center justify-center p-6 transition-opacity duration-200 select-none ${
         isFadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       } ${
         isDarkMode
-          ? 'bg-slate-950 text-white'
+          ? 'bg-[#09090b] text-white'
           : 'bg-gradient-to-b from-slate-50 via-white to-emerald-50/40 text-slate-900'
       }`}
     >

@@ -127,6 +127,7 @@ export interface ResourceItem {
   description?: string;
   order: number;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ContentItem {
@@ -150,6 +151,7 @@ export interface ContentItem {
   linkedExamIds?: string[];
   linkedFileIds?: string[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface FolderItem {

@@ -318,15 +318,24 @@ function mergeById<T extends { id: string }>(
 function mergeCourseRecord(prev: CourseItem, next: CourseItem): CourseItem {
   const nextImg = (next.imageUrl || '').trim();
   const prevImg = (prev.imageUrl || '').trim();
-  const resolvedImageUrl =
-    nextImg && (!isGenericDefaultCoverUrl(nextImg) || isGenericDefaultCoverUrl(prevImg))
-      ? next.imageUrl
-      : prev.imageUrl || next.imageUrl;
+  const prevVer = Number(prev.imageVersion) || 0;
+  const nextVer = Number(next.imageVersion) || 0;
+
+  let resolvedImageUrl = prev.imageUrl || next.imageUrl;
+  let resolvedImageVersion = Math.max(prevVer, nextVer) || undefined;
+
+  if (nextVer > prevVer && nextImg) {
+    resolvedImageUrl = next.imageUrl;
+    resolvedImageVersion = nextVer;
+  } else if (nextImg && (!isGenericDefaultCoverUrl(nextImg) || isGenericDefaultCoverUrl(prevImg))) {
+    resolvedImageUrl = next.imageUrl;
+  }
 
   return {
     ...prev,
     ...next,
     imageUrl: resolvedImageUrl,
+    ...(resolvedImageVersion ? { imageVersion: resolvedImageVersion } : {}),
     introLesson: next.introLesson ?? prev.introLesson,
     features: next.features ?? prev.features,
   };
@@ -1036,8 +1045,15 @@ export async function checkAndSyncNewerServerCatalog(forceCheck = false): Promis
       const localMeta = readMeta();
       const unified = readUnifiedCatalogFromStorage();
       const localVersion = Math.max(Number(localMeta.version) || 0, Number(unified?.version) || 0);
+      const localUpdatedAt = Number(unified?.updatedAt) || 0;
+      const serverUpdatedAt = Number(meta?.updatedAt) || 0;
 
-      if (hasRealCatalogData() && serverVersion <= localVersion) {
+      if (
+        !forceCheck &&
+        hasRealCatalogData() &&
+        serverVersion <= localVersion &&
+        serverUpdatedAt <= localUpdatedAt
+      ) {
         return null;
       }
 
@@ -1047,15 +1063,19 @@ export async function checkAndSyncNewerServerCatalog(forceCheck = false): Promis
       ]);
       if (!serverSnap) return null;
 
+      const resolvedSnapVersion = Math.max(serverVersion, serverUpdatedAt, Date.now());
       const mergedSnap = saveCatalogToCache(serverSnap, {
-        version: serverVersion,
+        version: resolvedSnapVersion,
         emit: true,
         markSynced: true,
         isRealData: true,
       });
       mergedSnap.courses.forEach((c) => {
         if (c?.id && c?.imageUrl) {
-          void cacheCourseCoverAssets(c.id, c.imageUrl, { version: serverVersion });
+          void cacheCourseCoverAssets(c.id, c.imageUrl, {
+            version: c.imageVersion || resolvedSnapVersion,
+            forceRefresh: true,
+          });
         }
       });
       return mergedSnap;
@@ -1092,7 +1112,8 @@ export async function syncCatalogFromFirestore({
     if (hasRealCatalogData()) {
       catalogQuotaBlockedState = false;
       emitCatalogAvailabilityStatus();
-      return getCachedCatalogSnapshot();
+      const serverUpdated = await checkAndSyncNewerServerCatalog(false);
+      return serverUpdated || getCachedCatalogSnapshot();
     }
     const idbSnap = await readCatalogFromIndexedDbCache(includeContent);
     if (idbSnap && (idbSnap.courses.length > 0 || idbSnap.contentItems.length > 0)) {

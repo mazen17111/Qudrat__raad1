@@ -1867,7 +1867,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             </div>
 
             <h3 className="text-xl font-extrabold mb-3 leading-snug">
-              تعالى الساعة 11 الصبح (الظهر) .. بنظبط المحتوى والمنصة ⚡😉
+              استنى شوية .. بنظبط المحتوى والمنصة، تعالى الساعة 11 الصبح (الظهر) ⚡😉
             </h3>
 
             <p className={`text-xs sm:text-sm leading-relaxed mb-6 ${isDarkMode ? 'text-slate-300' : 'text-slate-600 font-medium'}`}>

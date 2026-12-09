@@ -691,12 +691,14 @@ export interface ServerStudentsDirectorySnapshot {
   count: number;
   version: number;
   firestoreCount: number | null;
+  firestoreQuotaBlocked?: boolean;
 }
 
 export interface ServerStudentsDirectoryMeta {
   count: number;
   version: number;
   firestoreCount: number | null;
+  firestoreQuotaBlocked?: boolean;
 }
 
 let inFlightServerStudentsSnapshotFetch: Promise<ServerStudentsDirectorySnapshot | null> | null = null;
@@ -735,6 +737,7 @@ export async function fetchServerStudentsDirectorySnapshot(
         count: typeof data.count === 'number' ? data.count : cleanStudents.length,
         version: typeof data.version === 'number' ? data.version : Date.now(),
         firestoreCount: typeof data.firestoreCount === 'number' ? data.firestoreCount : null,
+        firestoreQuotaBlocked: Boolean(data.firestoreQuotaBlocked),
       };
     } catch {
       return null;
@@ -786,6 +789,7 @@ export async function fetchServerStudentsDirectoryMeta(
       count: typeof data.count === 'number' ? data.count : 0,
       version: typeof data.version === 'number' ? data.version : 0,
       firestoreCount: typeof data.firestoreCount === 'number' ? data.firestoreCount : null,
+      firestoreQuotaBlocked: Boolean(data.firestoreQuotaBlocked),
     };
   } catch {
     return null;
