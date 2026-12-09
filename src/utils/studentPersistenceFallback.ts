@@ -9,8 +9,45 @@ const PERSISTENT_ADMIN_STUDENTS_KEY = 'raad_persist_admin_students_v1';
 const PERSISTENT_STUDENTS_COUNT_KEY = 'raad_persist_students_count_v1';
 const ADMIN_STUDENTS_CACHE_KEY = 'raad_cached_admin_students';
 const ADMIN_STUDENTS_PINNED_KEY = 'raad_admin_students_pinned_v1';
+export const ADMIN_STUDENTS_DIRECTORY_LOADED_KEY = 'raad_admin_students_dir_loaded_v1';
 export const STUDENTS_DIRECTORY_UPDATED_EVENT = 'raad-students-directory-updated';
 const STUDENTS_BROADCAST_CHANNEL = 'raad_students_sync_v1';
+
+export function isAdminStudentsDirectoryLoaded(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (localStorage.getItem(ADMIN_STUDENTS_DIRECTORY_LOADED_KEY) === 'true') {
+      return true;
+    }
+    const dir = readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY);
+    const persist = readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY);
+    return Math.max(dir.length, persist.length) > 1;
+  } catch {
+    return false;
+  }
+}
+
+export function markAdminStudentsDirectoryLoaded(loaded = true): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (loaded) {
+      localStorage.setItem(ADMIN_STUDENTS_DIRECTORY_LOADED_KEY, 'true');
+    } else {
+      localStorage.removeItem(ADMIN_STUDENTS_DIRECTORY_LOADED_KEY);
+    }
+  } catch {}
+}
+
+function compactStudentForStorage(st: StudentUser, ultraSlim = false): StudentUser {
+  const clone: StudentUser = { ...st };
+  if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > 2048) {
+    delete clone.photoUrl;
+  }
+  if (ultraSlim && Array.isArray(clone.watchedVideoIds) && clone.watchedVideoIds.length > 40) {
+    clone.watchedVideoIds = clone.watchedVideoIds.slice(-40);
+  }
+  return clone;
+}
 
 export function markAdminStudentsPinned(count: number): void {
   if (typeof window === 'undefined') return;
@@ -99,7 +136,16 @@ function writeJsonRecord<T>(storageKey: string, map: Record<string, T>): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(storageKey, JSON.stringify(map));
-  } catch {}
+  } catch {
+    // Trim oldest excess keys if storage quota is tight
+    try {
+      const entries = Object.entries(map);
+      if (entries.length > 40) {
+        const trimmed = Object.fromEntries(entries.slice(-40));
+        localStorage.setItem(storageKey, JSON.stringify(trimmed));
+      }
+    } catch {}
+  }
 }
 
 function buildIdentityKeys(input: StudentIdentityKeysInput | null | undefined): string[] {
@@ -160,7 +206,7 @@ export function saveAccountEnrolledCourses(
   let accountsUpdated = false;
   for (const key of keys) {
     if (accounts[key]) {
-      accounts[key] = { ...accounts[key], enrolledCourseIds: normalized };
+      accounts[key] = compactStudentForStorage({ ...accounts[key], enrolledCourseIds: normalized }, true);
       accountsUpdated = true;
     }
   }
@@ -350,7 +396,12 @@ export function loadCachedStudentsCount(): number {
  */
 export function saveAdminStudentsDirectory(
   students: StudentUser[],
-  options: { emit?: boolean; action?: StudentsDirectoryAction; allowEmpty?: boolean } = {}
+  options: {
+    emit?: boolean;
+    action?: StudentsDirectoryAction;
+    allowEmpty?: boolean;
+    markDirectoryLoaded?: boolean;
+  } = {}
 ): StudentUser[] {
   const clean = dedupeAndSortStudents(students);
   if (typeof window !== 'undefined') {
@@ -361,19 +412,36 @@ export function saveAdminStudentsDirectory(
         return existing;
       }
     }
+
+    const compacted = clean.map((s) => compactStudentForStorage(s, false));
+    let serialized = JSON.stringify(compacted);
     try {
-      const serialized = JSON.stringify(clean);
       localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
+    } catch {
+      try {
+        serialized = JSON.stringify(clean.map((s) => compactStudentForStorage(s, true)));
+        localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
+      } catch {}
+    }
+    try {
       localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, serialized);
+    } catch {
+      try {
+        localStorage.setItem(
+          PERSISTENT_ADMIN_STUDENTS_KEY,
+          JSON.stringify(clean.map((s) => compactStudentForStorage(s, true)))
+        );
+      } catch {}
+    }
+    try {
       localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(clean.length));
       if (clean.length > 0) {
         markAdminStudentsPinned(clean.length);
       }
-    } catch {
-      try {
-        localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(clean.length));
-      } catch {}
-    }
+      if (options.markDirectoryLoaded || clean.length > 1) {
+        markAdminStudentsDirectoryLoaded(true);
+      }
+    } catch {}
   }
   if (options.emit !== false) {
     emitStudentsDirectoryUpdated(clean, options.action || 'replace');
@@ -389,6 +457,7 @@ export function registerStudentInLocalDirectory(student: StudentUser): StudentUs
   if (!student || !student.id || student.isDeleted) {
     return loadAdminStudentsDirectory();
   }
+  const wasFullDirLoaded = isAdminStudentsDirectoryLoaded();
   const existing = loadAdminStudentsDirectory();
   const idx = existing.findIndex((s) => s.id === student.id);
   const next =
@@ -406,7 +475,11 @@ export function registerStudentInLocalDirectory(student: StudentUser): StudentUs
             : s
         )
       : [student, ...existing];
-  return saveAdminStudentsDirectory(next, { emit: true, action: 'upsert' });
+  return saveAdminStudentsDirectory(next, {
+    emit: true,
+    action: 'upsert',
+    markDirectoryLoaded: wasFullDirLoaded,
+  });
 }
 
 /**
@@ -428,7 +501,12 @@ export function removeStudentFromLocalDirectory(identity: StudentIdentityKeysInp
     if (tgId && st.telegramId && String(st.telegramId).trim() === tgId) return false;
     return true;
   });
-  return saveAdminStudentsDirectory(filtered, { emit: true, action: 'remove', allowEmpty: true });
+  return saveAdminStudentsDirectory(filtered, {
+    emit: true,
+    action: 'remove',
+    allowEmpty: true,
+    markDirectoryLoaded: isAdminStudentsDirectoryLoaded(),
+  });
 }
 
 export function subscribeStudentsDirectory(
@@ -684,6 +762,8 @@ export function purgePersistentAccountData(identity: StudentIdentityKeysInput): 
   removeStudentFromLocalDirectory(identity);
 }
 
+let expressStudentsDirUnavailable = false;
+
 /**
  * Silently mirrors a logged-in or updated student to the shared server directory (0 Firestore ops)
  * so the Admin Panel immediately sees every student who logs in across any browser or device.
@@ -692,7 +772,15 @@ export function pushStudentToServerDirectorySilent(
   student: StudentUser,
   options: { fromAdmin?: boolean; replaceEnrollments?: boolean } = {}
 ): void {
-  if (typeof window === 'undefined' || !student || !student.id || student.isDeleted) return;
+  if (
+    typeof window === 'undefined' ||
+    expressStudentsDirUnavailable ||
+    !student ||
+    !student.id ||
+    student.isDeleted
+  ) {
+    return;
+  }
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2000);
@@ -706,6 +794,11 @@ export function pushStudentToServerDirectorySilent(
       }),
       signal: controller.signal,
     })
+      .then((resp) => {
+        if (resp.status === 404 || resp.status === 405) {
+          expressStudentsDirUnavailable = true;
+        }
+      })
       .catch(() => {})
       .finally(() => window.clearTimeout(timer));
   } catch {}
@@ -715,7 +808,14 @@ export function pushStudentToServerDirectorySilent(
  * Mirrors an entire list of active students (e.g. after Firestore fetch) to the shared server directory.
  */
 export function pushStudentsListToServerDirectorySilent(students: StudentUser[]): void {
-  if (typeof window === 'undefined' || !Array.isArray(students) || students.length === 0) return;
+  if (
+    typeof window === 'undefined' ||
+    expressStudentsDirUnavailable ||
+    !Array.isArray(students) ||
+    students.length === 0
+  ) {
+    return;
+  }
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2500);
@@ -728,6 +828,11 @@ export function pushStudentsListToServerDirectorySilent(students: StudentUser[])
       }),
       signal: controller.signal,
     })
+      .then((resp) => {
+        if (resp.status === 404 || resp.status === 405) {
+          expressStudentsDirUnavailable = true;
+        }
+      })
       .catch(() => {})
       .finally(() => window.clearTimeout(timer));
   } catch {}
@@ -756,7 +861,7 @@ let inFlightServerStudentsSnapshotFetch: Promise<ServerStudentsDirectorySnapshot
 export async function fetchServerStudentsDirectorySnapshot(
   options: { sync?: boolean } = {}
 ): Promise<ServerStudentsDirectorySnapshot | null> {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || expressStudentsDirUnavailable) return null;
   if (!options.sync && inFlightServerStudentsSnapshotFetch) {
     return inFlightServerStudentsSnapshotFetch;
   }
@@ -772,9 +877,16 @@ export async function fetchServerStudentsDirectorySnapshot(
         signal: controller.signal,
       }).finally(() => window.clearTimeout(timer));
 
+      if (resp.status === 404 || resp.status === 405) {
+        expressStudentsDirUnavailable = true;
+        return null;
+      }
       if (!resp.ok) return null;
       const contentType = resp.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) return null;
+      if (!contentType.includes('application/json')) {
+        expressStudentsDirUnavailable = true;
+        return null;
+      }
 
       const data = await resp.json();
       if (!data || !Array.isArray(data.students)) return null;
@@ -817,7 +929,7 @@ export async function fetchServerStudentsDirectoryFallback(
 export async function fetchServerStudentsDirectoryMeta(
   checkFirestore = false
 ): Promise<ServerStudentsDirectoryMeta | null> {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || expressStudentsDirUnavailable) return null;
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), checkFirestore ? 2500 : 1200);
@@ -829,7 +941,16 @@ export async function fetchServerStudentsDirectoryMeta(
       cache: 'no-store',
       signal: controller.signal,
     }).finally(() => window.clearTimeout(timer));
+    if (resp.status === 404 || resp.status === 405) {
+      expressStudentsDirUnavailable = true;
+      return null;
+    }
     if (!resp.ok) return null;
+    const ctype = resp.headers.get('content-type') || '';
+    if (!ctype.includes('application/json')) {
+      expressStudentsDirUnavailable = true;
+      return null;
+    }
     const data = await resp.json();
     if (!data || !data.ok) return null;
     return {

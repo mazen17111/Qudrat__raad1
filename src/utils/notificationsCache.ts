@@ -235,6 +235,8 @@ function persistStore(
   return store;
 }
 
+let expressNotificationsSnapshotUnavailable = false;
+
 export function pushServerNotificationsSnapshotSilent(params: {
   notifications: PlatformNotification[];
   deletedIds?: string[];
@@ -242,7 +244,7 @@ export function pushServerNotificationsSnapshotSilent(params: {
   version?: number;
   updatedAt?: number;
 }): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || expressNotificationsSnapshotUnavailable) return;
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2000);
@@ -258,6 +260,11 @@ export function pushServerNotificationsSnapshotSilent(params: {
       }),
       signal: controller.signal,
     })
+      .then((resp) => {
+        if (resp.status === 404 || resp.status === 405) {
+          expressNotificationsSnapshotUnavailable = true;
+        }
+      })
       .catch(() => {})
       .finally(() => window.clearTimeout(timer));
   } catch {}
@@ -417,7 +424,7 @@ let inFlightServerNotificationsSync: Promise<PlatformNotification[] | null> | nu
 export async function syncNotificationsFromServerFallback(options: {
   emit?: boolean;
 } = {}): Promise<PlatformNotification[] | null> {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || expressNotificationsSnapshotUnavailable) return null;
   if (inFlightServerNotificationsSync) return inFlightServerNotificationsSync;
 
   const { emit = true } = options;
@@ -432,9 +439,16 @@ export async function syncNotificationsFromServerFallback(options: {
         signal: controller.signal,
       }).finally(() => window.clearTimeout(timer));
 
+      if (resp.status === 404 || resp.status === 405) {
+        expressNotificationsSnapshotUnavailable = true;
+        return null;
+      }
       if (!resp.ok) return null;
       const contentType = resp.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) return null;
+      if (!contentType.includes('application/json')) {
+        expressNotificationsSnapshotUnavailable = true;
+        return null;
+      }
 
       const data = await resp.json();
       const snap = (data?.snapshot || null) as Partial<PersistentNotificationsStore> | null;

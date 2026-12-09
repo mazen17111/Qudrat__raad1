@@ -2249,6 +2249,16 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             </button>
             <img
               src={zoomedImage}
+              referrerPolicy="no-referrer"
+              onError={(ev) => {
+                const imgEl = ev.currentTarget;
+                if (imgEl.dataset.proxyTried === '1') return;
+                const proxyUrl = getImageProxyUrl(zoomedImage);
+                if (proxyUrl) {
+                  imgEl.dataset.proxyTried = '1';
+                  imgEl.src = proxyUrl;
+                }
+              }}
               alt="صورة الحساب المكبرة"
               loading="lazy"
               decoding="async"

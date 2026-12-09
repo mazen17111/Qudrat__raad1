@@ -818,35 +818,64 @@ export default function App() {
     };
 
     let eventSource: EventSource | null = null;
-    try {
-      if (typeof EventSource !== 'undefined') {
-        eventSource = new EventSource('/api/platform-sync/events');
-        eventSource.onmessage = (ev) => {
-          if (cancelled) return;
-          try {
-            const payload = JSON.parse(ev.data || '{}');
-            applyPlatformSyncPayload(payload);
-          } catch {}
-        };
-      }
-    } catch {}
+    let focusListenersAttached = false;
+    let expressPlatformSyncAvailable = false;
 
     const checkMetaOnFocus = () => {
-      if (cancelled || document.visibilityState === 'hidden') return;
+      if (cancelled || !expressPlatformSyncAvailable || document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - lastFocusCheckAt < 12_000) return;
       lastFocusCheckAt = now;
 
       fetch('/api/platform-sync/meta', { method: 'GET', cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
+        .then((r) => {
+          const ctype = r.headers.get('content-type') || '';
+          if (!r.ok || !ctype.includes('application/json')) return null;
+          return r.json();
+        })
         .then((data) => {
           if (data?.ok) applyPlatformSyncPayload(data);
         })
         .catch(() => {});
     };
 
-    window.addEventListener('focus', checkMetaOnFocus);
-    document.addEventListener('visibilitychange', checkMetaOnFocus);
+    // Probe Express platform-sync endpoint once; only attach SSE + focus polling when Express server exists (Preview)
+    fetch('/api/platform-sync/meta', { method: 'GET', cache: 'no-store' })
+      .then((r) => {
+        const ctype = r.headers.get('content-type') || '';
+        if (!r.ok || !ctype.includes('application/json')) return null;
+        return r.json();
+      })
+      .then((data) => {
+        if (cancelled || !data?.ok) return;
+        expressPlatformSyncAvailable = true;
+        applyPlatformSyncPayload(data);
+
+        try {
+          if (typeof EventSource !== 'undefined') {
+            eventSource = new EventSource('/api/platform-sync/events');
+            eventSource.onmessage = (ev) => {
+              if (cancelled) return;
+              try {
+                const payload = JSON.parse(ev.data || '{}');
+                applyPlatformSyncPayload(payload);
+              } catch {}
+            };
+            eventSource.onerror = () => {
+              if (eventSource && eventSource.readyState === EventSource.CLOSED) {
+                try {
+                  eventSource.close();
+                } catch {}
+              }
+            };
+          }
+        } catch {}
+
+        window.addEventListener('focus', checkMetaOnFocus);
+        document.addEventListener('visibilitychange', checkMetaOnFocus);
+        focusListenersAttached = true;
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -855,8 +884,10 @@ export default function App() {
           eventSource.close();
         } catch {}
       }
-      window.removeEventListener('focus', checkMetaOnFocus);
-      document.removeEventListener('visibilitychange', checkMetaOnFocus);
+      if (focusListenersAttached) {
+        window.removeEventListener('focus', checkMetaOnFocus);
+        document.removeEventListener('visibilitychange', checkMetaOnFocus);
+      }
     };
   }, []);
 
@@ -1382,6 +1413,7 @@ export default function App() {
       'raad_last_firestore_users_count_v1',
       'raad_cached_admin_users_count_checked_at_v1',
       'raad_admin_students_pinned_v1',
+      'raad_admin_students_dir_loaded_v1',
       'raad_cached_admin_exam_attempts',
     ];
     try {

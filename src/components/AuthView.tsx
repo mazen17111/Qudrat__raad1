@@ -22,6 +22,7 @@ import { StudentUser, SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { TelegramLoginCard, TelegramAccount } from './TelegramLoginCard';
 import { LandingPage } from './LandingPage';
+import { getImageProxyUrl } from '../utils/courseCoversCache';
 import {
   db,
   OperationType,
@@ -1157,6 +1158,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
             src={effectiveAuthBgUrl}
             alt=""
             referrerPolicy="no-referrer"
+            onError={(ev) => {
+              const imgEl = ev.currentTarget;
+              if (imgEl.dataset.proxyTried === '1') return;
+              const proxyUrl = getImageProxyUrl(effectiveAuthBgUrl);
+              if (proxyUrl) {
+                imgEl.dataset.proxyTried = '1';
+                imgEl.src = proxyUrl;
+              }
+            }}
             className="w-full h-full object-cover"
           />
           <div
@@ -1466,6 +1476,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   src={effectiveCardBannerUrl}
                   alt="بنر صفحة تسجيل الدخول"
                   referrerPolicy="no-referrer"
+                  onError={(ev) => {
+                    const imgEl = ev.currentTarget;
+                    if (imgEl.dataset.proxyTried === '1') return;
+                    const proxyUrl = getImageProxyUrl(effectiveCardBannerUrl);
+                    if (proxyUrl) {
+                      imgEl.dataset.proxyTried = '1';
+                      imgEl.src = proxyUrl;
+                    }
+                  }}
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -1755,7 +1774,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     src={effectiveStudioImg}
                     alt="استوديو الدراسة في منصة أقسام رعد"
                     referrerPolicy="no-referrer"
-                    onError={() => setStudioImgFailed(true)}
+                    onError={(ev) => {
+                      const imgEl = ev.currentTarget;
+                      if (imgEl.dataset.proxyTried !== '1' && !effectiveStudioImg.startsWith('data:')) {
+                        const proxyUrl = getImageProxyUrl(effectiveStudioImg);
+                        if (proxyUrl) {
+                          imgEl.dataset.proxyTried = '1';
+                          imgEl.src = proxyUrl;
+                          return;
+                        }
+                      }
+                      setStudioImgFailed(true);
+                    }}
                     className="w-full h-full object-cover"
                   />
                 ) : (

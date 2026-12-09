@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Zap } from 'lucide-react';
+import { getImageProxyUrl, normalizeDirectExternalImageUrl } from '../utils/courseCoversCache';
 
 interface BrandLogoProps {
   customLogoUrl?: string;
@@ -36,14 +37,31 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     '3xl': 'w-20 h-20 sm:w-24 sm:h-24',
   };
 
-  if (customLogoUrl && !imgFailed) {
+  const normalizedLogoUrl = customLogoUrl
+    ? customLogoUrl.startsWith('data:')
+      ? customLogoUrl
+      : normalizeDirectExternalImageUrl(customLogoUrl)
+    : '';
+
+  if (normalizedLogoUrl && !imgFailed) {
     return (
       <div className={`rounded-2xl overflow-hidden shrink-0 shadow-md ${sizeMap[size]}`}>
         <img
-          src={customLogoUrl}
+          src={normalizedLogoUrl}
           alt="شعار منصة أقسام رعد"
           referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
+          onError={(ev) => {
+            const imgEl = ev.currentTarget;
+            if (imgEl.dataset.proxyTried !== '1') {
+              const proxyUrl = getImageProxyUrl(customLogoUrl);
+              if (proxyUrl) {
+                imgEl.dataset.proxyTried = '1';
+                imgEl.src = proxyUrl;
+                return;
+              }
+            }
+            setImgFailed(true);
+          }}
           className="w-full h-full object-contain"
           loading="eager"
           decoding="sync"

@@ -125,7 +125,9 @@ import {
   getVersionedCoverUrl,
   hydrateCoursesWithPersistedCovers,
   invalidateCourseCoverBrowserCache,
+  isLegacyServerUploadsPath,
   isLikelyNonDirectImageUrl,
+  normalizeDirectExternalImageUrl,
   pushCourseCoversToServer,
   pushCourseCoversToServerSilent,
   readCourseCoverBlobFromCacheStorage,
@@ -169,8 +171,10 @@ import {
   fetchServerStudentsDirectoryMeta,
   fetchServerStudentsDirectorySnapshot,
   getAllLocalFallbackStudents,
+  isAdminStudentsDirectoryLoaded,
   loadAdminStudentsDirectory,
   loadCachedStudentsCount,
+  markAdminStudentsDirectoryLoaded,
   markAdminStudentsPinned,
   pushStudentToServerDirectorySilent,
   pushStudentsListToServerDirectorySilent,
@@ -370,6 +374,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     ensureLegacyBansResetOnce();
     return loadAdminStudentsDirectory().map(normalizeStudentPostBanReset);
   });
+  const [hasLoadedStudentsDir, setHasLoadedStudentsDir] = useState<boolean>(() => {
+    return isAdminStudentsDirectoryLoaded() || loadAdminStudentsDirectory().length > 1;
+  });
+  const hasLoadedStudentsDirRef = useRef<boolean>(hasLoadedStudentsDir);
+  useEffect(() => {
+    hasLoadedStudentsDirRef.current = hasLoadedStudentsDir;
+  }, [hasLoadedStudentsDir]);
+
   const [stableStudentCount, setStableStudentCount] = useState<number>(() => {
     ensureLegacyBansResetOnce();
     return Math.max(loadAdminStudentsDirectory().length, loadCachedStudentsCount());
@@ -378,7 +390,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const serverDirectoryVersionRef = useRef<number>(0);
   useEffect(() => {
     studentsRef.current = students;
-    if (adminStudentsSyncedThisSession) {
+    if (adminStudentsSyncedThisSession && hasLoadedStudentsDirRef.current) {
       setStableStudentCount(students.length);
     } else if (students.length > 0) {
       setStableStudentCount((prev) => Math.max(prev, students.length));
@@ -412,8 +424,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (unchanged) return;
       studentsRef.current = nextActive;
       setStudents(nextActive);
+      if (nextActive.length > 1) {
+        hasLoadedStudentsDirRef.current = true;
+        setHasLoadedStudentsDir(true);
+      }
       setStableStudentCount((prev) =>
-        action === 'remove' || action === 'replace' ? nextActive.length : Math.max(prev, nextActive.length)
+        action === 'remove' || (action === 'replace' && hasLoadedStudentsDirRef.current)
+          ? nextActive.length
+          : Math.max(prev, nextActive.length)
       );
     });
   }, []);
@@ -985,6 +1003,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             ? mergeAuthoritativeRemoteStudents(serverSnap.students)
             : filterActiveStudentsList(getAllLocalFallbackStudents(serverSnap.students));
         if (mergedServer.length > 0 && (mergedServer.length >= studentsRef.current.length || serverSnap.firestoreCount !== null)) {
+          const isFullServerList =
+            mergedServer.length > 1 ||
+            (serverSnap.firestoreCount !== null && mergedServer.length >= serverSnap.firestoreCount);
           studentsRef.current = mergedServer;
           setStudents(mergedServer);
           const expectedCount =
@@ -994,7 +1015,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           setStableStudentCount((prev) =>
             serverSnap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
           );
-          saveAdminStudentsDirectory(mergedServer, { emit: false });
+          saveAdminStudentsDirectory(mergedServer, {
+            emit: false,
+            markDirectoryLoaded: isFullServerList,
+          });
+          if (isFullServerList) {
+            hasLoadedStudentsDirRef.current = true;
+            setHasLoadedStudentsDir(true);
+            markAdminStudentsDirectoryLoaded(true);
+          }
           markAdminStudentsPinned(mergedServer.length);
           setStudentsRefreshError(null);
           if (serverSnap.firestoreCount !== null) {
@@ -1049,6 +1078,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const canUseCooldown =
       !forceFull &&
       !bypassCooldown &&
+      hasLoadedStudentsDirRef.current &&
       Date.now() - lastCheckedAt < COUNT_CHECK_COOLDOWN_MS &&
       studentsRef.current.length > 1;
     if (canUseCooldown) {
@@ -1082,6 +1112,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const savedMeta = readSyncedFirestoreCountMeta();
       const needsFullDocsFetch =
         forceFull ||
+        !hasLoadedStudentsDirRef.current ||
         !savedMeta ||
         firestoreCount !== savedMeta.firestoreCount ||
         studentsRef.current.length < Math.min(firestoreCount, savedMeta.activeCount) ||
@@ -1089,6 +1120,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       if (!needsFullDocsFetch) {
         adminStudentsSyncedThisSession = true;
+        hasLoadedStudentsDirRef.current = true;
+        setHasLoadedStudentsDir(true);
+        markAdminStudentsDirectoryLoaded(true);
         setStudentsQuotaBlockedNotice(false);
         if (studentsRef.current.length > 0) {
           markAdminStudentsPinned(studentsRef.current.length);
@@ -1134,10 +1168,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setStudents(activeUsers);
       setStableStudentCount(activeUsers.length);
       adminStudentsSyncedThisSession = true;
+      hasLoadedStudentsDirRef.current = true;
+      setHasLoadedStudentsDir(true);
       setStudentsQuotaBlockedNotice(false);
       setStudentsRefreshError(null);
       syncedAdminStudentAttemptIds.clear();
-      saveAdminStudentsDirectory(activeUsers, { emit: false });
+      saveAdminStudentsDirectory(activeUsers, {
+        emit: false,
+        allowEmpty: firestoreCount === 0,
+        markDirectoryLoaded: true,
+      });
+      markAdminStudentsDirectoryLoaded(true);
       markAdminStudentsPinned(activeUsers.length);
       saveSyncedFirestoreCountMeta(firestoreCount, activeUsers.length);
       if (activeUsers.length > 0) {
@@ -1290,73 +1331,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       isCancelled: () => cancelled,
     });
 
-    // 3. Real-time Server-Sent Events stream (0 Firestore reads/writes) for instant login/delete propagation
+    // 3. Real-time Server-Sent Events stream (Preview Express only; skipped cleanly on Vercel 404 to prevent reconnect loops)
     let eventSource: EventSource | null = null;
-    try {
-      if (typeof EventSource !== 'undefined') {
-        eventSource = new EventSource('/api/students-directory/events');
-        eventSource.onmessage = (ev) => {
-          if (cancelled) return;
-          try {
-            const payload = JSON.parse(ev.data || '{}');
-            const incomingVersion = typeof payload.version === 'number' ? payload.version : 0;
-            const incomingCount = typeof payload.count === 'number' ? payload.count : -1;
-            const shouldPull =
-              payload.type === 'updated' ||
-              incomingVersion > serverDirectoryVersionRef.current ||
-              (incomingCount >= 0 && incomingCount !== studentsRef.current.length);
-            if (!shouldPull) return;
-
-            if (incomingVersion > serverDirectoryVersionRef.current) {
-              serverDirectoryVersionRef.current = incomingVersion;
-            }
-            void fetchServerStudentsDirectorySnapshot().then((snap) => {
-              if (cancelled || !snap) return;
-              serverDirectoryVersionRef.current = Math.max(
-                serverDirectoryVersionRef.current,
-                snap.version || 0
-              );
-              const nextList =
-                snap.firestoreCount !== null
-                  ? mergeAuthoritativeRemoteStudents(snap.students)
-                  : filterActiveStudentsList(getAllLocalFallbackStudents(snap.students));
-              // Never allow an empty or shrunk snapshot to erase previously loaded students unless explicitly purged
-              if (nextList.length === 0 && studentsRef.current.length > 0) return;
-              if (
-                payload.reason !== 'purge' &&
-                payload.reason !== 'unban' &&
-                nextList.length < studentsRef.current.length
-              ) {
-                return;
-              }
-              studentsRef.current = nextList;
-              setStudents(nextList);
-              const expectedCount =
-                snap.firestoreCount !== null
-                  ? Math.max(nextList.length, snap.firestoreCount)
-                  : nextList.length;
-              setStableStudentCount((prev) =>
-                snap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
-              );
-              saveAdminStudentsDirectory(nextList, { emit: false });
-              if (snap.firestoreQuotaBlocked && nextList.length === 0) {
-                setStudentsQuotaBlockedNotice(true);
-              }
-              if (snap.firestoreCount !== null) {
-                saveSyncedFirestoreCountMeta(snap.firestoreCount, nextList.length);
-                if (nextList.length >= snap.firestoreCount) {
-                  adminStudentsSyncedThisSession = true;
-                  setStudentsQuotaBlockedNotice(false);
-                }
-              }
-            });
-          } catch {}
-        };
-      }
-    } catch {}
-
-    // 4. Lightweight visibility/focus server check ONLY (0 Firestore reads/polling after 1-3 minutes — "نوفر نوفر نوفر")
+    let focusListenersAttached = false;
     let lastFocusMetaCheckAt = 0;
+
     const handleVisibilityOrFocus = () => {
       if (cancelled || document.visibilityState === 'hidden') return;
       const now = Date.now();
@@ -1381,14 +1360,106 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               studentsRef.current = merged;
               setStudents(merged);
               setStableStudentCount((prev) => Math.max(prev, merged.length));
-              saveAdminStudentsDirectory(merged, { emit: false });
+              saveAdminStudentsDirectory(merged, {
+                emit: false,
+                markDirectoryLoaded: merged.length > 1 || hasLoadedStudentsDirRef.current,
+              });
+              if (merged.length > 1) {
+                hasLoadedStudentsDirRef.current = true;
+                setHasLoadedStudentsDir(true);
+              }
             }
           });
         }
       });
     };
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    void fetchServerStudentsDirectoryMeta(false).then((meta) => {
+      if (cancelled || !meta) return;
+
+      try {
+        if (typeof EventSource !== 'undefined') {
+          eventSource = new EventSource('/api/students-directory/events');
+          eventSource.onmessage = (ev) => {
+            if (cancelled) return;
+            try {
+              const payload = JSON.parse(ev.data || '{}');
+              const incomingVersion = typeof payload.version === 'number' ? payload.version : 0;
+              const incomingCount = typeof payload.count === 'number' ? payload.count : -1;
+              const shouldPull =
+                payload.type === 'updated' ||
+                incomingVersion > serverDirectoryVersionRef.current ||
+                (incomingCount >= 0 && incomingCount !== studentsRef.current.length);
+              if (!shouldPull) return;
+
+              if (incomingVersion > serverDirectoryVersionRef.current) {
+                serverDirectoryVersionRef.current = incomingVersion;
+              }
+              void fetchServerStudentsDirectorySnapshot().then((snap) => {
+                if (cancelled || !snap) return;
+                serverDirectoryVersionRef.current = Math.max(
+                  serverDirectoryVersionRef.current,
+                  snap.version || 0
+                );
+                const nextList =
+                  snap.firestoreCount !== null
+                    ? mergeAuthoritativeRemoteStudents(snap.students)
+                    : filterActiveStudentsList(getAllLocalFallbackStudents(snap.students));
+                if (nextList.length === 0 && studentsRef.current.length > 0) return;
+                if (
+                  payload.reason !== 'purge' &&
+                  payload.reason !== 'unban' &&
+                  nextList.length < studentsRef.current.length
+                ) {
+                  return;
+                }
+                const isFullList =
+                  nextList.length > 1 ||
+                  (snap.firestoreCount !== null && nextList.length >= snap.firestoreCount);
+                studentsRef.current = nextList;
+                setStudents(nextList);
+                const expectedCount =
+                  snap.firestoreCount !== null
+                    ? Math.max(nextList.length, snap.firestoreCount)
+                    : nextList.length;
+                setStableStudentCount((prev) =>
+                  snap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
+                );
+                saveAdminStudentsDirectory(nextList, {
+                  emit: false,
+                  markDirectoryLoaded: isFullList,
+                });
+                if (isFullList) {
+                  hasLoadedStudentsDirRef.current = true;
+                  setHasLoadedStudentsDir(true);
+                }
+                if (snap.firestoreQuotaBlocked && nextList.length === 0) {
+                  setStudentsQuotaBlockedNotice(true);
+                }
+                if (snap.firestoreCount !== null) {
+                  saveSyncedFirestoreCountMeta(snap.firestoreCount, nextList.length);
+                  if (nextList.length >= snap.firestoreCount) {
+                    adminStudentsSyncedThisSession = true;
+                    setStudentsQuotaBlockedNotice(false);
+                  }
+                }
+              });
+            } catch {}
+          };
+          eventSource.onerror = () => {
+            if (eventSource && eventSource.readyState === EventSource.CLOSED) {
+              try {
+                eventSource.close();
+              } catch {}
+            }
+          };
+        }
+      } catch {}
+
+      window.addEventListener('focus', handleVisibilityOrFocus);
+      document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+      focusListenersAttached = true;
+    });
 
     return () => {
       cancelled = true;
@@ -1397,8 +1468,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           eventSource.close();
         } catch {}
       }
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (focusListenersAttached) {
+        window.removeEventListener('focus', handleVisibilityOrFocus);
+        document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      }
     };
   }, [systemSettings.catalogUpdatedAt]);
 
@@ -1707,7 +1780,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       let serverAccounts: BannedAccountMetaEntry[] = [];
       try {
         const res = await fetch('/api/admin/banned-accounts');
-        if (res.ok) {
+        const ctype = res.headers.get('content-type') || '';
+        if (res.ok && ctype.includes('application/json')) {
           const data = await res.json();
           if (Array.isArray(data?.accounts)) {
             serverAccounts = data.accounts;
@@ -2678,12 +2752,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleOpenEditCourse = (course: CourseItem) => {
     const persistedCover = getPersistedCourseCoverEntry(course.id);
     let resolvedFormImage = (course.imageUrl || '').trim();
-    if (!resolvedFormImage || isLikelyNonDirectImageUrl(resolvedFormImage)) {
+    if (
+      !resolvedFormImage ||
+      isLikelyNonDirectImageUrl(resolvedFormImage) ||
+      isLegacyServerUploadsPath(resolvedFormImage)
+    ) {
       resolvedFormImage =
         persistedCover?.dataUrl ||
         getVersionedCoverUrl(course.id, persistedCover?.serverImageUrl, persistedCover?.updatedAt || course.imageVersion) ||
-        (!isLikelyNonDirectImageUrl(persistedCover?.imageUrl) ? persistedCover?.imageUrl || '' : '') ||
-        resolvedFormImage;
+        (!isLikelyNonDirectImageUrl(persistedCover?.imageUrl) && !isLegacyServerUploadsPath(persistedCover?.imageUrl)
+          ? persistedCover?.imageUrl || ''
+          : '') ||
+        (isLegacyServerUploadsPath(resolvedFormImage) ? '' : resolvedFormImage);
     }
 
     setEditingCourse(course);
@@ -2702,8 +2782,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const uploadCourseImageDirectFallback = async (
     file: File,
-    target: 'cover' | 'bank1' | 'bank2'
+    target: 'cover' | 'bank1' | 'bank2',
+    rawDataFallback?: string
   ): Promise<boolean> => {
+    const applyResolvedUrl = (resolvedUrl: string, serverUrl?: string) => {
+      if (target === 'cover') {
+        setCourseFormImage(resolvedUrl);
+        if (editingCourse?.id) {
+          saveCourseCoverLocally(editingCourse.id, resolvedUrl, {
+            ...(resolvedUrl.startsWith('data:image/') ? { dataUrl: resolvedUrl } : {}),
+            ...(serverUrl ? { serverImageUrl: serverUrl } : {}),
+            version: Date.now(),
+            forceRefresh: true,
+            emit: true,
+          });
+        }
+      } else if (target === 'bank1') {
+        setCourseFormBank1(resolvedUrl);
+      } else {
+        setCourseFormBank2(resolvedUrl);
+      }
+    };
+
     try {
       const fd = new FormData();
       fd.append('file', file);
@@ -2711,30 +2811,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         method: 'POST',
         body: fd,
       });
-      if (!resp.ok) return false;
-      const data = await resp.json().catch(() => null);
-      const uploadedUrl = data?.localUrl || data?.url || '';
-      if (!uploadedUrl) return false;
-      if (target === 'cover') {
-        setCourseFormImage(uploadedUrl);
-        if (editingCourse?.id) {
-          saveCourseCoverLocally(editingCourse.id, uploadedUrl, {
-            serverImageUrl: uploadedUrl,
-            version: Date.now(),
-            forceRefresh: true,
-            emit: true,
-          });
+      const ctype = resp.headers.get('content-type') || '';
+      if (resp.ok && ctype.includes('application/json')) {
+        const data = await resp.json().catch(() => null);
+        const uploadedUrl = data?.localUrl || data?.url || '';
+        if (uploadedUrl) {
+          applyResolvedUrl(uploadedUrl, uploadedUrl);
+          notifySave(`تم رفع وحفظ الصورة "${file.name}" بنجاح 🖼️`);
+          return true;
         }
-      } else if (target === 'bank1') {
-        setCourseFormBank1(uploadedUrl);
-      } else {
-        setCourseFormBank2(uploadedUrl);
       }
-      notifySave(`تم رفع وحفظ الصورة "${file.name}" بنجاح 🖼️`);
+    } catch {}
+
+    // Fallback for static/serverless hosts (Vercel) when Express /api/upload isn't present
+    if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 900_000) {
+      applyResolvedUrl(rawDataFallback);
+      notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
       return true;
-    } catch {
-      return false;
     }
+    return false;
   };
 
   const handleCourseFileUpload = (e: React.ChangeEvent<HTMLInputElement>, target: 'cover' | 'bank1' | 'bank2') => {
@@ -2802,16 +2897,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           finishUploadFlag();
           notifySave(`تم تجهيز وضغط الصورة "${file.name}" بنجاح 🖼️`);
         } catch {
-          void uploadCourseImageDirectFallback(file, target).then((ok) => {
+          void uploadCourseImageDirectFallback(file, target, rawData).then((ok) => {
             finishUploadFlag();
-            if (!ok) notifySave('حدث خطأ أثناء معالجة الصورة');
+            if (!ok) notifySave('حدث خطأ أثناء معالجة الصورة — يمكنك تقليل حجمها أو وضع رابط مباشر');
           });
         }
       };
       img.onerror = () => {
-        void uploadCourseImageDirectFallback(file, target).then((ok) => {
+        void uploadCourseImageDirectFallback(file, target, rawData).then((ok) => {
           finishUploadFlag();
-          if (!ok) notifySave('حدث خطأ أثناء معالجة الصورة');
+          if (!ok) notifySave('حدث خطأ أثناء معالجة الصورة — يمكنك استخدام رابط مباشر');
         });
       };
       img.src = rawData;
@@ -2858,9 +2953,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const courseId = editingCourse ? editingCourse.id : `course_${Date.now()}`;
       const courseRef = doc(db, 'courses', courseId);
-      const finalImageUrl =
-        courseFormImage.trim() ||
-        DEFAULT_COURSE_COVER_FALLBACK;
+      const rawImg = courseFormImage.trim();
+      const finalImageUrl = rawImg
+        ? rawImg.startsWith('data:')
+          ? rawImg
+          : normalizeDirectExternalImageUrl(rawImg)
+        : DEFAULT_COURSE_COVER_FALLBACK;
       const catalogVersion = Date.now();
       const imageVersion =
         hasCourseImageChanged || !editingCourse?.imageVersion
@@ -2897,10 +2995,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         await invalidateCourseCoverBrowserCache(courseId);
       }
 
-      // Persist course cover across browser localStorage, Cache Storage, and server vault with cache-busting version
+      // Persist course cover across browser localStorage, Cache Storage, and server/Vercel cache with cache-busting version
       saveCourseCoverLocally(courseId, finalImageUrl, {
         dataUrl: finalImageUrl.startsWith('data:image/') ? finalImageUrl : undefined,
-        serverImageUrl: `/api/course-covers/${encodeURIComponent(courseId)}/image?v=${imageVersion}`,
         version: imageVersion,
         forceRefresh: hasCourseImageChanged,
         emit: true,
@@ -5062,14 +5159,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <div className="grid grid-cols-2 gap-2">
                               <div className="relative aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center">
                                 {course.bankAccountImage1 ? (
-                                  <img src={course.bankAccountImage1} alt="حساب 1" className="w-full h-full object-cover" />
+                                  <img
+                                    src={course.bankAccountImage1}
+                                    referrerPolicy="no-referrer"
+                                    onError={(ev) => {
+                                      const imgEl = ev.currentTarget;
+                                      if (imgEl.dataset.proxyTried === '1') return;
+                                      const proxyUrl = getImageProxyUrl(course.bankAccountImage1);
+                                      if (proxyUrl) {
+                                        imgEl.dataset.proxyTried = '1';
+                                        imgEl.src = proxyUrl;
+                                      }
+                                    }}
+                                    alt="حساب 1"
+                                    className="w-full h-full object-cover"
+                                  />
                                 ) : (
                                   <span className="text-[10px] text-slate-500">لا توجد صورة 1</span>
                                 )}
                               </div>
                               <div className="relative aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center">
                                 {course.bankAccountImage2 ? (
-                                  <img src={course.bankAccountImage2} alt="حساب 2" className="w-full h-full object-cover" />
+                                  <img
+                                    src={course.bankAccountImage2}
+                                    referrerPolicy="no-referrer"
+                                    onError={(ev) => {
+                                      const imgEl = ev.currentTarget;
+                                      if (imgEl.dataset.proxyTried === '1') return;
+                                      const proxyUrl = getImageProxyUrl(course.bankAccountImage2);
+                                      if (proxyUrl) {
+                                        imgEl.dataset.proxyTried = '1';
+                                        imgEl.src = proxyUrl;
+                                      }
+                                    }}
+                                    alt="حساب 2"
+                                    className="w-full h-full object-cover"
+                                  />
                                 ) : (
                                   <span className="text-[10px] text-slate-500">لا توجد صورة 2</span>
                                 )}
@@ -5134,6 +5259,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* ================= TAB 1: STUDENTS ================= */}
         {activeTab === 'students' && (() => {
           const { unspecifiedCount, vipCount, pausedCount, activeCount, blockedCount } = studentSummary;
+          const showLoadStudentsPrompt =
+            students.length === 0 ||
+            (!hasLoadedStudentsDir && !adminStudentsSyncedThisSession && students.length <= 1);
 
           return (
             <div className="space-y-5">
@@ -5196,7 +5324,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               )}
 
-              {students.length === 0 && (
+              {showLoadStudentsPrompt && (
                 <div className="rounded-3xl border-2 border-indigo-500/40 bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-950 p-6 sm:p-8 text-center space-y-4 shadow-xl">
                   <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center mx-auto">
                     <Users className="w-6 h-6" />

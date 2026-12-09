@@ -36,6 +36,7 @@ const UNVERSIONED_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 export const SETTINGS_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
 export const USER_PROFILE_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
 const SETTINGS_FETCHED_AT_KEY = 'raad_settings_fetched_at_v1';
+const SETTINGS_BOOT_SYNCED_KEY = 'raad_settings_boot_synced_v1';
 const getUserProfileFetchedAtKey = (userId: string) => `raad_user_profile_fetched_at_${userId}`;
 const CATALOG_UPDATED_EVENT = 'raad-catalog-updated';
 
@@ -66,6 +67,10 @@ export function isSettingsCacheFresh(maxAgeMs = SETTINGS_CACHE_TTL_MS): boolean 
   if (typeof window === 'undefined') return false;
   try {
     if (!localStorage.getItem('raad_cached_system_settings')) return false;
+    // Allow 1 single 1-doc settings/version check per fresh page load/visit so Vercel deploys & admin edits sync across devices immediately ("نوفر نوفر نوفر")
+    if (sessionStorage.getItem(SETTINGS_BOOT_SYNCED_KEY) !== '1') {
+      return false;
+    }
     const ts = Number(localStorage.getItem(SETTINGS_FETCHED_AT_KEY) || '0');
     return ts > 0 && Date.now() - ts < maxAgeMs;
   } catch {
@@ -77,6 +82,7 @@ export function markSettingsSynced(): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(SETTINGS_FETCHED_AT_KEY, String(Date.now()));
+    sessionStorage.setItem(SETTINGS_BOOT_SYNCED_KEY, '1');
   } catch {}
 }
 
@@ -84,6 +90,7 @@ export function clearSettingsSyncMeta(): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(SETTINGS_FETCHED_AT_KEY);
+    sessionStorage.removeItem(SETTINGS_BOOT_SYNCED_KEY);
   } catch {}
 }
 
@@ -550,8 +557,10 @@ export function getCachedCatalogSnapshot(): CatalogSnapshot {
   };
 }
 
+let expressCatalogSnapshotUnavailable = false;
+
 function pushServerCatalogSnapshotSilent(snapshot: CatalogSnapshot, version?: number, deletedIds?: CatalogDeletedIds): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || expressCatalogSnapshotUnavailable) return;
   try {
     const compactSnapshot: CatalogSnapshot = {
       courses: snapshot.courses,
@@ -572,13 +581,18 @@ function pushServerCatalogSnapshotSilent(snapshot: CatalogSnapshot, version?: nu
       }),
       signal: controller.signal,
     })
+      .then((resp) => {
+        if (resp.status === 404 || resp.status === 405) {
+          expressCatalogSnapshotUnavailable = true;
+        }
+      })
       .catch(() => {})
       .finally(() => window.clearTimeout(timer));
   } catch {}
 }
 
 async function fetchServerCatalogSnapshotFallback(): Promise<CatalogSnapshot | null> {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || expressCatalogSnapshotUnavailable) return null;
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 1100);
@@ -587,9 +601,16 @@ async function fetchServerCatalogSnapshotFallback(): Promise<CatalogSnapshot | n
       signal: controller.signal,
     }).finally(() => window.clearTimeout(timer));
 
+    if (resp.status === 404 || resp.status === 405) {
+      expressCatalogSnapshotUnavailable = true;
+      return null;
+    }
     if (!resp.ok) return null;
     const contentType = resp.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) return null;
+    if (!contentType.includes('application/json')) {
+      expressCatalogSnapshotUnavailable = true;
+      return null;
+    }
 
     const data = await resp.json();
     const snap = (data?.snapshot || data) as Partial<UnifiedCatalogStorage> | null;
@@ -1014,7 +1035,7 @@ let inFlightServerSnapshotCheck: Promise<CatalogSnapshot | null> | null = null;
  * catalog version was saved by Admin on another device/browser and syncs it immediately.
  */
 export async function checkAndSyncNewerServerCatalog(forceCheck = false): Promise<CatalogSnapshot | null> {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || expressCatalogSnapshotUnavailable) return null;
   const now = Date.now();
   if (!forceCheck && inFlightServerSnapshotCheck) {
     return inFlightServerSnapshotCheck;
@@ -1034,9 +1055,16 @@ export async function checkAndSyncNewerServerCatalog(forceCheck = false): Promis
         signal: controller.signal,
       }).finally(() => window.clearTimeout(timer));
 
+      if (metaResp.status === 404 || metaResp.status === 405) {
+        expressCatalogSnapshotUnavailable = true;
+        return null;
+      }
       if (!metaResp.ok) return null;
       const ctype = metaResp.headers.get('content-type') || '';
-      if (!ctype.includes('application/json')) return null;
+      if (!ctype.includes('application/json')) {
+        expressCatalogSnapshotUnavailable = true;
+        return null;
+      }
 
       const meta = await metaResp.json().catch(() => null);
       const serverVersion = Number(meta?.version) || 0;
