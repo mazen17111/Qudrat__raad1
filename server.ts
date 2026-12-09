@@ -3356,7 +3356,7 @@ app.get('/api/students-directory', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const currentBefore = getCombinedActiveStudentsDirectory();
   const forceSync = String(req.query.sync || '') === '1';
-  if (forceSync || lastServerFirestoreSyncedCount === null || currentBefore.length <= 1) {
+  if (forceSync || (currentBefore.length <= 1 && lastServerFirestoreSyncedCount === null)) {
     await Promise.race([
       syncServerStudentsFromFirestoreByCount(forceSync),
       new Promise<void>((resolve) => setTimeout(resolve, 2500)),
@@ -3953,7 +3953,58 @@ async function cacheServerCourseCover(
     } catch {}
   }
 
-  // Case 2: External HTTP/HTTPS URL -> download and vault on server disk
+  // Case 2: Local server upload path (/uploads/...) -> vault directly onto course cover file
+  if (cleanUrl.startsWith('/uploads/')) {
+    try {
+      const rel = cleanUrl.split('?')[0].replace(/^\/uploads\//, '');
+      const absCandidate = path.resolve(uploadBaseDir, rel);
+      if (absCandidate.startsWith(uploadBaseDir) && fs.existsSync(absCandidate)) {
+        const buffer = fs.readFileSync(absCandidate);
+        if (buffer.length > 0 && buffer.length <= 6 * 1024 * 1024) {
+          const mimeType = normalizeServedMimeType('', absCandidate);
+          const ext = getExtFromImageMime(mimeType);
+          const fileName = `course_cover_${safeId}.${ext}`;
+          cleanupOldCourseCoverFiles(safeId, fileName);
+          fs.writeFileSync(path.join(imagesDir, fileName), buffer);
+          const inlineFallback =
+            buffer.length <= 240_000 ? `data:${mimeType};base64,${buffer.toString('base64')}` : undefined;
+          const entry: ServerCourseCoverEntry = {
+            courseId: cleanId,
+            imageUrl: serverImageUrl,
+            localFileName: fileName,
+            mimeType,
+            ...(inlineFallback ? { dataUrl: inlineFallback } : {}),
+            serverImageUrl,
+            updatedAt: nextVersion,
+          };
+          serverCourseCoversCache.set(cleanId, entry);
+          saveCourseCoversMetadataToDisk();
+          syncCoverIntoServerCatalog(entry);
+          return entry;
+        }
+      }
+    } catch {}
+  }
+
+  // Case 3: Pointing directly to our own /api/course-covers/:id/image -> keep existing vaulted file intact
+  if (cleanUrl.startsWith('/api/course-covers/') && existing?.localFileName) {
+    const existingDiskPath = path.join(imagesDir, path.basename(existing.localFileName));
+    if (fs.existsSync(existingDiskPath)) {
+      const ts = Math.max(Number(existing.updatedAt) || 0, parsedIncomingVer, Date.now());
+      const keptEntry: ServerCourseCoverEntry = {
+        ...existing,
+        imageUrl: buildVersionedServerCoverUrl(cleanId, ts),
+        serverImageUrl: buildVersionedServerCoverUrl(cleanId, ts),
+        updatedAt: ts,
+      };
+      serverCourseCoversCache.set(cleanId, keptEntry);
+      saveCourseCoversMetadataToDisk();
+      syncCoverIntoServerCatalog(keptEntry);
+      return keptEntry;
+    }
+  }
+
+  // Case 4: External HTTP/HTTPS URL -> download and vault on server disk
   if (isSafeExternalImageUrl(cleanUrl)) {
     try {
       const controller = new AbortController();
@@ -3998,16 +4049,20 @@ async function cacheServerCourseCover(
     } catch {}
   }
 
-  // Record updated URL even if remote download failed temporarily; drop stale cached file if URL changed
-  if (urlChanged) {
+  // Preserve valid local file if URL looks non-direct (.html webpage) or external download failed temporarily
+  const cleanIsNonDirect = /\.(html?|php|aspx?|jsp)(\?.*|#.*)?$/i.test(cleanUrl);
+  const preserveExistingLocal =
+    Boolean(existing?.localFileName) &&
+    (!urlChanged || cleanIsNonDirect);
+  if (urlChanged && !cleanIsNonDirect) {
     cleanupOldCourseCoverFiles(safeId);
   }
   const fallbackEntry: ServerCourseCoverEntry = {
     courseId: cleanId,
     imageUrl: cleanUrl,
-    ...(!urlChanged && existing?.localFileName ? { localFileName: existing.localFileName } : {}),
-    ...(!urlChanged && existing?.mimeType ? { mimeType: existing.mimeType } : {}),
-    ...(!urlChanged && existing?.dataUrl ? { dataUrl: existing.dataUrl } : {}),
+    ...(preserveExistingLocal && existing?.localFileName ? { localFileName: existing.localFileName } : {}),
+    ...(preserveExistingLocal && existing?.mimeType ? { mimeType: existing.mimeType } : {}),
+    ...(preserveExistingLocal && existing?.dataUrl ? { dataUrl: existing.dataUrl } : {}),
     serverImageUrl,
     updatedAt: nextVersion,
   };

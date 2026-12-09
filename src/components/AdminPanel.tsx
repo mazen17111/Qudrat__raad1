@@ -119,10 +119,18 @@ import {
 } from '../utils/firestoreCache';
 import {
   cacheCourseCoverAssets,
+  getFallbackCourseCoverCandidates,
+  getPersistedCourseCoverEntry,
   getVersionedCoverUrl,
+  hydrateCoursesWithPersistedCovers,
   invalidateCourseCoverBrowserCache,
+  isLikelyNonDirectImageUrl,
+  pushCourseCoversToServer,
   pushCourseCoversToServerSilent,
+  readCourseCoverBlobFromCacheStorage,
   saveCourseCoverLocally,
+  subscribeCourseCoversUpdated,
+  syncCourseCoversFromServerFallback,
 } from '../utils/courseCoversCache';
 import {
   clearPendingNotificationsSync,
@@ -202,6 +210,108 @@ let adminStudentsSyncedThisSession = false;
 let adminBannedAccountsSyncedThisSession = false;
 const syncedAdminStudentAttemptIds = new Set<string>();
 
+const DEFAULT_COURSE_COVER_FALLBACK =
+  'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80';
+
+const AdminCourseCoverPreview: React.FC<{
+  courseId?: string;
+  imageUrl?: string;
+  imageVersion?: number;
+  alt: string;
+  className?: string;
+  emptyLabel?: string;
+  onUseDefaultCover?: () => void;
+}> = ({
+  courseId,
+  imageUrl,
+  imageVersion,
+  alt,
+  className = 'w-full h-full object-cover',
+  emptyLabel = 'لا توجد صورة غلاف مرفوعة — يمكنك رفع صورة أو وضع رابط مباشر',
+  onUseDefaultCover,
+}) => {
+  const [cacheBlobUrl, setCacheBlobUrl] = useState<string | null>(null);
+  const [coverTick, setCoverTick] = useState(0);
+  const [candidateIdx, setCandidateIdx] = useState(0);
+
+  const candidates = useMemo(() => {
+    const list = getFallbackCourseCoverCandidates(courseId, imageUrl, imageVersion);
+    if (cacheBlobUrl && !list.includes(cacheBlobUrl)) {
+      return [cacheBlobUrl, ...list];
+    }
+    return list;
+  }, [courseId, imageUrl, imageVersion, cacheBlobUrl, coverTick]);
+
+  useEffect(() => {
+    setCandidateIdx(0);
+    setCacheBlobUrl(null);
+  }, [courseId, imageUrl, imageVersion]);
+
+  useEffect(() => {
+    if (!courseId) return;
+    let cancelled = false;
+    const loadBlob = () => {
+      void readCourseCoverBlobFromCacheStorage(courseId, imageUrl, imageVersion).then((blobUrl) => {
+        if (!cancelled) {
+          setCacheBlobUrl(blobUrl);
+        }
+      });
+    };
+    loadBlob();
+    const unsub = subscribeCourseCoversUpdated(() => {
+      if (!cancelled) {
+        setCandidateIdx(0);
+        setCoverTick((t) => t + 1);
+        loadBlob();
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [courseId, imageUrl, imageVersion]);
+
+  const activeSrc = candidates[candidateIdx];
+
+  if (activeSrc) {
+    return (
+      <img
+        key={`${courseId || 'draft'}_${activeSrc}_${imageVersion || 0}`}
+        src={activeSrc}
+        referrerPolicy="no-referrer"
+        alt={alt}
+        onLoad={() => {
+          if (courseId && !activeSrc.startsWith('blob:')) {
+            void cacheCourseCoverAssets(courseId, activeSrc, { version: imageVersion });
+          }
+        }}
+        onError={() => {
+          setCandidateIdx((idx) => idx + 1);
+        }}
+        className={className}
+      />
+    );
+  }
+
+  return (
+    <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 text-center bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/60 text-slate-400">
+      <BookOpen className="w-8 h-8 text-indigo-400/80" />
+      <span className="text-[11px] font-bold leading-snug max-w-[260px]">
+        {imageUrl?.trim() ? 'تعذر تحميل رابط الصورة المحدد' : emptyLabel}
+      </span>
+      {onUseDefaultCover && (
+        <button
+          type="button"
+          onClick={onUseDefaultCover}
+          className="px-3 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold transition cursor-pointer"
+        >
+          استخدام الغلاف الافتراضي
+        </button>
+      )}
+    </div>
+  );
+};
+
 interface AdminPanelProps {
   onExit: () => void;
   systemSettings: SystemSettings;
@@ -271,21 +381,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Live sync whenever a student logs in, registers, or is deleted locally or in another browser tab
   useEffect(() => {
-    return subscribeStudentsDirectory((updatedList) => {
-      const active = filterActiveStudentsList(updatedList);
+    return subscribeStudentsDirectory((updatedList, _count, action) => {
+      const incomingActive = filterActiveStudentsList(updatedList);
       const current = studentsRef.current;
+
+      // Never allow a partial 1-student login broadcast from another tab/component to shrink a loaded multi-student directory
+      let nextActive = incomingActive;
+      if (action === 'upsert' && current.length > 1 && incomingActive.length < current.length) {
+        const byId = new Map<string, StudentUser>();
+        current.forEach((st) => byId.set(st.id, st));
+        incomingActive.forEach((st) => {
+          const prev = byId.get(st.id);
+          byId.set(st.id, prev ? { ...prev, ...st } : st);
+        });
+        nextActive = filterActiveStudentsList(Array.from(byId.values()));
+      }
+
       const unchanged =
-        active.length === current.length &&
-        active.every((s, idx) => s.id === current[idx]?.id && s.isIndividuallyBlocked === current[idx]?.isIndividuallyBlocked);
+        nextActive.length === current.length &&
+        nextActive.every((s, idx) => s.id === current[idx]?.id && s.isIndividuallyBlocked === current[idx]?.isIndividuallyBlocked);
       if (unchanged) return;
-      studentsRef.current = active;
-      setStudents(active);
-      setStableStudentCount(active.length);
+      studentsRef.current = nextActive;
+      setStudents(nextActive);
+      setStableStudentCount((prev) =>
+        action === 'remove' || action === 'replace' ? nextActive.length : Math.max(prev, nextActive.length)
+      );
     });
   }, []);
   const [studentFilter, setStudentFilter] = useState<'all' | 'unspecified' | 'active' | 'vip' | 'paused' | 'blocked'>('all');
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
-  const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(40);
+  const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(500);
   const [isRefreshingData, setIsRefreshingData] = useState<boolean>(false);
   const [studentsQuotaBlockedNotice, setStudentsQuotaBlockedNotice] = useState<boolean>(false);
 
@@ -828,9 +953,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   ): Promise<number> => {
     const { forceFull = false, bypassCooldown = false, isCancelled } = options;
 
-    // Step 1: Always sync shared Express server directory first (0 Firestore reads if cached)
+    // Step 1: Always load shared Express server directory immediately first (0 Firestore reads & instant 64-student response)
     const serverSnap = await fetchServerStudentsDirectorySnapshot({
-      sync: forceFull || studentsRef.current.length <= 1,
+      sync: forceFull,
     });
     if (isCancelled?.()) return studentsRef.current.length;
 
@@ -884,8 +1009,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } catch {}
     }
     if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      if (isQuotaExceededActive()) {
+      if (
+        isQuotaExceededActive() &&
+        (studentsRef.current.length <= 1 || studentsRef.current.length < stableStudentCount)
+      ) {
         setStudentsQuotaBlockedNotice(true);
+      } else {
+        setStudentsQuotaBlockedNotice(false);
       }
       return Math.max(studentsRef.current.length, stableStudentCount);
     }
@@ -1018,7 +1148,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   useEffect(() => {
     let cancelled = false;
 
-    // 1. Sync catalog from shared versioned cache (0 Firestore reads if unchanged)
+    // 1. Sync persisted course covers + catalog from shared versioned cache (0 Firestore reads if unchanged)
+    void syncCourseCoversFromServerFallback().then(() => {
+      if (!cancelled) {
+        setCourses((prev) => hydrateCoursesWithPersistedCovers(prev));
+      }
+    });
     syncCatalogFromFirestore({
       remoteVersion: systemSettings.catalogUpdatedAt,
       includeContent: true,
@@ -1028,7 +1163,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setResources(snap.resources);
       setItems(snap.contentItems);
       if (snap.courses.length > 0) {
-        setCourses(snap.courses);
+        setCourses(hydrateCoursesWithPersistedCovers(snap.courses));
         pushCourseCoversToServerSilent(snap.courses);
         const validIntroId = snap.courses.some((c) => c.id === selectedIntroCourseIdRef.current)
           ? selectedIntroCourseIdRef.current
@@ -1053,9 +1188,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     });
 
-    // 2. Count-first synchronization (server snapshot + 1-read getCountFromServer verification)
+    // 2. Count-first synchronization (server snapshot first in ~20ms; respects cooldown to minimize Firestore reads)
     void syncAuthoritativeStudentsCountAndDirectory({
-      bypassCooldown: true,
+      bypassCooldown: false,
       isCancelled: () => cancelled,
     });
 
@@ -2435,10 +2570,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleOpenEditCourse = (course: CourseItem) => {
+    const persistedCover = getPersistedCourseCoverEntry(course.id);
+    let resolvedFormImage = (course.imageUrl || '').trim();
+    if (!resolvedFormImage || isLikelyNonDirectImageUrl(resolvedFormImage)) {
+      resolvedFormImage =
+        persistedCover?.dataUrl ||
+        getVersionedCoverUrl(course.id, persistedCover?.serverImageUrl, persistedCover?.updatedAt || course.imageVersion) ||
+        (!isLikelyNonDirectImageUrl(persistedCover?.imageUrl) ? persistedCover?.imageUrl || '' : '') ||
+        resolvedFormImage;
+    }
+
     setEditingCourse(course);
     setCourseFormTitle(course.title);
     setCourseFormDesc(course.description || '');
-    setCourseFormImage(course.imageUrl || '');
+    setCourseFormImage(resolvedFormImage);
     setCourseFormIsLocked(Boolean(course.isLocked));
     setCourseFormPrice(course.price || '199 ريال');
     setCourseFormBank1(course.bankAccountImage1 || '');
@@ -2449,6 +2594,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsAddingCourse(true);
   };
 
+  const uploadCourseImageDirectFallback = async (
+    file: File,
+    target: 'cover' | 'bank1' | 'bank2'
+  ): Promise<boolean> => {
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const resp = await fetch('/api/upload?skipFirebase=1', {
+        method: 'POST',
+        body: fd,
+      });
+      if (!resp.ok) return false;
+      const data = await resp.json().catch(() => null);
+      const uploadedUrl = data?.localUrl || data?.url || '';
+      if (!uploadedUrl) return false;
+      if (target === 'cover') {
+        setCourseFormImage(uploadedUrl);
+        if (editingCourse?.id) {
+          saveCourseCoverLocally(editingCourse.id, uploadedUrl, {
+            serverImageUrl: uploadedUrl,
+            version: Date.now(),
+            forceRefresh: true,
+            emit: true,
+          });
+        }
+      } else if (target === 'bank1') {
+        setCourseFormBank1(uploadedUrl);
+      } else {
+        setCourseFormBank2(uploadedUrl);
+      }
+      notifySave(`تم رفع وحفظ الصورة "${file.name}" بنجاح 🖼️`);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handleCourseFileUpload = (e: React.ChangeEvent<HTMLInputElement>, target: 'cover' | 'bank1' | 'bank2') => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -2457,65 +2639,82 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (target === 'bank1') setIsUploadingBank1(true);
     if (target === 'bank2') setIsUploadingBank2(true);
 
+    const finishUploadFlag = () => {
+      if (target === 'cover') setIsUploadingCourseCover(false);
+      if (target === 'bank1') setIsUploadingBank1(false);
+      if (target === 'bank2') setIsUploadingBank2(false);
+    };
+
     const reader = new FileReader();
     reader.onload = (event) => {
       const rawData = event.target?.result as string;
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDim = target === 'cover' ? 760 : 720;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+        try {
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+          const maxDim = target === 'cover' ? 760 : 720;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
           }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-          let compressed = canvas.toDataURL('image/jpeg', target === 'cover' ? 0.72 : 0.68);
-          if (compressed.length > 220_000) {
-            compressed = canvas.toDataURL('image/jpeg', 0.56);
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          let finalDataUrl = rawData;
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            finalDataUrl = canvas.toDataURL('image/jpeg', target === 'cover' ? 0.72 : 0.68);
+            if (finalDataUrl.length > 180_000) {
+              finalDataUrl = canvas.toDataURL('image/jpeg', 0.54);
+            }
           }
           if (target === 'cover') {
-            setCourseFormImage(compressed);
-            setIsUploadingCourseCover(false);
+            setCourseFormImage(finalDataUrl);
+            if (editingCourse?.id) {
+              const nowVer = Date.now();
+              saveCourseCoverLocally(editingCourse.id, finalDataUrl, {
+                dataUrl: finalDataUrl,
+                version: nowVer,
+                forceRefresh: true,
+                emit: false,
+              });
+            }
           } else if (target === 'bank1') {
-            setCourseFormBank1(compressed);
-            setIsUploadingBank1(false);
-          } else if (target === 'bank2') {
-            setCourseFormBank2(compressed);
-            setIsUploadingBank2(false);
+            setCourseFormBank1(finalDataUrl);
+          } else {
+            setCourseFormBank2(finalDataUrl);
           }
-        } else {
-          if (target === 'cover') { setCourseFormImage(rawData); setIsUploadingCourseCover(false); }
-          else if (target === 'bank1') { setCourseFormBank1(rawData); setIsUploadingBank1(false); }
-          else if (target === 'bank2') { setCourseFormBank2(rawData); setIsUploadingBank2(false); }
+          finishUploadFlag();
+          notifySave(`تم تجهيز وضغط الصورة "${file.name}" بنجاح 🖼️`);
+        } catch {
+          void uploadCourseImageDirectFallback(file, target).then((ok) => {
+            finishUploadFlag();
+            if (!ok) notifySave('حدث خطأ أثناء معالجة الصورة');
+          });
         }
-        notifySave(`تم تجهيز وضغط الصورة "${file.name}" بنجاح 🖼️`);
       };
       img.onerror = () => {
-        if (target === 'cover') setIsUploadingCourseCover(false);
-        if (target === 'bank1') setIsUploadingBank1(false);
-        if (target === 'bank2') setIsUploadingBank2(false);
-        notifySave('حدث خطأ أثناء معالجة الصورة');
+        void uploadCourseImageDirectFallback(file, target).then((ok) => {
+          finishUploadFlag();
+          if (!ok) notifySave('حدث خطأ أثناء معالجة الصورة');
+        });
       };
       img.src = rawData;
     };
     reader.onerror = () => {
-      if (target === 'cover') setIsUploadingCourseCover(false);
-      if (target === 'bank1') setIsUploadingBank1(false);
-      if (target === 'bank2') setIsUploadingBank2(false);
-      notifySave('حدث خطأ أثناء قراءة ملف الصورة');
+      void uploadCourseImageDirectFallback(file, target).then((ok) => {
+        finishUploadFlag();
+        if (!ok) notifySave('حدث خطأ أثناء قراءة ملف الصورة');
+      });
     };
     reader.readAsDataURL(file);
   };
@@ -2525,7 +2724,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const res = await restoreDefaultCoursesAndContent();
       const freshSnap = await syncCatalogFromFirestore({ force: true, includeContent: true });
-      setCourses(freshSnap.courses);
+      setCourses(hydrateCoursesWithPersistedCovers(freshSnap.courses));
       setSections(freshSnap.sections);
       setResources(freshSnap.resources);
       setItems(freshSnap.contentItems);
@@ -2555,7 +2754,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const courseRef = doc(db, 'courses', courseId);
       const finalImageUrl =
         courseFormImage.trim() ||
-        'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80';
+        DEFAULT_COURSE_COVER_FALLBACK;
       const catalogVersion = Date.now();
       const imageVersion =
         hasCourseImageChanged || !editingCourse?.imageVersion
@@ -2594,6 +2793,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       // Persist course cover across browser localStorage, Cache Storage, and server vault with cache-busting version
       saveCourseCoverLocally(courseId, finalImageUrl, {
+        dataUrl: finalImageUrl.startsWith('data:image/') ? finalImageUrl : undefined,
+        serverImageUrl: `/api/course-covers/${encodeURIComponent(courseId)}/image?v=${imageVersion}`,
         version: imageVersion,
         forceRefresh: hasCourseImageChanged,
         emit: true,
@@ -2602,7 +2803,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         forceRefresh: hasCourseImageChanged,
         version: imageVersion,
       });
-      pushCourseCoversToServerSilent([cleanData as CourseItem]);
+      await pushCourseCoversToServer([cleanData as CourseItem], 1800);
       try {
         const prewarmImg = new Image();
         prewarmImg.referrerPolicy = 'no-referrer';
@@ -2613,7 +2814,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         { courses: [cleanData as CourseItem] },
         { version: catalogVersion, emit: true, markSynced: true, syncServer: true }
       );
-      setCourses(mergedCatalog.courses);
+      setCourses(hydrateCoursesWithPersistedCovers(mergedCatalog.courses));
       setSelectedCourseId(courseId);
       setShowCourseImageConfirmModal(false);
       setIsAddingCourse(false);
@@ -4707,18 +4908,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <div>
                       {/* Course Cover Image */}
                       <div className="relative h-44 w-full bg-slate-800 overflow-hidden">
-                        {course.imageUrl ? (
-                          <img
-                            src={getVersionedCoverUrl(course.id, course.imageUrl, course.imageVersion)}
-                            alt={course.title}
-                            className="w-full h-full object-cover transition duration-200"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-slate-500">
-                            <BookOpen className="w-12 h-12" />
-                          </div>
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent" />
+                        <AdminCourseCoverPreview
+                          courseId={course.id}
+                          imageUrl={course.imageUrl}
+                          imageVersion={course.imageVersion}
+                          alt={course.title}
+                          className="w-full h-full object-cover transition duration-200"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent pointer-events-none" />
                         
                         {/* Lock / Free badge */}
                         <div className="absolute top-3 right-3">
@@ -4886,7 +5083,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     value={studentSearchQuery}
                     onChange={(e) => {
                       setStudentSearchQuery(e.target.value);
-                      setVisibleStudentLimit(40);
+                      setVisibleStudentLimit(500);
                     }}
                     placeholder="ابحث باسم الطالب أو البريد الإلكتروني..."
                     className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-slate-900 border border-slate-800 text-white placeholder-slate-500 text-xs font-bold focus:outline-none focus:border-indigo-500 transition"
@@ -4896,7 +5093,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       type="button"
                       onClick={() => {
                         setStudentSearchQuery('');
-                        setVisibleStudentLimit(40);
+                        setVisibleStudentLimit(500);
                       }}
                       className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
                     >
@@ -4911,7 +5108,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setStudentFilter('all');
-                      setVisibleStudentLimit(40);
+                      setVisibleStudentLimit(500);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
                       studentFilter === 'all'
@@ -4928,7 +5125,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setStudentFilter('unspecified');
-                      setVisibleStudentLimit(40);
+                      setVisibleStudentLimit(500);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'unspecified'
@@ -4946,7 +5143,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setStudentFilter('active');
-                      setVisibleStudentLimit(40);
+                      setVisibleStudentLimit(500);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'active'
@@ -4964,7 +5161,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setStudentFilter('vip');
-                      setVisibleStudentLimit(40);
+                      setVisibleStudentLimit(500);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'vip'
@@ -4980,7 +5177,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setStudentFilter('paused');
-                      setVisibleStudentLimit(40);
+                      setVisibleStudentLimit(500);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'paused'
@@ -4996,7 +5193,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="button"
                     onClick={() => {
                       setStudentFilter('blocked');
-                      setVisibleStudentLimit(40);
+                      setVisibleStudentLimit(500);
                     }}
                     className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
                       studentFilter === 'blocked'
@@ -5785,7 +5982,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               )}
               </div>
 
-              {(studentsQuotaBlockedNotice || (isQuotaExceededActive() && (!adminStudentsSyncedThisSession || students.length < stableStudentCount))) && (
+              {(students.length <= 1 || students.length < stableStudentCount) &&
+                (studentsQuotaBlockedNotice ||
+                  (isQuotaExceededActive() && !adminStudentsSyncedThisSession)) && (
                 <div className="rounded-3xl border-2 border-amber-500/45 bg-gradient-to-br from-amber-500/15 via-slate-900 to-slate-950 p-6 sm:p-8 text-center shadow-xl">
                   <p className="text-lg sm:text-xl md:text-2xl font-black text-amber-300 leading-relaxed">
                     استنى لحد أما الساعة 11 الظهر أو لحد ما الحصة المجانية تتجدد وبعد كده هتشوف حسابات الطلاب
@@ -10876,7 +11075,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <label className="block text-xs font-bold text-slate-300">صورة غلاف الكورس:</label>
                 <div className="flex items-center gap-2">
                   <input
-                    type="url"
+                    type="text"
+                    dir="ltr"
                     value={courseFormImage}
                     onChange={(e) => setCourseFormImage(e.target.value)}
                     placeholder="رابط الصورة (URL) أو ارفع من جهازك..."
@@ -10893,11 +11093,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     />
                   </label>
                 </div>
-                {courseFormImage && (
-                  <div className="relative w-full h-32 rounded-xl overflow-hidden border border-slate-700 bg-slate-950 mt-2">
-                    <img src={courseFormImage} referrerPolicy="no-referrer" alt="معاينة الغلاف" className="w-full h-full object-cover" />
+                <div className="space-y-1.5 mt-2">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-400">
+                    <span>معاينة الغلاف:</span>
+                    {courseFormImage && (
+                      <button
+                        type="button"
+                        onClick={() => setCourseFormImage(DEFAULT_COURSE_COVER_FALLBACK)}
+                        className="text-indigo-400 hover:text-indigo-300 transition cursor-pointer"
+                      >
+                        تعيين الغلاف الافتراضي
+                      </button>
+                    )}
                   </div>
-                )}
+                  <div className="relative w-full h-36 rounded-xl overflow-hidden border border-slate-700 bg-slate-950">
+                    {isUploadingCourseCover ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-purple-300 text-xs font-bold">
+                        <RefreshCw className="w-5 h-5 animate-spin" />
+                        <span>جاري تجهيز وحفظ معاينة الغلاف...</span>
+                      </div>
+                    ) : (
+                      <AdminCourseCoverPreview
+                        courseId={editingCourse?.id}
+                        imageUrl={courseFormImage}
+                        imageVersion={editingCourse?.imageVersion}
+                        alt="معاينة الغلاف"
+                        onUseDefaultCover={() => setCourseFormImage(DEFAULT_COURSE_COVER_FALLBACK)}
+                      />
+                    )}
+                  </div>
+                </div>
               </div>
 
               {/* Course Status: Free / Open vs Locked */}
@@ -10956,7 +11181,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <label className="block text-xs font-bold text-slate-300">صورة الحساب البنكي 1 (رقم الحساب / الآيبان):</label>
                     <div className="flex items-center gap-2">
                       <input
-                        type="url"
+                        type="text"
+                        dir="ltr"
                         value={courseFormBank1}
                         onChange={(e) => setCourseFormBank1(e.target.value)}
                         placeholder="رابط صورة الحساب 1 أو ارفعها من جهازك..."
@@ -10985,7 +11211,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <label className="block text-xs font-bold text-slate-300">صورة الحساب البنكي 2 (حساب إضافي أو بنك آخر):</label>
                     <div className="flex items-center gap-2">
                       <input
-                        type="url"
+                        type="text"
+                        dir="ltr"
                         value={courseFormBank2}
                         onChange={(e) => setCourseFormBank2(e.target.value)}
                         placeholder="رابط صورة الحساب 2 أو ارفعها من جهازك..."
@@ -11099,14 +11326,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="space-y-2">
               <div className="text-[11px] font-bold text-slate-300">معاينة الصورة الجديدة:</div>
               <div className="w-full h-36 rounded-2xl overflow-hidden border border-purple-500/40 bg-slate-950">
-                <img
-                  src={
-                    courseFormImage.trim() ||
-                    'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80'
-                  }
-                  referrerPolicy="no-referrer"
+                <AdminCourseCoverPreview
+                  courseId={editingCourse.id}
+                  imageUrl={courseFormImage.trim() || DEFAULT_COURSE_COVER_FALLBACK}
+                  imageVersion={Date.now()}
                   alt="معاينة الصورة الجديدة للكورس"
-                  className="w-full h-full object-cover"
                 />
               </div>
             </div>

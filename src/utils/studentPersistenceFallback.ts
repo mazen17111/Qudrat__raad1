@@ -262,12 +262,17 @@ function readAdminDirectoryListRaw(key: string): StudentUser[] {
   }
 }
 
-function emitStudentsDirectoryUpdated(students: StudentUser[]): void {
+export type StudentsDirectoryAction = 'upsert' | 'remove' | 'replace';
+
+function emitStudentsDirectoryUpdated(
+  students: StudentUser[],
+  action: StudentsDirectoryAction = 'replace'
+): void {
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(
       new CustomEvent(STUDENTS_DIRECTORY_UPDATED_EVENT, {
-        detail: { students, count: students.length },
+        detail: { students, count: students.length, action },
       })
     );
   } catch {}
@@ -278,6 +283,7 @@ function emitStudentsDirectoryUpdated(students: StudentUser[]): void {
         type: 'students-updated',
         students,
         count: students.length,
+        action,
         at: Date.now(),
       });
       ch.close();
@@ -321,7 +327,7 @@ export function loadCachedStudentsCount(): number {
  */
 export function saveAdminStudentsDirectory(
   students: StudentUser[],
-  options: { emit?: boolean } = {}
+  options: { emit?: boolean; action?: StudentsDirectoryAction } = {}
 ): StudentUser[] {
   const clean = dedupeAndSortStudents(students);
   if (typeof window !== 'undefined') {
@@ -337,7 +343,7 @@ export function saveAdminStudentsDirectory(
     }
   }
   if (options.emit !== false) {
-    emitStudentsDirectoryUpdated(clean);
+    emitStudentsDirectoryUpdated(clean, options.action || 'replace');
   }
   return clean;
 }
@@ -367,7 +373,7 @@ export function registerStudentInLocalDirectory(student: StudentUser): StudentUs
             : s
         )
       : [student, ...existing];
-  return saveAdminStudentsDirectory(next, { emit: true });
+  return saveAdminStudentsDirectory(next, { emit: true, action: 'upsert' });
 }
 
 /**
@@ -389,23 +395,31 @@ export function removeStudentFromLocalDirectory(identity: StudentIdentityKeysInp
     if (tgId && st.telegramId && String(st.telegramId).trim() === tgId) return false;
     return true;
   });
-  return saveAdminStudentsDirectory(filtered, { emit: true });
+  return saveAdminStudentsDirectory(filtered, { emit: true, action: 'remove' });
 }
 
 export function subscribeStudentsDirectory(
-  listener: (students: StudentUser[], count: number) => void
+  listener: (students: StudentUser[], count: number, action: StudentsDirectoryAction) => void
 ): () => void {
   if (typeof window === 'undefined') return () => {};
   const handleDirUpdate = (ev: Event) => {
-    const customEv = ev as CustomEvent<{ students?: StudentUser[]; count?: number }>;
+    const customEv = ev as CustomEvent<{
+      students?: StudentUser[];
+      count?: number;
+      action?: StudentsDirectoryAction;
+    }>;
     if (Array.isArray(customEv.detail?.students)) {
-      listener(customEv.detail.students, customEv.detail.students.length);
+      listener(
+        customEv.detail.students,
+        customEv.detail.students.length,
+        customEv.detail.action || 'replace'
+      );
     }
   };
   const handleAdminUpdate = (ev: Event) => {
     const customEv = ev as CustomEvent<{ students?: StudentUser[] }>;
     if (Array.isArray(customEv.detail?.students)) {
-      listener(customEv.detail.students, customEv.detail.students.length);
+      listener(customEv.detail.students, customEv.detail.students.length, 'replace');
     }
   };
   const handleStorageUpdate = (ev: StorageEvent) => {
@@ -415,7 +429,7 @@ export function subscribeStudentsDirectory(
       ev.key === PERSISTENT_STUDENTS_COUNT_KEY
     ) {
       const latest = loadAdminStudentsDirectory();
-      listener(latest, latest.length);
+      listener(latest, latest.length, 'upsert');
     }
   };
   let bc: BroadcastChannel | null = null;
@@ -425,7 +439,7 @@ export function subscribeStudentsDirectory(
       bc.onmessage = (msgEv: MessageEvent) => {
         const data = msgEv?.data;
         if (data?.type === 'students-updated' && Array.isArray(data.students)) {
-          listener(data.students, data.students.length);
+          listener(data.students, data.students.length, data.action || 'upsert');
         }
       };
     }
@@ -717,7 +731,7 @@ export async function fetchServerStudentsDirectorySnapshot(
   const runFetch = (async (): Promise<ServerStudentsDirectorySnapshot | null> => {
     try {
       const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), options.sync ? 3200 : 1800);
+      const timer = window.setTimeout(() => controller.abort(), options.sync ? 7000 : 4500);
       const url = options.sync ? '/api/students-directory?sync=1' : '/api/students-directory';
       const resp = await fetch(url, {
         method: 'GET',

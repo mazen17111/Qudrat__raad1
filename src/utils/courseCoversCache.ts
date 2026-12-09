@@ -104,6 +104,14 @@ export function isGenericDefaultCoverUrl(url?: string | null): boolean {
   return !clean || clean.startsWith(GENERIC_DEFAULT_COVER_PREFIX);
 }
 
+export function isLikelyNonDirectImageUrl(url?: string | null): boolean {
+  const clean = (url || '').trim();
+  if (!clean || clean.startsWith('data:') || clean.startsWith('blob:') || clean.startsWith('/')) {
+    return false;
+  }
+  return /\.(html?|php|aspx?|jsp)(\?.*|#.*)?$/i.test(clean);
+}
+
 export function getVersionedCoverUrl(
   courseId?: string | null,
   rawUrl?: string | null,
@@ -236,17 +244,19 @@ export function getFallbackCourseCoverCandidates(
 
   const entry = getPersistedCourseCoverEntry(courseId);
   const cleanPrimary = (primaryUrl || '').trim();
-  const primaryIsCustom = Boolean(cleanPrimary && !isGenericDefaultCoverUrl(cleanPrimary));
+  const primaryIsNonDirect = isLikelyNonDirectImageUrl(cleanPrimary);
+  const primaryIsCustom = Boolean(cleanPrimary && !isGenericDefaultCoverUrl(cleanPrimary) && !primaryIsNonDirect);
   const versionToUse = Math.max(Number(imageVersion) || 0, entry?.updatedAt || 0);
   const localMatchesPrimary =
     !primaryIsCustom ||
+    primaryIsNonDirect ||
     (entry?.imageUrl === cleanPrimary &&
       (!imageVersion || (entry?.updatedAt || 0) >= imageVersion));
 
   if (localMatchesPrimary) {
     if (courseId) {
       const mem = inMemoryBlobUrls.get(courseId);
-      if (mem && (!primaryIsCustom || mem.imageUrl === cleanPrimary)) {
+      if (mem && (!primaryIsCustom || mem.imageUrl === cleanPrimary || primaryIsNonDirect)) {
         pushUnique(mem.blobUrl);
       }
     }
@@ -255,7 +265,7 @@ export function getFallbackCourseCoverCandidates(
     }
   }
 
-  if (cleanPrimary) {
+  if (cleanPrimary && !primaryIsNonDirect) {
     pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
     if (cleanPrimary !== getVersionedCoverUrl(courseId, cleanPrimary, versionToUse)) {
       pushUnique(cleanPrimary);
@@ -271,8 +281,11 @@ export function getFallbackCourseCoverCandidates(
   if (entry?.dataUrl && !candidates.includes(entry.dataUrl)) {
     pushUnique(entry.dataUrl);
   }
-  if (entry?.imageUrl) {
+  if (entry?.imageUrl && !isLikelyNonDirectImageUrl(entry.imageUrl)) {
     pushUnique(getVersionedCoverUrl(courseId, entry.imageUrl, entry.updatedAt || versionToUse));
+  }
+  if (cleanPrimary && primaryIsNonDirect) {
+    pushUnique(cleanPrimary);
   }
 
   return candidates;
@@ -287,24 +300,34 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
     const entry = store[course.id];
     const currentUrl = (course.imageUrl || '').trim();
     const courseVersion = Number(course.imageVersion) || 0;
+    const currentIsInvalidOrGeneric =
+      !currentUrl ||
+      isGenericDefaultCoverUrl(currentUrl) ||
+      isLikelyNonDirectImageUrl(currentUrl);
 
-    // If local/server cover store has a newer custom image (or incoming course has no version or generic placeholder)
+    // If local/server cover store has a newer custom image (or current course image is generic/invalid HTML link)
     if (
       entry &&
-      !isGenericDefaultCoverUrl(entry.imageUrl) &&
-      (entry.updatedAt > courseVersion || (courseVersion === 0 && entry.imageUrl !== currentUrl))
+      (!isGenericDefaultCoverUrl(entry.imageUrl) || Boolean(entry.dataUrl) || Boolean(entry.serverImageUrl)) &&
+      (currentIsInvalidOrGeneric ||
+        entry.updatedAt > courseVersion ||
+        (courseVersion === 0 && entry.imageUrl !== currentUrl))
     ) {
+      const safeDirectEntryUrl = !isLikelyNonDirectImageUrl(entry.imageUrl)
+        ? getVersionedCoverUrl(course.id, entry.imageUrl, entry.updatedAt)
+        : '';
       const replacement =
         entry.dataUrl ||
         getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt) ||
-        getVersionedCoverUrl(course.id, entry.imageUrl, entry.updatedAt);
+        safeDirectEntryUrl ||
+        getVersionedCoverUrl(course.id, undefined, entry.updatedAt);
       if (replacement && (replacement !== currentUrl || courseVersion < entry.updatedAt)) {
         changed = true;
-        return { ...course, imageUrl: replacement, imageVersion: entry.updatedAt };
+        return { ...course, imageUrl: replacement, imageVersion: Math.max(courseVersion, entry.updatedAt) };
       }
     }
 
-    if (currentUrl && !isGenericDefaultCoverUrl(currentUrl)) {
+    if (currentUrl && !isGenericDefaultCoverUrl(currentUrl) && !isLikelyNonDirectImageUrl(currentUrl)) {
       const urlDiffers = Boolean(!entry || entry.imageUrl !== currentUrl);
       const versionNewer = Boolean(courseVersion > (entry?.updatedAt || 0));
       if (urlDiffers || versionNewer) {
@@ -322,10 +345,13 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
     }
 
     if (entry) {
+      const safeDirectEntryUrl = !isLikelyNonDirectImageUrl(entry.imageUrl)
+        ? getVersionedCoverUrl(course.id, entry.imageUrl, entry.updatedAt)
+        : '';
       const replacement =
         entry.dataUrl ||
         getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt) ||
-        getVersionedCoverUrl(course.id, entry.imageUrl, entry.updatedAt);
+        safeDirectEntryUrl;
       if (replacement && replacement !== currentUrl) {
         changed = true;
         return { ...course, imageUrl: replacement, imageVersion: entry.updatedAt };
@@ -580,8 +606,13 @@ export async function cacheCourseCoverAssets(
   }
 }
 
-export function pushCourseCoversToServerSilent(courses: CourseItem[]): void {
-  if (typeof window === 'undefined' || !Array.isArray(courses) || courses.length === 0) return;
+export async function pushCourseCoversToServer(
+  courses: CourseItem[],
+  timeoutMs = 5000
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !Array.isArray(courses) || courses.length === 0) {
+    return false;
+  }
   const payload = courses
     .filter((c) => Boolean(c?.id && c?.imageUrl && c.imageUrl.trim()))
     .map((c) => ({
@@ -589,37 +620,40 @@ export function pushCourseCoversToServerSilent(courses: CourseItem[]): void {
       imageUrl: c.imageUrl!.trim(),
       imageVersion: c.imageVersion || undefined,
     }));
-  if (payload.length === 0) return;
+  if (payload.length === 0) return false;
 
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 5000);
-    fetch('/api/course-covers', {
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    const resp = await fetch('/api/course-covers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ covers: payload }),
       signal: controller.signal,
-    })
-      .then(async (resp) => {
-        if (!resp.ok) return;
-        const data = await resp.json().catch(() => null);
-        if (data?.covers && typeof data.covers === 'object') {
-          Object.values(data.covers as Record<string, PersistedCourseCoverEntry>).forEach((entry) => {
-            if (entry?.courseId) {
-              saveCourseCoverLocally(entry.courseId, entry.imageUrl || '', {
-                dataUrl: entry.dataUrl,
-                serverImageUrl: entry.serverImageUrl,
-                version: entry.updatedAt,
-                emit: false,
-              });
-            }
+    }).finally(() => window.clearTimeout(timer));
+
+    if (!resp.ok) return false;
+    const data = await resp.json().catch(() => null);
+    if (data?.covers && typeof data.covers === 'object') {
+      Object.values(data.covers as Record<string, PersistedCourseCoverEntry>).forEach((entry) => {
+        if (entry?.courseId) {
+          saveCourseCoverLocally(entry.courseId, entry.imageUrl || '', {
+            dataUrl: entry.dataUrl,
+            serverImageUrl: entry.serverImageUrl,
+            version: entry.updatedAt,
+            emit: false,
           });
-          emitCourseCoversUpdated();
         }
-      })
-      .catch(() => {})
-      .finally(() => window.clearTimeout(timer));
+      });
+      emitCourseCoversUpdated();
+      return true;
+    }
   } catch {}
+  return false;
+}
+
+export function pushCourseCoversToServerSilent(courses: CourseItem[]): void {
+  void pushCourseCoversToServer(courses, 5000);
 }
 
 export async function syncCourseCoversFromServerFallback(): Promise<CourseCoversStoreMap | null> {

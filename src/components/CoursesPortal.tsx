@@ -158,8 +158,8 @@ const CourseCoverImage: React.FC<{
         alt={title}
         referrerPolicy="no-referrer"
         onLoad={() => {
-          if (courseId && (imageUrl || activeSrc)) {
-            void cacheCourseCoverAssets(courseId, imageUrl || activeSrc, { version: imageVersion });
+          if (courseId && activeSrc && !activeSrc.startsWith('blob:')) {
+            void cacheCourseCoverAssets(courseId, activeSrc, { version: imageVersion });
           }
         }}
         onError={() => {
