@@ -32,6 +32,7 @@ import { CertificateModal } from './CertificateModal';
 import { NotificationsBellButton } from './NotificationsBellButton';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
+import { StudentAvatar } from './StudentAvatar';
 import {
   COURSE_COLOR_OPTIONS,
   getEffectiveCourseTheme,
@@ -929,90 +930,69 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               : 'bg-white border-slate-200 text-slate-900 shadow-sm'
           }`}
         >
-          {/* Top Studio Row (Clean Typographic Greeting — No Avatar/Image Clutter) */}
+          {/* Top Studio Row (Student Avatar on Right + Welcome Greeting + Customizer Toggle) */}
           <div className="p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="min-w-0 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h2
-                  className={`text-lg sm:text-xl md:text-2xl font-bold tracking-tight truncate ${
-                    isDarkMode || currentThemeColor === 'black' ? 'text-white' : 'text-slate-950'
-                  }`}
-                >
-                  {t.welcomeGreeting} {currentUser?.name || 'طالب رعد'}
-                </h2>
-              </div>
-
-              <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                <span className="tabular-nums">
-                  المسارات المفعلة: <strong className={isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}>{paidCourses.length}</strong>
-                </span>
-                {currentUser?.telegramUsername && (
-                  <span className="text-sky-400 font-semibold" dir="ltr">
-                    @{currentUser.telegramUsername}
-                  </span>
-                )}
-                {currentUser?.email && (
-                  <span className="truncate max-w-[260px]" dir="ltr">
-                    {currentUser.email}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Clean Organized Profile & Appearance Controls */}
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {onEditAvatar && (
+            <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+              {onEditAvatar ? (
                 <button
                   type="button"
                   onClick={onEditAvatar}
-                  style={
-                    bgSurface
-                      ? {
-                          backgroundColor: bgSurface.menuItemBg,
-                          borderColor: bgSurface.menuBorder,
-                          color: bgSurface.textPrimary,
-                        }
-                      : undefined
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
-                    bgSurface
-                      ? 'hover:opacity-90'
-                      : isDarkMode || currentThemeColor === 'black'
-                      ? 'bg-[#0b1120] border-slate-700 text-slate-200 hover:border-slate-500'
-                      : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
-                  }`}
+                  title="تغيير الصورة الشخصية"
+                  aria-label="تغيير الصورة الشخصية"
+                  data-keep-circle="true"
+                  className="shrink-0 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer transition-transform hover:scale-105"
                 >
-                  <Camera className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                  <span>الصورة الشخصية</span>
+                  <StudentAvatar
+                    photoUrl={currentUser?.photoUrl}
+                    avatarUrl={currentUser?.avatarUrl}
+                    name={currentUser?.name}
+                    sizeClass="w-12 h-12 sm:w-14 sm:h-14"
+                    ringClass="ring-2 ring-sky-500/60"
+                    textClass="text-base sm:text-lg"
+                  />
                 </button>
+              ) : (
+                <StudentAvatar
+                  photoUrl={currentUser?.photoUrl}
+                  avatarUrl={currentUser?.avatarUrl}
+                  name={currentUser?.name}
+                  sizeClass="w-12 h-12 sm:w-14 sm:h-14"
+                  ringClass="ring-2 ring-sky-500/60"
+                  textClass="text-base sm:text-lg"
+                />
               )}
 
-              {onEditDisplayName && (
-                <button
-                  type="button"
-                  onClick={onEditDisplayName}
-                  style={
-                    bgSurface
-                      ? {
-                          backgroundColor: bgSurface.menuItemBg,
-                          borderColor: bgSurface.menuBorder,
-                          color: bgSurface.textPrimary,
-                        }
-                      : undefined
-                  }
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
-                    bgSurface
-                      ? 'hover:opacity-90'
-                      : isDarkMode || currentThemeColor === 'black'
-                      ? 'bg-[#0b1120] border-slate-700 text-slate-200 hover:border-slate-500'
-                      : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  <Edit3 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span>تعديل الاسم</span>
-                </button>
-              )}
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2
+                    className={`text-lg sm:text-xl md:text-2xl font-bold tracking-tight truncate ${
+                      isDarkMode || currentThemeColor === 'black' ? 'text-white' : 'text-slate-950'
+                    }`}
+                  >
+                    {t.welcomeGreeting} {currentUser?.name || 'طالب رعد'}
+                  </h2>
+                </div>
 
+                <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                  <span className="tabular-nums">
+                    المسارات المفعلة: <strong className={isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}>{paidCourses.length}</strong>
+                  </span>
+                  {currentUser?.telegramUsername && (
+                    <span className="text-sky-400 font-semibold" dir="ltr">
+                      @{currentUser.telegramUsername}
+                    </span>
+                  )}
+                  {currentUser?.email && (
+                    <span className="truncate max-w-[260px]" dir="ltr">
+                      {currentUser.email}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Clean Customization & Account Edit Toggle */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsCustomizerOpen((prev) => !prev)}
@@ -1039,7 +1019,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 }`}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>تخصيص المظهر والألوان</span>
+                <span>تخصيص وتعديل</span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 transition-transform duration-200 ${
                     isCustomizerOpen ? 'rotate-180' : ''
@@ -1049,7 +1029,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             </div>
           </div>
 
-          {/* Expandable Full 4-Control Appearance Studio */}
+          {/* Expandable Profile Edit & Appearance Studio */}
           {isCustomizerOpen && (
             <div
               style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
@@ -1057,6 +1037,68 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 bgSurface ? '' : isDarkMode ? 'border-slate-800 bg-[#0b1120]/50' : 'border-slate-200 bg-slate-50/70'
               }`}
             >
+              {/* 0. Profile Customization (Avatar & Display Name) */}
+              {(onEditAvatar || onEditDisplayName) && (
+                <div className="flex flex-wrap items-center gap-3 text-right">
+                  <span className={`text-xs sm:text-sm font-bold shrink-0 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                    الحساب الشخصي:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onEditAvatar && (
+                      <button
+                        type="button"
+                        onClick={onEditAvatar}
+                        style={
+                          bgSurface
+                            ? {
+                                backgroundColor: bgSurface.menuItemBg,
+                                borderColor: bgSurface.menuBorder,
+                                color: bgSurface.textPrimary,
+                              }
+                            : undefined
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                          bgSurface
+                            ? 'hover:opacity-90'
+                            : isDarkMode || currentThemeColor === 'black'
+                            ? 'bg-slate-800/70 border-slate-700 text-slate-200 hover:border-slate-500'
+                            : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Camera className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                        <span>الصورة الشخصية</span>
+                      </button>
+                    )}
+
+                    {onEditDisplayName && (
+                      <button
+                        type="button"
+                        onClick={onEditDisplayName}
+                        style={
+                          bgSurface
+                            ? {
+                                backgroundColor: bgSurface.menuItemBg,
+                                borderColor: bgSurface.menuBorder,
+                                color: bgSurface.textPrimary,
+                              }
+                            : undefined
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                          bgSurface
+                            ? 'hover:opacity-90'
+                            : isDarkMode || currentThemeColor === 'black'
+                            ? 'bg-slate-800/70 border-slate-700 text-slate-200 hover:border-slate-500'
+                            : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <span>تعديل الاسم</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* 1. Course Theme Colors */}
               <div className="flex flex-wrap items-center gap-3 text-right">
                 <span className={`text-xs sm:text-sm font-bold shrink-0 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
