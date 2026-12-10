@@ -3901,7 +3901,15 @@ async function isSafeExternalImageHostResolved(rawUrl: string): Promise<boolean>
 }
 
 function normalizeExternalImageFetchTargets(rawUrl: string): string[] {
-  const clean = rawUrl.trim();
+  let clean = rawUrl.trim();
+  if (
+    clean &&
+    !clean.startsWith('http://') &&
+    !clean.startsWith('https://') &&
+    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/|$)/.test(clean)
+  ) {
+    clean = `https://${clean}`;
+  }
   const targets: string[] = [];
   const pushTarget = (u: string) => {
     if (u && !targets.includes(u)) targets.push(u);
@@ -3917,6 +3925,12 @@ function normalizeExternalImageFetchTargets(rawUrl: string): string[] {
         pushTarget(`https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}`);
         pushTarget(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}`);
       }
+    }
+    if (host.includes('dropbox.com')) {
+      const dbUrl = new URL(clean);
+      dbUrl.searchParams.delete('dl');
+      dbUrl.searchParams.set('raw', '1');
+      pushTarget(dbUrl.toString());
     }
   } catch {}
 
@@ -3945,6 +3959,16 @@ function detectImageMimeFromBuffer(buffer: Buffer, headerMime: string): string |
   ) {
     return 'image/webp';
   }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(4, 8).toString('ascii') === 'ftyp' &&
+    /^(?:avif|avis|heic|mif1)/i.test(buffer.subarray(8, 12).toString('ascii'))
+  ) {
+    return 'image/avif';
+  }
+  if (buffer[0] === 0x00 && buffer[1] === 0x00 && buffer[2] === 0x01 && buffer[3] === 0x00) {
+    return 'image/x-icon';
+  }
   const head = buffer.subarray(0, 256).toString('utf8').trimStart().toLowerCase();
   if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) {
     return 'image/svg+xml';
@@ -3958,6 +3982,7 @@ function extractImageUrlFromHtml(html: string, baseUrl: string): string | null {
     /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|og:image:secure_url|twitter:image|twitter:image:src)["']/i,
     /<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']/i,
     /<img[^>]+id=["'](?:main-image|image|full-image|direct-image)[^"']*["'][^>]+src=["']([^"']+)["']/i,
+    /<img[^>]+src=["']([^"']+\.(?:png|jpe?g|webp|gif|avif|bmp)(?:\?[^"']*)?)["']/i,
   ];
   for (const rx of patterns) {
     const match = html.match(rx);

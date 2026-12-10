@@ -158,14 +158,13 @@ export async function saveLocalAnnotations(
   });
 }
 
-export function renderStrokesToCanvas(
+export function syncCanvasBackingStore(
   canvas: HTMLCanvasElement,
-  strokes: AnnotationStroke[],
   cssWidth: number,
   cssHeight: number
-): void {
+): { ctx: CanvasRenderingContext2D; dpr: number } | null {
   const ctx = canvas.getContext('2d');
-  if (!ctx || cssWidth <= 0 || cssHeight <= 0) return;
+  if (!ctx || cssWidth <= 0 || cssHeight <= 0) return null;
 
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const targetW = Math.max(1, Math.round(cssWidth * dpr));
@@ -175,55 +174,77 @@ export function renderStrokesToCanvas(
     canvas.height = targetH;
   }
 
+  return { ctx, dpr };
+}
+
+export function renderSingleStrokeToContext(
+  ctx: CanvasRenderingContext2D,
+  stroke: AnnotationStroke,
+  cssWidth: number,
+  cssHeight: number,
+  dpr = 1
+): void {
+  if (!stroke.points || stroke.points.length === 0 || cssWidth <= 0 || cssHeight <= 0) return;
+
+  const scaleUnit = cssWidth / 1000;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (stroke.tool === 'eraser') {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(0,0,0,1)';
+  } else if (stroke.tool === 'highlighter') {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 0.34;
+    ctx.strokeStyle = stroke.color || '#facc15';
+  } else {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = stroke.color || '#1d4ed8';
+  }
+
+  ctx.lineWidth = Math.max(1.5, (stroke.widthRatio || 3) * scaleUnit);
+
+  const pts = stroke.points;
+  ctx.beginPath();
+  const firstX = pts[0].x * cssWidth;
+  const firstY = pts[0].y * cssHeight;
+  ctx.moveTo(firstX, firstY);
+
+  if (pts.length === 1) {
+    ctx.lineTo(firstX + 0.01, firstY + 0.01);
+  } else {
+    for (let i = 1; i < pts.length - 1; i++) {
+      const midX = ((pts[i].x + pts[i + 1].x) * 0.5) * cssWidth;
+      const midY = ((pts[i].y + pts[i + 1].y) * 0.5) * cssHeight;
+      ctx.quadraticCurveTo(pts[i].x * cssWidth, pts[i].y * cssHeight, midX, midY);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x * cssWidth, last.y * cssHeight);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function renderStrokesToCanvas(
+  canvas: HTMLCanvasElement,
+  strokes: AnnotationStroke[],
+  cssWidth: number,
+  cssHeight: number
+): void {
+  const synced = syncCanvasBackingStore(canvas, cssWidth, cssHeight);
+  if (!synced) return;
+  const { ctx, dpr } = synced;
+
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssWidth, cssHeight);
-
-  const scaleUnit = cssWidth / 1000;
+  ctx.restore();
 
   for (const stroke of strokes) {
-    if (!stroke.points || stroke.points.length === 0) continue;
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    if (stroke.tool === 'eraser') {
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = 'rgba(0,0,0,1)';
-    } else if (stroke.tool === 'highlighter') {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 0.34;
-      ctx.strokeStyle = stroke.color || '#facc15';
-    } else {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = stroke.color || '#1d4ed8';
-    }
-
-    const pxWidth = Math.max(1.5, (stroke.widthRatio || 3) * scaleUnit);
-    ctx.lineWidth = pxWidth;
-
-    const pts = stroke.points;
-    ctx.beginPath();
-    const firstX = pts[0].x * cssWidth;
-    const firstY = pts[0].y * cssHeight;
-    ctx.moveTo(firstX, firstY);
-
-    if (pts.length === 1) {
-      ctx.lineTo(firstX + 0.01, firstY + 0.01);
-    } else {
-      for (let i = 1; i < pts.length - 1; i++) {
-        const midX = ((pts[i].x + pts[i + 1].x) * 0.5) * cssWidth;
-        const midY = ((pts[i].y + pts[i + 1].y) * 0.5) * cssHeight;
-        ctx.quadraticCurveTo(pts[i].x * cssWidth, pts[i].y * cssHeight, midX, midY);
-      }
-      const last = pts[pts.length - 1];
-      ctx.lineTo(last.x * cssWidth, last.y * cssHeight);
-    }
-    ctx.stroke();
-    ctx.restore();
+    renderSingleStrokeToContext(ctx, stroke, cssWidth, cssHeight, dpr);
   }
-
-  ctx.restore();
 }

@@ -24,8 +24,10 @@ import {
   PageAnnotationsMap,
   loadLocalAnnotations,
   loadLocalAnnotationsSync,
+  renderSingleStrokeToContext,
   renderStrokesToCanvas,
   saveLocalAnnotations,
+  syncCanvasBackingStore,
 } from '../utils/fileAnnotationsStore';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -154,6 +156,7 @@ interface PageCanvasOverlayProps {
   activeWidthRatio: number;
   strokes: AnnotationStroke[];
   watermarkBg: string;
+  onActivatePage?: (pageNumber: number) => void;
   onCommitStroke: (pageNumber: number, stroke: AnnotationStroke) => void;
 }
 
@@ -164,44 +167,141 @@ const PageCanvasOverlay: React.FC<PageCanvasOverlayProps> = ({
   activeWidthRatio,
   strokes,
   watermarkBg,
+  onActivatePage,
   onCommitStroke,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const activePointsRef = useRef<NormalizedPoint[]>([]);
   const activePointerIdsRef = useRef<Set<number>>(new Set());
   const isDrawingRef = useRef<boolean>(false);
+  const rafIdRef = useRef<number | null>(null);
+  const lastErasedIdxRef = useRef<number>(0);
 
-  const redraw = useCallback(
-    (extraStroke?: AnnotationStroke) => {
-      const canvas = canvasRef.current;
-      const container = containerRef.current;
-      if (!canvas || !container) return;
-      const rect = container.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const list = extraStroke ? [...strokes, extraStroke] : strokes;
-      renderStrokesToCanvas(canvas, list, rect.width, rect.height);
-    },
-    [strokes]
-  );
+  const cancelScheduledFrame = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
+
+  const clearLiveCanvas = useCallback(() => {
+    const liveCanvas = liveCanvasRef.current;
+    const container = containerRef.current;
+    if (!liveCanvas || !container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const synced = syncCanvasBackingStore(liveCanvas, rect.width, rect.height);
+    if (!synced) return;
+    const { ctx, dpr } = synced;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    ctx.restore();
+  }, []);
+
+  const redrawCommitted = useCallback(() => {
+    const committed = committedCanvasRef.current;
+    const container = containerRef.current;
+    if (!committed || !container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    renderStrokesToCanvas(committed, strokes, rect.width, rect.height);
+    if (!isDrawingRef.current) {
+      clearLiveCanvas();
+    }
+  }, [strokes, clearLiveCanvas]);
 
   useEffect(() => {
-    redraw();
+    redrawCommitted();
     const container = containerRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => redraw());
+    const ro = new ResizeObserver(() => redrawCommitted());
     ro.observe(container);
     return () => ro.disconnect();
-  }, [redraw]);
+  }, [redrawCommitted]);
 
-  const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>): NormalizedPoint => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-    return { x, y };
-  };
+  useEffect(() => {
+    return () => cancelScheduledFrame();
+  }, [cancelScheduledFrame]);
+
+  const flushActiveFrame = useCallback(() => {
+    rafIdRef.current = null;
+    if (!isDrawingRef.current || toolMode === 'scroll') return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const pts = activePointsRef.current;
+    if (pts.length === 0) return;
+
+    if (toolMode === 'eraser') {
+      const committed = committedCanvasRef.current;
+      if (!committed) return;
+      const synced = syncCanvasBackingStore(committed, rect.width, rect.height);
+      if (!synced) return;
+      const startIdx = Math.max(0, lastErasedIdxRef.current - 1);
+      const slice = pts.slice(startIdx);
+      if (slice.length > 0) {
+        renderSingleStrokeToContext(
+          synced.ctx,
+          {
+            id: 'live-eraser',
+            tool: 'eraser',
+            color: '#000000',
+            widthRatio: activeWidthRatio,
+            points: slice,
+          },
+          rect.width,
+          rect.height,
+          synced.dpr
+        );
+        lastErasedIdxRef.current = pts.length;
+      }
+      return;
+    }
+
+    const liveCanvas = liveCanvasRef.current;
+    if (!liveCanvas) return;
+    const synced = syncCanvasBackingStore(liveCanvas, rect.width, rect.height);
+    if (!synced) return;
+    const { ctx, dpr } = synced;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    ctx.restore();
+
+    renderSingleStrokeToContext(
+      ctx,
+      {
+        id: 'live-preview',
+        tool: toolMode,
+        color: activeColor,
+        widthRatio: activeWidthRatio,
+        points: pts,
+      },
+      rect.width,
+      rect.height,
+      dpr
+    );
+  }, [toolMode, activeColor, activeWidthRatio]);
+
+  const scheduleLiveDraw = useCallback(() => {
+    if (rafIdRef.current === null) {
+      rafIdRef.current = window.requestAnimationFrame(flushActiveFrame);
+    }
+  }, [flushActiveFrame]);
+
+  const toNormalizedPoint = (
+    clientX: number,
+    clientY: number,
+    rect: DOMRect
+  ): NormalizedPoint => ({
+    x: Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width))),
+    y: Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height))),
+  });
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     activePointerIdsRef.current.add(e.pointerId);
@@ -209,46 +309,53 @@ const PageCanvasOverlay: React.FC<PageCanvasOverlayProps> = ({
     if (activePointerIdsRef.current.size > 1) {
       isDrawingRef.current = false;
       activePointsRef.current = [];
-      redraw();
+      lastErasedIdxRef.current = 0;
+      cancelScheduledFrame();
+      clearLiveCanvas();
+      redrawCommitted();
       return;
     }
     if (toolMode === 'scroll') return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    onActivatePage?.(pageNumber);
     e.preventDefault();
     e.stopPropagation();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {}
     isDrawingRef.current = true;
-    const pt = getNormalizedPoint(e);
+    lastErasedIdxRef.current = 0;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pt = toNormalizedPoint(e.clientX, e.clientY, rect);
     activePointsRef.current = [pt];
-    redraw({
-      id: 'preview',
-      tool: toolMode,
-      color: activeColor,
-      widthRatio: activeWidthRatio,
-      points: [pt],
-    });
+    flushActiveFrame();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdsRef.current.size > 1) return;
     if (!isDrawingRef.current || toolMode === 'scroll') return;
     e.preventDefault();
-    const pt = getNormalizedPoint(e);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nativeEv = e.nativeEvent;
+    const coalesced =
+      typeof nativeEv.getCoalescedEvents === 'function'
+        ? nativeEv.getCoalescedEvents()
+        : [nativeEv];
+    const events = coalesced && coalesced.length > 0 ? coalesced : [nativeEv];
+
     const pts = activePointsRef.current;
-    const prev = pts[pts.length - 1];
-    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.0015) {
-      return;
+    let added = false;
+    for (const ev of events) {
+      const pt = toNormalizedPoint(ev.clientX, ev.clientY, rect);
+      const prev = pts[pts.length - 1];
+      if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 0.0008) {
+        pts.push(pt);
+        added = true;
+      }
     }
-    pts.push(pt);
-    redraw({
-      id: 'preview',
-      tool: toolMode,
-      color: activeColor,
-      widthRatio: activeWidthRatio,
-      points: pts,
-    });
+    if (added) {
+      scheduleLiveDraw();
+    }
   };
 
   const finishStroke = (e?: React.PointerEvent<HTMLCanvasElement>) => {
@@ -259,30 +366,56 @@ const PageCanvasOverlay: React.FC<PageCanvasOverlayProps> = ({
     }
     if (!isDrawingRef.current || toolMode === 'scroll') return;
     isDrawingRef.current = false;
+    cancelScheduledFrame();
     const pts = [...activePointsRef.current];
     activePointsRef.current = [];
-    if (pts.length === 0) return;
-    onCommitStroke(pageNumber, {
+    lastErasedIdxRef.current = 0;
+    if (pts.length === 0) {
+      clearLiveCanvas();
+      return;
+    }
+
+    const newStroke: AnnotationStroke = {
       id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       tool: toolMode,
       color: activeColor,
       widthRatio: activeWidthRatio,
       points: pts,
-    });
+    };
+
+    // Immediately paint finished stroke onto committed canvas so clearing live canvas causes zero flash
+    const committed = committedCanvasRef.current;
+    const container = containerRef.current;
+    if (committed && container) {
+      const rect = container.getBoundingClientRect();
+      const synced = syncCanvasBackingStore(committed, rect.width, rect.height);
+      if (synced) {
+        renderSingleStrokeToContext(synced.ctx, newStroke, rect.width, rect.height, synced.dpr);
+      }
+    }
+    clearLiveCanvas();
+    onCommitStroke(pageNumber, newStroke);
   };
 
   const isDrawingEnabled = toolMode !== 'scroll';
 
   return (
     <div ref={containerRef} className="absolute inset-0 z-10 overflow-hidden pointer-events-none">
+      {/* Bottom Layer: Committed Strokes for This Specific Page */}
       <canvas
-        ref={canvasRef}
+        ref={committedCanvasRef}
+        className="absolute inset-0 w-full h-full block pointer-events-none"
+      />
+      {/* Top Layer: Live Active Stroke Preview (60-120fps without redrawing existing strokes) */}
+      <canvas
+        ref={liveCanvasRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finishStroke}
         onPointerCancel={finishStroke}
+        onLostPointerCapture={finishStroke}
         style={{
-          touchAction: isDrawingEnabled ? 'none' : 'auto',
+          touchAction: isDrawingEnabled ? 'none' : 'pan-x pan-y',
           cursor:
             toolMode === 'pen'
               ? 'crosshair'
@@ -292,7 +425,7 @@ const PageCanvasOverlay: React.FC<PageCanvasOverlayProps> = ({
               ? 'grab'
               : 'default',
         }}
-        className={`w-full h-full block ${
+        className={`relative w-full h-full block ${
           isDrawingEnabled ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       />
@@ -346,6 +479,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
   const renderedSetRef = useRef<Set<number>>(new Set());
   const wakeRenderLoopRef = useRef<(() => void) | null>(null);
   const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(null);
+  const annotationsRef = useRef<PageAnnotationsMap>({});
 
   const studentScope = currentUser.id || currentUser.telegramId?.toString() || currentUser.email || 'student';
   const rawFileSource = (file?.url || file?.fileData || '').trim();
@@ -546,9 +680,12 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
   useEffect(() => {
     if (!file) return;
     let cancelled = false;
-    setAnnotationsByPage(loadLocalAnnotationsSync(studentScope, file.id));
+    const syncLoaded = loadLocalAnnotationsSync(studentScope, file.id);
+    annotationsRef.current = syncLoaded;
+    setAnnotationsByPage(syncLoaded);
     void loadLocalAnnotations(studentScope, file.id).then((loaded) => {
       if (!cancelled) {
+        annotationsRef.current = loaded;
         setAnnotationsByPage(loaded);
       }
     });
@@ -561,6 +698,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
   const persistAnnotations = useCallback(
     (nextMap: PageAnnotationsMap) => {
       if (!file) return;
+      annotationsRef.current = nextMap;
       setAnnotationsByPage(nextMap);
       setLastSavedAt(Date.now());
       void saveLocalAnnotations(studentScope, file.id, nextMap);
@@ -612,7 +750,10 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
             if (!bytes) throw new Error('Invalid PDF data URI');
             docParams = { data: bytes };
           } else {
-            docParams = { url: rawFileSource };
+            const pdfDirectUrl = rawFileSource.includes('dropbox.com')
+              ? rawFileSource.replace(/dl=0/g, 'raw=1')
+              : rawFileSource;
+            docParams = { url: pdfDirectUrl };
           }
 
           const loadingTask = pdfjsLib.getDocument(docParams);
@@ -667,10 +808,10 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                 return;
               }
               const baseViewport = page.getViewport({ scale: 1 });
-              // Render at sharp high resolution (~1400px width) so zooming stays clear
+              // Render at crisp high resolution (~1560px width) so handwriting & zoom stay razor sharp
               const renderScale = Math.min(
-                2.35,
-                Math.max(1.5, 1380 / Math.max(1, baseViewport.width))
+                2.5,
+                Math.max(1.5, 1560 / Math.max(1, baseViewport.width))
               );
               const viewport = page.getViewport({ scale: renderScale });
 
@@ -785,64 +926,49 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
 
   const handleCommitStroke = useCallback(
     (pageNumber: number, stroke: AnnotationStroke) => {
-      setActivePage(pageNumber);
-      const current = annotationsByPage[pageNumber] || [];
+      if (!file) return;
+      setActivePage((prev) => (prev === pageNumber ? prev : pageNumber));
+      const prevMap = annotationsRef.current;
+      const current = prevMap[pageNumber] || [];
       const next: PageAnnotationsMap = {
-        ...annotationsByPage,
+        ...prevMap,
         [pageNumber]: [...current, stroke],
       };
       persistAnnotations(next);
     },
-    [annotationsByPage, persistAnnotations]
+    [file, persistAnnotations]
   );
 
-  const handleUndo = () => {
-    const targetPage = viewerMode === 'pdf' ? activePage : 1;
-    const pageStrokes = annotationsByPage[targetPage] || [];
-    if (pageStrokes.length > 0) {
-      const updated = pageStrokes.slice(0, -1);
-      const next: PageAnnotationsMap = { ...annotationsByPage };
-      if (updated.length > 0) {
-        next[targetPage] = updated;
-      } else {
-        delete next[targetPage];
-      }
-      persistAnnotations(next);
-      return;
-    }
+  const handleActivatePage = useCallback((pageNumber: number) => {
+    setActivePage((prev) => (prev === pageNumber ? prev : pageNumber));
+  }, []);
 
-    const pageKeys = Object.keys(annotationsByPage)
-      .map(Number)
-      .filter((k) => (annotationsByPage[k] || []).length > 0);
-    if (pageKeys.length === 0) return;
-    const fallbackPage = pageKeys[pageKeys.length - 1];
-    const updated = annotationsByPage[fallbackPage].slice(0, -1);
-    const next = { ...annotationsByPage };
+  const currentTargetPage = viewerMode === 'pdf' ? activePage : 1;
+
+  const handleUndo = () => {
+    const prevMap = annotationsRef.current;
+    const pageStrokes = prevMap[currentTargetPage] || [];
+    if (pageStrokes.length === 0) return;
+
+    const updated = pageStrokes.slice(0, -1);
+    const next: PageAnnotationsMap = { ...prevMap };
     if (updated.length > 0) {
-      next[fallbackPage] = updated;
+      next[currentTargetPage] = updated;
     } else {
-      delete next[fallbackPage];
+      delete next[currentTargetPage];
     }
     persistAnnotations(next);
   };
 
   const handleClearCurrentPage = () => {
-    const targetPage = viewerMode === 'pdf' ? activePage : 1;
-    const next: PageAnnotationsMap = { ...annotationsByPage };
-    if (next[targetPage]?.length) {
-      delete next[targetPage];
-      persistAnnotations(next);
-      return;
-    }
-    if (Object.keys(next).length > 0) {
-      persistAnnotations({});
-    }
+    const prevMap = annotationsRef.current;
+    if (!prevMap[currentTargetPage]?.length) return;
+    const next: PageAnnotationsMap = { ...prevMap };
+    delete next[currentTargetPage];
+    persistAnnotations(next);
   };
 
-  const hasAnyStrokes = useMemo(
-    () => Object.values(annotationsByPage).some((arr) => Array.isArray(arr) && arr.length > 0),
-    [annotationsByPage]
-  );
+  const hasCurrentPageStrokes = (annotationsByPage[currentTargetPage] || []).length > 0;
 
   if (!file) return null;
 
@@ -1104,17 +1230,21 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
             </div>
           )}
 
-          {/* Undo & Clear */}
+          {/* Undo & Clear (Strictly Scoped to Current Page) */}
           <button
             type="button"
             onClick={handleUndo}
-            disabled={!hasAnyStrokes}
+            disabled={!hasCurrentPageStrokes}
             className={`min-h-[38px] sm:min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               isDarkMode
                 ? 'bg-[#101726] border-slate-700 text-slate-200 hover:border-slate-500'
                 : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
             }`}
-            title="تراجع عن آخر خطوة"
+            title={
+              viewerMode === 'pdf'
+                ? `تراجع عن آخر خطوة في صفحة ${currentTargetPage}`
+                : 'تراجع عن آخر خطوة'
+            }
           >
             <Undo2 className="w-4 h-4 shrink-0" />
             <span className="hidden md:inline">تراجع</span>
@@ -1123,16 +1253,22 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
           <button
             type="button"
             onClick={handleClearCurrentPage}
-            disabled={!hasAnyStrokes}
+            disabled={!hasCurrentPageStrokes}
             className={`min-h-[38px] sm:min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               isDarkMode
                 ? 'bg-[#101726] border-slate-700 text-rose-300 hover:border-rose-500/60'
                 : 'bg-slate-50 border-slate-200 text-rose-700 hover:bg-rose-50'
             }`}
-            title="مسح رسم الصفحة الحالية"
+            title={
+              viewerMode === 'pdf'
+                ? `مسح رسم صفحة ${currentTargetPage} فقط`
+                : 'مسح الرسم'
+            }
           >
             <Trash2 className="w-4 h-4 shrink-0" />
-            <span className="hidden md:inline">مسح</span>
+            <span className="hidden md:inline">
+              {viewerMode === 'pdf' ? `مسح صـ ${currentTargetPage}` : 'مسح'}
+            </span>
           </button>
         </div>
 
@@ -1291,6 +1427,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                     activeWidthRatio={activeWidthRatio}
                     strokes={annotationsByPage[pg.pageNumber] || []}
                     watermarkBg={watermarkPaperBg}
+                    onActivatePage={handleActivatePage}
                     onCommitStroke={handleCommitStroke}
                   />
                   <div className="absolute bottom-2 left-3 z-20 pointer-events-none px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold tabular-nums">
@@ -1322,6 +1459,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                 activeWidthRatio={activeWidthRatio}
                 strokes={annotationsByPage[1] || []}
                 watermarkBg={watermarkPaperBg}
+                onActivatePage={handleActivatePage}
                 onCommitStroke={handleCommitStroke}
               />
             </div>
@@ -1350,6 +1488,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                 activeWidthRatio={activeWidthRatio}
                 strokes={annotationsByPage[1] || []}
                 watermarkBg={watermarkAdaptiveBg}
+                onActivatePage={handleActivatePage}
                 onCommitStroke={handleCommitStroke}
               />
             </div>

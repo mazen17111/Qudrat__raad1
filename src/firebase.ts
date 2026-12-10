@@ -604,7 +604,18 @@ export const THEME_PRESETS: ThemeConfig[] = [
   }
 ];
 
+export const DEFAULT_PLATFORM_LOGO_URL = '/icon-512.png?v=5';
+
+export function resolvePlatformLogoUrl(rawUrl?: string | null): string {
+  const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!clean || clean === 'default' || clean.includes('7lrqlq') || clean.includes('favicon.svg')) {
+    return DEFAULT_PLATFORM_LOGO_URL;
+  }
+  return clean;
+}
+
 export const DEFAULT_SETTINGS: SystemSettings = {
+  logoUrl: DEFAULT_PLATFORM_LOGO_URL,
   isPlatformLocked: false,
   lockReason: 'none',
   lockMessage: 'المنصة مغلقة مؤقتاً لأعمال الصيانة والتطوير، يرجى المحاولة لاحقاً.',

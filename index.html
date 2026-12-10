@@ -11,21 +11,35 @@
     <title>منصة أقسام رعد | رعد للقدرات</title>
     <meta name="description" content="منصة تعليمية متكاملة تشمل الفيديوهات والاختبارات التفاعلية والسبورة الذكية والإحصائيات ومجلدات الطلاب ولوحة تحكم شاملة." />
     <!-- Official Google Search & Browser Favicons (Enlarged Platform Logo in Multiples of 48px + Multi-size ICO) -->
-    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=4" />
-    <link rel="icon" type="image/png" sizes="144x144" href="/favicon-144x144.png?v=4" />
-    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png?v=4" />
-    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png?v=4" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=4" />
-    <link rel="shortcut icon" href="/favicon.ico?v=4" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=4" />
-    <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-precomposed.png?v=4" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=5" />
+    <link rel="icon" type="image/png" sizes="144x144" href="/favicon-144x144.png?v=5" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png?v=5" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png?v=5" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=5" />
+    <link rel="shortcut icon" href="/favicon.ico?v=5" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=5" />
+    <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-precomposed.png?v=5" />
 
-    <!-- Instant Platform Logo Sync on Any Browser Boot (preserves enlarged local Google/browser icons for the current logo) -->
+    <!-- Instant Platform Logo Sync on Any Browser Boot (clears any legacy blue logo and keeps crisp golden icons) -->
     <script>
       (function() {
         try {
-          var savedLogo = localStorage.getItem('raad_platform_logo_url');
-          if (savedLogo && savedLogo !== 'https://files.catbox.moe/7lrqlq.png') {
+          var savedLogo = localStorage.getItem('raad_platform_logo_url') || '';
+          if (savedLogo.indexOf('7lrqlq') !== -1) {
+            localStorage.removeItem('raad_platform_logo_url');
+            savedLogo = '';
+          }
+          var cachedRaw = localStorage.getItem('raad_cached_system_settings');
+          if (cachedRaw && cachedRaw.indexOf('7lrqlq') !== -1) {
+            try {
+              var cachedObj = JSON.parse(cachedRaw);
+              if (cachedObj && typeof cachedObj === 'object') {
+                cachedObj.logoUrl = '/icon-512.png?v=5';
+                localStorage.setItem('raad_cached_system_settings', JSON.stringify(cachedObj));
+              }
+            } catch (e2) {}
+          }
+          if (savedLogo && savedLogo.indexOf('/icon-512.png') !== 0) {
             var iconLinks = document.querySelectorAll("link[rel*='icon'], link[rel*='apple-touch-icon']");
             iconLinks.forEach(function(link) {
               link.href = savedLogo;
@@ -36,26 +50,29 @@
     </script>
 
     <!-- Windows & Edge Shortcuts Tile Image -->
-    <meta name="msapplication-TileImage" content="/icon-512.png?v=4" />
-    <meta name="msapplication-square150x150logo" content="/icon-192.png?v=4" />
-    <meta name="msapplication-square310x310logo" content="/icon-512.png?v=4" />
-    <meta name="msapplication-TileColor" content="#2563eb" />
+    <meta name="msapplication-TileImage" content="/icon-512.png?v=5" />
+    <meta name="msapplication-square150x150logo" content="/icon-192.png?v=5" />
+    <meta name="msapplication-square310x310logo" content="/icon-512.png?v=5" />
+    <meta name="msapplication-TileColor" content="#0b1324" />
 
     <!-- Android / PWA Icons & Web App Manifest (Add to Home Screen & Shortcuts) -->
-    <link rel="manifest" href="/manifest.json?v=4" />
-    <meta name="theme-color" content="#2563eb" />
+    <link rel="manifest" href="/manifest.json?v=5" />
+    <meta name="theme-color" content="#0b1324" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="رعد للقدرات | أقسام" />
     <meta name="application-name" content="رعد للقدرات | أقسام" />
 
-    <!-- OpenGraph & Social Cards -->
+    <!-- OpenGraph & Social Cards (Telegram, WhatsApp, Discord, etc.) -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="رعد للقدرات | أقسام" />
     <meta property="og:title" content="منصة أقسام رعد | رعد للقدرات" />
     <meta property="og:description" content="منصة تعليمية متكاملة تشمل الفيديوهات والاختبارات التفاعلية والسبورة الذكية والإحصائيات ومجلدات الطلاب ولوحة تحكم شاملة." />
-    <meta property="og:image" content="https://qudrat-raad1.vercel.app/og-image.png?v=4" />
+    <meta property="og:image" content="https://qudrat-raad1.vercel.app/og-image.png?v=5" />
+    <meta property="og:image:url" content="https://qudrat-raad1.vercel.app/og-image.png?v=5" />
+    <meta property="og:image:secure_url" content="https://qudrat-raad1.vercel.app/og-image.png?v=5" />
+    <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="شعار منصة أقسام رعد" />
@@ -64,7 +81,8 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="منصة أقسام رعد | رعد للقدرات" />
     <meta name="twitter:description" content="منصة تعليمية متكاملة تشمل الفيديوهات والاختبارات التفاعلية والسبورة الذكية والإحصائيات ومجلدات الطلاب ولوحة تحكم شاملة." />
-    <meta name="twitter:image" content="https://qudrat-raad1.vercel.app/og-image.png?v=4" />
+    <meta name="twitter:image" content="https://qudrat-raad1.vercel.app/og-image.png?v=5" />
+    <meta name="twitter:image:alt" content="شعار منصة أقسام رعد" />
 
     <!-- Google Site Name & Organization Logo Schema.org Structured Data -->
     <script type="application/ld+json">
@@ -85,11 +103,11 @@
       "url": "https://qudrat-raad1.vercel.app/",
       "logo": {
         "@type": "ImageObject",
-        "url": "https://qudrat-raad1.vercel.app/icon-512.png?v=4",
+        "url": "https://qudrat-raad1.vercel.app/icon-512.png?v=5",
         "width": 512,
         "height": 512
       },
-      "image": "https://qudrat-raad1.vercel.app/og-image.png?v=4"
+      "image": "https://qudrat-raad1.vercel.app/og-image.png?v=5"
     }
     </script>
 
@@ -103,8 +121,8 @@
       "applicationCategory": "EducationalApplication",
       "operatingSystem": "All",
       "description": "منصة تعليمية متكاملة تشمل الفيديوهات والاختبارات التفاعلية والسبورة الذكية والإحصائيات ومجلدات الطلاب ولوحة تحكم شاملة.",
-      "image": "https://qudrat-raad1.vercel.app/icon-512.png?v=4",
-      "logo": "https://qudrat-raad1.vercel.app/icon-512.png?v=4",
+      "image": "https://qudrat-raad1.vercel.app/icon-512.png?v=5",
+      "logo": "https://qudrat-raad1.vercel.app/icon-512.png?v=5",
       "inLanguage": "ar"
     }
     </script>
@@ -289,8 +307,11 @@
 
             var cachedRaw = localStorage.getItem('raad_cached_system_settings');
             var cached = cachedRaw ? JSON.parse(cachedRaw) : null;
-            var primary = (cached && cached.activeTheme && cached.activeTheme.primary) || '#059669';
-            var logoUrl = localStorage.getItem('raad_platform_logo_url') || (cached && cached.logoUrl) || '';
+            var primary = (cached && cached.activeTheme && cached.activeTheme.primary) || '#d97706';
+            var rawStoredLogo = localStorage.getItem('raad_platform_logo_url') || (cached && cached.logoUrl) || '';
+            var logoUrl = (rawStoredLogo && rawStoredLogo.indexOf('7lrqlq') === -1)
+              ? rawStoredLogo
+              : '/icon-512.png?v=5';
 
             if (aura) {
               aura.style.background = 'radial-gradient(circle, ' + primary + ' 0%, transparent 70%)';

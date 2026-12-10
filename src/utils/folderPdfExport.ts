@@ -1,11 +1,15 @@
 import { jsPDF } from 'jspdf';
 import { FolderQuestionItem } from '../types';
+import { DEFAULT_PLATFORM_LOGO_URL, resolvePlatformLogoUrl } from '../firebase';
+import { getImageProxyUrl } from './courseCoversCache';
 import { resolveExamImageUrl } from './examImagePack';
 
 export interface ExportFolderPdfParams {
   folderTitle: string;
   courseTitle?: string;
   studentName?: string;
+  logoUrl?: string;
+  isMistakesFolder?: boolean;
   questions: FolderQuestionItem[];
   includeSolutions?: boolean;
 }
@@ -123,22 +127,10 @@ function wrapTextLines(
   return result;
 }
 
-async function loadSafeImage(url?: string, timeoutMs = 5000): Promise<HTMLImageElement | null> {
-  if (!url || typeof url !== 'string' || !url.trim()) {
-    return null;
-  }
-  const resolved = await resolveExamImageUrl(url.trim());
-  if (!resolved) {
-    return null;
-  }
-  const src = resolved.trim();
-  const isInlineOrSameOrigin =
-    src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/');
-
+function loadImageElementStrict(src: string, timeoutMs = 5000): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     let settled = false;
     const img = new Image();
-    // Always set crossOrigin for non-inline URLs so canvas.toDataURL() never gets tainted
     if (!src.startsWith('data:') && !src.startsWith('blob:')) {
       img.crossOrigin = 'anonymous';
     }
@@ -155,7 +147,6 @@ async function loadSafeImage(url?: string, timeoutMs = 5000): Promise<HTMLImageE
       settled = true;
       window.clearTimeout(timer);
       if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        // Verify drawing won't taint canvas
         try {
           const probe = document.createElement('canvas');
           probe.width = 1;
@@ -178,15 +169,46 @@ async function loadSafeImage(url?: string, timeoutMs = 5000): Promise<HTMLImageE
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
-      if (!isInlineOrSameOrigin) {
-        resolve(null);
-        return;
-      }
       resolve(null);
     };
 
     img.src = src;
   });
+}
+
+async function loadSafeImage(url?: string, timeoutMs = 5000): Promise<HTMLImageElement | null> {
+  if (!url || typeof url !== 'string' || !url.trim()) {
+    return null;
+  }
+  const resolved = await resolveExamImageUrl(url.trim());
+  const src = (resolved || url).trim();
+  if (!src) return null;
+
+  const directImg = await loadImageElementStrict(src, timeoutMs);
+  if (directImg) return directImg;
+
+  if (/^https?:\/\//i.test(src)) {
+    const proxyUrl = getImageProxyUrl(src);
+    if (proxyUrl) {
+      const proxiedImg = await loadImageElementStrict(proxyUrl, timeoutMs);
+      if (proxiedImg) return proxiedImg;
+    }
+  }
+  return null;
+}
+
+async function loadPlatformCoverLogo(customLogoUrl?: string): Promise<HTMLImageElement | null> {
+  let storedLogo = '';
+  try {
+    storedLogo = localStorage.getItem('raad_platform_logo_url') || '';
+  } catch {}
+  const preferredUrl = resolvePlatformLogoUrl(customLogoUrl || storedLogo);
+  const preferredImg = await loadSafeImage(preferredUrl, 4500);
+  if (preferredImg) return preferredImg;
+  if (preferredUrl !== DEFAULT_PLATFORM_LOGO_URL) {
+    return loadSafeImage(DEFAULT_PLATFORM_LOGO_URL, 4500);
+  }
+  return null;
 }
 
 interface MeasuredOption {
@@ -338,83 +360,309 @@ function measureQuestionCard(
   };
 }
 
-function drawFirstPageBanner(
+function drawCoverPage(
   ctx: CanvasRenderingContext2D,
   params: ExportFolderPdfParams,
-  questionCount: number
-): number {
-  const bannerHeight = 148;
-  const x = MARGIN_X;
-  const y = MARGIN_TOP;
+  questionCount: number,
+  logoImg: HTMLImageElement | null
+): void {
+  const includeSolutions = params.includeSolutions !== false;
+  const folderTitle = (params.folderTitle || 'مجلد الأخطاء').trim();
+  const isMistakes = Boolean(params.isMistakesFolder || folderTitle.includes('أخطاء'));
 
-  // Card background
-  drawRoundedRect(ctx, x, y, CONTENT_WIDTH, bannerHeight, 20);
-  ctx.fillStyle = '#0f172a';
-  ctx.fill();
+  // Crisp bright ivory/white editorial cover background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
 
-  // Top amber-emerald accent strip
+  // Subtle architectural outer frame + gold corner ornaments
   ctx.save();
-  drawRoundedRect(ctx, x, y, CONTENT_WIDTH, 8, 4);
-  const grad = ctx.createLinearGradient(x, y, x + CONTENT_WIDTH, y);
-  grad.addColorStop(0, '#f59e0b');
-  grad.addColorStop(0.5, '#10b981');
-  grad.addColorStop(1, '#3b82f6');
-  ctx.fillStyle = grad;
-  ctx.fill();
+  drawRoundedRect(ctx, 34, 34, PAGE_WIDTH - 68, PAGE_HEIGHT - 68, 22);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.stroke();
+
+  const cornerLen = 44;
+  ctx.strokeStyle = '#d97706';
+  ctx.lineWidth = 4;
+  // Top-right & Top-left
+  ctx.beginPath();
+  ctx.moveTo(PAGE_WIDTH - 34 - cornerLen, 34);
+  ctx.lineTo(PAGE_WIDTH - 56, 34);
+  ctx.moveTo(34 + cornerLen, 34);
+  ctx.lineTo(56, 34);
+  // Bottom-right & Bottom-left
+  ctx.moveTo(PAGE_WIDTH - 34 - cornerLen, PAGE_HEIGHT - 34);
+  ctx.lineTo(PAGE_WIDTH - 56, PAGE_HEIGHT - 34);
+  ctx.moveTo(34 + cornerLen, PAGE_HEIGHT - 34);
+  ctx.lineTo(56, PAGE_HEIGHT - 34);
+  ctx.stroke();
   ctx.restore();
 
+  // Top dark navy emblem showcase panel so the golden logo shines clearly
+  const heroX = MARGIN_X + 12;
+  const heroY = 72;
+  const heroW = CONTENT_WIDTH - 24;
+  const heroH = 470;
+
+  ctx.save();
+  drawRoundedRect(ctx, heroX, heroY, heroW, heroH, 28);
+  const bgGrad = ctx.createLinearGradient(heroX, heroY, heroX + heroW, heroY + heroH);
+  bgGrad.addColorStop(0, '#070d1a');
+  bgGrad.addColorStop(0.5, '#0b1426');
+  bgGrad.addColorStop(1, '#08101f');
+  ctx.fillStyle = bgGrad;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(217, 119, 6, 0.45)';
+  ctx.stroke();
+
+  // Subtle ambient gold radial halo behind the logo
+  const haloGrad = ctx.createRadialGradient(
+    PAGE_WIDTH / 2,
+    heroY + 195,
+    18,
+    PAGE_WIDTH / 2,
+    heroY + 195,
+    240
+  );
+  haloGrad.addColorStop(0, 'rgba(245, 158, 11, 0.22)');
+  haloGrad.addColorStop(0.55, 'rgba(245, 158, 11, 0.06)');
+  haloGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+  ctx.fillStyle = haloGrad;
+  ctx.fillRect(heroX + 20, heroY + 20, heroW - 40, heroH - 40);
+
+  // Top brushed-gold bar inside panel
+  drawRoundedRect(ctx, heroX + 160, heroY + 22, heroW - 320, 4, 2);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fill();
+
+  // Large crisp platform logo centered
+  if (logoImg) {
+    const maxLogoSize = 290;
+    const scale = Math.min(maxLogoSize / logoImg.naturalWidth, maxLogoSize / logoImg.naturalHeight);
+    const drawW = Math.round(logoImg.naturalWidth * scale);
+    const drawH = Math.round(logoImg.naturalHeight * scale);
+    const logoX = Math.round((PAGE_WIDTH - drawW) / 2);
+    const logoY = heroY + Math.round((345 - drawH) / 2) + 28;
+    ctx.drawImage(logoImg, logoX, logoY, drawW, drawH);
+  } else {
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = `900 54px ${FONT_FAMILY}`;
+    ctx.fillText('أقسام رعد', PAGE_WIDTH / 2, heroY + 200);
+  }
+
+  // Platform caption at bottom of dark showcase panel
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fde68a';
+  ctx.font = `700 22px ${FONT_FAMILY}`;
+  ctx.fillText('منصة أقسام رعد التعليمية للقدرات', PAGE_WIDTH / 2, heroY + heroH - 52);
+  ctx.restore();
+
+  // Center Editorial Title Block
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'center';
+
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#b45309';
+  ctx.font = `800 22px ${FONT_FAMILY}`;
+  ctx.fillText(
+    isMistakes ? 'حقيبة المراجعة وتصحيح الأخطاء' : 'حقيبة الأسئلة والمراجعة الرقمية',
+    PAGE_WIDTH / 2,
+    604
+  );
+
+  // Main Cover Heading (e.g., مجلد الأخطاء)
+  ctx.fillStyle = '#0f172a';
+  const titleLines = wrapTextLines(ctx, folderTitle, `900 64px ${FONT_FAMILY}`, heroW - 40).slice(0, 2);
+  ctx.font = `900 64px ${FONT_FAMILY}`;
+  let titleBottomY = 660;
+  titleLines.forEach((line, i) => {
+    ctx.fillText(line, PAGE_WIDTH / 2, 660 + i * 82);
+    titleBottomY = 660 + (i + 1) * 82;
+  });
+
+  // Gold horizontal divider rule
+  const ruleY = titleBottomY + 24;
+  const ruleGrad = ctx.createLinearGradient(PAGE_WIDTH / 2 - 190, ruleY, PAGE_WIDTH / 2 + 190, ruleY);
+  ruleGrad.addColorStop(0, 'rgba(217, 119, 6, 0)');
+  ruleGrad.addColorStop(0.5, '#d97706');
+  ruleGrad.addColorStop(1, 'rgba(217, 119, 6, 0)');
+  ctx.strokeStyle = ruleGrad;
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.moveTo(PAGE_WIDTH / 2 - 190, ruleY);
+  ctx.lineTo(PAGE_WIDTH / 2 + 190, ruleY);
+  ctx.stroke();
+
+  // Solved / Unsolved Status Box
+  const statusText = includeSolutions
+    ? 'النسخة المحلولة  —  شاملة الإجابات الصحيحة والشرح'
+    : 'النسخة غير المحلولة  —  مخصصة للتدريب والمراجعة الذاتية';
+  ctx.font = `800 26px ${FONT_FAMILY}`;
+  const statusW = Math.min(heroW - 30, Math.max(580, ctx.measureText(statusText).width + 96));
+  const statusH = 68;
+  const statusX = Math.round((PAGE_WIDTH - statusW) / 2);
+  const statusY = ruleY + 42;
+
+  drawRoundedRect(ctx, statusX, statusY, statusW, statusH, 16);
+  ctx.fillStyle = includeSolutions ? '#ecfdf5' : '#fffbeb';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = includeSolutions ? '#059669' : '#d97706';
+  ctx.stroke();
+
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = includeSolutions ? '#065f46' : '#92400e';
+  ctx.fillText(statusText, PAGE_WIDTH / 2, statusY + statusH / 2 + 2);
+  ctx.restore();
+
+  // Structured Details Card (Student, Course, Question Count, Formatted Download Date)
+  const cardX = heroX;
+  const cardW = heroW;
+  const cardY = Math.max(1070, titleBottomY + 210);
+  const cardH = 390;
+
+  ctx.save();
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 24);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.stroke();
+
+  // Subtle gold accent line along top of details box
+  drawRoundedRect(ctx, cardX + 24, cardY, cardW - 48, 5, 3);
+  ctx.fillStyle = '#d97706';
+  ctx.fill();
+
+  const now = new Date();
+  let formattedDate = '';
+  try {
+    const dateStr = now.toLocaleDateString('ar-SA-u-ca-gregory', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    const timeStr = now.toLocaleTimeString('ar-SA', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    formattedDate = `${dateStr}  •  ${timeStr}`;
+  } catch {
+    formattedDate = now.toLocaleDateString('ar-SA', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+  }
+
+  const infoItems: Array<{ label: string; value: string }> = [
+    {
+      label: 'اسم الطالب / الطالبة',
+      value: (params.studentName || 'طالب منصة أقسام رعد').trim(),
+    },
+    {
+      label: 'الدورة / القسم',
+      value: (params.courseTitle || 'منصة أقسام رعد').trim(),
+    },
+    {
+      label: 'عدد الأسئلة في المجلد',
+      value: formatQuestionCountArabic(questionCount),
+    },
+    {
+      label: 'تاريخ التحميل',
+      value: formattedDate,
+    },
+  ];
+
+  const colGap = 24;
+  const innerPadX = 36;
+  const innerPadY = 34;
+  const cellW = (cardW - innerPadX * 2 - colGap) / 2;
+  const cellH = 148;
+  const rowGap = 24;
+
+  infoItems.forEach((item, idx) => {
+    const row = Math.floor(idx / 2);
+    const col = idx % 2; // 0 = right column (RTL), 1 = left column
+    const cellX = col === 0 ? cardX + cardW - innerPadX - cellW : cardX + innerPadX;
+    const cellY = cardY + innerPadY + row * (cellH + rowGap);
+
+    drawRoundedRect(ctx, cellX, cellY, cellW, cellH, 16);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.stroke();
+
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+
+    ctx.fillStyle = '#b45309';
+    ctx.font = `700 18px ${FONT_FAMILY}`;
+    ctx.fillText(item.label, cellX + cellW - 22, cellY + 22);
+
+    ctx.fillStyle = '#0f172a';
+    const valFont = `800 24px ${FONT_FAMILY}`;
+    const wrappedVal = wrapTextLines(ctx, item.value, valFont, cellW - 44).slice(0, 2);
+    ctx.font = valFont;
+    wrappedVal.forEach((line, lIdx) => {
+      ctx.fillText(line, cellX + cellW - 22, cellY + 60 + lIdx * 34);
+    });
+  });
+
+  ctx.restore();
+
+  // Clean bottom editorial signature
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#64748b';
+  ctx.font = `600 18px ${FONT_FAMILY}`;
+  ctx.fillText('منصة أقسام رعد  •  مُعدّ ومُنسّق آلياً للمراجعة والطباعة', PAGE_WIDTH / 2, PAGE_HEIGHT - 74);
+  ctx.restore();
+}
+
+function drawQuestionsStartHeader(
+  ctx: CanvasRenderingContext2D,
+  folderTitle: string,
+  questionCount: number,
+  includeSolutions: boolean
+): number {
+  const y = MARGIN_TOP;
   ctx.save();
   ctx.direction = 'rtl';
   ctx.textBaseline = 'top';
 
-  // Folder Title (Right aligned)
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `900 32px ${FONT_FAMILY}`;
-  ctx.fillText(params.folderTitle || 'مجلد الأسئلة', x + CONTENT_WIDTH - 28, y + 26);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = `900 24px ${FONT_FAMILY}`;
+  ctx.fillText(folderTitle, MARGIN_X + CONTENT_WIDTH, y);
 
-  // Course & Platform Subtitle
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = `600 18px ${FONT_FAMILY}`;
-  const subParts = ['منصة أقسام رعد'];
-  if (params.courseTitle) subParts.push(params.courseTitle);
-  if (params.studentName) subParts.push(`الطالب: ${params.studentName}`);
-  subParts.push(params.includeSolutions !== false ? 'نسخة محلولة' : 'نسخة غير محلولة (أسئلة فقط)');
-  ctx.fillText(subParts.join('  •  '), x + CONTENT_WIDTH - 28, y + 74);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = includeSolutions ? '#047857' : '#b45309';
+  ctx.font = `700 18px ${FONT_FAMILY}`;
+  const tag = includeSolutions ? 'نسخة محلولة' : 'نسخة غير محلولة';
+  ctx.fillText(`${tag}  •  ${formatQuestionCountArabic(questionCount)}`, MARGIN_X, y + 4);
 
-  // Export date
-  const nowStr = new Date().toLocaleDateString('ar-SA', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  });
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = `600 15px ${FONT_FAMILY}`;
-  ctx.fillText(`تاريخ التصدير: ${nowStr}`, x + CONTENT_WIDTH - 28, y + 108);
-
-  // Live question count badge on the left side
-  const countBadgeText = `العدد الحالي: ${formatQuestionCountArabic(questionCount)}`;
-  ctx.font = `800 20px ${FONT_FAMILY}`;
-  const badgeW = Math.max(210, ctx.measureText(countBadgeText).width + 44);
-  const badgeH = 48;
-  const badgeX = x + 28;
-  const badgeY = y + 50;
-
-  drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 12);
-  ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
-  ctx.fill();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+  ctx.strokeStyle = '#d97706';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(MARGIN_X, y + 40);
+  ctx.lineTo(MARGIN_X + CONTENT_WIDTH, y + 40);
   ctx.stroke();
 
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#fbbf24';
-  ctx.fillText(countBadgeText, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1);
-
   ctx.restore();
-
-  return y + bannerHeight + 24;
+  return y + 60;
 }
 
 function drawContinuationHeader(
@@ -716,16 +964,24 @@ export async function exportFolderQuestionsToPdf(params: ExportFolderPdfParams):
     } catch {}
   }
 
-  // Preload all question images cleanly in parallel (pure client-side fetch, zero Firestore)
-  const loadedImages = await Promise.all(questions.map((q) => loadSafeImage(q.imageUrl)));
+  // Preload platform logo + all question images cleanly in parallel (pure client-side fetch, zero Firestore)
+  const [coverLogoImg, loadedImages] = await Promise.all([
+    loadPlatformCoverLogo(params.logoUrl),
+    Promise.all(questions.map((q) => loadSafeImage(q.imageUrl))),
+  ]);
 
-  // Create first page & measure every card dynamically
+  // Page 1: Dedicated Elegant Cover Page
   const pages: Array<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }> = [];
-  const firstPage = createBlankPageCanvas();
-  pages.push(firstPage);
+  const coverPage = createBlankPageCanvas();
+  drawCoverPage(coverPage.ctx, params, questions.length, coverLogoImg);
+  pages.push(coverPage);
 
-  let currentPage = firstPage;
-  let cursorY = drawFirstPageBanner(currentPage.ctx, params, questions.length);
+  // Page 2+: Question Cards
+  const firstQuestionsPage = createBlankPageCanvas();
+  pages.push(firstQuestionsPage);
+
+  let currentPage = firstQuestionsPage;
+  let cursorY = drawQuestionsStartHeader(currentPage.ctx, folderTitle, questions.length, includeSolutions);
   const maxContentBottom = PAGE_HEIGHT - MARGIN_BOTTOM;
 
   const measuredCards = questions.map((q, idx) =>
@@ -734,7 +990,7 @@ export async function exportFolderQuestionsToPdf(params: ExportFolderPdfParams):
 
   for (let i = 0; i < measuredCards.length; i++) {
     const card = measuredCards[i];
-    const pageStartMinY = pages.length === 1 ? MARGIN_TOP + 172 : MARGIN_TOP + 54;
+    const pageStartMinY = pages.length === 2 ? MARGIN_TOP + 62 : MARGIN_TOP + 54;
 
     // Move to a fresh page if this card won't fit cleanly on the remaining space
     if (cursorY > pageStartMinY && cursorY + card.totalHeight > maxContentBottom) {
@@ -748,10 +1004,10 @@ export async function exportFolderQuestionsToPdf(params: ExportFolderPdfParams):
     cursorY += card.totalHeight + CARD_GAP;
   }
 
-  // Stamp accurate "صفحة X من Y" footers across all generated pages
-  const totalPages = pages.length;
-  pages.forEach((p, pageIdx) => {
-    stampPageFooter(p.ctx, folderTitle, pageIdx + 1, totalPages);
+  // Stamp accurate "صفحة X من Y" footers across question pages (Page 1 is dedicated clean Cover Page)
+  const totalQuestionPages = pages.length - 1;
+  pages.slice(1).forEach((p, qPageIdx) => {
+    stampPageFooter(p.ctx, folderTitle, qPageIdx + 1, totalQuestionPages);
   });
 
   // Compile pages into a crisp A4 PDF locally via jsPDF

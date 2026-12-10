@@ -15,6 +15,8 @@ import {
   auth,
   seedInitialPlatformData,
   DEFAULT_SETTINGS,
+  DEFAULT_PLATFORM_LOGO_URL,
+  resolvePlatformLogoUrl,
   OperationType,
   reportFirestoreListenerError,
   isQuotaExceededActive,
@@ -310,10 +312,14 @@ export default function App() {
     const persistentNotifications = loadCachedNotifications();
     try {
       const cached = localStorage.getItem(CACHED_SETTINGS_KEY);
-      const savedLogo = localStorage.getItem('raad_platform_logo_url') || '';
+      const rawSavedLogo = localStorage.getItem('raad_platform_logo_url') || '';
+      const savedLogo = resolvePlatformLogoUrl(rawSavedLogo);
+      if (rawSavedLogo.includes('7lrqlq')) {
+        localStorage.removeItem('raad_platform_logo_url');
+      }
       if (cached) {
         const parsed = JSON.parse(cached);
-        const resolvedLogo = parsed?.logoUrl || savedLogo;
+        const resolvedLogo = resolvePlatformLogoUrl(parsed?.logoUrl || savedLogo);
         if (resolvedLogo) {
           const img = new Image();
           img.src = resolvedLogo;
@@ -334,7 +340,7 @@ export default function App() {
         return { ...DEFAULT_SETTINGS, logoUrl: savedLogo, notifications: persistentNotifications };
       }
     } catch (e) {}
-    return { ...DEFAULT_SETTINGS, notifications: persistentNotifications };
+    return { ...DEFAULT_SETTINGS, logoUrl: DEFAULT_PLATFORM_LOGO_URL, notifications: persistentNotifications };
   });
 
   // Initialize courses from cached localStorage immediately (cover images load lazily on demand)
@@ -459,6 +465,7 @@ export default function App() {
     return {
       ...DEFAULT_SETTINGS,
       ...fetched,
+      logoUrl: resolvePlatformLogoUrl(fetched.logoUrl),
       followUsUrl: fetched.followUsUrl || DEFAULT_SETTINGS.followUsUrl || '',
       topAchieversUrl:
         fetched.topAchieversUrl ||
@@ -473,7 +480,10 @@ export default function App() {
         loginStudioImageUrl: fetched.authImages?.loginStudioImageUrl || '',
         loginCardBannerUrl: fetched.authImages?.loginCardBannerUrl || '',
         loginBackgroundImageUrl: fetched.authImages?.loginBackgroundImageUrl || '',
-        loginLogoUrl: fetched.authImages?.loginLogoUrl || '',
+        loginLogoUrl:
+          fetched.authImages?.loginLogoUrl && !fetched.authImages.loginLogoUrl.includes('7lrqlq')
+            ? fetched.authImages.loginLogoUrl
+            : '',
         updatedAt: fetched.authImages?.updatedAt,
       },
     };
@@ -990,12 +1000,10 @@ export default function App() {
 
   // Sync platform logo to browser favicon and shortcuts across all browsers
   useEffect(() => {
-    const rawLogo = (systemSettings.logoUrl || '').trim();
+    const rawLogo = resolvePlatformLogoUrl(systemSettings.logoUrl);
     try {
-      if (rawLogo) {
-        localStorage.setItem('raad_platform_logo_url', rawLogo);
-      }
-      if (!rawLogo || rawLogo === 'https://files.catbox.moe/7lrqlq.png') {
+      localStorage.setItem('raad_platform_logo_url', rawLogo);
+      if (rawLogo === DEFAULT_PLATFORM_LOGO_URL) {
         return;
       }
       const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");

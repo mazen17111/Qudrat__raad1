@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Zap } from 'lucide-react';
+import { resolvePlatformLogoUrl } from '../firebase';
 
 interface PlatformSplashScreenProps {
   logoUrl?: string;
@@ -11,17 +12,18 @@ interface PlatformSplashScreenProps {
 
 export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
   logoUrl,
-  primaryColor = '#059669',
+  primaryColor = '#d97706',
   isDarkMode,
   isFadingOut,
   progress,
 }) => {
   const clampedProgress = Math.max(8, Math.min(100, Math.round(progress)));
+  const resolvedLogoUrl = resolvePlatformLogoUrl(logoUrl);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [logoUrl]);
+  }, [resolvedLogoUrl]);
 
   return (
     <div
@@ -34,7 +36,7 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
       } ${
         isDarkMode
           ? 'bg-[#09090b] text-white'
-          : 'bg-gradient-to-b from-slate-50 via-white to-emerald-50/40 text-slate-900'
+          : 'bg-gradient-to-b from-slate-50 via-white to-amber-50/40 text-slate-900'
       }`}
     >
       {/* Subtle Ambient Background Glow */}
@@ -64,9 +66,9 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
             />
 
             <div className="relative z-10 flex items-center justify-center w-32 h-32 sm:w-40 sm:h-40">
-              {logoUrl && !imgFailed ? (
+              {resolvedLogoUrl && !imgFailed ? (
                 <img
-                  src={logoUrl}
+                  src={resolvedLogoUrl}
                   alt="شعار منصة أقسام رعد"
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}

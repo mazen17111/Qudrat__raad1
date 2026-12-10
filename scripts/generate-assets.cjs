@@ -38,17 +38,17 @@ async function main() {
     description: "منصة تعليمية متكاملة تشمل الفيديوهات والاختبارات التفاعلية والسبورة الذكية والإحصائيات ومجلدات الطلاب.",
     start_url: "/",
     display: "standalone",
-    background_color: "#ffffff",
-    theme_color: "#2563eb",
+    background_color: "#090d16",
+    theme_color: "#0b1324",
     icons: [
       {
-        src: "/icon-192.png",
+        src: "/icon-192.png?v=5",
         sizes: "192x192",
         type: "image/png",
         purpose: "any maskable"
       },
       {
-        src: "/icon-512.png",
+        src: "/icon-512.png?v=5",
         sizes: "512x512",
         type: "image/png",
         purpose: "any maskable"

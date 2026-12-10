@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   BookOpen,
   Lock,
@@ -111,16 +111,18 @@ const CourseCoverImage: React.FC<{
   const [cacheBlobUrl, setCacheBlobUrl] = useState<string | null>(null);
   const [coverVersion, setCoverVersion] = useState(0);
   const [candidateIdx, setCandidateIdx] = useState(0);
+  const hasLoadedRef = useRef(false);
 
   const candidates = React.useMemo(() => {
     const base = getFallbackCourseCoverCandidates(courseId, imageUrl, imageVersion);
     if (cacheBlobUrl && !base.includes(cacheBlobUrl)) {
-      return [cacheBlobUrl, ...base];
+      return [...base, cacheBlobUrl];
     }
     return base;
   }, [courseId, imageUrl, imageVersion, cacheBlobUrl, coverVersion]);
 
   useEffect(() => {
+    hasLoadedRef.current = false;
     setCandidateIdx(0);
     setCacheBlobUrl(null);
   }, [courseId, imageUrl, imageVersion]);
@@ -128,19 +130,12 @@ const CourseCoverImage: React.FC<{
   useEffect(() => {
     if (!courseId) return;
     let cancelled = false;
-    const loadBlob = () => {
-      void readCourseCoverBlobFromCacheStorage(courseId, imageUrl, imageVersion).then((blobUrl) => {
-        if (!cancelled) {
-          setCacheBlobUrl(blobUrl);
-        }
-      });
-    };
-    loadBlob();
     const unsub = subscribeCourseCoversUpdated(() => {
       if (!cancelled) {
+        hasLoadedRef.current = false;
         setCandidateIdx(0);
+        setCacheBlobUrl(null);
         setCoverVersion((v) => v + 1);
-        loadBlob();
       }
     });
     return () => {
@@ -154,19 +149,30 @@ const CourseCoverImage: React.FC<{
   if (activeSrc) {
     return (
       <img
-        key={`${courseId || 'c'}_${activeSrc}_${imageVersion || 0}`}
+        key={courseId || 'course_cover'}
         src={activeSrc}
         alt={title}
         referrerPolicy="no-referrer"
         onLoad={() => {
-          if (courseId && activeSrc && !activeSrc.startsWith('blob:')) {
-            const sourceToCache =
-              activeSrc.startsWith('/api/image-proxy') && imageUrl ? imageUrl : activeSrc;
-            void cacheCourseCoverAssets(courseId, sourceToCache, { version: imageVersion });
+          if (!hasLoadedRef.current) {
+            hasLoadedRef.current = true;
+            if (courseId && activeSrc && !activeSrc.startsWith('blob:')) {
+              const sourceToCache =
+                activeSrc.startsWith('/api/image-proxy') && imageUrl ? imageUrl : activeSrc;
+              void cacheCourseCoverAssets(courseId, sourceToCache, { version: imageVersion });
+            }
           }
         }}
         onError={() => {
-          setCandidateIdx((idx) => idx + 1);
+          const nextIdx = candidateIdx + 1;
+          if (courseId && nextIdx >= candidates.length && !cacheBlobUrl) {
+            void readCourseCoverBlobFromCacheStorage(courseId, imageUrl, imageVersion).then((blobUrl) => {
+              if (blobUrl) {
+                setCacheBlobUrl(blobUrl);
+              }
+            });
+          }
+          setCandidateIdx(nextIdx);
         }}
         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
         loading={priority ? 'eager' : 'lazy'}

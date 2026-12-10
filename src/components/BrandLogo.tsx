@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Zap } from 'lucide-react';
+import { resolvePlatformLogoUrl } from '../firebase';
 import { getImageProxyUrl, normalizeDirectExternalImageUrl } from '../utils/courseCoversCache';
 
 interface BrandLogoProps {
@@ -11,13 +12,15 @@ interface BrandLogoProps {
 export const BrandLogo: React.FC<BrandLogoProps> = ({
   customLogoUrl,
   size = 'md',
-  primaryColor = '#059669',
+  primaryColor = '#d97706',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
 
+  const resolvedBaseLogo = resolvePlatformLogoUrl(customLogoUrl);
+
   useEffect(() => {
     setImgFailed(false);
-  }, [customLogoUrl]);
+  }, [resolvedBaseLogo]);
 
   const sizeMap = {
     sm: 'w-7 h-7 text-xs',
@@ -37,11 +40,9 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     '3xl': 'w-20 h-20 sm:w-24 sm:h-24',
   };
 
-  const normalizedLogoUrl = customLogoUrl
-    ? customLogoUrl.startsWith('data:')
-      ? customLogoUrl
-      : normalizeDirectExternalImageUrl(customLogoUrl)
-    : '';
+  const normalizedLogoUrl = resolvedBaseLogo.startsWith('data:')
+    ? resolvedBaseLogo
+    : normalizeDirectExternalImageUrl(resolvedBaseLogo);
 
   if (normalizedLogoUrl && !imgFailed) {
     return (
@@ -53,12 +54,17 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
           onError={(ev) => {
             const imgEl = ev.currentTarget;
             if (imgEl.dataset.proxyTried !== '1') {
-              const proxyUrl = getImageProxyUrl(customLogoUrl);
+              const proxyUrl = getImageProxyUrl(resolvedBaseLogo);
               if (proxyUrl) {
                 imgEl.dataset.proxyTried = '1';
                 imgEl.src = proxyUrl;
                 return;
               }
+            }
+            if (imgEl.dataset.fallbackDefaultTried !== '1' && !normalizedLogoUrl.startsWith('/icon-512.png')) {
+              imgEl.dataset.fallbackDefaultTried = '1';
+              imgEl.src = '/icon-512.png?v=5';
+              return;
             }
             setImgFailed(true);
           }}

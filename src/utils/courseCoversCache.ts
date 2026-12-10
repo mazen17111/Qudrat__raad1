@@ -11,6 +11,7 @@ export interface PersistedCourseCoverEntry {
   imageUrl: string;
   dataUrl?: string;
   serverImageUrl?: string;
+  sourceVersion?: number;
   updatedAt: number;
 }
 
@@ -118,7 +119,7 @@ export function isLegacyServerUploadsPath(url?: string | null): boolean {
 }
 
 export function normalizeDirectExternalImageUrl(rawUrl?: string | null): string {
-  let clean = (rawUrl || '').trim();
+  let clean = (rawUrl || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
   if (!clean) return '';
   if (clean.startsWith('data:') || clean.startsWith('blob:') || clean.startsWith('/')) {
     return clean;
@@ -237,16 +238,23 @@ export function saveCourseCoverLocally(
   const prev = store[courseId];
   const urlChanged = Boolean(cleanUrl && prev?.imageUrl && prev.imageUrl !== cleanUrl);
   const incomingVersion = Number(options.version) || 0;
-  const versionAdvanced = Boolean(incomingVersion && incomingVersion > (prev?.updatedAt || 0));
+  const prevSourceVersion = Number(prev?.sourceVersion) || 0;
+  const versionAdvanced = Boolean(incomingVersion && incomingVersion > prevSourceVersion);
 
   if (options.forceRefresh || urlChanged || versionAdvanced) {
     void invalidateCourseCoverBrowserCache(courseId);
   }
 
+  const nextSourceVersion =
+    incomingVersion > 0
+      ? Math.max(incomingVersion, urlChanged || options.forceRefresh ? 0 : prevSourceVersion)
+      : urlChanged || options.forceRefresh
+      ? Date.now()
+      : prevSourceVersion;
   const nextUpdatedAt = Math.max(incomingVersion, Date.now());
   const rawServerUrl = options.serverImageUrl || (!urlChanged ? prev?.serverImageUrl : undefined);
   const resolvedServerUrl = rawServerUrl
-    ? getVersionedCoverUrl(courseId, rawServerUrl, nextUpdatedAt)
+    ? getVersionedCoverUrl(courseId, rawServerUrl, nextSourceVersion || nextUpdatedAt)
     : undefined;
 
   const resolvedDataUrl =
@@ -263,13 +271,14 @@ export function saveCourseCoverLocally(
     imageUrl: cleanUrl || prev?.imageUrl || '',
     ...(resolvedDataUrl ? { dataUrl: resolvedDataUrl } : {}),
     ...(resolvedServerUrl ? { serverImageUrl: resolvedServerUrl } : {}),
+    ...(nextSourceVersion > 0 ? { sourceVersion: nextSourceVersion } : {}),
     updatedAt: nextUpdatedAt,
   };
 
   store[courseId] = nextEntry;
   writeCoversStore(store);
 
-  if (options.emit !== false) {
+  if (options.emit === true) {
     emitCourseCoversUpdated();
   }
 }
@@ -301,7 +310,7 @@ export function getFallbackCourseCoverCandidates(
   const primaryIsCustom = Boolean(
     cleanPrimary && !isGenericDefaultCoverUrl(cleanPrimary) && !primaryIsNonDirect && !primaryIsUploadsPath
   );
-  const versionToUse = Math.max(Number(imageVersion) || 0, entry?.updatedAt || 0);
+  const versionToUse = Math.max(Number(imageVersion) || 0, entry?.sourceVersion || 0);
   const primaryDiffersFromSaved = Boolean(
     cleanPrimary &&
       !isGenericDefaultCoverUrl(cleanPrimary) &&
@@ -317,11 +326,13 @@ export function getFallbackCourseCoverCandidates(
       return candidates;
     }
     if (!primaryIsNonDirect && !primaryIsUploadsPath) {
+      if (versionToUse > 0) {
+        pushUnique(getVersionedCoverUrl(courseId, normalizedPrimary || cleanPrimary, versionToUse));
+      }
       if (normalizedPrimary && normalizedPrimary !== cleanPrimary) {
         pushUnique(normalizedPrimary);
       }
       pushUnique(cleanPrimary);
-      pushUnique(getVersionedCoverUrl(courseId, normalizedPrimary || cleanPrimary, versionToUse));
     }
     pushUnique(getImageProxyUrl(normalizedPrimary || cleanPrimary, versionToUse));
     return candidates;
@@ -332,34 +343,30 @@ export function getFallbackCourseCoverCandidates(
     primaryIsNonDirect ||
     primaryIsUploadsPath ||
     ((entry?.imageUrl === cleanPrimary || entry?.imageUrl === normalizedPrimary) &&
-      (!imageVersion || (entry?.updatedAt || 0) >= imageVersion));
+      (!imageVersion || (entry?.sourceVersion || 0) >= imageVersion));
 
-  if (localMatchesPrimary) {
-    if (courseId) {
-      const mem = inMemoryBlobUrls.get(courseId);
-      if (
-        mem &&
-        (!primaryIsCustom || mem.imageUrl === cleanPrimary || mem.imageUrl === normalizedPrimary || primaryIsNonDirect)
-      ) {
-        pushUnique(mem.blobUrl);
-      }
-    }
-    if (entry?.dataUrl) {
-      pushUnique(entry.dataUrl);
+  if (localMatchesPrimary && courseId) {
+    const mem = inMemoryBlobUrls.get(courseId);
+    if (
+      mem &&
+      (!primaryIsCustom || mem.imageUrl === cleanPrimary || mem.imageUrl === normalizedPrimary || primaryIsNonDirect)
+    ) {
+      pushUnique(mem.blobUrl);
     }
   }
 
   if (cleanPrimary && !primaryIsNonDirect && !primaryIsUploadsPath) {
-    if (normalizedPrimary && normalizedPrimary !== cleanPrimary) {
-      pushUnique(normalizedPrimary);
-    }
-    // Keep exact external URL first (prevents breaking signed/strict CDN links), then versioned cache-busted form
     if (cleanPrimary.startsWith('/')) {
       pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
       pushUnique(cleanPrimary);
     } else {
+      if (versionToUse > 0) {
+        pushUnique(getVersionedCoverUrl(courseId, normalizedPrimary || cleanPrimary, versionToUse));
+      }
+      if (normalizedPrimary && normalizedPrimary !== cleanPrimary) {
+        pushUnique(normalizedPrimary);
+      }
       pushUnique(cleanPrimary);
-      pushUnique(getVersionedCoverUrl(courseId, normalizedPrimary || cleanPrimary, versionToUse));
     }
   }
 
@@ -372,13 +379,13 @@ export function getFallbackCourseCoverCandidates(
   if (courseId && !cleanPrimary.startsWith('data:')) {
     pushUnique(`/api/course-covers/${encodeURIComponent(courseId)}/image${versionToUse ? `?v=${versionToUse}` : ''}`);
   }
-  if (entry?.dataUrl && !candidates.includes(entry.dataUrl)) {
+  if (localMatchesPrimary && entry?.dataUrl && !candidates.includes(entry.dataUrl)) {
     pushUnique(entry.dataUrl);
   }
   if (entry?.imageUrl && !isLikelyNonDirectImageUrl(entry.imageUrl) && !isLegacyServerUploadsPath(entry.imageUrl)) {
     const normEntry = normalizeDirectExternalImageUrl(entry.imageUrl);
     pushUnique(normEntry || entry.imageUrl);
-    pushUnique(getVersionedCoverUrl(courseId, normEntry || entry.imageUrl, entry.updatedAt || versionToUse));
+    pushUnique(getVersionedCoverUrl(courseId, normEntry || entry.imageUrl, entry.sourceVersion || versionToUse));
   }
   if (courseId === 'course_default_1' && !primaryIsCustom) {
     pushUnique(`/course-covers/course_default_1.jpg${versionToUse ? `?v=${versionToUse}` : ''}`);
@@ -396,19 +403,18 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
     const entry = store[course.id];
     const currentUrl = (course.imageUrl || '').trim();
     const courseVersion = Number(course.imageVersion) || 0;
+    const entrySourceVersion = Number(entry?.sourceVersion) || 0;
     const currentIsInvalidOrGeneric =
       !currentUrl ||
       isGenericDefaultCoverUrl(currentUrl) ||
       isLikelyNonDirectImageUrl(currentUrl) ||
       isLegacyServerUploadsPath(currentUrl);
 
-    // If local cover store has a newer custom image (or current course image is generic/invalid HTML/uploads path)
+    // Only replace course URL from local cache if current URL is invalid/generic OR local save has a strictly newer explicit sourceVersion
     if (
       entry &&
       (!isGenericDefaultCoverUrl(entry.imageUrl) || Boolean(entry.dataUrl) || Boolean(entry.serverImageUrl)) &&
-      (currentIsInvalidOrGeneric ||
-        entry.updatedAt > courseVersion ||
-        (courseVersion === 0 && entry.imageUrl !== currentUrl))
+      (currentIsInvalidOrGeneric || entrySourceVersion > courseVersion)
     ) {
       const safeDirectEntryUrl =
         entry.imageUrl &&
@@ -417,13 +423,17 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
           ? normalizeDirectExternalImageUrl(entry.imageUrl)
           : '';
       const replacement =
-        entry.dataUrl ||
         safeDirectEntryUrl ||
-        getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt) ||
-        getVersionedCoverUrl(course.id, undefined, entry.updatedAt);
-      if (replacement && (replacement !== currentUrl || courseVersion < entry.updatedAt)) {
+        getVersionedCoverUrl(course.id, entry.serverImageUrl, entrySourceVersion || entry.updatedAt) ||
+        entry.dataUrl ||
+        getVersionedCoverUrl(course.id, undefined, entrySourceVersion || entry.updatedAt);
+      if (replacement && (replacement !== currentUrl || courseVersion < entrySourceVersion)) {
         changed = true;
-        return { ...course, imageUrl: replacement, imageVersion: Math.max(courseVersion, entry.updatedAt) };
+        return {
+          ...course,
+          imageUrl: replacement,
+          imageVersion: Math.max(courseVersion, entrySourceVersion || entry.updatedAt || 0) || undefined,
+        };
       }
     }
 
@@ -433,18 +443,21 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
       !isLikelyNonDirectImageUrl(currentUrl) &&
       !isLegacyServerUploadsPath(currentUrl)
     ) {
-      const urlDiffers = Boolean(!entry || entry.imageUrl !== currentUrl);
-      const versionNewer = Boolean(courseVersion > (entry?.updatedAt || 0));
+      const normalizedCurrent = currentUrl.startsWith('data:')
+        ? currentUrl
+        : normalizeDirectExternalImageUrl(currentUrl);
+      const urlDiffers = Boolean(!entry || entry.imageUrl !== normalizedCurrent);
+      const versionNewer = Boolean(courseVersion > entrySourceVersion);
       if (urlDiffers || versionNewer) {
-        saveCourseCoverLocally(course.id, currentUrl, {
+        saveCourseCoverLocally(course.id, normalizedCurrent, {
           emit: false,
           version: courseVersion || undefined,
           forceRefresh: urlDiffers || versionNewer,
         });
       }
-      if (!course.imageVersion && entry?.updatedAt) {
+      if (!course.imageVersion && (entrySourceVersion || entry?.updatedAt)) {
         changed = true;
-        return { ...course, imageVersion: entry.updatedAt };
+        return { ...course, imageVersion: entrySourceVersion || entry?.updatedAt };
       }
       return course;
     }
@@ -457,12 +470,12 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
           ? normalizeDirectExternalImageUrl(entry.imageUrl)
           : '';
       const replacement =
-        entry.dataUrl ||
         safeDirectEntryUrl ||
-        getVersionedCoverUrl(course.id, entry.serverImageUrl, entry.updatedAt);
+        getVersionedCoverUrl(course.id, entry.serverImageUrl, entrySourceVersion || entry.updatedAt) ||
+        entry.dataUrl;
       if (replacement && replacement !== currentUrl) {
         changed = true;
-        return { ...course, imageUrl: replacement, imageVersion: entry.updatedAt };
+        return { ...course, imageUrl: replacement, imageVersion: entrySourceVersion || entry.updatedAt };
       }
     }
     return course;
@@ -714,7 +727,7 @@ export async function cacheCourseCoverAssets(
           dataUrl: dataUrl || undefined,
           ...(target.startsWith('/api/course-covers/') ? { serverImageUrl: serverCoverRoute } : {}),
           version: effectiveVersion,
-          emit: true,
+          emit: forceRefresh || urlChanged,
         });
         return;
       } catch {}

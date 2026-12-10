@@ -90,6 +90,7 @@ interface FoldersModalProps {
   currentUser: StudentUser;
   courseId?: string;
   courseTitle?: string;
+  logoUrl?: string;
   onStartFolderExam: (folderTitle: string, questions: ExamQuestion[], isTimed: boolean, folderId?: string) => void;
   isDarkMode?: boolean;
 }
@@ -441,6 +442,7 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
   currentUser,
   courseId,
   courseTitle,
+  logoUrl,
   onStartFolderExam,
   isDarkMode = true,
 }) => {
@@ -773,6 +775,8 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
         folderTitle: selectedFolder.title,
         courseTitle,
         studentName: currentUser.name,
+        logoUrl,
+        isMistakesFolder: isDefaultMistakesFolderItem(selectedFolder),
         questions: questionsToExport,
         includeSolutions,
       });

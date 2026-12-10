@@ -3616,6 +3616,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               isDarkMode={isDarkMode}
               courseId={activeCourse?.id || 'course_default_1'}
               courseTitle={activeCourse?.title}
+              logoUrl={systemSettings.logoUrl}
             />
           </Suspense>
         </ErrorBoundary>
