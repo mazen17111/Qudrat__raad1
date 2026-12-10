@@ -72,12 +72,52 @@ export function isCustomAvatarToken(raw?: string | null): boolean {
   return typeof raw === 'string' && raw.trim().startsWith(CUSTOM_AVATAR_PREFIX);
 }
 
+export function stripLoneSurrogates(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i] + input[i + 1];
+        i++;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += input[i];
+    }
+  }
+  return out;
+}
+
+export function sliceGraphemes(input: string, maxUnits = 2): string {
+  const clean = stripLoneSurrogates(input);
+  if (!clean || maxUnits <= 0) return '';
+  try {
+    const SegmenterCtor = (Intl as any)?.Segmenter;
+    if (typeof SegmenterCtor === 'function') {
+      const segmenter = new SegmenterCtor(undefined, { granularity: 'grapheme' });
+      const parts: string[] = [];
+      for (const item of segmenter.segment(clean)) {
+        parts.push(item.segment);
+        if (parts.length >= maxUnits) break;
+      }
+      return parts.join('');
+    }
+  } catch {}
+  return Array.from(clean).slice(0, maxUnits).join('');
+}
+
 export function encodeCustomAvatarToken(presetId: string, customGlyph?: string | null): string {
   const safePreset = getAvatarPresetById(presetId).id;
-  const cleanedGlyph = (customGlyph || '').trim().slice(0, 3);
-  return cleanedGlyph
-    ? `${CUSTOM_AVATAR_PREFIX}${safePreset}:${encodeURIComponent(cleanedGlyph)}`
-    : `${CUSTOM_AVATAR_PREFIX}${safePreset}`;
+  const cleanedGlyph = sliceGraphemes((customGlyph || '').trim(), 3);
+  if (!cleanedGlyph) {
+    return `${CUSTOM_AVATAR_PREFIX}${safePreset}`;
+  }
+  try {
+    return `${CUSTOM_AVATAR_PREFIX}${safePreset}:${encodeURIComponent(cleanedGlyph)}`;
+  } catch {
+    return `${CUSTOM_AVATAR_PREFIX}${safePreset}`;
+  }
 }
 
 export function parseCustomAvatarToken(raw?: string | null): ParsedCustomAvatarToken | null {
@@ -94,9 +134,9 @@ export function parseCustomAvatarToken(raw?: string | null): ParsedCustomAvatarT
   const rawGlyph = body.slice(sepIdx + 1);
   let decodedGlyph = '';
   try {
-    decodedGlyph = decodeURIComponent(rawGlyph).trim().slice(0, 3);
+    decodedGlyph = sliceGraphemes(decodeURIComponent(rawGlyph).trim(), 3);
   } catch {
-    decodedGlyph = rawGlyph.trim().slice(0, 3);
+    decodedGlyph = sliceGraphemes(rawGlyph.trim(), 3);
   }
   return {
     preset: getAvatarPresetById(presetId),

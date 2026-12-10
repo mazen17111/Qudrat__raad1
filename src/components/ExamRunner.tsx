@@ -60,7 +60,7 @@ import {
   runResilientFirestoreWrite,
 } from '../firebase';
 import { saveLocalExamAttempt } from '../utils/examAttemptsCache';
-import { savePersistentStudentProfile } from '../utils/studentPersistenceFallback';
+import { saveStudentSessionDurable } from '../utils/studentSessionStore';
 import { queuePendingExamAttempt, queuePendingUserPatch } from '../utils/firestoreSyncQueue';
 import {
   addLocalFolderQuestion,
@@ -1158,16 +1158,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
 
       // Save updated exam stats to session & persistent account backup immediately
-      try {
-        const updatedUser: StudentUser = {
-          ...currentUser,
-          totalExamsTaken: updatedCount,
-          averageScore: updatedAvg,
-        };
-        localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
-        localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-        savePersistentStudentProfile(updatedUser);
-      } catch {}
+      saveStudentSessionDurable({
+        ...currentUser,
+        totalExamsTaken: updatedCount,
+        averageScore: updatedAvg,
+      });
 
       // 3. Commit exam result + student stats in ONE Firestore batch; queue in local sync queue if offline or quota-limited
       const userUpdatePayload: Record<string, unknown> = {

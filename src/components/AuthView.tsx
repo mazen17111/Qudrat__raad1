@@ -62,10 +62,10 @@ import {
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import {
   findPersistentStudentProfile,
-  mergeUserWithPersistentEnrollments,
+  mergeUserWithPersistentProfile,
   saveAccountEnrolledCourses,
-  savePersistentStudentProfile,
 } from '../utils/studentPersistenceFallback';
+import { saveStudentSessionDurable } from '../utils/studentSessionStore';
 import { queuePendingUserPatch } from '../utils/firestoreSyncQueue';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
@@ -372,7 +372,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         isDefaultMistakesFolder: true,
       });
     }
-    const resolvedFresh = shouldForceFresh ? freshUser : mergeUserWithPersistentEnrollments(freshUser);
+    const resolvedFresh = shouldForceFresh ? freshUser : mergeUserWithPersistentProfile(freshUser);
     return { user: resolvedFresh };
   };
 
@@ -380,13 +380,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
     authenticatedUser: StudentUser,
     options?: { skipServerSync?: boolean }
   ) => {
-    const hydratedUser = mergeUserWithPersistentEnrollments(authenticatedUser);
-    savePersistentStudentProfile(hydratedUser);
-
-    try {
-      localStorage.setItem('raad_student_auth_session', JSON.stringify(hydratedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(hydratedUser));
-    } catch (e) {}
+    const hydratedUser = mergeUserWithPersistentProfile(authenticatedUser);
+    saveStudentSessionDurable(hydratedUser);
 
     const updatedAccounts = saveCachedTelegramUser(hydratedUser);
     if (updatedAccounts.length > 0) {
@@ -917,11 +912,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           title: 'مجلد الأخطاء',
           isDefaultMistakesFolder: true,
         });
-        savePersistentStudentProfile(newUser);
-        try {
-          localStorage.setItem('raad_student_auth_session', JSON.stringify(newUser));
-          localStorage.setItem('raad_student_session', JSON.stringify(newUser));
-        } catch {}
+        saveStudentSessionDurable(newUser);
 
         const createRes = await runResilientFirestoreWrite(
           () => setDoc(newUserRef, newUser),
@@ -981,16 +972,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
             }
             const nowIso = new Date().toISOString();
             const restoredUser = normalizeStudentPostBanReset(
-              mergeUserWithPersistentEnrollments({
+              mergeUserWithPersistentProfile({
                 ...localAccount,
                 lastLoginAt: nowIso,
               })
             );
-            savePersistentStudentProfile(restoredUser);
-            try {
-              localStorage.setItem('raad_student_auth_session', JSON.stringify(restoredUser));
-              localStorage.setItem('raad_student_session', JSON.stringify(restoredUser));
-            } catch {}
+            saveStudentSessionDurable(restoredUser);
             onSuccessAuth(restoredUser);
             return;
           }
@@ -1058,13 +1045,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           ...(foundUser as StudentUser),
           lastLoginAt: nowIso,
         });
-        const authenticatedUser = mergeUserWithPersistentEnrollments(rawAuthenticatedUser);
-        savePersistentStudentProfile(authenticatedUser);
-
-        try {
-          localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
-          localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
-        } catch {}
+        const authenticatedUser = mergeUserWithPersistentProfile(rawAuthenticatedUser);
+        saveStudentSessionDurable(authenticatedUser);
 
         const hadExtraPersistedCourses =
           (authenticatedUser.enrolledCourseIds?.length || 0) >

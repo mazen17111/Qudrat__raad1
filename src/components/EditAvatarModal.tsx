@@ -19,6 +19,7 @@ import {
   getStudentAvatarInitial,
   isDirectImagePhotoUrl,
   parseCustomAvatarToken,
+  sliceGraphemes,
 } from '../utils/studentAvatar';
 
 interface EditAvatarModalProps {
@@ -296,7 +297,7 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
                             isSelected ? 'ring-2 ring-white/80 scale-105' : ''
                           }`}
                         >
-                          {(customGlyph.trim() || defaultInitial).slice(0, 2)}
+                          {sliceGraphemes(customGlyph.trim() || defaultInitial, 2)}
                         </span>
                         <span
                           className={`text-[10px] font-bold truncate max-w-full ${
@@ -322,9 +323,8 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
                 </label>
                 <input
                   type="text"
-                  maxLength={2}
                   value={customGlyph}
-                  onChange={(e) => setCustomGlyph(e.target.value)}
+                  onChange={(e) => setCustomGlyph(sliceGraphemes(e.target.value, 2))}
                   placeholder={`الافتراضي: ${defaultInitial}`}
                   className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-bold focus:outline-none focus:ring-2 ${
                     isDarkMode

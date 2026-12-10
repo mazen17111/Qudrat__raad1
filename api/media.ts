@@ -1,6 +1,6 @@
 import { getApps, initializeApp } from 'firebase/app';
 import { doc, getDoc, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfig from '../firebase-applet-config.json';
 
 function getMediaDb() {
   const existing =
@@ -22,6 +22,23 @@ function guessMime(mimeType?: string, fileName?: string): string {
   return m && m !== 'application/octet-stream' ? m : 'application/octet-stream';
 }
 
+function extractMediaId(req: any): string {
+  const rawId = req.query?.mediaId;
+  const fromQuery = (Array.isArray(rawId) ? rawId[0] : String(rawId || '')).trim();
+  if (fromQuery) return fromQuery;
+
+  const urlPath = String(req.url || '').split('?')[0];
+  const match = urlPath.match(/\/api\/media\/([^/?#]+)/);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+  return '';
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method === 'OPTIONS') {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -33,8 +50,7 @@ export default async function handler(req: any, res: any) {
     return res.status(405).end();
   }
 
-  const rawId = req.query?.mediaId;
-  const mediaId = (Array.isArray(rawId) ? rawId[0] : String(rawId || '')).trim();
+  const mediaId = extractMediaId(req);
   if (!mediaId) return res.status(400).send('Missing mediaId');
 
   try {
@@ -60,7 +76,9 @@ export default async function handler(req: any, res: any) {
     if (range && totalSize > 0) {
       const parts = range.replace(/bytes=/, '').split('-');
       start = parts[0] ? parseInt(parts[0], 10) : 0;
-      end = parts[1] ? Math.min(totalSize - 1, parseInt(parts[1], 10)) : Math.min(totalSize - 1, start + 2 * 1024 * 1024 - 1);
+      end = parts[1]
+        ? Math.min(totalSize - 1, parseInt(parts[1], 10))
+        : Math.min(totalSize - 1, start + 2 * 1024 * 1024 - 1);
       if (isNaN(start) || start < 0 || start >= totalSize || start > end) {
         res.setHeader('Content-Range', `bytes */${totalSize}`);
         return res.status(416).end();

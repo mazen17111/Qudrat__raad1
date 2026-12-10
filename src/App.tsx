@@ -92,10 +92,18 @@ import {
 import {
   PERSISTENT_STORAGE_PREFIX,
   addAccountEnrolledCourse,
-  mergeUserWithPersistentEnrollments,
+  mergeUserWithPersistentProfile,
   pushStudentToServerDirectorySilent,
   savePersistentStudentProfile,
 } from './utils/studentPersistenceFallback';
+import {
+  STUDENT_SESSION_KEY,
+  clearStudentActiveSessionOnly,
+  readStudentSessionSync,
+  restoreStudentSessionFromIdb,
+  saveStudentSessionDurable,
+  wasExplicitLogoutPerformed,
+} from './utils/studentSessionStore';
 import { doc, getDoc, getDocFromServer, setDoc, arrayUnion } from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -141,7 +149,6 @@ import {
   useAppRoute,
 } from './utils/appRouter';
 
-const STUDENT_SESSION_KEY = 'raad_student_auth_session';
 const ACTIVE_COURSE_STORAGE_KEY = 'raad_active_course_id';
 const ADMIN_UNLOCKED_STORAGE_KEY = 'raad_admin_session_unlocked';
 const CERTIFICATE_ORIGIN_KEY = 'raad_certificate_origin';
@@ -246,14 +253,10 @@ function isSessionStaleOrBanned(user: Partial<StudentUser> | null): boolean {
 }
 
 function hasValidStoredStudentSession(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || wasExplicitLogoutPerformed()) return false;
   try {
-    const raw = localStorage.getItem(STUDENT_SESSION_KEY) || localStorage.getItem('raad_student_session');
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as Partial<StudentUser> | null;
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'string' || !parsed.id.trim()) {
-      return false;
-    }
+    const parsed = readStudentSessionSync();
+    if (!parsed) return false;
     return !isSessionStaleOrBanned(parsed);
   } catch {
     return false;
@@ -266,25 +269,40 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<StudentUser | null>(() => {
     // Saved session in localStorage (0 Firestore reads on page reload)
     try {
-      const saved = localStorage.getItem(STUDENT_SESSION_KEY) || localStorage.getItem('raad_student_session');
-      if (saved) {
-        const parsed = JSON.parse(saved) as StudentUser;
-        if (parsed && parsed.id) {
-          if (isSessionStaleOrBanned(parsed)) {
-            localStorage.removeItem(STUDENT_SESSION_KEY);
-            localStorage.removeItem('raad_student_session');
-            return null;
-          }
-          const hydrated = mergeUserWithPersistentEnrollments(parsed);
-          savePersistentStudentProfile(hydrated);
-          return hydrated;
+      const parsed = readStudentSessionSync();
+      if (parsed && parsed.id) {
+        if (isSessionStaleOrBanned(parsed)) {
+          clearStudentActiveSessionOnly();
+          return null;
         }
+        const hydrated = mergeUserWithPersistentProfile(parsed);
+        saveStudentSessionDurable(hydrated);
+        return hydrated;
       }
     } catch (e) {
       console.error('Failed to parse saved student session:', e);
     }
     return null;
   });
+
+  // IndexedDB safety fallback: if localStorage was evicted/cleared without explicit logout, restore session seamlessly (0 Firestore reads)
+  useEffect(() => {
+    if (currentUser) return;
+    let cancelled = false;
+    void restoreStudentSessionFromIdb().then((restored) => {
+      if (cancelled || !restored || isLoggingOutRef.current) return;
+      if (isSessionStaleOrBanned(restored)) {
+        clearStudentActiveSessionOnly();
+        return;
+      }
+      const hydrated = mergeUserWithPersistentProfile(restored);
+      saveStudentSessionDurable(hydrated);
+      setCurrentUser(hydrated);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
 
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
     try {
@@ -1057,13 +1075,9 @@ export default function App() {
           void wipeAllClientDataForDeletedStudent(updated).then(() => performFullBrowserLogoutCleanup());
           return;
         }
-        const syncedLocal = mergeUserWithPersistentEnrollments(updated);
-        savePersistentStudentProfile(syncedLocal);
+        const syncedLocal = mergeUserWithPersistentProfile(updated);
+        saveStudentSessionDurable(syncedLocal);
         setCurrentUser(syncedLocal);
-        try {
-          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(syncedLocal));
-          localStorage.setItem('raad_student_session', JSON.stringify(syncedLocal));
-        } catch {}
         if (syncedLocal.telegramId) {
           saveCachedTelegramUser(syncedLocal);
         }
@@ -1107,28 +1121,30 @@ export default function App() {
 
           if (!docSnap.exists()) {
             if (docSnap.metadata.fromCache) return;
-            const lifecycle = checkLocalStudentLifecycle({
+            const lifecycle = await checkStudentLifecycle({
               userId: targetUid,
               email: currentUser.email,
               telegramId: currentUser.telegramId,
             });
-            const createdMs = parseIsoTimestampMs(currentUser.createdAt);
-            const isBrandNewSelfHeal =
-              lifecycle.status === 'ok' &&
-              createdMs > 0 &&
-              Date.now() - createdMs < 8_000;
-            if (isBrandNewSelfHeal) {
+            if (
+              lifecycle.status === 'permanently_banned' ||
+              (lifecycle.status === 'normal_deleted' &&
+                parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0))
+            ) {
+              void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+                performFullBrowserLogoutCleanup()
+              );
+              return;
+            }
+            // Account is valid and not deleted/banned (e.g. offline/queued registration): keep session active and self-heal Firestore once
+            if (!isQuotaExceededActive()) {
               void runResilientFirestoreWrite(
                 () => setDoc(doc(db, 'users', targetUid), currentUser, { merge: true }),
                 OperationType.WRITE,
                 `users/${targetUid}`,
-                1200
+                1400
               );
-              return;
             }
-            void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
-              performFullBrowserLogoutCleanup()
-            );
             return;
           }
 
@@ -1180,8 +1196,8 @@ export default function App() {
             ...updated,
             preferredThemeColor: resolvedColor,
           };
-          const mergedUser = mergeUserWithPersistentEnrollments(rawUser);
-          savePersistentStudentProfile(mergedUser);
+          const mergedUser = mergeUserWithPersistentProfile(rawUser);
+          saveStudentSessionDurable(mergedUser);
 
           const remoteEnrolledCount = Array.isArray(rawRemote.enrolledCourseIds)
             ? rawRemote.enrolledCourseIds.length
@@ -1206,10 +1222,6 @@ export default function App() {
 
           setCurrentUser(mergedUser);
           setCourseThemeColor(resolvedColor);
-          try {
-            localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(mergedUser));
-            localStorage.setItem('raad_student_session', JSON.stringify(mergedUser));
-          } catch (e) {}
           if (mergedUser.telegramId) {
             saveCachedTelegramUser(mergedUser);
             clearTelegramUserPendingSync(mergedUser.telegramId);
@@ -1371,7 +1383,7 @@ export default function App() {
     } catch {}
   };
 
-  // Full Logout & Session Wipe (0 Firestore reads/writes; clears browser session only, never permanent DB data)
+  // Logout cleanup (0 Firestore reads/writes; clears ONLY active auth session so ALL folders, notes, pen annotations, exam results, progress, and profile settings stay intact for re-login)
   const performFullBrowserLogoutCleanup = async () => {
     authEpochRef.current += 1;
     isLoggingOutRef.current = true;
@@ -1386,83 +1398,25 @@ export default function App() {
     setIsAdminUnlocked(false);
     setCurrentUser(null);
 
-    // 2. Preserve public UI display preferences, lifecycle registry & surviving student folders
-    let preservedDarkTheme: string | null = null;
-    let preservedLogoUrl: string | null = null;
-    let preservedLifecycle: string | null = null;
-    const preservedPersistentEntries: Array<[string, string]> = [];
-    const PERSISTENT_PREFIXES = [
-      PERSISTENT_STORAGE_PREFIX,
-      PERSISTENT_NOTIFICATIONS_KEY,
-      CACHED_SETTINGS_KEY,
-      UNIFIED_CATALOG_KEY,
-      CACHED_COURSES_KEY,
-      CACHED_SECTIONS_KEY,
-      CACHED_RESOURCES_KEY,
-      CACHED_CONTENT_ITEMS_KEY,
-      COURSE_COVERS_STORAGE_KEY,
-      'raad_catalog_cache_meta',
-      'raad_platform_seeder_initialized',
-      'raad_settings_fetched_at_v1',
-      'raad_pending_firestore_sync_v1',
-      'raad_read_notifications_',
-      'raad_cached_folders_',
-      'raad_cached_folder_questions_',
-      'raad_deleted_folder_questions_',
-      'raad_deleted_folder_ids_',
-      'raad_folders_meta_',
-      'raad_mistakes_folder_map_',
-      'raad_exam_date_',
-      'raad_student_exam_date_',
-      'raad_student_exam_start_',
-      'raad_student_course_theme_',
-      'raad_student_custom_theme_hex_',
-      'raad_platform_background_theme_',
-      'raad_platform_custom_bg_hex_',
-      'raad_platform_border_radius_',
-      'raad_cached_admin_students',
-      'raad_persist_admin_students_v1',
-      'raad_persist_students_count_v1',
-      'raad_cached_admin_students_at',
-      'raad_last_firestore_users_count_v1',
-      'raad_cached_admin_users_count_checked_at_v1',
-      'raad_admin_students_pinned_v1',
-      'raad_admin_students_dir_loaded_v1',
-      'raad_cached_admin_exam_attempts',
-    ];
+    // 2. Selectively clear ONLY active session & ephemeral navigation keys, preserving ALL student content & preferences
+    clearStudentActiveSessionOnly();
     try {
-      preservedDarkTheme = localStorage.getItem(THEME_STORAGE_KEY);
-      preservedLogoUrl = localStorage.getItem('raad_platform_logo_url');
-      preservedLifecycle = localStorage.getItem('raad_student_lifecycle_local_v1');
-      for (let i = 0; i < localStorage.length; i++) {
+      const ephemeralExactKeys = [
+        'raad_active_exam_session_v1',
+        'raad_pending_exam_start_v1',
+        'raad_cached_selected_section_id',
+        'raad_cached_selected_resource_id',
+        'raad_certificate_origin',
+        'raad_reloaded_for_version',
+      ];
+      ephemeralExactKeys.forEach((k) => localStorage.removeItem(k));
+      for (let i = localStorage.length - 1; i >= 0; i--) {
         const key = localStorage.key(i);
-        if (key && PERSISTENT_PREFIXES.some((prefix) => key.startsWith(prefix))) {
-          const val = localStorage.getItem(key);
-          if (val !== null) {
-            preservedPersistentEntries.push([key, val]);
-          }
+        if (key && key.startsWith('raad_user_profile_fetched_at_')) {
+          localStorage.removeItem(key);
         }
       }
-    } catch {}
-
-    // 3. Wipe auth/session localStorage, sessionStorage, and un-scoped theme fallback keys
-    try {
-      localStorage.clear();
       sessionStorage.clear();
-      if (preservedDarkTheme !== null) {
-        localStorage.setItem(THEME_STORAGE_KEY, preservedDarkTheme);
-      }
-      if (preservedLogoUrl) {
-        localStorage.setItem('raad_platform_logo_url', preservedLogoUrl);
-      }
-      if (preservedLifecycle) {
-        localStorage.setItem('raad_student_lifecycle_local_v1', preservedLifecycle);
-      }
-      preservedPersistentEntries.forEach(([key, val]) => {
-        try {
-          localStorage.setItem(key, val);
-        } catch {}
-      });
     } catch {}
 
     clearStudentFoldersMemoryCache();
@@ -1519,18 +1473,14 @@ export default function App() {
     const remoteColor = normalizeThemeColor(user.preferredThemeColor);
     const resolvedColor: CourseThemeColor = savedLocal || remoteColor || 'default';
 
-    const persistentMerged = mergeUserWithPersistentEnrollments(user);
+    const persistentMerged = mergeUserWithPersistentProfile(user);
     const syncedUser: StudentUser = {
       ...persistentMerged,
       preferredThemeColor: resolvedColor,
     };
-    savePersistentStudentProfile(syncedUser);
+    saveStudentSessionDurable(syncedUser);
     pushStudentToServerDirectorySilent(syncedUser);
 
-    try {
-      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(syncedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(syncedUser));
-    } catch (e) {}
     if (syncedUser.telegramId) {
       saveCachedTelegramUser(syncedUser);
     }
@@ -1639,14 +1589,9 @@ export default function App() {
       enrolledCourseIds: updatedCourseIds,
     };
 
-    savePersistentStudentProfile(updatedUser);
+    saveStudentSessionDurable(updatedUser);
     pushStudentToServerDirectorySilent(updatedUser);
     setCurrentUser(updatedUser);
-
-    try {
-      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-    } catch (e) {}
 
     if (updatedUser.telegramId) {
       saveCachedTelegramUser(updatedUser);
@@ -1695,14 +1640,9 @@ export default function App() {
       ...patch,
     };
 
-    savePersistentStudentProfile(updatedUser);
+    saveStudentSessionDurable(updatedUser);
     pushStudentToServerDirectorySilent(updatedUser);
     setCurrentUser(updatedUser);
-
-    try {
-      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-    } catch {}
 
     if (updatedUser.telegramId) {
       saveCachedTelegramUser(updatedUser);
@@ -1838,9 +1778,7 @@ export default function App() {
       setCurrentUser((prev) => {
         if (!prev) return prev;
         const updated = { ...prev, preferredThemeColor: color };
-        try {
-          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updated));
-        } catch (e) {}
+        saveStudentSessionDurable(updated);
         return updated;
       });
     }
@@ -1860,9 +1798,7 @@ export default function App() {
           preferredThemeColor: 'custom' as CourseThemeColor,
           preferredCustomThemeHex: normalized,
         };
-        try {
-          localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updated));
-        } catch (e) {}
+        saveStudentSessionDurable(updated);
         return updated;
       });
     }
@@ -1953,10 +1889,7 @@ export default function App() {
         existing: existingCached,
         forceFresh: isNormalDeleted || !existingCached,
       });
-      try {
-        localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(fallbackUser));
-        localStorage.setItem('raad_student_session', JSON.stringify(fallbackUser));
-      } catch {}
+      saveStudentSessionDurable(fallbackUser);
       saveCachedTelegramUser(fallbackUser);
       markTelegramUserPendingSync(fallbackUser);
       handleStudentLoginSuccess(fallbackUser);
