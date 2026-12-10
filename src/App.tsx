@@ -110,6 +110,8 @@ import { CoursesPortal } from './components/CoursesPortal';
 import { StudentHome } from './components/StudentHome';
 import { AdminPanel } from './components/AdminPanel';
 import { AdminPasswordModal } from './components/AdminPasswordModal';
+import { EditDisplayNameModal } from './components/EditDisplayNameModal';
+import { EditAvatarModal } from './components/EditAvatarModal';
 import {
   BorderRadiusStyle,
   BORDER_RADIUS_STORAGE_KEY,
@@ -685,7 +687,8 @@ export default function App() {
 
           if (seqId !== splashSequenceIdRef.current) return;
           if (catalogSnap) {
-            setCourses(catalogSnap.courses);
+            const hydratedCourses = hydrateCoursesWithPersistedCovers(catalogSnap.courses);
+            setCourses(hydratedCourses);
             setSections(catalogSnap.sections);
             setResources(catalogSnap.resources);
             setContentItems(catalogSnap.contentItems);
@@ -693,7 +696,7 @@ export default function App() {
 
             if (!lowEnd && !hasCachedReady) {
               await Promise.all(
-                catalogSnap.courses.slice(0, 3).map((c) => preloadImageUrl(c.imageUrl, 500))
+                hydratedCourses.slice(0, 3).map((c) => preloadImageUrl(c.imageUrl, 500))
               );
             }
           }
@@ -980,7 +983,7 @@ export default function App() {
         includeContent: true,
       });
       if (snapshot) {
-        setCourses(snapshot.courses);
+        setCourses(hydrateCoursesWithPersistedCovers(snapshot.courses));
         setSections(snapshot.sections);
         setResources(snapshot.resources);
         setContentItems(snapshot.contentItems);
@@ -1616,12 +1619,98 @@ export default function App() {
         ]);
 
         if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch || !catalogSnap) return;
-        setCourses(catalogSnap.courses);
+        setCourses(hydrateCoursesWithPersistedCovers(catalogSnap.courses));
         setSections(catalogSnap.sections);
         setResources(catalogSnap.resources);
         setContentItems(catalogSnap.contentItems);
       } catch {}
     })();
+  };
+
+  const [isEditDisplayNameOpen, setIsEditDisplayNameOpen] = useState(false);
+  const [isEditAvatarOpen, setIsEditAvatarOpen] = useState(false);
+
+  const persistUpdatedStudentProfile = async (
+    updatedUser: StudentUser,
+    firestorePatchFields: Record<string, unknown>
+  ) => {
+    savePersistentStudentProfile(updatedUser);
+    pushStudentToServerDirectorySilent(updatedUser);
+    setCurrentUser(updatedUser);
+
+    try {
+      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
+      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
+      window.dispatchEvent(new CustomEvent('raad-students-updated'));
+    } catch {}
+
+    if (updatedUser.telegramId) {
+      saveCachedTelegramUser(updatedUser);
+      fetch('/api/telegram/resolve-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegramId: updatedUser.telegramId,
+          user: updatedUser,
+        }),
+      }).catch(() => {});
+    }
+
+    if (!updatedUser.id.startsWith('tg_')) {
+      const writeRes = await runResilientFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'users', updatedUser.id),
+            {
+              ...firestorePatchFields,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ),
+        OperationType.UPDATE,
+        `users/${updatedUser.id}`,
+        6000
+      );
+      if (!writeRes.synced) {
+        queuePendingUserPatch({
+          userId: updatedUser.id,
+          fields: {
+            ...firestorePatchFields,
+            updatedAt: new Date().toISOString(),
+          },
+        });
+      }
+    }
+  };
+
+  const handleSaveStudentDisplayName = async (newName: string) => {
+    if (!currentUser) return;
+    const cleaned = newName.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return;
+    const updatedUser: StudentUser = {
+      ...currentUser,
+      name: cleaned,
+      hasCustomDisplayName: true,
+    };
+    await persistUpdatedStudentProfile(updatedUser, {
+      name: cleaned,
+      hasCustomDisplayName: true,
+    });
+    setIsEditDisplayNameOpen(false);
+  };
+
+  const handleSaveStudentAvatar = async (payload: { photoUrl: string; avatarUrl: string }) => {
+    if (!currentUser) return;
+    const updatedUser: StudentUser = {
+      ...currentUser,
+      photoUrl: payload.photoUrl,
+      avatarUrl: payload.avatarUrl,
+    };
+    await persistUpdatedStudentProfile(updatedUser, {
+      photoUrl: payload.photoUrl,
+      avatarUrl: payload.avatarUrl,
+    });
+    setIsEditAvatarOpen(false);
   };
 
   // Course activation handler (persists per account across reload & logout/re-login without auto-entering the course)
@@ -1964,6 +2053,8 @@ export default function App() {
                   isDarkMode={isDarkMode}
                   toggleDarkMode={toggleDarkMode}
                   onLogout={handleStudentLogout}
+                  onEditDisplayName={() => setIsEditDisplayNameOpen(true)}
+                  onEditAvatar={() => setIsEditAvatarOpen(true)}
                   onSecretTriggerAdmin={handleSecretTriggerAdmin}
                   onActivateCourse={handleActivateCourse}
                   onSelectCourse={handleSelectCourse}
@@ -1988,6 +2079,8 @@ export default function App() {
               <StudentHome
                   currentUser={currentUser}
                   onLogout={handleStudentLogout}
+                  onEditDisplayName={() => setIsEditDisplayNameOpen(true)}
+                  onEditAvatar={() => setIsEditAvatarOpen(true)}
                   systemSettings={systemSettings}
                   isDarkMode={isDarkMode}
                   toggleDarkMode={toggleDarkMode}
@@ -2027,6 +2120,26 @@ export default function App() {
           systemSettings={systemSettings}
           onSecretTriggerAdmin={handleSecretTriggerAdmin}
         />
+      )}
+
+      {/* Student Display Name & Profile Avatar Modals */}
+      {currentUser && !isAdminOpen && (
+        <>
+          <EditDisplayNameModal
+            isOpen={isEditDisplayNameOpen}
+            currentUser={currentUser}
+            isDarkMode={isDarkMode}
+            onSave={handleSaveStudentDisplayName}
+            onClose={() => setIsEditDisplayNameOpen(false)}
+          />
+          <EditAvatarModal
+            isOpen={isEditAvatarOpen}
+            currentUser={currentUser}
+            isDarkMode={isDarkMode}
+            onSave={handleSaveStudentAvatar}
+            onClose={() => setIsEditAvatarOpen(false)}
+          />
+        </>
       )}
 
       {/* Secret 7-Clicks Admin Password Modal */}

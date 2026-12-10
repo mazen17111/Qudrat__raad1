@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { LogOut, Check, ChevronDown, BookOpen, Palette, Edit3 } from 'lucide-react';
+import { LogOut, Check, ChevronDown, BookOpen, Palette, Edit3, Camera } from 'lucide-react';
 import { StudentUser, CourseThemeColor } from '../types';
 import {
   COURSE_COLOR_OPTIONS,
@@ -21,6 +21,7 @@ interface StudentProfileDropdownProps {
   onLogout: () => void;
   onNavigateToCourses?: () => void;
   onEditDisplayName?: () => void;
+  onEditAvatar?: () => void;
   currentThemeColor: CourseThemeColor;
   onSelectThemeColor: (color: CourseThemeColor) => void;
   customThemeHex?: string;
@@ -37,6 +38,7 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   onLogout,
   onNavigateToCourses,
   onEditDisplayName,
+  onEditAvatar,
   currentThemeColor,
   onSelectThemeColor,
   customThemeHex,
@@ -205,14 +207,38 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
               isDarkMode ? 'border-slate-800' : 'border-slate-200'
             }`}
           >
-            <StudentAvatar
-              photoUrl={currentUser?.photoUrl}
-              avatarUrl={currentUser?.avatarUrl}
-              name={currentUser?.name}
-              sizeClass="w-10 h-10"
-              ringClass="ring-1 ring-emerald-500/60"
-              textClass="text-sm"
-            />
+            {onEditAvatar ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onEditAvatar();
+                }}
+                className="relative group/avatar cursor-pointer shrink-0"
+                title="تغيير الصورة الشخصية"
+              >
+                <StudentAvatar
+                  photoUrl={currentUser?.photoUrl}
+                  avatarUrl={currentUser?.avatarUrl}
+                  name={currentUser?.name}
+                  sizeClass="w-10 h-10"
+                  ringClass="ring-1 ring-emerald-500/60 group-hover/avatar:ring-sky-400 transition"
+                  textClass="text-sm"
+                />
+                <span className="absolute -bottom-1 -left-1 w-4 h-4 rounded-full bg-sky-600 text-white flex items-center justify-center border border-slate-900 shadow">
+                  <Camera className="w-2.5 h-2.5" />
+                </span>
+              </button>
+            ) : (
+              <StudentAvatar
+                photoUrl={currentUser?.photoUrl}
+                avatarUrl={currentUser?.avatarUrl}
+                name={currentUser?.name}
+                sizeClass="w-10 h-10"
+                ringClass="ring-1 ring-emerald-500/60"
+                textClass="text-sm"
+              />
+            )}
             <div className="min-w-0 flex-1 text-right">
               <div className={`text-sm font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                 {currentUser?.name || 'طالب رعد'}
@@ -244,6 +270,31 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                 </div>
               </div>
             </button>
+
+            {onEditAvatar && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  onEditAvatar();
+                }}
+                className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  isDarkMode
+                    ? 'hover:bg-white/5 text-slate-200 hover:text-white'
+                    : 'hover:bg-slate-100 text-slate-800 hover:text-slate-950'
+                }`}
+              >
+                <div className="w-8 h-8 rounded-lg bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+                  <Camera className="w-4 h-4" />
+                </div>
+                <div className="text-right flex-1">
+                  <div className="font-bold text-xs">تغيير الصورة الشخصية</div>
+                  <div className={`text-[10px] font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    اختيار حرف بألوانك أو رفع صورة
+                  </div>
+                </div>
+              </button>
+            )}
 
             {onEditDisplayName && (
               <button

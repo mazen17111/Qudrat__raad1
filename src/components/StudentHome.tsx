@@ -130,6 +130,8 @@ interface StudentHomeProps {
   isDarkMode: boolean;
   toggleDarkMode: () => void;
   onSecretTriggerAdmin: () => void;
+  onEditDisplayName?: () => void;
+  onEditAvatar?: () => void;
   activeCourse?: CourseItem | null;
   onBackToCourses?: () => void;
   currentThemeColor?: CourseThemeColor;
@@ -543,6 +545,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   isDarkMode,
   toggleDarkMode,
   onSecretTriggerAdmin,
+  onEditDisplayName,
+  onEditAvatar,
   activeCourse,
   onBackToCourses,
   currentThemeColor = 'default',
@@ -1863,6 +1867,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             currentUser={currentUser}
             onLogout={onLogout}
             onNavigateToCourses={onBackToCourses}
+            onEditDisplayName={onEditDisplayName}
+            onEditAvatar={onEditAvatar}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
             customThemeHex={customThemeHex}

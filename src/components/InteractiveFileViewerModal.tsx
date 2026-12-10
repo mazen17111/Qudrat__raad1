@@ -114,13 +114,26 @@ function isLikelyImageFile(url: string, fileName?: string): boolean {
   return /\.(png|jpe?g|webp|gif|bmp|svg)(?:$|[?#\s])/i.test(target);
 }
 
-function isLikelyPdfFile(url: string, fileName?: string): boolean {
-  const lowerUrl = url.toLowerCase();
-  const lowerName = (fileName || '').toLowerCase();
-  if (lowerUrl.startsWith('data:application/pdf')) return true;
-  if (/\.pdf(?:$|[?#])/i.test(lowerUrl) || /\.pdf$/i.test(lowerName)) return true;
-  if (lowerUrl.includes('/uploads/')) return true;
-  return false;
+function isLikelyVideoUrl(url: string, fileName?: string): boolean {
+  const target = `${url} ${fileName || ''}`.toLowerCase();
+  if (target.startsWith('data:video/')) return true;
+  return (
+    /\.(mp4|mov|mkv|webm|avi|m4v)(?:$|[?#\s])/i.test(target) ||
+    /(youtube\.com\/watch|youtu\.be\/|vimeo\.com\/)/i.test(url)
+  );
+}
+
+function shouldPreferPdfProxyFirst(url: string): boolean {
+  const lower = url.toLowerCase();
+  return (
+    lower.includes('drive.google.com') ||
+    lower.includes('docs.google.com') ||
+    lower.includes('drive.usercontent.google.com') ||
+    lower.includes('dropbox.com') ||
+    lower.includes('1drv.ms') ||
+    lower.includes('onedrive.live.com') ||
+    (/^https?:\/\//i.test(url) && !/\.pdf(?:$|[?#])/i.test(url))
+  );
 }
 
 function buildWatermarkDataUri(watermarkText: string, darkTone: boolean): string {
@@ -715,6 +728,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
 
     setPdfPagesMeta([]);
     setPageImages({});
+    pageElementsRef.current.clear();
     renderedSetRef.current.clear();
     priorityQueueRef.current = [];
     wakeRenderLoopRef.current = null;
@@ -738,39 +752,89 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
       return;
     }
 
+    const loadViaPdfProxy = async (): Promise<pdfjsLib.PDFDocumentProxy> => {
+      const proxyUrl = `/api/pdf-proxy?url=${encodeURIComponent(rawFileSource)}`;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 22000);
+      try {
+        const resp = await fetch(proxyUrl, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          throw new Error(`PDF proxy status ${resp.status}`);
+        }
+        const buf = await resp.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        if (bytes.byteLength < 8) {
+          throw new Error('Empty proxied PDF');
+        }
+        const task = pdfjsLib.getDocument({ data: bytes });
+        activeLoadingTask = task;
+        return await task.promise;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+
+    const loadDirectPdf = async (): Promise<pdfjsLib.PDFDocumentProxy> => {
+      let docParams: Parameters<typeof pdfjsLib.getDocument>[0];
+      if (rawFileSource.startsWith('data:')) {
+        const bytes = decodeDataUrlToBytes(rawFileSource);
+        if (!bytes) throw new Error('Invalid PDF data URI');
+        docParams = { data: bytes };
+      } else {
+        const pdfDirectUrl = rawFileSource.includes('dropbox.com')
+          ? rawFileSource.replace(/dl=0/g, 'raw=1')
+          : rawFileSource;
+        docParams = { url: pdfDirectUrl };
+      }
+      const loadingTask = pdfjsLib.getDocument(docParams);
+      activeLoadingTask = loadingTask;
+      return await Promise.race([
+        loadingTask.promise,
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error('PDF load timeout')), 12000)
+        ),
+      ]);
+    };
+
     const loadDocument = async () => {
       setViewerMode('loading');
-      const wantsPdf = isLikelyPdfFile(rawFileSource, file.fileName);
+      const skipPdfAttempt = isLikelyVideoUrl(rawFileSource, file.fileName);
 
-      if (wantsPdf) {
+      if (!skipPdfAttempt) {
         try {
-          let docParams: Parameters<typeof pdfjsLib.getDocument>[0];
-          if (rawFileSource.startsWith('data:')) {
-            const bytes = decodeDataUrlToBytes(rawFileSource);
-            if (!bytes) throw new Error('Invalid PDF data URI');
-            docParams = { data: bytes };
+          if (rawFileSource.startsWith('data:') || rawFileSource.startsWith('/')) {
+            activePdfDoc = await loadDirectPdf();
+          } else if (shouldPreferPdfProxyFirst(rawFileSource)) {
+            try {
+              activePdfDoc = await loadViaPdfProxy();
+            } catch {
+              if (!cancelled) {
+                activePdfDoc = await loadDirectPdf();
+              }
+            }
           } else {
-            const pdfDirectUrl = rawFileSource.includes('dropbox.com')
-              ? rawFileSource.replace(/dl=0/g, 'raw=1')
-              : rawFileSource;
-            docParams = { url: pdfDirectUrl };
+            try {
+              activePdfDoc = await loadDirectPdf();
+            } catch {
+              if (!cancelled && /^https?:\/\//i.test(rawFileSource)) {
+                activePdfDoc = await loadViaPdfProxy();
+              } else {
+                throw new Error('Direct PDF failed');
+              }
+            }
           }
 
-          const loadingTask = pdfjsLib.getDocument(docParams);
-          activeLoadingTask = loadingTask;
-          activePdfDoc = await Promise.race([
-            loadingTask.promise,
-            new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error('PDF load timeout')), 12000)
-            ),
-          ]);
-
           if (cancelled || !activePdfDoc) {
-            await loadingTask.destroy().catch(() => {});
+            if (activeLoadingTask) {
+              await activeLoadingTask.destroy().catch(() => {});
+            }
             return;
           }
 
-          const total = Math.min(activePdfDoc.numPages || 0, 150);
+          const total = Math.min(activePdfDoc.numPages || 0, 250);
           if (total <= 0) throw new Error('Empty PDF');
 
           // 1. Collect exact page dimensions quickly in batches so scrolling container never jumps
@@ -1388,7 +1452,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
               const renderedSrc = pageImages[pg.pageNumber];
               return (
                 <div
-                  key={pg.pageNumber}
+                  key={`${file.id}-page-${pg.pageNumber}`}
                   data-page-number={pg.pageNumber}
                   ref={(el) => {
                     if (el) {
@@ -1421,6 +1485,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                   )}
 
                   <PageCanvasOverlay
+                    key={`pdf-overlay-${file.id}-${pg.pageNumber}`}
                     pageNumber={pg.pageNumber}
                     toolMode={toolMode}
                     activeColor={activeDrawColor}
@@ -1453,6 +1518,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                 className="w-full h-auto block pointer-events-none select-none"
               />
               <PageCanvasOverlay
+                key={`img-overlay-${file.id}`}
                 pageNumber={1}
                 toolMode={toolMode}
                 activeColor={activeDrawColor}
@@ -1482,6 +1548,7 @@ export const InteractiveFileViewerModal: React.FC<InteractiveFileViewerModalProp
                 allow="autoplay; fullscreen"
               />
               <PageCanvasOverlay
+                key={`iframe-overlay-${file.id}`}
                 pageNumber={1}
                 toolMode={toolMode}
                 activeColor={activeDrawColor}

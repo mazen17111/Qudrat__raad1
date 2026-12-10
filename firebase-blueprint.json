@@ -160,13 +160,15 @@
         "title": { "type": "string" },
         "description": { "type": "string" },
         "imageUrl": { "type": "string" },
+        "imageVersion": { "type": "number" },
         "isLocked": { "type": "boolean" },
         "price": { "type": "string" },
         "bankAccountImage1": { "type": "string" },
         "bankAccountImage2": { "type": "string" },
         "paymentMessage": { "type": "string" },
         "order": { "type": "number" },
-        "createdAt": { "type": "string" }
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
       },
       "required": ["id", "title"]
     },

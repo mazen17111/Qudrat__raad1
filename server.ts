@@ -11,6 +11,13 @@ import { exec } from 'child_process';
 import crypto from 'crypto';
 import net from 'net';
 import dns from 'dns/promises';
+import {
+  fetchExternalPdfBuffer,
+  isSafeExternalPdfUrl,
+  MAX_PROXY_PDF_ENTRIES,
+  PROXY_PDF_TTL_MS,
+  proxiedPdfMemoryCache,
+} from './api/_pdfProxyCore';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore,
@@ -4393,6 +4400,49 @@ app.get('/api/image-proxy', async (req: Request, res: Response) => {
 
   res.setHeader('Content-Type', fetched.mimeType);
   res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  return res.send(fetched.buffer);
+});
+
+app.get('/api/pdf-proxy', async (req: Request, res: Response) => {
+  let rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (
+    rawUrl &&
+    !rawUrl.startsWith('http://') &&
+    !rawUrl.startsWith('https://') &&
+    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/|$)/.test(rawUrl)
+  ) {
+    rawUrl = `https://${rawUrl}`;
+  }
+  if (!rawUrl || !isSafeExternalPdfUrl(rawUrl)) {
+    return res.status(400).end();
+  }
+
+  const cached = proxiedPdfMemoryCache.get(rawUrl);
+  if (cached && Date.now() - cached.cachedAt < PROXY_PDF_TTL_MS) {
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    return res.send(cached.buffer);
+  }
+
+  const fetched = await fetchExternalPdfBuffer(rawUrl);
+  if (!fetched) {
+    return res.status(404).end();
+  }
+
+  if (proxiedPdfMemoryCache.size >= MAX_PROXY_PDF_ENTRIES) {
+    const oldestKey = proxiedPdfMemoryCache.keys().next().value;
+    if (oldestKey) proxiedPdfMemoryCache.delete(oldestKey);
+  }
+  proxiedPdfMemoryCache.set(rawUrl, {
+    buffer: fetched.buffer,
+    mimeType: fetched.mimeType,
+    cachedAt: Date.now(),
+  });
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   return res.send(fetched.buffer);
 });

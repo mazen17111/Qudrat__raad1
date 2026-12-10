@@ -5,6 +5,8 @@ const COURSE_COVERS_CACHE_NAME = 'raad-course-covers-v1';
 const COURSE_COVERS_UPDATED_EVENT = 'raad-course-covers-updated';
 const MAX_LOCALSTORAGE_DATAURL_CHARS = 480_000;
 const GENERIC_DEFAULT_COVER_PREFIX = 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173';
+const DEFAULT_GENERIC_COVER_URL =
+  'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80';
 
 export interface PersistedCourseCoverEntry {
   courseId: string;
@@ -166,7 +168,7 @@ export function getVersionedCoverUrl(
   const ts = Number(version) || 0;
   if (!clean) {
     if (courseId === 'course_default_1') {
-      return `/course-covers/course_default_1.jpg${ts ? `?v=${ts}` : ''}`;
+      return DEFAULT_GENERIC_COVER_URL;
     }
     return '';
   }
@@ -333,6 +335,9 @@ export function getFallbackCourseCoverCandidates(
         pushUnique(normalizedPrimary);
       }
       pushUnique(cleanPrimary);
+    } else if (primaryIsUploadsPath) {
+      pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
+      pushUnique(cleanPrimary);
     }
     pushUnique(getImageProxyUrl(normalizedPrimary || cleanPrimary, versionToUse));
     return candidates;
@@ -370,7 +375,7 @@ export function getFallbackCourseCoverCandidates(
     }
   }
 
-  if (cleanPrimary) {
+  if (cleanPrimary && !primaryIsUploadsPath) {
     pushUnique(getImageProxyUrl(normalizedPrimary || cleanPrimary, versionToUse));
   }
   if (entry?.serverImageUrl) {
@@ -378,6 +383,10 @@ export function getFallbackCourseCoverCandidates(
   }
   if (courseId && !cleanPrimary.startsWith('data:')) {
     pushUnique(`/api/course-covers/${encodeURIComponent(courseId)}/image${versionToUse ? `?v=${versionToUse}` : ''}`);
+  }
+  if (primaryIsUploadsPath && cleanPrimary) {
+    pushUnique(getVersionedCoverUrl(courseId, cleanPrimary, versionToUse));
+    pushUnique(cleanPrimary);
   }
   if (localMatchesPrimary && entry?.dataUrl && !candidates.includes(entry.dataUrl)) {
     pushUnique(entry.dataUrl);
@@ -388,7 +397,7 @@ export function getFallbackCourseCoverCandidates(
     pushUnique(getVersionedCoverUrl(courseId, normEntry || entry.imageUrl, entry.sourceVersion || versionToUse));
   }
   if (courseId === 'course_default_1' && !primaryIsCustom) {
-    pushUnique(`/course-covers/course_default_1.jpg${versionToUse ? `?v=${versionToUse}` : ''}`);
+    pushUnique(DEFAULT_GENERIC_COVER_URL);
   }
 
   return candidates;

@@ -2810,6 +2810,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     };
 
+    // For course covers, prioritize self-contained data URI so it syncs reliably to Firestore across all devices & Vercel
+    if (
+      target === 'cover' &&
+      rawDataFallback &&
+      rawDataFallback.startsWith('data:image/') &&
+      rawDataFallback.length <= 280_000
+    ) {
+      applyResolvedUrl(rawDataFallback);
+      notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
+      return true;
+    }
+
     try {
       const fd = new FormData();
       fd.append('file', file);
@@ -2861,7 +2873,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const canvas = document.createElement('canvas');
           let width = img.width;
           let height = img.height;
-          const maxDim = target === 'cover' ? 760 : 720;
+          const maxDim = target === 'cover' ? 720 : 720;
           if (width > maxDim || height > maxDim) {
             if (width > height) {
               height = Math.round((height * maxDim) / width);
@@ -2876,11 +2888,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const ctx = canvas.getContext('2d');
           let finalDataUrl = rawData;
           if (ctx) {
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#0f172a';
             ctx.fillRect(0, 0, width, height);
             ctx.drawImage(img, 0, 0, width, height);
             finalDataUrl = canvas.toDataURL('image/jpeg', target === 'cover' ? 0.72 : 0.68);
-            if (finalDataUrl.length > 180_000) {
+            if (target === 'cover' && finalDataUrl.length > 130_000) {
+              finalDataUrl = canvas.toDataURL('image/jpeg', 0.56);
+            }
+            if (target === 'cover' && finalDataUrl.length > 120_000) {
+              finalDataUrl = canvas.toDataURL('image/jpeg', 0.44);
+            }
+            if (target === 'cover' && finalDataUrl.length > 120_000) {
+              const smallerW = Math.max(320, Math.round(width * 0.72));
+              const smallerH = Math.max(180, Math.round(height * 0.72));
+              canvas.width = smallerW;
+              canvas.height = smallerH;
+              const ctx2 = canvas.getContext('2d');
+              if (ctx2) {
+                ctx2.fillStyle = '#0f172a';
+                ctx2.fillRect(0, 0, smallerW, smallerH);
+                ctx2.drawImage(img, 0, 0, smallerW, smallerH);
+                finalDataUrl = canvas.toDataURL('image/jpeg', 0.5);
+              }
+            } else if (target !== 'cover' && finalDataUrl.length > 180_000) {
               finalDataUrl = canvas.toDataURL('image/jpeg', 0.54);
             }
           }
@@ -2991,7 +3021,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const courseWriteRes = await runResilientFirestoreWrite(
         () => setDoc(courseRef, cleanData, { merge: true }),
         OperationType.WRITE,
-        `courses/${courseId}`
+        `courses/${courseId}`,
+        10_000
       );
       if (!courseWriteRes.synced) {
         queuePendingCatalogDoc('courses', courseId, cleanData, true);
@@ -3012,7 +3043,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         forceRefresh: hasCourseImageChanged,
         version: imageVersion,
       });
-      await pushCourseCoversToServer([cleanData as CourseItem], 1800);
+      await pushCourseCoversToServer([cleanData as CourseItem], 2500);
       try {
         const prewarmImg = new Image();
         prewarmImg.referrerPolicy = 'no-referrer';
@@ -3028,14 +3059,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setShowCourseImageConfirmModal(false);
       setIsAddingCourse(false);
       setEditingCourse(null);
+      await bumpCatalogVersion(undefined, { version: catalogVersion });
       notifySave(
-        hasCourseImageChanged
+        !courseWriteRes.synced
+          ? 'تم حفظ الكورس محلياً وسيُرفع للسحابة فور توفر الاتصال أو الحصة ⚠️'
+          : hasCourseImageChanged
           ? 'تم تغيير صورة الكورس وتحديثها للجميع فوراً بنجاح 🖼️⚡'
           : editingCourse
           ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚'
           : 'تم إضافة الكورس الجديد بنجاح 📚'
       );
-      void bumpCatalogVersion(undefined, { version: catalogVersion });
     } catch (err) {
       console.error('Error saving course:', err);
       notifySave('حدث خطأ أثناء حفظ الكورس — تأكد من حجم الصورة أو الاتصال بالإنترنت');

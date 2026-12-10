@@ -1,4 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
+import {
+  AVATAR_PRESETS,
+  getDefaultAvatarGlyph,
+  isDirectImagePhotoUrl,
+  parseCustomAvatarToken,
+} from '../utils/studentAvatar';
 
 interface StudentAvatarProps {
   photoUrl?: string | null;
@@ -9,27 +15,11 @@ interface StudentAvatarProps {
   textClass?: string;
 }
 
-function getInitials(name?: string | null): string {
-  const cleaned = (name || '').trim();
-  if (!cleaned) return 'ط';
-  const parts = cleaned.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0].charAt(0)}${parts[1].charAt(0)}`;
-  }
-  return cleaned.charAt(0);
-}
-
 function resolveSafePhotoSrc(photoUrl?: string | null, avatarUrl?: string | null): string {
-  const candidate = (photoUrl || avatarUrl || '').trim();
-  if (!candidate) return '';
-  if (
-    candidate.startsWith('https://') ||
-    candidate.startsWith('http://') ||
-    candidate.startsWith('/') ||
-    candidate.startsWith('data:image/')
-  ) {
-    return candidate;
-  }
+  const first = (photoUrl || '').trim();
+  if (isDirectImagePhotoUrl(first)) return first;
+  const second = (avatarUrl || '').trim();
+  if (isDirectImagePhotoUrl(second)) return second;
   return '';
 }
 
@@ -42,6 +32,10 @@ export const StudentAvatar: React.FC<StudentAvatarProps> = ({
   textClass = 'text-xs',
 }) => {
   const safeSrc = resolveSafePhotoSrc(photoUrl, avatarUrl);
+  const customToken = parseCustomAvatarToken(avatarUrl) || parseCustomAvatarToken(photoUrl);
+  const activePreset = customToken?.preset || AVATAR_PRESETS[0];
+  const displayGlyph = customToken?.glyph || getDefaultAvatarGlyph(name);
+
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [imgStatus, setImgStatus] = useState<'loading' | 'loaded' | 'error'>(() =>
     safeSrc ? 'loading' : 'error'
@@ -60,17 +54,19 @@ export const StudentAvatar: React.FC<StudentAvatarProps> = ({
     }
   }, [safeSrc]);
 
-  const initials = getInitials(name);
-
   return (
     <div
       data-keep-circle="true"
-      className={`relative rounded-full overflow-hidden bg-gradient-to-tr from-sky-500 via-blue-600 to-indigo-600 text-white font-black flex items-center justify-center shadow-sm shrink-0 select-none ${sizeClass} ${ringClass} ${textClass}`}
+      style={{
+        background: activePreset.bgStyle,
+        color: activePreset.textColor,
+      }}
+      className={`relative rounded-full overflow-hidden font-black flex items-center justify-center shadow-sm shrink-0 select-none ${sizeClass} ${ringClass} ${textClass}`}
       aria-label={name || 'صورة الطالب'}
     >
-      {/* Initials fallback shown only while image is loading or if photo is unavailable/failed */}
+      {/* Initials fallback shown while image is loading or when no image URL is active */}
       {(!safeSrc || imgStatus !== 'loaded') && (
-        <span className="leading-none tracking-tight">{initials}</span>
+        <span className="leading-none tracking-tight">{displayGlyph}</span>
       )}
 
       {safeSrc && imgStatus !== 'error' && (
@@ -90,3 +86,4 @@ export const StudentAvatar: React.FC<StudentAvatarProps> = ({
     </div>
   );
 };
+

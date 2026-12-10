@@ -24,6 +24,7 @@ import {
   SlidersHorizontal,
   ChevronDown,
   ArrowRight,
+  Camera,
 } from 'lucide-react';
 import { StudentUser, CourseItem, SystemSettings, CourseThemeColor } from '../types';
 import { BrandLogo } from './BrandLogo';
@@ -83,6 +84,7 @@ interface CoursesPortalProps {
   onSelectCourse: (course: CourseItem) => void;
   onLogout: () => void;
   onEditDisplayName?: () => void;
+  onEditAvatar?: () => void;
   onSecretTriggerAdmin: () => void;
   onActivateCourse: (courseId: string) => Promise<void>;
   currentThemeColor?: CourseThemeColor;
@@ -421,6 +423,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   onSelectCourse,
   onLogout,
   onEditDisplayName,
+  onEditAvatar,
   onSecretTriggerAdmin,
   onActivateCourse,
   currentThemeColor = 'default',
@@ -799,6 +802,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onEditDisplayName={onEditDisplayName}
+            onEditAvatar={onEditAvatar}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
             customThemeHex={activeCustomThemeHex}
@@ -957,6 +961,32 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
             {/* Clean Organized Profile & Appearance Controls */}
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onEditAvatar && (
+                <button
+                  type="button"
+                  onClick={onEditAvatar}
+                  style={
+                    bgSurface
+                      ? {
+                          backgroundColor: bgSurface.menuItemBg,
+                          borderColor: bgSurface.menuBorder,
+                          color: bgSurface.textPrimary,
+                        }
+                      : undefined
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                    bgSurface
+                      ? 'hover:opacity-90'
+                      : isDarkMode || currentThemeColor === 'black'
+                      ? 'bg-[#0b1120] border-slate-700 text-slate-200 hover:border-slate-500'
+                      : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <Camera className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <span>الصورة الشخصية</span>
+                </button>
+              )}
+
               {onEditDisplayName && (
                 <button
                   type="button"
