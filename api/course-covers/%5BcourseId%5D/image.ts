@@ -87,10 +87,5 @@ export default async function handler(req: any, res: any) {
     }
   } catch {}
 
-  if (courseId === 'course_default_1') {
-    res.setHeader('Cache-Control', 'public, s-maxage=3600, max-age=300');
-    return res.redirect(302, '/course-covers/course_default_1.jpg');
-  }
-
   return res.status(404).end();
 }

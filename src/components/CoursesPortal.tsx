@@ -21,18 +21,18 @@ import {
   Pause,
   Palette,
   Edit3,
+  Camera,
   SlidersHorizontal,
   ChevronDown,
   ArrowRight,
-  Camera,
 } from 'lucide-react';
 import { StudentUser, CourseItem, SystemSettings, CourseThemeColor } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { NotificationsBellButton } from './NotificationsBellButton';
 import { PlatformFooter } from './PlatformFooter';
-import { StudentProfileDropdown } from './StudentProfileDropdown';
 import { StudentAvatar } from './StudentAvatar';
+import { StudentProfileDropdown } from './StudentProfileDropdown';
 import {
   COURSE_COLOR_OPTIONS,
   getEffectiveCourseTheme,
@@ -113,7 +113,12 @@ const CourseCoverImage: React.FC<{
 }> = ({ courseId, imageUrl, imageVersion, priority = false, title, variant }) => {
   const [cacheBlobUrl, setCacheBlobUrl] = useState<string | null>(null);
   const [coverVersion, setCoverVersion] = useState(0);
-  const [candidateIdx, setCandidateIdx] = useState(0);
+  const sourceKey = `${courseId || ''}|${imageUrl || ''}|${imageVersion ?? ''}|${coverVersion}`;
+  const [errState, setErrState] = useState<{ key: string; idx: number }>({
+    key: sourceKey,
+    idx: 0,
+  });
+  const candidateIdx = errState.key === sourceKey ? errState.idx : 0;
   const hasLoadedRef = useRef(false);
 
   const candidates = React.useMemo(() => {
@@ -126,9 +131,9 @@ const CourseCoverImage: React.FC<{
 
   useEffect(() => {
     hasLoadedRef.current = false;
-    setCandidateIdx(0);
     setCacheBlobUrl(null);
-  }, [courseId, imageUrl, imageVersion]);
+    setErrState({ key: sourceKey, idx: 0 });
+  }, [sourceKey]);
 
   useEffect(() => {
     if (!courseId) return;
@@ -136,7 +141,6 @@ const CourseCoverImage: React.FC<{
     const unsub = subscribeCourseCoversUpdated(() => {
       if (!cancelled) {
         hasLoadedRef.current = false;
-        setCandidateIdx(0);
         setCacheBlobUrl(null);
         setCoverVersion((v) => v + 1);
       }
@@ -175,7 +179,7 @@ const CourseCoverImage: React.FC<{
               }
             });
           }
-          setCandidateIdx(nextIdx);
+          setErrState({ key: sourceKey, idx: nextIdx });
         }}
         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
         loading={priority ? 'eager' : 'lazy'}
@@ -930,7 +934,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               : 'bg-white border-slate-200 text-slate-900 shadow-sm'
           }`}
         >
-          {/* Top Studio Row (Student Avatar on Right + Welcome Greeting + Customizer Toggle) */}
+          {/* Top Studio Row with Student Avatar on Right Before Greeting */}
           <div className="p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
               {onEditAvatar ? (
@@ -939,16 +943,16 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   onClick={onEditAvatar}
                   title="تغيير الصورة الشخصية"
                   aria-label="تغيير الصورة الشخصية"
-                  data-keep-circle="true"
-                  className="shrink-0 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer transition-transform hover:scale-105"
+                  className="shrink-0 rounded-full cursor-pointer transition-transform hover:scale-105 focus:outline-none"
                 >
                   <StudentAvatar
                     photoUrl={currentUser?.photoUrl}
                     avatarUrl={currentUser?.avatarUrl}
                     name={currentUser?.name}
+                    email={currentUser?.email}
                     sizeClass="w-12 h-12 sm:w-14 sm:h-14"
-                    ringClass="ring-2 ring-sky-500/60"
-                    textClass="text-base sm:text-lg"
+                    ringClass="ring-2 ring-emerald-500/60 shadow-md"
+                    textClass="text-lg sm:text-xl"
                   />
                 </button>
               ) : (
@@ -956,9 +960,10 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   photoUrl={currentUser?.photoUrl}
                   avatarUrl={currentUser?.avatarUrl}
                   name={currentUser?.name}
+                  email={currentUser?.email}
                   sizeClass="w-12 h-12 sm:w-14 sm:h-14"
-                  ringClass="ring-2 ring-sky-500/60"
-                  textClass="text-base sm:text-lg"
+                  ringClass="ring-2 ring-emerald-500/60 shadow-md"
+                  textClass="text-lg sm:text-xl"
                 />
               )}
 
@@ -991,7 +996,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               </div>
             </div>
 
-            {/* Clean Customization & Account Edit Toggle */}
+            {/* Clean Collapsible Customize & Edit Toggle */}
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
@@ -1029,7 +1034,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             </div>
           </div>
 
-          {/* Expandable Profile Edit & Appearance Studio */}
+          {/* Expandable Full Appearance & Profile Studio */}
           {isCustomizerOpen && (
             <div
               style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
@@ -1037,12 +1042,18 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 bgSurface ? '' : isDarkMode ? 'border-slate-800 bg-[#0b1120]/50' : 'border-slate-200 bg-slate-50/70'
               }`}
             >
-              {/* 0. Profile Customization (Avatar & Display Name) */}
+              {/* 0. Personal Profile Controls (Avatar & Name) */}
               {(onEditAvatar || onEditDisplayName) && (
-                <div className="flex flex-wrap items-center gap-3 text-right">
+                <div
+                  style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+                  className={`flex flex-wrap items-center gap-3 pb-3 border-b text-right ${
+                    bgSurface ? '' : isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90'
+                  }`}
+                >
                   <span className={`text-xs sm:text-sm font-bold shrink-0 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
                     الحساب الشخصي:
                   </span>
+
                   <div className="flex flex-wrap items-center gap-2">
                     {onEditAvatar && (
                       <button
@@ -1057,12 +1068,12 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                               }
                             : undefined
                         }
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
                           bgSurface
                             ? 'hover:opacity-90'
                             : isDarkMode || currentThemeColor === 'black'
-                            ? 'bg-slate-800/70 border-slate-700 text-slate-200 hover:border-slate-500'
-                            : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                            ? 'bg-slate-900 border-slate-700 text-slate-100 hover:border-sky-500/60'
+                            : 'bg-white border-slate-300 text-slate-800 hover:border-sky-500 hover:bg-slate-50'
                         }`}
                       >
                         <Camera className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
@@ -1083,15 +1094,15 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                               }
                             : undefined
                         }
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
                           bgSurface
                             ? 'hover:opacity-90'
                             : isDarkMode || currentThemeColor === 'black'
-                            ? 'bg-slate-800/70 border-slate-700 text-slate-200 hover:border-slate-500'
-                            : 'bg-white border-slate-300 text-slate-800 hover:bg-slate-100'
+                            ? 'bg-slate-900 border-slate-700 text-slate-100 hover:border-emerald-500/60'
+                            : 'bg-white border-slate-300 text-slate-800 hover:border-emerald-500 hover:bg-slate-50'
                         }`}
                       >
-                        <Edit3 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        <Edit3 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         <span>تعديل الاسم</span>
                       </button>
                     )}

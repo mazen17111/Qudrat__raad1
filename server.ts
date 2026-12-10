@@ -12,10 +12,9 @@ import crypto from 'crypto';
 import net from 'net';
 import dns from 'dns/promises';
 import {
-  fetchExternalPdfBuffer,
-  isSafeExternalPdfUrl,
   MAX_PROXY_PDF_ENTRIES,
   PROXY_PDF_TTL_MS,
+  fetchExternalPdfBuffer,
   proxiedPdfMemoryCache,
 } from './api/_pdfProxyCore';
 import { initializeApp } from 'firebase/app';
@@ -4404,17 +4403,16 @@ app.get('/api/image-proxy', async (req: Request, res: Response) => {
   return res.send(fetched.buffer);
 });
 
+app.options('/api/pdf-proxy', (_req: Request, res: Response) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  return res.status(204).end();
+});
+
 app.get('/api/pdf-proxy', async (req: Request, res: Response) => {
-  let rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-  if (
-    rawUrl &&
-    !rawUrl.startsWith('http://') &&
-    !rawUrl.startsWith('https://') &&
-    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/|$)/.test(rawUrl)
-  ) {
-    rawUrl = `https://${rawUrl}`;
-  }
-  if (!rawUrl || !isSafeExternalPdfUrl(rawUrl)) {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl || !isSafeExternalImageUrl(rawUrl)) {
     return res.status(400).end();
   }
 

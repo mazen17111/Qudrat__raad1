@@ -40,13 +40,12 @@ export function markAdminStudentsDirectoryLoaded(loaded = true): void {
 
 function compactStudentForStorage(st: StudentUser, ultraSlim = false): StudentUser {
   const clone: StudentUser = { ...st };
-  const maxDataPhotoLen = ultraSlim ? 2048 : 65_000;
-  if (
-    typeof clone.photoUrl === 'string' &&
-    clone.photoUrl.startsWith('data:') &&
-    clone.photoUrl.length > maxDataPhotoLen
-  ) {
+  const maxDataUrlLen = ultraSlim ? 30_000 : 120_000;
+  if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > maxDataUrlLen) {
     delete clone.photoUrl;
+  }
+  if (typeof clone.avatarUrl === 'string' && clone.avatarUrl.startsWith('data:') && clone.avatarUrl.length > maxDataUrlLen) {
+    delete clone.avatarUrl;
   }
   if (ultraSlim && Array.isArray(clone.watchedVideoIds) && clone.watchedVideoIds.length > 40) {
     clone.watchedVideoIds = clone.watchedVideoIds.slice(-40);
@@ -211,7 +210,7 @@ export function saveAccountEnrolledCourses(
   let accountsUpdated = false;
   for (const key of keys) {
     if (accounts[key]) {
-      accounts[key] = compactStudentForStorage({ ...accounts[key], enrolledCourseIds: normalized }, false);
+      accounts[key] = compactStudentForStorage({ ...accounts[key], enrolledCourseIds: normalized }, true);
       accountsUpdated = true;
     }
   }

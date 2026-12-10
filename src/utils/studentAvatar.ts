@@ -1,191 +1,215 @@
-export interface AvatarPreset {
+export const CUSTOM_AVATAR_PREFIX = 'raad-avatar:';
+
+export interface AvatarGradientPreset {
   id: string;
   label: string;
   gradientClass: string;
-  bgStyle: string;
-  textColor: string;
+  ringClass: string;
 }
 
-export const AVATAR_PRESETS: AvatarPreset[] = [
+export const AVATAR_PRESETS: AvatarGradientPreset[] = [
   {
-    id: 'sky',
-    label: 'أزرق رعد',
-    gradientClass: 'from-sky-500 via-blue-600 to-indigo-600',
-    bgStyle: 'linear-gradient(135deg, #0ea5e9 0%, #2563eb 52%, #4f46e5 100%)',
-    textColor: '#ffffff',
+    id: 'ocean',
+    label: 'أزرق سماوي',
+    gradientClass: 'bg-gradient-to-tr from-sky-500 via-blue-600 to-indigo-600',
+    ringClass: 'ring-sky-400',
   },
   {
     id: 'emerald',
     label: 'أخضر زمردي',
-    gradientClass: 'from-emerald-500 via-teal-600 to-cyan-700',
-    bgStyle: 'linear-gradient(135deg, #10b981 0%, #0d9488 52%, #0e7490 100%)',
-    textColor: '#ffffff',
+    gradientClass: 'bg-gradient-to-tr from-emerald-500 via-teal-600 to-cyan-600',
+    ringClass: 'ring-emerald-400',
   },
   {
-    id: 'violet',
+    id: 'royal',
     label: 'بنفسجي ملكي',
-    gradientClass: 'from-violet-500 via-purple-600 to-indigo-700',
-    bgStyle: 'linear-gradient(135deg, #8b5cf6 0%, #9333ea 52%, #4338ca 100%)',
-    textColor: '#ffffff',
+    gradientClass: 'bg-gradient-to-tr from-violet-500 via-purple-600 to-fuchsia-600',
+    ringClass: 'ring-violet-400',
+  },
+  {
+    id: 'sunset',
+    label: 'برتقالي متوهج',
+    gradientClass: 'bg-gradient-to-tr from-amber-500 via-orange-500 to-rose-500',
+    ringClass: 'ring-amber-400',
   },
   {
     id: 'crimson',
-    label: 'عنابي أنيق',
-    gradientClass: 'from-rose-500 via-red-600 to-pink-700',
-    bgStyle: 'linear-gradient(135deg, #f43f5e 0%, #dc2626 52%, #be185d 100%)',
-    textColor: '#ffffff',
-  },
-  {
-    id: 'amber',
-    label: 'ذهبي دافئ',
-    gradientClass: 'from-amber-500 via-orange-600 to-rose-600',
-    bgStyle: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 52%, #e11d48 100%)',
-    textColor: '#ffffff',
-  },
-  {
-    id: 'ocean',
-    label: 'بحري عميق',
-    gradientClass: 'from-cyan-500 via-sky-700 to-blue-900',
-    bgStyle: 'linear-gradient(135deg, #06b6d4 0%, #0369a1 52%, #1e3a8a 100%)',
-    textColor: '#ffffff',
-  },
-  {
-    id: 'obsidian',
-    label: 'فحمي فاخر',
-    gradientClass: 'from-slate-700 via-slate-800 to-slate-950',
-    bgStyle: 'linear-gradient(135deg, #334155 0%, #1e293b 52%, #020617 100%)',
-    textColor: '#f8fafc',
+    label: 'أحمر ياقوتي',
+    gradientClass: 'bg-gradient-to-tr from-rose-500 via-red-600 to-pink-600',
+    ringClass: 'ring-rose-400',
   },
   {
     id: 'gold',
-    label: 'كلاسيك ذهبي',
-    gradientClass: 'from-yellow-500 via-amber-600 to-yellow-800',
-    bgStyle: 'linear-gradient(135deg, #eab308 0%, #d97706 52%, #854d0e 100%)',
-    textColor: '#ffffff',
+    label: 'ذهبي فاخر',
+    gradientClass: 'bg-gradient-to-tr from-yellow-500 via-amber-600 to-orange-600',
+    ringClass: 'ring-yellow-400',
+  },
+  {
+    id: 'indigo',
+    label: 'نيلي عميق',
+    gradientClass: 'bg-gradient-to-tr from-indigo-500 via-blue-700 to-slate-800',
+    ringClass: 'ring-indigo-400',
+  },
+  {
+    id: 'midnight',
+    label: 'ليلي فحمي',
+    gradientClass: 'bg-gradient-to-tr from-slate-700 via-zinc-800 to-slate-950',
+    ringClass: 'ring-slate-400',
   },
 ];
 
-const AVATAR_TOKEN_PREFIX = 'avatar:v1:';
-
-export function getDefaultAvatarGlyph(name?: string | null, email?: string | null): string {
-  const cleanedName = (name || '').trim();
-  if (cleanedName) {
-    const parts = cleanedName.split(/\s+/).filter(Boolean);
-    if (parts.length >= 2) {
-      return `${parts[0].charAt(0)}${parts[1].charAt(0)}`;
-    }
-    return cleanedName.charAt(0);
-  }
-  const cleanedEmail = (email || '').trim();
-  if (cleanedEmail) {
-    return cleanedEmail.charAt(0).toUpperCase();
-  }
-  return 'ط';
+export interface ParsedCustomAvatarToken {
+  preset: AvatarGradientPreset;
+  customGlyph: string;
 }
 
-export function encodeCustomAvatarToken(presetId: string, glyph: string): string {
-  const safePreset = AVATAR_PRESETS.some((p) => p.id === presetId) ? presetId : AVATAR_PRESETS[0].id;
-  const safeGlyph = Array.from((glyph || '').trim()).slice(0, 2).join('') || 'ط';
-  return `${AVATAR_TOKEN_PREFIX}${safePreset}:${encodeURIComponent(safeGlyph)}`;
+export function getAvatarPresetById(presetId?: string | null): AvatarGradientPreset {
+  const clean = (presetId || '').trim().toLowerCase();
+  return AVATAR_PRESETS.find((p) => p.id === clean) || AVATAR_PRESETS[0];
 }
 
-export function parseCustomAvatarToken(
-  rawValue?: string | null
-): { preset: AvatarPreset; glyph: string } | null {
-  const clean = (rawValue || '').trim();
-  if (!clean.startsWith(AVATAR_TOKEN_PREFIX)) return null;
-  const body = clean.slice(AVATAR_TOKEN_PREFIX.length);
+export function isCustomAvatarToken(raw?: string | null): boolean {
+  return typeof raw === 'string' && raw.trim().startsWith(CUSTOM_AVATAR_PREFIX);
+}
+
+export function encodeCustomAvatarToken(presetId: string, customGlyph?: string | null): string {
+  const safePreset = getAvatarPresetById(presetId).id;
+  const cleanedGlyph = (customGlyph || '').trim().slice(0, 3);
+  return cleanedGlyph
+    ? `${CUSTOM_AVATAR_PREFIX}${safePreset}:${encodeURIComponent(cleanedGlyph)}`
+    : `${CUSTOM_AVATAR_PREFIX}${safePreset}`;
+}
+
+export function parseCustomAvatarToken(raw?: string | null): ParsedCustomAvatarToken | null {
+  if (!isCustomAvatarToken(raw)) return null;
+  const body = (raw || '').trim().slice(CUSTOM_AVATAR_PREFIX.length);
   const sepIdx = body.indexOf(':');
-  if (sepIdx === -1) return null;
-  const presetId = body.slice(0, sepIdx).trim();
-  const encodedGlyph = body.slice(sepIdx + 1);
-  let glyph = '';
-  try {
-    glyph = decodeURIComponent(encodedGlyph).trim();
-  } catch {
-    glyph = encodedGlyph.trim();
+  if (sepIdx === -1) {
+    return {
+      preset: getAvatarPresetById(body),
+      customGlyph: '',
+    };
   }
-  const preset = AVATAR_PRESETS.find((p) => p.id === presetId) || AVATAR_PRESETS[0];
+  const presetId = body.slice(0, sepIdx);
+  const rawGlyph = body.slice(sepIdx + 1);
+  let decodedGlyph = '';
+  try {
+    decodedGlyph = decodeURIComponent(rawGlyph).trim().slice(0, 3);
+  } catch {
+    decodedGlyph = rawGlyph.trim().slice(0, 3);
+  }
   return {
-    preset,
-    glyph: Array.from(glyph).slice(0, 2).join('') || 'ط',
+    preset: getAvatarPresetById(presetId),
+    customGlyph: decodedGlyph,
   };
 }
 
-export function isDirectImagePhotoUrl(value?: string | null): boolean {
-  const clean = (value || '').trim();
-  if (!clean) return false;
+export function isDirectImagePhotoUrl(raw?: string | null): boolean {
+  const candidate = (raw || '').trim();
+  if (!candidate) return false;
   return (
-    clean.startsWith('https://') ||
-    clean.startsWith('http://') ||
-    clean.startsWith('/') ||
-    clean.startsWith('data:image/')
+    candidate.startsWith('https://') ||
+    candidate.startsWith('http://') ||
+    candidate.startsWith('/') ||
+    candidate.startsWith('data:image/')
   );
 }
 
 /**
- * Center-crops and compresses any uploaded student profile image to a compact square JPEG data URL
- * (<= 48 KB) so it fits cleanly in Firestore user documents and localStorage.
+ * Extracts a clean display character/initial from student's name or email.
+ * Supports Arabic, Latin, and email usernames cleanly.
+ */
+export function getStudentAvatarInitial(name?: string | null, email?: string | null): string {
+  const cleanedName = (name || '').trim();
+  if (cleanedName && !cleanedName.includes('@')) {
+    const parts = cleanedName.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      const firstChar = Array.from(parts[0])[0] || '';
+      const secondChar = Array.from(parts[1])[0] || '';
+      const isArabic = /[\u0600-\u06FF]/.test(firstChar);
+      // Arabic connected/separate letters look cleanest as a single crisp character unless Latin
+      return isArabic ? firstChar : `${firstChar}${secondChar}`.toUpperCase();
+    }
+    const first = Array.from(cleanedName)[0] || '';
+    if (first) {
+      return /[a-z]/i.test(first) ? first.toUpperCase() : first;
+    }
+  }
+
+  const emailLocal = (email || cleanedName || '').split('@')[0]?.trim() || '';
+  const emailFirst = Array.from(emailLocal)[0] || '';
+  if (emailFirst) {
+    return /[a-z]/i.test(emailFirst) ? emailFirst.toUpperCase() : emailFirst;
+  }
+
+  return 'ط';
+}
+
+/**
+ * Compresses an uploaded image file to a compact square JPEG DataURL (<= 85KB)
+ * so it persists cleanly in Firestore (users doc) and localStorage without quota issues.
  */
 export function compressAvatarImageFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('read_failed'));
-    reader.onload = (ev) => {
-      const rawData = ev.target?.result;
-      if (typeof rawData !== 'string' || !rawData) {
-        reject(new Error('invalid_data'));
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة المختار.'));
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        reject(new Error('ملف الصورة فارغ أو غير صالح.'));
         return;
       }
+
       const img = new Image();
-      img.onerror = () => reject(new Error('decode_failed'));
+      img.onerror = () => reject(new Error('تعذر معالجة الصورة، يرجى اختيار صورة صالحة.'));
       img.onload = () => {
         try {
-          const size = 256;
+          const MAX_SIDE = 240;
+          const srcW = Math.max(1, img.naturalWidth || img.width);
+          const srcH = Math.max(1, img.naturalHeight || img.height);
+          const minSide = Math.min(srcW, srcH);
+          const sx = Math.floor((srcW - minSide) / 2);
+          const sy = Math.floor((srcH - minSide) / 2);
+
           const canvas = document.createElement('canvas');
-          canvas.width = size;
-          canvas.height = size;
+          const targetSide = Math.min(MAX_SIDE, minSide);
+          canvas.width = Math.max(96, targetSide);
+          canvas.height = Math.max(96, targetSide);
+
           const ctx = canvas.getContext('2d');
           if (!ctx) {
-            reject(new Error('canvas_unavailable'));
+            resolve(dataUrl);
             return;
           }
 
-          const srcW = img.naturalWidth || img.width || size;
-          const srcH = img.naturalHeight || img.height || size;
-          const cropSide = Math.min(srcW, srcH);
-          const sx = Math.max(0, Math.round((srcW - cropSide) / 2));
-          const sy = Math.max(0, Math.round((srcH - cropSide) / 2));
-
           ctx.fillStyle = '#0f172a';
-          ctx.fillRect(0, 0, size, size);
-          ctx.drawImage(img, sx, sy, cropSide, cropSide, 0, 0, size, size);
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, canvas.width, canvas.height);
 
-          let out = canvas.toDataURL('image/jpeg', 0.78);
-          if (out.length > 48_000) {
-            out = canvas.toDataURL('image/jpeg', 0.6);
+          const qualities = [0.84, 0.72, 0.58, 0.44];
+          let output = canvas.toDataURL('image/jpeg', qualities[0]);
+          for (const q of qualities.slice(1)) {
+            if (output.length <= 85_000) break;
+            output = canvas.toDataURL('image/jpeg', q);
           }
-          if (out.length > 48_000) {
-            out = canvas.toDataURL('image/jpeg', 0.45);
-          }
-          if (out.length > 60_000) {
-            const smallCanvas = document.createElement('canvas');
-            smallCanvas.width = 180;
-            smallCanvas.height = 180;
-            const sctx = smallCanvas.getContext('2d');
-            if (sctx) {
-              sctx.fillStyle = '#0f172a';
-              sctx.fillRect(0, 0, 180, 180);
-              sctx.drawImage(img, sx, sy, cropSide, cropSide, 0, 0, 180, 180);
-              out = smallCanvas.toDataURL('image/jpeg', 0.52);
+
+          if (output.length > 110_000) {
+            const smallerCanvas = document.createElement('canvas');
+            smallerCanvas.width = 160;
+            smallerCanvas.height = 160;
+            const smallCtx = smallerCanvas.getContext('2d');
+            if (smallCtx) {
+              smallCtx.drawImage(canvas, 0, 0, 160, 160);
+              output = smallerCanvas.toDataURL('image/jpeg', 0.65);
             }
           }
-          resolve(out);
-        } catch (err) {
-          reject(err);
+
+          resolve(output);
+        } catch {
+          reject(new Error('تعذر ضغط الصورة المختارة.'));
         }
       };
-      img.src = rawData;
+      img.src = dataUrl;
     };
     reader.readAsDataURL(file);
   });

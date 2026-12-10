@@ -238,7 +238,8 @@ const AdminCourseCoverPreview: React.FC<{
 }) => {
   const [cacheBlobUrl, setCacheBlobUrl] = useState<string | null>(null);
   const [coverTick, setCoverTick] = useState(0);
-  const [candidateIdx, setCandidateIdx] = useState(0);
+  const sourceKey = `${courseId || ''}|${imageUrl || ''}|${imageVersion || 0}|${coverTick}`;
+  const [errState, setErrState] = useState<{ key: string; idx: number }>({ key: sourceKey, idx: 0 });
   const hasLoadedRef = useRef(false);
 
   const candidates = useMemo(() => {
@@ -249,9 +250,10 @@ const AdminCourseCoverPreview: React.FC<{
     return list;
   }, [courseId, imageUrl, imageVersion, cacheBlobUrl, coverTick]);
 
+  const candidateIdx = errState.key === sourceKey ? errState.idx : 0;
+
   useEffect(() => {
     hasLoadedRef.current = false;
-    setCandidateIdx(0);
     setCacheBlobUrl(null);
   }, [courseId, imageUrl, imageVersion]);
 
@@ -261,7 +263,6 @@ const AdminCourseCoverPreview: React.FC<{
     const unsub = subscribeCourseCoversUpdated(() => {
       if (!cancelled) {
         hasLoadedRef.current = false;
-        setCandidateIdx(0);
         setCacheBlobUrl(null);
         setCoverTick((t) => t + 1);
       }
@@ -277,7 +278,7 @@ const AdminCourseCoverPreview: React.FC<{
   if (activeSrc) {
     return (
       <img
-        key={courseId || 'draft_cover'}
+        key={`${courseId || 'draft_cover'}_${sourceKey}`}
         src={activeSrc}
         referrerPolicy="no-referrer"
         alt={alt}
@@ -300,7 +301,7 @@ const AdminCourseCoverPreview: React.FC<{
               }
             });
           }
-          setCandidateIdx(nextIdx);
+          setErrState({ key: sourceKey, idx: nextIdx });
         }}
         className={className}
       />
@@ -2810,13 +2811,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     };
 
-    // For course covers, prioritize self-contained data URI so it syncs reliably to Firestore across all devices & Vercel
-    if (
-      target === 'cover' &&
-      rawDataFallback &&
-      rawDataFallback.startsWith('data:image/') &&
-      rawDataFallback.length <= 280_000
-    ) {
+    // Prefer inline compressed DataURL when within Firestore size budget so any new device renders cover immediately
+    if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 420_000) {
       applyResolvedUrl(rawDataFallback);
       notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
       return true;
@@ -2825,14 +2821,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const fd = new FormData();
       fd.append('file', file);
-      const resp = await fetch('/api/upload?skipFirebase=1', {
+      const resp = await fetch('/api/upload', {
         method: 'POST',
         body: fd,
       });
       const ctype = resp.headers.get('content-type') || '';
       if (resp.ok && ctype.includes('application/json')) {
         const data = await resp.json().catch(() => null);
-        const uploadedUrl = data?.localUrl || data?.url || '';
+        const uploadedUrl = data?.url || data?.localUrl || '';
         if (uploadedUrl) {
           applyResolvedUrl(uploadedUrl, uploadedUrl);
           notifySave(`تم رفع وحفظ الصورة "${file.name}" بنجاح 🖼️`);
@@ -2841,8 +2837,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     } catch {}
 
-    // Fallback for static/serverless hosts (Vercel) when Express /api/upload isn't present
-    if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 900_000) {
+    if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 850_000) {
       applyResolvedUrl(rawDataFallback);
       notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
       return true;
@@ -2873,7 +2868,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const canvas = document.createElement('canvas');
           let width = img.width;
           let height = img.height;
-          const maxDim = target === 'cover' ? 720 : 720;
+          const maxDim = target === 'cover' ? 760 : 720;
           if (width > maxDim || height > maxDim) {
             if (width > height) {
               height = Math.round((height * maxDim) / width);
@@ -2888,30 +2883,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const ctx = canvas.getContext('2d');
           let finalDataUrl = rawData;
           if (ctx) {
-            ctx.fillStyle = '#0f172a';
+            ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, width, height);
             ctx.drawImage(img, 0, 0, width, height);
             finalDataUrl = canvas.toDataURL('image/jpeg', target === 'cover' ? 0.72 : 0.68);
-            if (target === 'cover' && finalDataUrl.length > 130_000) {
-              finalDataUrl = canvas.toDataURL('image/jpeg', 0.56);
-            }
-            if (target === 'cover' && finalDataUrl.length > 120_000) {
-              finalDataUrl = canvas.toDataURL('image/jpeg', 0.44);
-            }
-            if (target === 'cover' && finalDataUrl.length > 120_000) {
-              const smallerW = Math.max(320, Math.round(width * 0.72));
-              const smallerH = Math.max(180, Math.round(height * 0.72));
-              canvas.width = smallerW;
-              canvas.height = smallerH;
-              const ctx2 = canvas.getContext('2d');
-              if (ctx2) {
-                ctx2.fillStyle = '#0f172a';
-                ctx2.fillRect(0, 0, smallerW, smallerH);
-                ctx2.drawImage(img, 0, 0, smallerW, smallerH);
-                finalDataUrl = canvas.toDataURL('image/jpeg', 0.5);
-              }
-            } else if (target !== 'cover' && finalDataUrl.length > 180_000) {
+            if (finalDataUrl.length > 220_000) {
               finalDataUrl = canvas.toDataURL('image/jpeg', 0.54);
+            }
+            if (finalDataUrl.length > 320_000) {
+              finalDataUrl = canvas.toDataURL('image/jpeg', 0.42);
             }
           }
           if (target === 'cover') {
@@ -2990,14 +2970,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const courseId = editingCourse ? editingCourse.id : `course_${Date.now()}`;
       const courseRef = doc(db, 'courses', courseId);
       const rawImg = courseFormImage.trim();
-      const finalImageUrl = rawImg
+      let finalImageUrl = rawImg
         ? rawImg.startsWith('data:')
           ? rawImg
           : normalizeDirectExternalImageUrl(rawImg)
         : DEFAULT_COURSE_COVER_FALLBACK;
+      if (finalImageUrl.startsWith('/uploads/')) {
+        const localPersisted = getPersistedCourseCoverEntry(courseId);
+        if (localPersisted?.dataUrl && localPersisted.dataUrl.length <= 360_000) {
+          finalImageUrl = localPersisted.dataUrl;
+        }
+      }
       const catalogVersion = Date.now();
+      const shouldForceCoverRefresh = !editingCourse || hasCourseImageChanged;
       const imageVersion =
-        hasCourseImageChanged || !editingCourse?.imageVersion
+        shouldForceCoverRefresh || !editingCourse?.imageVersion
           ? catalogVersion
           : editingCourse.imageVersion;
 
@@ -3021,14 +3008,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const courseWriteRes = await runResilientFirestoreWrite(
         () => setDoc(courseRef, cleanData, { merge: true }),
         OperationType.WRITE,
-        `courses/${courseId}`,
-        10_000
+        `courses/${courseId}`
       );
       if (!courseWriteRes.synced) {
         queuePendingCatalogDoc('courses', courseId, cleanData, true);
       }
 
-      if (hasCourseImageChanged) {
+      if (shouldForceCoverRefresh) {
         await invalidateCourseCoverBrowserCache(courseId);
       }
 
@@ -3036,14 +3022,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       saveCourseCoverLocally(courseId, finalImageUrl, {
         dataUrl: finalImageUrl.startsWith('data:image/') ? finalImageUrl : undefined,
         version: imageVersion,
-        forceRefresh: hasCourseImageChanged,
+        forceRefresh: shouldForceCoverRefresh,
         emit: true,
       });
       void cacheCourseCoverAssets(courseId, finalImageUrl, {
-        forceRefresh: hasCourseImageChanged,
+        forceRefresh: shouldForceCoverRefresh,
         version: imageVersion,
       });
-      await pushCourseCoversToServer([cleanData as CourseItem], 2500);
+      await pushCourseCoversToServer([cleanData as CourseItem], 1800);
       try {
         const prewarmImg = new Image();
         prewarmImg.referrerPolicy = 'no-referrer';
@@ -3059,16 +3045,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setShowCourseImageConfirmModal(false);
       setIsAddingCourse(false);
       setEditingCourse(null);
-      await bumpCatalogVersion(undefined, { version: catalogVersion });
       notifySave(
-        !courseWriteRes.synced
-          ? 'تم حفظ الكورس محلياً وسيُرفع للسحابة فور توفر الاتصال أو الحصة ⚠️'
-          : hasCourseImageChanged
+        hasCourseImageChanged
           ? 'تم تغيير صورة الكورس وتحديثها للجميع فوراً بنجاح 🖼️⚡'
           : editingCourse
           ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚'
           : 'تم إضافة الكورس الجديد بنجاح 📚'
       );
+      void bumpCatalogVersion(undefined, { version: catalogVersion });
     } catch (err) {
       console.error('Error saving course:', err);
       notifySave('حدث خطأ أثناء حفظ الكورس — تأكد من حجم الصورة أو الاتصال بالإنترنت');

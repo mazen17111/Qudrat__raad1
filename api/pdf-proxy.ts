@@ -1,34 +1,32 @@
 import {
-  fetchExternalPdfBuffer,
-  isSafeExternalPdfUrl,
   MAX_PROXY_PDF_ENTRIES,
   PROXY_PDF_TTL_MS,
+  fetchExternalPdfBuffer,
+  isSafeExternalImageUrl,
   proxiedPdfMemoryCache,
 } from './_pdfProxyCore';
 
 export default async function handler(req: any, res: any) {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    return res.status(204).end();
+  }
+
   if (req.method !== 'GET') {
     return res.status(405).end();
   }
 
-  let rawUrl = typeof req.query?.url === 'string' ? req.query.url.trim() : '';
-  if (
-    rawUrl &&
-    !rawUrl.startsWith('http://') &&
-    !rawUrl.startsWith('https://') &&
-    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/|$)/.test(rawUrl)
-  ) {
-    rawUrl = `https://${rawUrl}`;
-  }
-
-  if (!rawUrl || !isSafeExternalPdfUrl(rawUrl)) {
+  const rawUrl = typeof req.query?.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl || !isSafeExternalImageUrl(rawUrl)) {
     return res.status(400).end();
   }
 
   const cached = proxiedPdfMemoryCache.get(rawUrl);
   if (cached && Date.now() - cached.cachedAt < PROXY_PDF_TTL_MS) {
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Cache-Control', 'public, s-maxage=3600, max-age=3600');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     return res.status(200).send(cached.buffer);
   }
@@ -49,7 +47,7 @@ export default async function handler(req: any, res: any) {
   });
 
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Cache-Control', 'public, s-maxage=3600, max-age=3600');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   return res.status(200).send(fetched.buffer);
 }

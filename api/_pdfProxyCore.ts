@@ -1,11 +1,17 @@
 import {
-  isSafeExternalImageHostResolved,
   isSafeExternalImageUrl,
+  isSafeExternalImageHostResolved,
 } from './_imageProxyCore';
 
-export const isSafeExternalPdfUrl = isSafeExternalImageUrl;
+export const MAX_PROXY_PDF_BYTES = 25 * 1024 * 1024;
+export const PROXY_PDF_TTL_MS = 10 * 60 * 1000;
+export const MAX_PROXY_PDF_ENTRIES = 16;
 
-const MAX_PDF_BYTES = 24 * 1024 * 1024; // 24 MB safe limit
+const g = globalThis as any;
+export const proxiedPdfMemoryCache: Map<
+  string,
+  { buffer: Buffer; mimeType: string; cachedAt: number }
+> = g.__raadVercelPdfProxyCache || (g.__raadVercelPdfProxyCache = new Map());
 
 export function normalizeExternalPdfFetchTargets(rawUrl: string): string[] {
   let clean = rawUrl.trim();
@@ -26,40 +32,23 @@ export function normalizeExternalPdfFetchTargets(rawUrl: string): string[] {
   try {
     const u = new URL(clean);
     const host = u.hostname.toLowerCase();
-    if (host === 'drive.google.com' || host === 'docs.google.com' || host === 'drive.usercontent.google.com') {
-      const docMatch = u.pathname.match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
-      const slideMatch = u.pathname.match(/\/presentation\/d\/([a-zA-Z0-9_-]+)/);
-      const sheetMatch = u.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
       const fileMatch = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-
-      if (docMatch?.[1]) {
-        pushTarget(`https://docs.google.com/document/d/${encodeURIComponent(docMatch[1])}/export?format=pdf`);
-      } else if (slideMatch?.[1]) {
-        pushTarget(`https://docs.google.com/presentation/d/${encodeURIComponent(slideMatch[1])}/export/pdf`);
-      } else if (sheetMatch?.[1]) {
-        pushTarget(`https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetMatch[1])}/export?format=pdf`);
-      }
-
       const driveId = fileMatch?.[1] || u.searchParams.get('id') || '';
       if (driveId) {
+        pushTarget(`https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}`);
         pushTarget(
           `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`
         );
-        pushTarget(
-          `https://drive.google.com/uc?export=download&confirm=t&id=${encodeURIComponent(driveId)}`
-        );
       }
     }
+
     if (host.includes('dropbox.com')) {
       const dbUrl = new URL(clean);
       dbUrl.searchParams.delete('dl');
       dbUrl.searchParams.set('raw', '1');
       pushTarget(dbUrl.toString());
-    }
-    if (host === '1drv.ms' || host.includes('onedrive.live.com')) {
-      const odUrl = new URL(clean);
-      odUrl.searchParams.set('download', '1');
-      pushTarget(odUrl.toString());
     }
   } catch {}
 
@@ -67,43 +56,36 @@ export function normalizeExternalPdfFetchTargets(rawUrl: string): string[] {
   return targets;
 }
 
-function isPdfBuffer(buffer: Buffer, rawContentType: string): boolean {
+export function isPdfBuffer(buffer: Buffer): boolean {
   if (!buffer || buffer.length < 5) return false;
-  const headerSlice = buffer.subarray(0, Math.min(buffer.length, 1024)).toString('latin1');
-  if (headerSlice.includes('%PDF-')) {
-    return true;
-  }
-  const ctype = (rawContentType || '').toLowerCase().split(';')[0].trim();
-  if (ctype === 'application/pdf' || ctype === 'application/x-pdf') {
-    const startTrim = headerSlice.trimStart().toLowerCase();
-    return !startTrim.startsWith('<html') && !startTrim.startsWith('<!doctype');
-  }
-  return false;
+  // %PDF- may appear right at byte 0 or after a few leading whitespace/BOM bytes
+  const head = buffer.subarray(0, 1024).toString('latin1');
+  return head.includes('%PDF-');
 }
 
 function extractDriveConfirmDownloadUrl(html: string, baseUrl: string): string | null {
   try {
-    const formMatch = html.match(/<form[^>]+id=["']download-form["'][^>]+action=["']([^"']+)["']/i);
-    if (formMatch?.[1]) {
-      const actionUrl = new URL(formMatch[1].replace(/&amp;/g, '&'), baseUrl);
-      const inputMatches = Array.from(
-        html.matchAll(/<input[^>]+type=["']hidden["'][^>]+name=["']([^"']+)["'][^>]+value=["']([^"']*)["']/gi)
-      );
-      for (const m of inputMatches) {
-        if (m[1]) actionUrl.searchParams.set(m[1], m[2] || '');
-      }
-      if (!actionUrl.searchParams.has('confirm')) {
-        actionUrl.searchParams.set('confirm', 't');
-      }
-      if (isSafeExternalPdfUrl(actionUrl.toString())) {
-        return actionUrl.toString();
+    const actionMatch = html.match(/<form[^>]+action=["']([^"']+)["'][^>]*>/i);
+    const idMatch = html.match(/name=["']id["'][^>]+value=["']([^"']+)["']/i);
+    const confirmMatch = html.match(/name=["']confirm["'][^>]+value=["']([^"']+)["']/i);
+    const uuidMatch = html.match(/name=["']uuid["'][^>]+value=["']([^"']+)["']/i);
+    if (actionMatch?.[1] && idMatch?.[1]) {
+      const target = new URL(actionMatch[1].replace(/&amp;/g, '&'), baseUrl);
+      target.searchParams.set('id', idMatch[1]);
+      target.searchParams.set('export', 'download');
+      if (confirmMatch?.[1]) target.searchParams.set('confirm', confirmMatch[1]);
+      if (uuidMatch?.[1]) target.searchParams.set('uuid', uuidMatch[1]);
+      if (isSafeExternalImageUrl(target.toString())) {
+        return target.toString();
       }
     }
 
     const hrefMatch = html.match(/href=["']([^"']*confirm=[^"']+)["']/i);
     if (hrefMatch?.[1]) {
       const resolved = new URL(hrefMatch[1].replace(/&amp;/g, '&'), baseUrl).toString();
-      if (isSafeExternalPdfUrl(resolved)) return resolved;
+      if (isSafeExternalImageUrl(resolved)) {
+        return resolved;
+      }
     }
   } catch {}
   return null;
@@ -113,7 +95,7 @@ export async function fetchExternalPdfBuffer(
   rawUrl: string,
   depth = 0
 ): Promise<{ buffer: Buffer; mimeType: string; resolvedUrl: string } | null> {
-  if (depth > 3) return null;
+  if (depth > 3 || !isSafeExternalImageUrl(rawUrl)) return null;
   const candidates = depth === 0 ? normalizeExternalPdfFetchTargets(rawUrl) : [rawUrl];
 
   for (const candidateUrl of candidates) {
@@ -124,7 +106,7 @@ export async function fetchExternalPdfBuffer(
       for (let hop = 0; hop <= 5; hop++) {
         if (!(await isSafeExternalImageHostResolved(currentUrl))) break;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 16000);
+        const timer = setTimeout(() => controller.abort(), 14000);
         const resp = await fetch(currentUrl, {
           method: 'GET',
           redirect: 'manual',
@@ -144,19 +126,26 @@ export async function fetchExternalPdfBuffer(
         }
 
         if (!resp.ok) break;
-        const contentLen = Number(resp.headers.get('content-length') || '0');
-        if (contentLen > MAX_PDF_BYTES) break;
+        const contentLenHeader = Number(resp.headers.get('content-length') || '0');
+        if (contentLenHeader > MAX_PROXY_PDF_BYTES) break;
 
         const rawCtype = (resp.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
         const arrBuf = await resp.arrayBuffer();
         const buffer = Buffer.from(arrBuf);
-        if (buffer.length === 0 || buffer.length > MAX_PDF_BYTES) break;
+        if (buffer.length === 0 || buffer.length > MAX_PROXY_PDF_BYTES) break;
 
-        if (isPdfBuffer(buffer, rawCtype)) {
-          return { buffer, mimeType: 'application/pdf', resolvedUrl: currentUrl };
+        if (isPdfBuffer(buffer)) {
+          return {
+            buffer,
+            mimeType: 'application/pdf',
+            resolvedUrl: currentUrl,
+          };
         }
 
-        if (rawCtype.includes('text/html') || rawCtype === '' || rawCtype.includes('application/xhtml')) {
+        if (
+          rawCtype.includes('text/html') &&
+          (currentUrl.includes('drive.google.com') || currentUrl.includes('googleusercontent.com'))
+        ) {
           const htmlSample = buffer.subarray(0, 128 * 1024).toString('utf8');
           const confirmUrl = extractDriveConfirmDownloadUrl(htmlSample, currentUrl);
           if (confirmUrl && confirmUrl !== currentUrl) {
@@ -172,11 +161,4 @@ export async function fetchExternalPdfBuffer(
   return null;
 }
 
-const g = globalThis as any;
-export const proxiedPdfMemoryCache: Map<
-  string,
-  { buffer: Buffer; mimeType: string; cachedAt: number }
-> = g.__raadVercelPdfProxyCache || (g.__raadVercelPdfProxyCache = new Map());
-
-export const PROXY_PDF_TTL_MS = 10 * 60 * 1000;
-export const MAX_PROXY_PDF_ENTRIES = 10;
+export { isSafeExternalImageUrl };

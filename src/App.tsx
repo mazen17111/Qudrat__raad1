@@ -306,6 +306,8 @@ export default function App() {
   });
   const isAdminOpen = isAdminUnlocked && route.kind === 'admin';
   const [isAdminPasswordModalOpen, setIsAdminPasswordModalOpen] = useState<boolean>(false);
+  const [isEditDisplayNameOpen, setIsEditDisplayNameOpen] = useState<boolean>(false);
+  const [isEditAvatarOpen, setIsEditAvatarOpen] = useState<boolean>(false);
   const pendingAuthRedirectRef = useRef<string | null>(null);
   const preAdminPathRef = useRef<string>('/');
 
@@ -345,8 +347,10 @@ export default function App() {
     return { ...DEFAULT_SETTINGS, logoUrl: DEFAULT_PLATFORM_LOGO_URL, notifications: persistentNotifications };
   });
 
-  // Initialize courses from cached localStorage immediately (cover images load lazily on demand)
-  const [courses, setCourses] = useState<CourseItem[]>(() => loadCachedCourses());
+  // Initialize courses from cached localStorage immediately (with persisted covers hydrated)
+  const [courses, setCourses] = useState<CourseItem[]>(() =>
+    hydrateCoursesWithPersistedCovers(loadCachedCourses())
+  );
 
   // Preloaded sections, resources & content items so entering any course is instantaneous (0ms)
   const [sections, setSections] = useState<SectionItem[]>(() => loadCachedSections());
@@ -687,8 +691,7 @@ export default function App() {
 
           if (seqId !== splashSequenceIdRef.current) return;
           if (catalogSnap) {
-            const hydratedCourses = hydrateCoursesWithPersistedCovers(catalogSnap.courses);
-            setCourses(hydratedCourses);
+            setCourses(hydrateCoursesWithPersistedCovers(catalogSnap.courses));
             setSections(catalogSnap.sections);
             setResources(catalogSnap.resources);
             setContentItems(catalogSnap.contentItems);
@@ -696,7 +699,7 @@ export default function App() {
 
             if (!lowEnd && !hasCachedReady) {
               await Promise.all(
-                hydratedCourses.slice(0, 3).map((c) => preloadImageUrl(c.imageUrl, 500))
+                catalogSnap.courses.slice(0, 3).map((c) => preloadImageUrl(c.imageUrl, 500))
               );
             }
           }
@@ -1627,92 +1630,6 @@ export default function App() {
     })();
   };
 
-  const [isEditDisplayNameOpen, setIsEditDisplayNameOpen] = useState(false);
-  const [isEditAvatarOpen, setIsEditAvatarOpen] = useState(false);
-
-  const persistUpdatedStudentProfile = async (
-    updatedUser: StudentUser,
-    firestorePatchFields: Record<string, unknown>
-  ) => {
-    savePersistentStudentProfile(updatedUser);
-    pushStudentToServerDirectorySilent(updatedUser);
-    setCurrentUser(updatedUser);
-
-    try {
-      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-      window.dispatchEvent(new CustomEvent('raad-students-updated'));
-    } catch {}
-
-    if (updatedUser.telegramId) {
-      saveCachedTelegramUser(updatedUser);
-      fetch('/api/telegram/resolve-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          telegramId: updatedUser.telegramId,
-          user: updatedUser,
-        }),
-      }).catch(() => {});
-    }
-
-    if (!updatedUser.id.startsWith('tg_')) {
-      const writeRes = await runResilientFirestoreWrite(
-        () =>
-          setDoc(
-            doc(db, 'users', updatedUser.id),
-            {
-              ...firestorePatchFields,
-              updatedAt: new Date().toISOString(),
-            },
-            { merge: true }
-          ),
-        OperationType.UPDATE,
-        `users/${updatedUser.id}`,
-        6000
-      );
-      if (!writeRes.synced) {
-        queuePendingUserPatch({
-          userId: updatedUser.id,
-          fields: {
-            ...firestorePatchFields,
-            updatedAt: new Date().toISOString(),
-          },
-        });
-      }
-    }
-  };
-
-  const handleSaveStudentDisplayName = async (newName: string) => {
-    if (!currentUser) return;
-    const cleaned = newName.replace(/\s+/g, ' ').trim();
-    if (!cleaned) return;
-    const updatedUser: StudentUser = {
-      ...currentUser,
-      name: cleaned,
-      hasCustomDisplayName: true,
-    };
-    await persistUpdatedStudentProfile(updatedUser, {
-      name: cleaned,
-      hasCustomDisplayName: true,
-    });
-    setIsEditDisplayNameOpen(false);
-  };
-
-  const handleSaveStudentAvatar = async (payload: { photoUrl: string; avatarUrl: string }) => {
-    if (!currentUser) return;
-    const updatedUser: StudentUser = {
-      ...currentUser,
-      photoUrl: payload.photoUrl,
-      avatarUrl: payload.avatarUrl,
-    };
-    await persistUpdatedStudentProfile(updatedUser, {
-      photoUrl: payload.photoUrl,
-      avatarUrl: payload.avatarUrl,
-    });
-    setIsEditAvatarOpen(false);
-  };
-
   // Course activation handler (persists per account across reload & logout/re-login without auto-entering the course)
   const handleActivateCourse = async (courseId: string) => {
     if (!currentUser) return;
@@ -1762,6 +1679,80 @@ export default function App() {
         });
       }
     }
+  };
+
+  // Frugal single-write student profile patch helper (updates local caches immediately + 1 merged Firestore write)
+  const applyStudentProfilePatch = async (patch: {
+    name?: string;
+    hasCustomDisplayName?: boolean;
+    photoUrl?: string;
+    avatarUrl?: string;
+  }) => {
+    if (!currentUser) return;
+    const nowIso = new Date().toISOString();
+    const updatedUser: StudentUser = {
+      ...currentUser,
+      ...patch,
+    };
+
+    savePersistentStudentProfile(updatedUser);
+    pushStudentToServerDirectorySilent(updatedUser);
+    setCurrentUser(updatedUser);
+
+    try {
+      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(updatedUser));
+      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
+    } catch {}
+
+    if (updatedUser.telegramId) {
+      saveCachedTelegramUser(updatedUser);
+      fetch('/api/telegram/resolve-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegramId: updatedUser.telegramId,
+          user: updatedUser,
+        }),
+      }).catch(() => {});
+    }
+
+    if (!currentUser.id.startsWith('tg_')) {
+      const firestoreFields: Record<string, unknown> = {
+        ...patch,
+        updatedAt: nowIso,
+      };
+      const res = await runResilientFirestoreWrite(
+        () =>
+          setDoc(doc(db, 'users', currentUser.id), firestoreFields, {
+            merge: true,
+          }),
+        OperationType.UPDATE,
+        `users/${currentUser.id}`,
+        1600
+      );
+      if (!res.synced) {
+        queuePendingUserPatch({
+          userId: currentUser.id,
+          fields: firestoreFields,
+        });
+      }
+    }
+  };
+
+  const handleSaveDisplayName = async (newName: string) => {
+    await applyStudentProfilePatch({
+      name: newName,
+      hasCustomDisplayName: true,
+    });
+    setIsEditDisplayNameOpen(false);
+  };
+
+  const handleSaveAvatar = async (nextPhotoUrl: string) => {
+    await applyStudentProfilePatch({
+      photoUrl: nextPhotoUrl,
+      avatarUrl: nextPhotoUrl,
+    });
+    setIsEditAvatarOpen(false);
   };
 
   const [courseThemeColor, setCourseThemeColor] = useState<CourseThemeColor>(() => {
@@ -2079,8 +2070,6 @@ export default function App() {
               <StudentHome
                   currentUser={currentUser}
                   onLogout={handleStudentLogout}
-                  onEditDisplayName={() => setIsEditDisplayNameOpen(true)}
-                  onEditAvatar={() => setIsEditAvatarOpen(true)}
                   systemSettings={systemSettings}
                   isDarkMode={isDarkMode}
                   toggleDarkMode={toggleDarkMode}
@@ -2093,6 +2082,8 @@ export default function App() {
                     } catch {}
                     navigateTo('/courses');
                   }}
+                  onEditDisplayName={() => setIsEditDisplayNameOpen(true)}
+                  onEditAvatar={() => setIsEditAvatarOpen(true)}
                   isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
                   isRetryingCatalog={isRetryingCatalog}
                   onRetryCatalogSync={handleRetryCatalogSync}
@@ -2107,7 +2098,7 @@ export default function App() {
                   preloadedSections={sections}
                   preloadedResources={resources}
                   preloadedContentItems={contentItems}
-              />
+                />
             </ErrorBoundary>
           );
         })()
@@ -2122,24 +2113,25 @@ export default function App() {
         />
       )}
 
-      {/* Student Display Name & Profile Avatar Modals */}
-      {currentUser && !isAdminOpen && (
-        <>
-          <EditDisplayNameModal
-            isOpen={isEditDisplayNameOpen}
-            currentUser={currentUser}
-            isDarkMode={isDarkMode}
-            onSave={handleSaveStudentDisplayName}
-            onClose={() => setIsEditDisplayNameOpen(false)}
-          />
-          <EditAvatarModal
-            isOpen={isEditAvatarOpen}
-            currentUser={currentUser}
-            isDarkMode={isDarkMode}
-            onSave={handleSaveStudentAvatar}
-            onClose={() => setIsEditAvatarOpen(false)}
-          />
-        </>
+      {/* Edit Student Display Name & Avatar Modals */}
+      {currentUser && isEditDisplayNameOpen && (
+        <EditDisplayNameModal
+          isOpen={isEditDisplayNameOpen}
+          currentUser={currentUser}
+          isDarkMode={isDarkMode}
+          onSave={handleSaveDisplayName}
+          onClose={() => setIsEditDisplayNameOpen(false)}
+        />
+      )}
+
+      {currentUser && isEditAvatarOpen && (
+        <EditAvatarModal
+          isOpen={isEditAvatarOpen}
+          currentUser={currentUser}
+          isDarkMode={isDarkMode}
+          onSave={handleSaveAvatar}
+          onClose={() => setIsEditAvatarOpen(false)}
+        />
       )}
 
       {/* Secret 7-Clicks Admin Password Modal */}
