@@ -11,12 +11,6 @@ import { exec } from 'child_process';
 import crypto from 'crypto';
 import net from 'net';
 import dns from 'dns/promises';
-import {
-  MAX_PROXY_PDF_ENTRIES,
-  PROXY_PDF_TTL_MS,
-  fetchExternalPdfBuffer,
-  proxiedPdfMemoryCache,
-} from './api/_pdfProxyCore';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore,
@@ -4399,48 +4393,6 @@ app.get('/api/image-proxy', async (req: Request, res: Response) => {
 
   res.setHeader('Content-Type', fetched.mimeType);
   res.setHeader('Cache-Control', 'public, max-age=86400');
-  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-  return res.send(fetched.buffer);
-});
-
-app.options('/api/pdf-proxy', (_req: Request, res: Response) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  return res.status(204).end();
-});
-
-app.get('/api/pdf-proxy', async (req: Request, res: Response) => {
-  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-  if (!rawUrl || !isSafeExternalImageUrl(rawUrl)) {
-    return res.status(400).end();
-  }
-
-  const cached = proxiedPdfMemoryCache.get(rawUrl);
-  if (cached && Date.now() - cached.cachedAt < PROXY_PDF_TTL_MS) {
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    return res.send(cached.buffer);
-  }
-
-  const fetched = await fetchExternalPdfBuffer(rawUrl);
-  if (!fetched) {
-    return res.status(404).end();
-  }
-
-  if (proxiedPdfMemoryCache.size >= MAX_PROXY_PDF_ENTRIES) {
-    const oldestKey = proxiedPdfMemoryCache.keys().next().value;
-    if (oldestKey) proxiedPdfMemoryCache.delete(oldestKey);
-  }
-  proxiedPdfMemoryCache.set(rawUrl, {
-    buffer: fetched.buffer,
-    mimeType: fetched.mimeType,
-    cachedAt: Date.now(),
-  });
-
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   return res.send(fetched.buffer);
 });

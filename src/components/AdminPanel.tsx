@@ -238,8 +238,7 @@ const AdminCourseCoverPreview: React.FC<{
 }) => {
   const [cacheBlobUrl, setCacheBlobUrl] = useState<string | null>(null);
   const [coverTick, setCoverTick] = useState(0);
-  const sourceKey = `${courseId || ''}|${imageUrl || ''}|${imageVersion || 0}|${coverTick}`;
-  const [errState, setErrState] = useState<{ key: string; idx: number }>({ key: sourceKey, idx: 0 });
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const hasLoadedRef = useRef(false);
 
   const candidates = useMemo(() => {
@@ -250,10 +249,9 @@ const AdminCourseCoverPreview: React.FC<{
     return list;
   }, [courseId, imageUrl, imageVersion, cacheBlobUrl, coverTick]);
 
-  const candidateIdx = errState.key === sourceKey ? errState.idx : 0;
-
   useEffect(() => {
     hasLoadedRef.current = false;
+    setCandidateIdx(0);
     setCacheBlobUrl(null);
   }, [courseId, imageUrl, imageVersion]);
 
@@ -263,6 +261,7 @@ const AdminCourseCoverPreview: React.FC<{
     const unsub = subscribeCourseCoversUpdated(() => {
       if (!cancelled) {
         hasLoadedRef.current = false;
+        setCandidateIdx(0);
         setCacheBlobUrl(null);
         setCoverTick((t) => t + 1);
       }
@@ -278,7 +277,7 @@ const AdminCourseCoverPreview: React.FC<{
   if (activeSrc) {
     return (
       <img
-        key={`${courseId || 'draft_cover'}_${sourceKey}`}
+        key={courseId || 'draft_cover'}
         src={activeSrc}
         referrerPolicy="no-referrer"
         alt={alt}
@@ -301,7 +300,7 @@ const AdminCourseCoverPreview: React.FC<{
               }
             });
           }
-          setErrState({ key: sourceKey, idx: nextIdx });
+          setCandidateIdx(nextIdx);
         }}
         className={className}
       />
@@ -2811,24 +2810,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     };
 
-    // Prefer inline compressed DataURL when within Firestore size budget so any new device renders cover immediately
-    if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 420_000) {
-      applyResolvedUrl(rawDataFallback);
-      notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
-      return true;
-    }
-
     try {
       const fd = new FormData();
       fd.append('file', file);
-      const resp = await fetch('/api/upload', {
+      const resp = await fetch('/api/upload?skipFirebase=1', {
         method: 'POST',
         body: fd,
       });
       const ctype = resp.headers.get('content-type') || '';
       if (resp.ok && ctype.includes('application/json')) {
         const data = await resp.json().catch(() => null);
-        const uploadedUrl = data?.url || data?.localUrl || '';
+        const uploadedUrl = data?.localUrl || data?.url || '';
         if (uploadedUrl) {
           applyResolvedUrl(uploadedUrl, uploadedUrl);
           notifySave(`تم رفع وحفظ الصورة "${file.name}" بنجاح 🖼️`);
@@ -2837,7 +2829,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     } catch {}
 
-    if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 850_000) {
+    // Fallback for static/serverless hosts (Vercel) when Express /api/upload isn't present
+    if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 900_000) {
       applyResolvedUrl(rawDataFallback);
       notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
       return true;
@@ -2887,11 +2880,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             ctx.fillRect(0, 0, width, height);
             ctx.drawImage(img, 0, 0, width, height);
             finalDataUrl = canvas.toDataURL('image/jpeg', target === 'cover' ? 0.72 : 0.68);
-            if (finalDataUrl.length > 220_000) {
+            if (finalDataUrl.length > 180_000) {
               finalDataUrl = canvas.toDataURL('image/jpeg', 0.54);
-            }
-            if (finalDataUrl.length > 320_000) {
-              finalDataUrl = canvas.toDataURL('image/jpeg', 0.42);
             }
           }
           if (target === 'cover') {
@@ -2970,21 +2960,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const courseId = editingCourse ? editingCourse.id : `course_${Date.now()}`;
       const courseRef = doc(db, 'courses', courseId);
       const rawImg = courseFormImage.trim();
-      let finalImageUrl = rawImg
+      const finalImageUrl = rawImg
         ? rawImg.startsWith('data:')
           ? rawImg
           : normalizeDirectExternalImageUrl(rawImg)
         : DEFAULT_COURSE_COVER_FALLBACK;
-      if (finalImageUrl.startsWith('/uploads/')) {
-        const localPersisted = getPersistedCourseCoverEntry(courseId);
-        if (localPersisted?.dataUrl && localPersisted.dataUrl.length <= 360_000) {
-          finalImageUrl = localPersisted.dataUrl;
-        }
-      }
       const catalogVersion = Date.now();
-      const shouldForceCoverRefresh = !editingCourse || hasCourseImageChanged;
       const imageVersion =
-        shouldForceCoverRefresh || !editingCourse?.imageVersion
+        hasCourseImageChanged || !editingCourse?.imageVersion
           ? catalogVersion
           : editingCourse.imageVersion;
 
@@ -3014,7 +2997,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         queuePendingCatalogDoc('courses', courseId, cleanData, true);
       }
 
-      if (shouldForceCoverRefresh) {
+      if (hasCourseImageChanged) {
         await invalidateCourseCoverBrowserCache(courseId);
       }
 
@@ -3022,11 +3005,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       saveCourseCoverLocally(courseId, finalImageUrl, {
         dataUrl: finalImageUrl.startsWith('data:image/') ? finalImageUrl : undefined,
         version: imageVersion,
-        forceRefresh: shouldForceCoverRefresh,
+        forceRefresh: hasCourseImageChanged,
         emit: true,
       });
       void cacheCourseCoverAssets(courseId, finalImageUrl, {
-        forceRefresh: shouldForceCoverRefresh,
+        forceRefresh: hasCourseImageChanged,
         version: imageVersion,
       });
       await pushCourseCoversToServer([cleanData as CourseItem], 1800);

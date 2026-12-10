@@ -15,26 +15,6 @@
   ],
   "rewrites": [
     {
-      "source": "/api/telegram/:action*",
-      "destination": "/api/telegram?__action=:action*"
-    },
-    {
-      "source": "/api/course-covers/:courseId/image",
-      "destination": "/api/course-covers?courseId=:courseId"
-    },
-    {
-      "source": "/api/media/:mediaId",
-      "destination": "/api/media?mediaId=:mediaId"
-    },
-    {
-      "source": "/api/image-proxy",
-      "destination": "/api/proxy?kind=image"
-    },
-    {
-      "source": "/api/pdf-proxy",
-      "destination": "/api/proxy?kind=pdf"
-    },
-    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

@@ -1012,9 +1012,9 @@ async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<C
   }
 }
 
-async function getCollectionFreshOrFallback(colName: string, force = false, preferServer = false) {
+async function getCollectionFreshOrFallback(colName: string, force = false) {
   const colRef = collection(db, colName);
-  if (!force && !preferServer) {
+  if (!force) {
     return await getDocs(colRef);
   }
   try {
@@ -1170,22 +1170,12 @@ export async function syncCatalogFromFirestore({
 
   inFlightSync = (async () => {
     try {
-      const localMetaBefore = readMeta();
-      const shouldPreferServerCourses =
-        force ||
-        localMetaBefore.coursesFetchedAt === 0 ||
-        Boolean(remoteVersion && remoteVersion > 0 && localMetaBefore.version !== remoteVersion);
-
-      const coursesSnapPromise = getCollectionFreshOrFallback(
-        'courses',
-        force,
-        shouldPreferServerCourses
-      ).then((coursesSnap) => {
+      const coursesSnapPromise = getCollectionFreshOrFallback('courses', force).then((coursesSnap) => {
         // Push fresh course images & metadata to UI immediately without waiting for heavy content_items
         if (syncSeq === activeSyncSequence && !coursesSnap.empty) {
           const fastCourses: CourseItem[] = [];
           coursesSnap.forEach((d) => fastCourses.push({ id: d.id, ...d.data() } as CourseItem));
-          const sortedFast = hydrateCoursesWithPersistedCovers(sortCourses(fastCourses));
+          const sortedFast = sortCourses(fastCourses);
           saveCatalogToCache(
             { courses: sortedFast },
             { emit: true, markSynced: false, isRealData: true }
@@ -1358,8 +1348,7 @@ export async function bumpCatalogVersion(
         { merge: true }
       ),
     OperationType.WRITE,
-    'system_settings/global',
-    6000
+    'system_settings/global'
   );
   if (!res.synced) {
     queueCatalogVersionBump(version);

@@ -107,7 +107,6 @@ export const EditDisplayNameModal: React.FC<EditDisplayNameModalProps> = ({
             photoUrl={currentUser.photoUrl}
             avatarUrl={currentUser.avatarUrl}
             name={displayName.trim() || currentUser.name}
-            email={currentUser.email}
             sizeClass="w-16 h-16"
             ringClass="ring-2 ring-sky-500/70"
             textClass="text-xl"

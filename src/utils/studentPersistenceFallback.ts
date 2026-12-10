@@ -40,12 +40,8 @@ export function markAdminStudentsDirectoryLoaded(loaded = true): void {
 
 function compactStudentForStorage(st: StudentUser, ultraSlim = false): StudentUser {
   const clone: StudentUser = { ...st };
-  const maxDataUrlLen = ultraSlim ? 30_000 : 120_000;
-  if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > maxDataUrlLen) {
+  if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > 2048) {
     delete clone.photoUrl;
-  }
-  if (typeof clone.avatarUrl === 'string' && clone.avatarUrl.startsWith('data:') && clone.avatarUrl.length > maxDataUrlLen) {
-    delete clone.avatarUrl;
   }
   if (ultraSlim && Array.isArray(clone.watchedVideoIds) && clone.watchedVideoIds.length > 40) {
     clone.watchedVideoIds = clone.watchedVideoIds.slice(-40);
@@ -174,7 +170,7 @@ function buildIdentityKeys(input: StudentIdentityKeysInput | null | undefined): 
   return Array.from(new Set(keys));
 }
 
-function normalizeStringIds(ids: unknown): string[] {
+function normalizeCourseIds(ids: unknown): string[] {
   if (!Array.isArray(ids)) return [];
   const clean = new Set<string>();
   for (const item of ids) {
@@ -184,19 +180,6 @@ function normalizeStringIds(ids: unknown): string[] {
     }
   }
   return Array.from(clean);
-}
-
-function normalizeCourseIds(ids: unknown): string[] {
-  return normalizeStringIds(ids);
-}
-
-function parseTimestampMs(val: unknown): number {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (typeof val === 'string' && val.trim()) {
-    const ms = Date.parse(val);
-    return Number.isFinite(ms) ? ms : 0;
-  }
-  return 0;
 }
 
 /**
@@ -283,95 +266,29 @@ export function getAccountEnrolledCourses(identity: StudentIdentityKeysInput): s
 }
 
 /**
- * Merges a StudentUser's remote/incoming data with their locally persisted account backup
- * (enrollments, watched videos, passed/unlocked lessons, exam stats, custom avatar/name, preferences),
- * guaranteeing zero data loss across browser restarts, offline periods, and manual logout/re-login.
+ * Merges a StudentUser's remote/current enrolledCourseIds with their locally persisted
+ * enrollments for that exact account, keeping every activated course intact after logout/re-login.
  */
-export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
+export function mergeUserWithPersistentEnrollments(user: StudentUser): StudentUser {
   const localIds = getAccountEnrolledCourses(user);
   const remoteIds = normalizeCourseIds(user.enrolledCourseIds);
-  const combinedCourses = normalizeCourseIds([...remoteIds, ...localIds]);
+  const combined = normalizeCourseIds([...remoteIds, ...localIds]);
 
-  if (combinedCourses.length > 0) {
-    saveAccountEnrolledCourses(user, combinedCourses);
+  if (combined.length > 0) {
+    saveAccountEnrolledCourses(user, combined);
   }
 
-  const backup = findPersistentProfileRawOnly(user);
-  if (!backup) {
-    if (
-      combinedCourses.length === remoteIds.length &&
-      combinedCourses.every((id, idx) => id === remoteIds[idx])
-    ) {
-      return user;
-    }
-    return {
-      ...user,
-      enrolledCourseIds: combinedCourses,
-    };
+  if (
+    combined.length === remoteIds.length &&
+    combined.every((id, idx) => id === remoteIds[idx])
+  ) {
+    return user;
   }
-
-  const remoteUpdatedMs = parseTimestampMs((user as any).updatedAt);
-  const localUpdatedMs = parseTimestampMs((backup as any).updatedAt);
-  const localIsNewer = localUpdatedMs > remoteUpdatedMs;
-
-  const combinedWatched = normalizeStringIds([
-    ...(user.watchedVideoIds || []),
-    ...(backup.watchedVideoIds || []),
-  ]);
-  const combinedPassed = normalizeStringIds([
-    ...(user.passedLessonIds || []),
-    ...(backup.passedLessonIds || []),
-  ]);
-  const combinedUnlocked = normalizeStringIds([
-    ...(user.unlockedLessonIds || []),
-    ...(backup.unlockedLessonIds || []),
-  ]);
-
-  const remoteExams = typeof user.totalExamsTaken === 'number' ? user.totalExamsTaken : 0;
-  const localExams = typeof backup.totalExamsTaken === 'number' ? backup.totalExamsTaken : 0;
-  const mergedExams = Math.max(remoteExams, localExams);
-  const mergedAvg =
-    localExams > remoteExams
-      ? backup.averageScore ?? user.averageScore ?? 0
-      : user.averageScore ?? backup.averageScore ?? 0;
-
-  const remotePhoto = (user.photoUrl || user.avatarUrl || '').trim();
-  const localPhoto = (backup.photoUrl || backup.avatarUrl || '').trim();
-  const mergedPhoto = localIsNewer ? localPhoto : remotePhoto || localPhoto;
-
-  const shouldUseLocalName = Boolean(
-    backup.hasCustomDisplayName &&
-      backup.name &&
-      backup.name.trim() &&
-      (!user.hasCustomDisplayName || localIsNewer)
-  );
 
   return {
     ...user,
-    enrolledCourseIds: combinedCourses,
-    watchedVideoIds: combinedWatched,
-    passedLessonIds: combinedPassed,
-    unlockedLessonIds: combinedUnlocked,
-    totalExamsTaken: mergedExams,
-    averageScore: mergedAvg,
-    ...(mergedPhoto ? { photoUrl: mergedPhoto, avatarUrl: mergedPhoto } : {}),
-    ...(shouldUseLocalName
-      ? { name: backup.name, hasCustomDisplayName: true }
-      : {}),
-    ...(user.examCountdownDate || backup.examCountdownDate
-      ? { examCountdownDate: user.examCountdownDate ?? backup.examCountdownDate }
-      : {}),
-    ...(user.preferredThemeColor || backup.preferredThemeColor
-      ? { preferredThemeColor: user.preferredThemeColor || backup.preferredThemeColor }
-      : {}),
-    ...(user.preferredCustomThemeHex || backup.preferredCustomThemeHex
-      ? { preferredCustomThemeHex: user.preferredCustomThemeHex || backup.preferredCustomThemeHex }
-      : {}),
+    enrolledCourseIds: combined,
   };
-}
-
-export function mergeUserWithPersistentEnrollments(user: StudentUser): StudentUser {
-  return mergeUserWithPersistentProfile(user);
 }
 
 function dedupeAndSortStudents(list: StudentUser[]): StudentUser[] {
@@ -670,24 +587,11 @@ export function savePersistentStudentProfile(user: StudentUser): void {
     ...getAccountEnrolledCourses(user),
   ]);
 
-  const snapshot: StudentUser & { updatedAt?: string } = {
+  const snapshot: StudentUser = {
     ...(existingBackup || {}),
     ...user,
     authProvider: getStudentAuthMethod(user),
     enrolledCourseIds: mergedEnrollments,
-    watchedVideoIds: normalizeStringIds([
-      ...(existingBackup?.watchedVideoIds || []),
-      ...(user.watchedVideoIds || []),
-    ]),
-    passedLessonIds: normalizeStringIds([
-      ...(existingBackup?.passedLessonIds || []),
-      ...(user.passedLessonIds || []),
-    ]),
-    unlockedLessonIds: normalizeStringIds([
-      ...(existingBackup?.unlockedLessonIds || []),
-      ...(user.unlockedLessonIds || []),
-    ]),
-    updatedAt: (user as any).updatedAt || new Date().toISOString(),
   };
 
   for (const key of keys) {
@@ -705,40 +609,6 @@ export function savePersistentStudentProfile(user: StudentUser): void {
   }
 
   registerStudentInLocalDirectory(snapshot);
-}
-
-function findPersistentProfileRawOnly(criteria: StudentIdentityKeysInput): StudentUser | null {
-  const keys = buildIdentityKeys(criteria);
-  if (keys.length === 0) return null;
-
-  const store = readJsonRecord<StudentUser>(PERSISTENT_ACCOUNTS_KEY);
-  const direct = findExistingAccountFromStore(store, keys);
-  if (direct) return direct;
-
-  const cleanEmail = typeof criteria.email === 'string' ? criteria.email.trim().toLowerCase() : '';
-  const targetUid = typeof criteria.id === 'string' ? criteria.id.trim() : '';
-  const targetGoogleUid = typeof criteria.googleUid === 'string' ? criteria.googleUid.trim() : '';
-  const targetTgId =
-    criteria.telegramId !== undefined && criteria.telegramId !== null
-      ? String(criteria.telegramId).trim()
-      : '';
-
-  if (typeof window !== 'undefined') {
-    const adminLists = [
-      ...readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY),
-      ...readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY),
-    ];
-    const match = adminLists.find((st) => {
-      if (!st || st.isDeleted) return false;
-      if (targetUid && st.id === targetUid) return true;
-      if (targetGoogleUid && st.googleUid === targetGoogleUid) return true;
-      if (targetTgId && st.telegramId && String(st.telegramId).trim() === targetTgId) return true;
-      if (cleanEmail && st.email && st.email.trim().toLowerCase() === cleanEmail) return true;
-      return false;
-    });
-    if (match) return match;
-  }
-  return null;
 }
 
 function findExistingAccountFromStore(
