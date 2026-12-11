@@ -3,7 +3,9 @@ import { savePersistentStudentProfile } from './studentPersistenceFallback';
 
 export const STUDENT_SESSION_KEY = 'raad_student_auth_session';
 export const LEGACY_STUDENT_SESSION_KEY = 'raad_student_session';
+export const STUDENT_SESSION_MIN_KEY = 'raad_student_session_min_v1';
 export const EXPLICIT_LOGOUT_FLAG_KEY = 'raad_student_explicit_logout_v1';
+export const SESSION_EXPECTED_FLAG_KEY = 'raad_session_expected_v1';
 
 const SESSION_IDB_NAME = 'raad_student_session_db_v1';
 const SESSION_IDB_STORE = 'active_session_v1';
@@ -21,6 +23,44 @@ function compactUserForTightLocalStorage(user: StudentUser): StudentUser {
     clone.watchedVideoIds = clone.watchedVideoIds.slice(-120);
   }
   return clone;
+}
+
+function buildMinimalSyncSessionUser(user: StudentUser): StudentUser {
+  const cleanPhoto =
+    typeof user.photoUrl === 'string' && !user.photoUrl.startsWith('data:')
+      ? user.photoUrl
+      : '';
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    password: user.password || '',
+    authProvider: user.authProvider,
+    telegramId: user.telegramId,
+    telegramUsername: user.telegramUsername,
+    ...(cleanPhoto ? { photoUrl: cleanPhoto } : {}),
+    daysAllowed: user.daysAllowed ?? 0,
+    isUnlimited: Boolean(user.isUnlimited),
+    isVip: Boolean(user.isVip),
+    subscriptionStatus: user.subscriptionStatus || 'unspecified',
+    subscriptionStartDate: user.subscriptionStartDate || '',
+    subscriptionEndDate: user.subscriptionEndDate || '',
+    isCounterPaused: Boolean(user.isCounterPaused),
+    pausedRemainingDays: user.pausedRemainingDays ?? 0,
+    isIndividuallyBlocked: Boolean(user.isIndividuallyBlocked),
+    blockedReason: user.blockedReason,
+    blockedCustomMessage: user.blockedCustomMessage,
+    isIndividuallyWhitelisted: Boolean(user.isIndividuallyWhitelisted),
+    enrolledCourseIds: Array.isArray(user.enrolledCourseIds) ? user.enrolledCourseIds : [],
+    watchedVideoIds: [],
+    totalExamsTaken: user.totalExamsTaken ?? 0,
+    averageScore: user.averageScore ?? 0,
+    preferredThemeColor: user.preferredThemeColor,
+    preferredCustomThemeHex: user.preferredCustomThemeHex,
+    hasCustomDisplayName: user.hasCustomDisplayName,
+    createdAt: user.createdAt,
+    lastLoginAt: user.lastLoginAt,
+  };
 }
 
 function openSessionDb(): Promise<IDBDatabase | null> {
@@ -139,26 +179,43 @@ export function writeSessionToLocalStorageSafe(user: StudentUser): void {
   if (typeof window === 'undefined' || !user?.id) return;
   try {
     localStorage.removeItem(EXPLICIT_LOGOUT_FLAG_KEY);
+    localStorage.setItem(SESSION_EXPECTED_FLAG_KEY, '1');
   } catch {}
 
+  const minimalSerialized = JSON.stringify(buildMinimalSyncSessionUser(user));
+  try {
+    localStorage.setItem(STUDENT_SESSION_MIN_KEY, minimalSerialized);
+  } catch {
+    try {
+      localStorage.removeItem('raad_cached_admin_students');
+      localStorage.setItem(STUDENT_SESSION_MIN_KEY, minimalSerialized);
+    } catch {}
+  }
+
   const fullSerialized = JSON.stringify(user);
+  const compactSerialized = JSON.stringify(compactUserForTightLocalStorage(user));
   try {
     localStorage.setItem(STUDENT_SESSION_KEY, fullSerialized);
   } catch {
     try {
-      localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(compactUserForTightLocalStorage(user)));
-    } catch {}
+      localStorage.setItem(STUDENT_SESSION_KEY, compactSerialized);
+    } catch {
+      try {
+        localStorage.setItem(STUDENT_SESSION_KEY, minimalSerialized);
+      } catch {}
+    }
   }
 
   try {
     localStorage.setItem(LEGACY_STUDENT_SESSION_KEY, fullSerialized);
   } catch {
     try {
-      localStorage.setItem(
-        LEGACY_STUDENT_SESSION_KEY,
-        JSON.stringify(compactUserForTightLocalStorage(user))
-      );
-    } catch {}
+      localStorage.setItem(LEGACY_STUDENT_SESSION_KEY, compactSerialized);
+    } catch {
+      try {
+        localStorage.setItem(LEGACY_STUDENT_SESSION_KEY, minimalSerialized);
+      } catch {}
+    }
   }
 }
 
@@ -176,16 +233,23 @@ export function saveStudentSessionDurable(
 
 export function readStudentSessionSync(): StudentUser | null {
   if (typeof window === 'undefined') return null;
+  if (wasExplicitLogoutPerformed()) return null;
   try {
-    const raw =
-      localStorage.getItem(STUDENT_SESSION_KEY) ||
-      localStorage.getItem(LEGACY_STUDENT_SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StudentUser | null;
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'string' || !parsed.id.trim()) {
-      return null;
+    const candidates = [
+      localStorage.getItem(STUDENT_SESSION_KEY),
+      localStorage.getItem(LEGACY_STUDENT_SESSION_KEY),
+      localStorage.getItem(STUDENT_SESSION_MIN_KEY),
+    ];
+    for (const raw of candidates) {
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as StudentUser | null;
+        if (parsed && typeof parsed === 'object' && typeof parsed.id === 'string' && parsed.id.trim()) {
+          return parsed;
+        }
+      } catch {}
     }
-    return parsed;
+    return null;
   } catch {
     return null;
   }
@@ -195,6 +259,15 @@ export function wasExplicitLogoutPerformed(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     return localStorage.getItem(EXPLICIT_LOGOUT_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function hasExpectedActiveSession(): boolean {
+  if (typeof window === 'undefined' || wasExplicitLogoutPerformed()) return false;
+  try {
+    return localStorage.getItem(SESSION_EXPECTED_FLAG_KEY) === '1';
   } catch {
     return false;
   }
@@ -220,8 +293,11 @@ export function clearStudentActiveSessionOnly(): void {
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(EXPLICIT_LOGOUT_FLAG_KEY, '1');
+      localStorage.removeItem(SESSION_EXPECTED_FLAG_KEY);
       localStorage.removeItem(STUDENT_SESSION_KEY);
       localStorage.removeItem(LEGACY_STUDENT_SESSION_KEY);
+      localStorage.removeItem(STUDENT_SESSION_MIN_KEY);
+      localStorage.removeItem('raad_saved_telegram_accounts');
     } catch {}
   }
   void clearSessionFromIdb();

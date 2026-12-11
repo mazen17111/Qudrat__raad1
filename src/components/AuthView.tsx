@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { StudentUser, SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
-import { TelegramLoginCard, TelegramAccount } from './TelegramLoginCard';
+import { TelegramLoginCard } from './TelegramLoginCard';
 import { LandingPage } from './LandingPage';
 import { getImageProxyUrl } from '../utils/courseCoversCache';
 import {
@@ -49,8 +49,6 @@ import {
   clearTelegramUserPendingSync,
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
-  getTelegramOriginalPhotoUrl,
-  saveTelegramOriginalPhotoUrl,
 } from '../utils/telegramUserCache';
 import {
   checkLocalStudentLifecycle,
@@ -212,46 +210,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [authMode, setAuthMode] = useState<'telegram' | 'email'>(() =>
     route.kind === 'signup' ? 'email' : 'telegram'
   );
-  const [isAddingNewTelegram, setIsAddingNewTelegram] = useState(false);
   const [studioImgFailed, setStudioImgFailed] = useState(false);
-  const [savedTelegramAccounts, setSavedTelegramAccounts] = useState<TelegramAccount[]>(() => {
-    try {
-      const saved = localStorage.getItem('raad_saved_telegram_accounts');
-      if (saved) {
-        const parsed = JSON.parse(saved) as TelegramAccount[];
-        if (Array.isArray(parsed)) {
-          return parsed.filter(
-            (acc) =>
-              checkLocalStudentLifecycle({ telegramId: acc.id }).status !== 'permanently_banned'
-          );
-        }
-      }
-      const sessionRaw = localStorage.getItem('raad_student_session');
-      if (sessionRaw) {
-        const sess = JSON.parse(sessionRaw);
-        if (
-          sess.telegramId &&
-          checkLocalStudentLifecycle({
-            userId: sess.id,
-            email: sess.email,
-            telegramId: sess.telegramId,
-          }).status === 'ok'
-        ) {
-          return [
-            {
-              id: sess.telegramId,
-              name: sess.name,
-              username: sess.telegramUsername,
-              photoUrl: sess.photoUrl,
-            },
-          ];
-        }
-      }
-      return [];
-    } catch (e) {
-      return [];
-    }
-  });
 
   const [isSignUp, setIsSignUp] = useState(() => route.kind === 'signup');
 
@@ -425,11 +384,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   ) => {
     const hydratedUser = mergeUserWithPersistentProfile(authenticatedUser);
     saveStudentSessionDurable(hydratedUser);
-
-    const updatedAccounts = saveCachedTelegramUser(hydratedUser);
-    if (updatedAccounts.length > 0) {
-      setSavedTelegramAccounts(updatedAccounts);
-    }
+    saveCachedTelegramUser(hydratedUser);
 
     const gainedLocalEnrollments =
       (hydratedUser.enrolledCourseIds?.length || 0) >
@@ -439,6 +394,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       fetch('/api/telegram/resolve-user', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
         body: JSON.stringify({
           telegramId: hydratedUser.telegramId,
           user: hydratedUser,
@@ -446,7 +402,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }).catch(() => {});
     }
 
-    setIsAddingNewTelegram(false);
     onSuccessAuth(hydratedUser);
   };
 
@@ -464,16 +419,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
       `طالب_${tgIdStr}`;
     const username = tgUser.username ? String(tgUser.username).trim() : '';
     const photoUrl = tgUser.photo_url ? String(tgUser.photo_url).trim() : '';
-    if (photoUrl) {
-      saveTelegramOriginalPhotoUrl(tgIdStr, photoUrl);
-    }
 
     try {
       // 0ms synchronous local ban/delete check before touching network
       const localLifecycle = checkLocalStudentLifecycle({ telegramId: tgIdStr });
       if (localLifecycle.status === 'permanently_banned') {
-        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
-        setSavedTelegramAccounts(cleanedAccounts);
+        removeCachedTelegramUser(tgIdStr);
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
@@ -506,9 +457,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
 
-          if (resp.status === 403) {
-            const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
-            setSavedTelegramAccounts(cleanedAccounts);
+          if (resp.status === 403 || resp.status === 401 && data?.blocked) {
+            removeCachedTelegramUser(tgIdStr);
             setError(data?.error || 'هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
             return;
           }
@@ -530,8 +480,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         ),
       ]);
       if (remoteLifecycle.status === 'permanently_banned') {
-        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
-        setSavedTelegramAccounts(cleanedAccounts);
+        removeCachedTelegramUser(tgIdStr);
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
@@ -545,8 +494,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         const localCached = getCachedTelegramUser(tgIdStr);
         if (localCached) {
           if (localCached.isDeleted) {
-            const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
-            setSavedTelegramAccounts(cleanedAccounts);
+            removeCachedTelegramUser(tgIdStr);
             setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
             return;
           }
@@ -620,9 +568,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   existingSavedPhoto.startsWith('data:image/');
                 const nextPhotoUrl = hasCustomAvatar
                   ? existingSavedPhoto
-                  : (photoUrl || existingSavedPhoto);
-                const nextTelegramPhotoUrl =
-                  photoUrl || existingData.telegramPhotoUrl || getTelegramOriginalPhotoUrl(tgIdStr) || '';
+                  : (existingSavedPhoto || photoUrl);
                 const mergedUser: StudentUser = normalizeStudentPostBanReset({
                   ...(existingData as StudentUser),
                   id: activeUserDoc.id,
@@ -631,7 +577,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   telegramId: tgIdStr,
                   telegramUsername: nextUsername,
                   photoUrl: nextPhotoUrl,
-                  ...(nextTelegramPhotoUrl ? { telegramPhotoUrl: nextTelegramPhotoUrl } : {}),
                   lastLoginAt: nowIso,
                 });
                 const hasNameDelta = Boolean(
@@ -677,7 +622,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   telegramId: tgIdStr,
                   telegramUsername: username,
                   photoUrl,
-                  ...(photoUrl ? { telegramPhotoUrl: photoUrl } : {}),
                   createdAt: nowIso,
                   lastLoginAt: nowIso,
                 };
@@ -711,8 +655,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
 
       if (isAccountBlocked) {
-        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
-        setSavedTelegramAccounts(cleanedAccounts);
+        removeCachedTelegramUser(tgIdStr);
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
@@ -733,95 +676,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
         skipLifecycleCheck: true,
       });
       if (fallbackResult.blocked || fallbackResult.user.isDeleted) {
-        const cleanedAccounts = removeCachedTelegramUser(tgIdStr);
-        setSavedTelegramAccounts(cleanedAccounts);
+        removeCachedTelegramUser(tgIdStr);
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
       markTelegramUserPendingSync(fallbackResult.user);
       finalizeTelegramLogin(fallbackResult.user, { skipServerSync: true });
-    } finally {
-      setTelegramLoading(false);
-    }
-  };
-
-  const handleSavedTelegramLogin = async (account: TelegramAccount) => {
-    setTelegramLoading(true);
-    setError('');
-    const telegramIdStr = String(account.id);
-
-    try {
-      const localLifecycle = checkLocalStudentLifecycle({ telegramId: telegramIdStr });
-      if (localLifecycle.status === 'permanently_banned') {
-        const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
-        setSavedTelegramAccounts(cleanedAccounts);
-        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
-        return;
-      }
-
-      const lifecycle = await Promise.race([
-        checkStudentLifecycle({ telegramId: telegramIdStr }),
-        new Promise<typeof localLifecycle>((resolve) =>
-          window.setTimeout(() => resolve(localLifecycle), TG_LIFECYCLE_FAST_TIMEOUT_MS)
-        ),
-      ]);
-      if (lifecycle.status === 'permanently_banned') {
-        const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
-        setSavedTelegramAccounts(cleanedAccounts);
-        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
-        return;
-      }
-
-      const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
-      const localCached = getCachedTelegramUser(telegramIdStr);
-
-      if (localCached) {
-        if (localCached.isDeleted) {
-          const cleanedAccounts = removeCachedTelegramUser(telegramIdStr, localCached.id);
-          setSavedTelegramAccounts(cleanedAccounts);
-          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
-          return;
-        }
-        const isStaleFromNormalDelete =
-          deletedAt > 0 && parseIsoTimestampMs(localCached.createdAt) <= deletedAt;
-        if (!isStaleFromNormalDelete) {
-          finalizeTelegramLogin(
-            buildFallbackTelegramUser({
-              telegramId: telegramIdStr,
-              name: account.name,
-              username: account.username || '',
-              photoUrl: account.photoUrl || '',
-              existing: localCached,
-            })
-          );
-          return;
-        }
-        await wipeAllClientDataForDeletedStudent({
-          id: localCached.id,
-          email: localCached.email,
-          telegramId: telegramIdStr,
-        });
-      }
-
-      const resolved = await resolveTelegramFallbackUser({
-        telegramIdStr,
-        name: account.name,
-        username: account.username || '',
-        photoUrl: account.photoUrl || '',
-        deletedAt,
-        forceFresh: deletedAt > 0,
-        skipLifecycleCheck: true,
-      });
-      if (resolved.blocked || resolved.user.isDeleted) {
-        const cleanedAccounts = removeCachedTelegramUser(telegramIdStr);
-        setSavedTelegramAccounts(cleanedAccounts);
-        setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
-        return;
-      }
-      finalizeTelegramLogin(resolved.user, { skipServerSync: true });
-    } catch {
-      setIsAddingNewTelegram(true);
-      setError('تعذر استرجاع الجلسة المحفوظة، يرجى تسجيل الدخول عبر تليجرام.');
     } finally {
       setTelegramLoading(false);
     }
@@ -847,7 +707,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
       script.async = true;
       telegramContainerRef.current.appendChild(script);
     }
-  }, [viewMode, isSignUp, authMode, isAddingNewTelegram, telegramLoading]);
+  }, [viewMode, isSignUp, authMode, telegramLoading]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1632,10 +1492,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
             {authMode === 'telegram' ? (
               <TelegramLoginCard
-                accounts={savedTelegramAccounts}
-                onLogin={handleSavedTelegramLogin}
-                onUseAnotherAccount={() => setIsAddingNewTelegram((prev) => !prev)}
-                isAddingNew={isAddingNewTelegram}
                 isLoading={telegramLoading}
                 errorMessage={error}
                 isDarkMode={isDarkMode}

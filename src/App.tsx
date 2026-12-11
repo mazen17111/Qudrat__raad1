@@ -54,6 +54,7 @@ import {
 } from './utils/courseCoversCache';
 import {
   attachAutoFirestoreSync,
+  clearPendingUserEnrollments,
   flushPendingFirestoreSync,
   getPendingSyncCount,
   queuePendingUserPatch,
@@ -78,7 +79,6 @@ import {
   clearTelegramUserPendingSync,
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
-  saveTelegramOriginalPhotoUrl,
 } from './utils/telegramUserCache';
 import {
   checkLocalStudentLifecycle,
@@ -93,19 +93,32 @@ import {
 import {
   PERSISTENT_STORAGE_PREFIX,
   addAccountEnrolledCourse,
+  loadAccountEnrolledCoursesFromIdb,
   mergeUserWithPersistentProfile,
   pushStudentToServerDirectorySilent,
+  saveAccountEnrolledCourses,
   savePersistentStudentProfile,
 } from './utils/studentPersistenceFallback';
 import {
   STUDENT_SESSION_KEY,
   clearStudentActiveSessionOnly,
+  hasExpectedActiveSession,
   readStudentSessionSync,
   restoreStudentSessionFromIdb,
   saveStudentSessionDurable,
   wasExplicitLogoutPerformed,
 } from './utils/studentSessionStore';
-import { doc, getDoc, getDocFromServer, setDoc, arrayUnion } from 'firebase/firestore';
+import {
+  arrayUnion,
+  collection,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  query,
+  setDoc,
+  where,
+} from 'firebase/firestore';
 import { AuthView } from './components/AuthView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PlatformSplashScreen } from './components/PlatformSplashScreen';
@@ -266,6 +279,9 @@ function hasValidStoredStudentSession(): boolean {
 
 export default function App() {
   const pendingTelegramRedirectRef = useRef<TelegramRedirectPayload | null>(extractPendingTelegramRedirectPayload());
+  const [isVerifyingTelegramRedirect, setIsVerifyingTelegramRedirect] = useState<boolean>(() =>
+    Boolean(pendingTelegramRedirectRef.current)
+  );
 
   const [currentUser, setCurrentUser] = useState<StudentUser | null>(() => {
     // Saved session in localStorage (0 Firestore reads on page reload)
@@ -286,20 +302,38 @@ export default function App() {
     return null;
   });
 
+  const [isRestoringIdbSession, setIsRestoringIdbSession] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || wasExplicitLogoutPerformed()) return false;
+    return !readStudentSessionSync() && hasExpectedActiveSession();
+  });
+  const isRestoringIdbSessionRef = useRef<boolean>(isRestoringIdbSession);
+  isRestoringIdbSessionRef.current = isRestoringIdbSession;
+
   // IndexedDB safety fallback: if localStorage was evicted/cleared without explicit logout, restore session seamlessly (0 Firestore reads)
   useEffect(() => {
-    if (currentUser) return;
-    let cancelled = false;
-    void restoreStudentSessionFromIdb().then((restored) => {
-      if (cancelled || !restored || isLoggingOutRef.current) return;
-      if (isSessionStaleOrBanned(restored)) {
-        clearStudentActiveSessionOnly();
-        return;
+    if (currentUser) {
+      if (isRestoringIdbSession) {
+        setIsRestoringIdbSession(false);
       }
-      const hydrated = mergeUserWithPersistentProfile(restored);
-      saveStudentSessionDurable(hydrated);
-      setCurrentUser(hydrated);
-    });
+      return;
+    }
+    let cancelled = false;
+    void restoreStudentSessionFromIdb()
+      .then((restored) => {
+        if (cancelled || !restored || isLoggingOutRef.current) return;
+        if (isSessionStaleOrBanned(restored)) {
+          clearStudentActiveSessionOnly();
+          return;
+        }
+        const hydrated = mergeUserWithPersistentProfile(restored);
+        saveStudentSessionDurable(hydrated);
+        setCurrentUser(hydrated);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsRestoringIdbSession(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -437,7 +471,10 @@ export default function App() {
   const [isRetryingCatalog, setIsRetryingCatalog] = useState<boolean>(false);
   const hasInstantLocalBootCache = (() => {
     try {
-      return Boolean(localStorage.getItem(CACHED_SETTINGS_KEY) && getCatalogAvailabilityStatus().hasRealData);
+      return (
+        Boolean(readStudentSessionSync()) ||
+        Boolean(localStorage.getItem(CACHED_SETTINGS_KEY) && getCatalogAvailabilityStatus().hasRealData)
+      );
     } catch {
       return false;
     }
@@ -1062,6 +1099,33 @@ export default function App() {
     };
     void verifyLifecycle();
 
+    // Hydrate any enrollments saved in IndexedDB (0 Firestore reads unless new IDs found)
+    void loadAccountEnrolledCoursesFromIdb(currentUser).then((idbCourseIds) => {
+      if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch || idbCourseIds.length === 0) return;
+      setCurrentUser((prev) => {
+        if (!prev || prev.id !== uid) return prev;
+        const currentSet = new Set(prev.enrolledCourseIds || []);
+        const hasMissing = idbCourseIds.some((cid) => !currentSet.has(cid));
+        if (!hasMissing) return prev;
+        const mergedIds = Array.from(new Set([...(prev.enrolledCourseIds || []), ...idbCourseIds]));
+        saveAccountEnrolledCourses(prev, mergedIds);
+        const updatedWithIdb: StudentUser = {
+          ...prev,
+          enrolledCourseIds: mergedIds,
+        };
+        saveStudentSessionDurable(updatedWithIdb);
+        if (!uid.startsWith('tg_') && !isQuotaExceededActive()) {
+          void runResilientFirestoreWrite(
+            () => setDoc(doc(db, 'users', uid), { enrolledCourseIds: arrayUnion(...mergedIds) }, { merge: true }),
+            OperationType.UPDATE,
+            `users/${uid}`,
+            1200
+          );
+        }
+        return updatedWithIdb;
+      });
+    });
+
     const handleLifecycleEvent = () => {
       void verifyLifecycle();
     };
@@ -1448,7 +1512,10 @@ export default function App() {
         return;
       }
       // If a stale Firebase Auth token lingers while the local session was cleared/logged out, revoke it silently (0 Firestore reads)
-      if (isLoggingOutRef.current || !hasValidStoredStudentSession()) {
+      if (
+        isLoggingOutRef.current ||
+        (!hasValidStoredStudentSession() && !isRestoringIdbSessionRef.current && !hasExpectedActiveSession())
+      ) {
         setCurrentUser(null);
         setActiveCourseId(null);
         void signOut(auth).catch(() => {});
@@ -1601,6 +1668,7 @@ export default function App() {
       fetch('/api/telegram/resolve-user', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
         body: JSON.stringify({
           telegramId: updatedUser.telegramId,
           enrolledCourseIds: updatedCourseIds,
@@ -1626,6 +1694,11 @@ export default function App() {
     }
 
     if (!currentUser.id.startsWith('tg_')) {
+      // Queue BEFORE awaiting network so immediate tab close never loses the pending Firestore sync
+      queuePendingUserPatch({
+        userId: currentUser.id,
+        enrolledCourseIds: updatedCourseIds,
+      });
       const res = await runResilientFirestoreWrite(
         () =>
           setDoc(
@@ -1638,14 +1711,80 @@ export default function App() {
           ),
         OperationType.UPDATE,
         `users/${currentUser.id}`,
-        1500
+        1800
       );
-      if (!res.synced) {
-        queuePendingUserPatch({
-          userId: currentUser.id,
-          enrolledCourseIds: updatedCourseIds,
-        });
+      if (res.synced) {
+        clearPendingUserEnrollments(currentUser.id);
       }
+    } else if (updatedUser.telegramId && !isQuotaExceededActive()) {
+      // Fallback direct Firestore sync for tg_ accounts (works even on serverless deployments where Express route isn't mounted)
+      const tgStr = String(updatedUser.telegramId).trim();
+      try {
+        const snap = await Promise.race([
+          getDocs(query(collection(db, 'users'), where('telegramId', '==', tgStr))),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
+        ]);
+        const targetDoc = snap?.docs?.[0];
+        if (targetDoc) {
+          queuePendingUserPatch({
+            userId: targetDoc.id,
+            enrolledCourseIds: updatedCourseIds,
+          });
+          const res = await runResilientFirestoreWrite(
+            () =>
+              setDoc(
+                doc(db, 'users', targetDoc.id),
+                {
+                  enrolledCourseIds: arrayUnion(...updatedCourseIds),
+                  updatedAt: nowIso,
+                },
+                { merge: true }
+              ),
+            OperationType.UPDATE,
+            `users/${targetDoc.id}`,
+            1800
+          );
+          if (res.synced) {
+            clearPendingUserEnrollments(targetDoc.id);
+          }
+          const upgraded = mergeUserWithPersistentProfile({
+            ...updatedUser,
+            ...(targetDoc.data() as StudentUser),
+            id: targetDoc.id,
+            enrolledCourseIds: updatedCourseIds,
+          });
+          saveAccountEnrolledCourses(upgraded, updatedCourseIds);
+          saveStudentSessionDurable(upgraded);
+          saveCachedTelegramUser(upgraded);
+          setCurrentUser((prev) => (prev && prev.id === currentUser.id ? upgraded : prev));
+        } else if (snap && !snap.metadata?.fromCache) {
+          const newRef = doc(collection(db, 'users'));
+          const newDocUser: StudentUser = mergeUserWithPersistentProfile({
+            ...updatedUser,
+            id: newRef.id,
+            enrolledCourseIds: updatedCourseIds,
+            updatedAt: nowIso,
+          });
+          queuePendingUserPatch({
+            userId: newRef.id,
+            fields: newDocUser as unknown as Record<string, unknown>,
+            enrolledCourseIds: updatedCourseIds,
+          });
+          const res = await runResilientFirestoreWrite(
+            () => setDoc(newRef, newDocUser, { merge: true }),
+            OperationType.CREATE,
+            `users/${newRef.id}`,
+            1800
+          );
+          if (res.synced) {
+            clearPendingUserEnrollments(newRef.id);
+          }
+          saveAccountEnrolledCourses(newDocUser, updatedCourseIds);
+          saveStudentSessionDurable(newDocUser);
+          saveCachedTelegramUser(newDocUser);
+          setCurrentUser((prev) => (prev && prev.id === currentUser.id ? newDocUser : prev));
+        }
+      } catch {}
     }
   };
 
@@ -1655,7 +1794,6 @@ export default function App() {
     hasCustomDisplayName?: boolean;
     photoUrl?: string;
     avatarUrl?: string;
-    telegramPhotoUrl?: string;
   }) => {
     if (!currentUser) return;
     const nowIso = new Date().toISOString();
@@ -1674,6 +1812,7 @@ export default function App() {
       fetch('/api/telegram/resolve-user', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
         body: JSON.stringify({
           telegramId: updatedUser.telegramId,
           user: updatedUser,
@@ -1712,14 +1851,10 @@ export default function App() {
     setIsEditDisplayNameOpen(false);
   };
 
-  const handleSaveAvatar = async (
-    nextPhotoUrl: string,
-    extra?: { telegramPhotoUrl?: string }
-  ) => {
+  const handleSaveAvatar = async (nextPhotoUrl: string) => {
     await applyStudentProfilePatch({
       photoUrl: nextPhotoUrl,
       avatarUrl: nextPhotoUrl,
-      ...(extra?.telegramPhotoUrl ? { telegramPhotoUrl: extra.telegramPhotoUrl } : {}),
     });
     setIsEditAvatarOpen(false);
   };
@@ -1852,9 +1987,6 @@ export default function App() {
         `طالب_${tgIdStr}`;
       const username = tgPayload.username ? String(tgPayload.username).trim() : '';
       const photoUrl = tgPayload.photo_url ? String(tgPayload.photo_url).trim() : '';
-      if (photoUrl) {
-        saveTelegramOriginalPhotoUrl(tgIdStr, photoUrl);
-      }
 
       const localLifecycle = checkLocalStudentLifecycle({ telegramId: tgIdStr });
       if (localLifecycle.status === 'permanently_banned') {
@@ -1930,7 +2062,11 @@ export default function App() {
     if (pendingTelegramRedirectRef.current) {
       const payload = pendingTelegramRedirectRef.current;
       pendingTelegramRedirectRef.current = null;
-      void verifyAndLogin(payload);
+      void verifyAndLogin(payload).finally(() => {
+        setIsVerifyingTelegramRedirect(false);
+      });
+    } else {
+      setIsVerifyingTelegramRedirect(false);
     }
 
     (window as any).onTelegramAuth = (tgUser: any) => {
@@ -2067,6 +2203,14 @@ export default function App() {
             </ErrorBoundary>
           );
         })()
+      ) : (isVerifyingTelegramRedirect || isRestoringIdbSession) ? (
+        <PlatformSplashScreen
+          logoUrl={systemSettings.logoUrl}
+          primaryColor={systemSettings.activeTheme?.primary || '#059669'}
+          isDarkMode={isDarkMode}
+          isFadingOut={false}
+          progress={80}
+        />
       ) : (
         /* If not logged in: Login and Sign Up View */
         <AuthView

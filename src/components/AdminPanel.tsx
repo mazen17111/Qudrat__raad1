@@ -173,6 +173,7 @@ import {
   getAllLocalFallbackStudents,
   isAdminStudentsDirectoryLoaded,
   loadAdminStudentsDirectory,
+  loadAdminStudentsDirectoryIdb,
   loadCachedStudentsCount,
   markAdminStudentsDirectoryLoaded,
   markAdminStudentsPinned,
@@ -188,6 +189,10 @@ import {
 import {
   collection,
   doc,
+  documentId,
+  limit,
+  orderBy,
+  startAfter,
   updateDoc,
   deleteDoc,
   setDoc,
@@ -413,6 +418,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const studentsRef = useRef<StudentUser[]>(students);
   const serverDirectoryVersionRef = useRef<number>(0);
+
+  // Hydrate full uncompacted student list from IndexedDB on mount if richer than localStorage (0 Firestore reads)
+  useEffect(() => {
+    let cancelled = false;
+    void loadAdminStudentsDirectoryIdb().then((idbList) => {
+      if (cancelled || !Array.isArray(idbList) || idbList.length === 0) return;
+      const activeIdb = filterActiveStudentsList(idbList);
+      if (activeIdb.length > studentsRef.current.length) {
+        studentsRef.current = activeIdb;
+        setStudents(activeIdb);
+        setStableStudentCount((prev) => Math.max(prev, activeIdb.length));
+        if (activeIdb.length > 1) {
+          hasLoadedStudentsDirRef.current = true;
+          setHasLoadedStudentsDir(true);
+          markAdminStudentsDirectoryLoaded(true);
+        }
+        saveAdminStudentsDirectory(activeIdb, {
+          emit: false,
+          markDirectoryLoaded: activeIdb.length > 1,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     studentsRef.current = students;
     const savedFsMeta = readSyncedFirestoreCountMeta();
@@ -928,7 +960,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return Boolean(res.synced);
   };
 
-  const readSyncedFirestoreCountMeta = (): { firestoreCount: number; activeCount: number } | null => {
+  const readSyncedFirestoreCountMeta = (): {
+    firestoreCount: number;
+    activeCount: number;
+    fetchedTotal?: number;
+  } | null => {
     if (typeof window === 'undefined') return null;
     try {
       const raw = localStorage.getItem(LAST_FIRESTORE_COUNT_KEY);
@@ -945,12 +981,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return null;
   };
 
-  const saveSyncedFirestoreCountMeta = (firestoreCount: number, activeCount: number) => {
+  const saveSyncedFirestoreCountMeta = (
+    firestoreCount: number,
+    activeCount: number,
+    fetchedTotal?: number
+  ) => {
     if (typeof window === 'undefined') return;
     try {
       localStorage.setItem(
         LAST_FIRESTORE_COUNT_KEY,
-        JSON.stringify({ firestoreCount, activeCount, updatedAt: Date.now() })
+        JSON.stringify({
+          firestoreCount,
+          activeCount,
+          fetchedTotal: typeof fetchedTotal === 'number' ? fetchedTotal : firestoreCount,
+          updatedAt: Date.now(),
+        })
       );
     } catch {}
   };
@@ -993,24 +1038,175 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return combined;
   };
 
-  const fetchAllFirestoreUsersFromServerFirst = async () => {
+  // Paginated chunked reader: fetches 25 documents per page to prevent 6s timeout on collections with 76+ heavy docs
+  const fetchAllFirestoreUsersPaginated = async (
+    expectedCount = 0
+  ): Promise<{
+    users: StudentUser[];
+    fromCache: boolean;
+    isComplete: boolean;
+    quotaBlocked: boolean;
+    timedOut: boolean;
+  }> => {
+    const collected: StudentUser[] = [];
+    const seenDocIds = new Set<string>();
+    const PAGE_SIZE = 25;
+    const MAX_PAGES = 40;
+    let lastDocSnap: any = null;
+    let usedCache = false;
+    let isComplete = false;
+
+    const collectPageDocs = (snap: any) => {
+      snap.forEach((d: any) => {
+        if (!seenDocIds.has(d.id)) {
+          seenDocIds.add(d.id);
+          collected.push({ id: d.id, ...d.data() } as StudentUser);
+        }
+      });
+    };
+
     try {
-      return await Promise.race([
-        getDocsFromServer(collection(db, 'users')),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 6000)),
-      ]);
-    } catch (serverErr) {
-      if (isQuotaExceededError(serverErr)) {
-        const cachedSnap = await getDocsFromCache(collection(db, 'users')).catch(() => null);
-        if (cachedSnap && !cachedSnap.empty) return cachedSnap;
-        throw serverErr;
+      let currentLimit = PAGE_SIZE;
+      for (let pageIdx = 0; pageIdx < MAX_PAGES; pageIdx++) {
+        const pageQuery = lastDocSnap
+          ? query(collection(db, 'users'), orderBy(documentId()), startAfter(lastDocSnap), limit(currentLimit))
+          : query(collection(db, 'users'), orderBy(documentId()), limit(currentLimit));
+
+        let pageSnap: any = null;
+        try {
+          pageSnap = await Promise.race([
+            getDocsFromServer(pageQuery),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 10 ? 10500 : 14500)
+            ),
+          ]);
+        } catch (pageErr) {
+          if (isQuotaExceededError(pageErr)) {
+            if (collected.length === 0) {
+              const cachedSnap = await getDocsFromCache(collection(db, 'users')).catch(() => null);
+              if (cachedSnap && !cachedSnap.empty) {
+                collectPageDocs(cachedSnap);
+                return {
+                  users: collected,
+                  fromCache: true,
+                  isComplete: false,
+                  quotaBlocked: true,
+                  timedOut: false,
+                };
+              }
+            }
+            return {
+              users: collected,
+              fromCache: true,
+              isComplete: false,
+              quotaBlocked: true,
+              timedOut: false,
+            };
+          }
+
+          // Adaptive smaller batch retry (limit 8 with 14.5s timeout) if a 25-doc page timed out due to heavy payload
+          if (currentLimit > 8) {
+            currentLimit = 8;
+            const smallQuery = lastDocSnap
+              ? query(collection(db, 'users'), orderBy(documentId()), startAfter(lastDocSnap), limit(8))
+              : query(collection(db, 'users'), orderBy(documentId()), limit(8));
+            try {
+              pageSnap = await Promise.race([
+                getDocsFromServer(smallQuery),
+                new Promise<never>((_, reject) =>
+                  window.setTimeout(() => reject(new Error('small_page_timeout')), 14500)
+                ),
+              ]);
+            } catch (smallErr) {
+              if (isQuotaExceededError(smallErr)) {
+                return {
+                  users: collected,
+                  fromCache: true,
+                  isComplete: false,
+                  quotaBlocked: true,
+                  timedOut: false,
+                };
+              }
+            }
+          }
+
+          // Transient / timeout fallback to live-or-cache only if adaptive server retry also failed
+          if (!pageSnap) {
+            const liveFallback = await Promise.race([
+              getDocs(pageQuery).catch(() => null),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 7000)),
+            ]);
+            if (liveFallback) {
+              pageSnap = liveFallback;
+              if (liveFallback.metadata?.fromCache) {
+                usedCache = true;
+              }
+            } else {
+              return {
+                users: collected,
+                fromCache: usedCache,
+                isComplete: false,
+                quotaBlocked: false,
+                timedOut: true,
+              };
+            }
+          }
+        }
+
+        if (!pageSnap || pageSnap.empty) {
+          isComplete = !usedCache;
+          break;
+        }
+
+        collectPageDocs(pageSnap);
+
+        const docsArr = pageSnap.docs || [];
+        if (docsArr.length < currentLimit) {
+          isComplete = !usedCache;
+          break;
+        }
+        lastDocSnap = docsArr[docsArr.length - 1];
       }
-      const liveOrCache = await Promise.race([
-        getDocs(collection(db, 'users')),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
-      ]);
-      if (liveOrCache) return liveOrCache;
-      return await getDocsFromCache(collection(db, 'users')).catch(() => null);
+
+      // Sanity check: if pagination returned empty unexpectedly despite expectedCount > 0, do one unpaginated live retry
+      if (collected.length === 0 && expectedCount > 0 && !usedCache) {
+        const directSnap = await Promise.race([
+          getDocsFromServer(collection(db, 'users')).catch(() => null),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 12000)),
+        ]);
+        if (directSnap && !directSnap.empty) {
+          collectPageDocs(directSnap);
+          isComplete = true;
+        }
+      }
+
+      return {
+        users: collected,
+        fromCache: usedCache,
+        isComplete:
+          isComplete &&
+          !usedCache &&
+          (expectedCount === 0 || collected.length >= Math.max(1, expectedCount - 5)),
+        quotaBlocked: false,
+        timedOut: false,
+      };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        return {
+          users: collected,
+          fromCache: true,
+          isComplete: false,
+          quotaBlocked: true,
+          timedOut: false,
+        };
+      }
+      return {
+        users: collected,
+        fromCache: usedCache,
+        isComplete: false,
+        quotaBlocked: false,
+        timedOut: true,
+      };
     }
   };
 
@@ -1028,7 +1224,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   ): Promise<{ count: number; ok: boolean; error?: string; quotaBlocked?: boolean }> => {
     const { forceFull = false, bypassCooldown = false, isCancelled } = options;
 
-    // Step 1: Always load shared Express server directory immediately first (0 Firestore reads)
+    // Step 1: Always load shared Express server directory immediately first if available (0 Firestore reads)
     const serverSnap = await fetchServerStudentsDirectorySnapshot({
       sync: forceFull,
     });
@@ -1075,7 +1271,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           persistStudentsCountFloor(expectedCount, isFullServerList);
           setStudentsRefreshError(null);
           if (serverSnap.firestoreCount !== null) {
-            saveSyncedFirestoreCountMeta(serverSnap.firestoreCount, mergedServer.length);
+            saveSyncedFirestoreCountMeta(serverSnap.firestoreCount, mergedServer.length, serverSnap.firestoreCount);
             if (mergedServer.length >= serverSnap.firestoreCount) {
               adminStudentsSyncedThisSession = true;
               setStudentsQuotaBlockedNotice(false);
@@ -1101,12 +1297,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } catch {}
     }
     if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      // Zero-read rescue from IndexedDB cache if directory isn't populated yet
-      if (studentsRef.current.length <= 1) {
-        const idbSnap = await getDocsFromCache(collection(db, 'users')).catch(() => null);
-        if (idbSnap && !idbSnap.empty && !isCancelled?.()) {
-          const cachedList: StudentUser[] = [];
+      // Zero-read rescue from IndexedDB persistent directory + Firestore IDB cache if directory isn't populated yet
+      if (studentsRef.current.length <= 2) {
+        const [idbDir, idbSnap] = await Promise.all([
+          loadAdminStudentsDirectoryIdb(),
+          getDocsFromCache(collection(db, 'users')).catch(() => null),
+        ]);
+        const cachedList: StudentUser[] = [...idbDir];
+        if (idbSnap && !idbSnap.empty) {
           idbSnap.forEach((d) => cachedList.push({ id: d.id, ...d.data() } as StudentUser));
+        }
+        if (cachedList.length > 0 && !isCancelled?.()) {
           const rescued = mergeAuthoritativeRemoteStudents(cachedList);
           if (rescued.length > studentsRef.current.length) {
             studentsRef.current = rescued;
@@ -1147,9 +1348,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       lastCheckedAt = Number(localStorage.getItem(ADMIN_COUNT_CHECKED_AT_KEY) || '0');
     } catch {}
 
+    const savedMetaPre = readSyncedFirestoreCountMeta();
+    const expectedFloorPre = Math.max(
+      savedMetaPre?.activeCount || 0,
+      savedMetaPre?.firestoreCount ? Math.floor(savedMetaPre.firestoreCount * 0.5) : 0,
+      stableStudentCount > 2 ? Math.floor(stableStudentCount * 0.5) : 0
+    );
+    const looksTruncatedLocally =
+      expectedFloorPre > 2 && studentsRef.current.length < expectedFloorPre;
+
     const canUseCooldown =
       !forceFull &&
       !bypassCooldown &&
+      !looksTruncatedLocally &&
       hasLoadedStudentsDirRef.current &&
       Date.now() - lastCheckedAt < COUNT_CHECK_COOLDOWN_MS &&
       studentsRef.current.length > 1;
@@ -1168,7 +1379,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const countSnap = await Promise.race([
         getCountFromServer(collection(db, 'users')),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4500)),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6500)),
       ]);
       if (isCancelled?.() || !countSnap) {
         const preservedCount = Math.max(
@@ -1176,12 +1387,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           stableStudentCount,
           loadCachedStudentsCount(systemSettings.cachedStudentsCount || 0)
         );
+        const hasPreservedList = Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0;
         return {
           count: preservedCount,
-          ok: Boolean(serverSnap) || studentsRef.current.length > 0 || preservedCount > 0,
-          error: !countSnap && !serverSnap
-            ? 'انتهت مهلة الاتصال بالخادم أثناء تحديث بيانات الطلاب — تم الاحتفاظ بالبيانات المحفوظة مسبقاً.'
-            : undefined,
+          ok: hasPreservedList,
+          error:
+            !countSnap && !hasPreservedList
+              ? 'انتهت مهلة الاتصال بالخادم أثناء تحديث بيانات الطلاب — تم الاحتفاظ بالبيانات المحفوظة مسبقاً.'
+              : undefined,
         };
       }
 
@@ -1193,13 +1406,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       const savedMeta = readSyncedFirestoreCountMeta();
+      const expectedActiveMin = savedMeta?.activeCount || firestoreCount;
       const needsFullDocsFetch =
         forceFull ||
         !hasLoadedStudentsDirRef.current ||
         !savedMeta ||
         firestoreCount !== savedMeta.firestoreCount ||
-        studentsRef.current.length < Math.min(firestoreCount, savedMeta.activeCount) ||
-        (firestoreCount > 1 && studentsRef.current.length <= 1);
+        savedMeta.fetchedTotal !== firestoreCount ||
+        studentsRef.current.length < expectedActiveMin ||
+        (firestoreCount > 2 && studentsRef.current.length <= 2);
 
       if (!needsFullDocsFetch) {
         adminStudentsSyncedThisSession = true;
@@ -1207,9 +1422,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setHasLoadedStudentsDir(true);
         markAdminStudentsDirectoryLoaded(true);
         setStudentsQuotaBlockedNotice(false);
+        setStudentsRefreshError(null);
         const resolvedCount = Math.max(studentsRef.current.length, firestoreCount);
         persistStudentsCountFloor(resolvedCount, true);
-        saveSyncedFirestoreCountMeta(firestoreCount, studentsRef.current.length);
+        saveSyncedFirestoreCountMeta(firestoreCount, studentsRef.current.length, firestoreCount);
         setStableStudentCount(resolvedCount);
         syncGlobalStudentCountIfChanged(resolvedCount);
         try {
@@ -1221,61 +1437,115 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         };
       }
 
-      // Save count floor before attempting full collection fetch
-      saveSyncedFirestoreCountMeta(
-        firestoreCount,
-        Math.max(studentsRef.current.length, firestoreCount)
-      );
       if (firestoreCount > 0) {
         syncGlobalStudentCountIfChanged(Math.max(studentsRef.current.length, firestoreCount));
       }
 
-      const uSnap = await fetchAllFirestoreUsersFromServerFirst();
-      if (isCancelled?.() || !uSnap) {
-        const preservedCount = Math.max(studentsRef.current.length, firestoreCount, stableStudentCount);
-        return {
-          count: preservedCount,
-          ok: Boolean(serverSnap) || studentsRef.current.length > 0 || preservedCount > 0,
-          error: !uSnap && !serverSnap
-            ? 'تعذر استكمال جلب القائمة من قاعدة البيانات الآن — تم الإبقاء على البيانات المحفوظة مسبقاً دون مسحها.'
-            : undefined,
-        };
-      }
-
-      const firebaseList: StudentUser[] = [];
-      uSnap.forEach((d) => firebaseList.push({ id: d.id, ...d.data() } as StudentUser));
-      const activeUsers = mergeAuthoritativeRemoteStudents(firebaseList);
-
-      // Guard against overwriting a populated saved list if Firestore returned empty unexpectedly
-      if (activeUsers.length === 0 && studentsRef.current.length > 0 && firestoreCount > 0) {
+      const fetchRes = await fetchAllFirestoreUsersPaginated(firestoreCount);
+      if (isCancelled?.()) {
         return {
           count: Math.max(studentsRef.current.length, firestoreCount, stableStudentCount),
           ok: true,
         };
       }
 
-      const finalAuthoritativeCount = Math.max(activeUsers.length, firestoreCount);
-      studentsRef.current = activeUsers;
-      setStudents(activeUsers);
+      if (fetchRes.users.length === 0 && firestoreCount > 0) {
+        const preservedCount = Math.max(studentsRef.current.length, firestoreCount, stableStudentCount);
+        const hasPreservedList = Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0;
+        return {
+          count: preservedCount,
+          ok: hasPreservedList,
+          quotaBlocked: fetchRes.quotaBlocked,
+          error: hasPreservedList
+            ? undefined
+            : fetchRes.quotaBlocked
+              ? 'حصة قاعدة البيانات ممتلئة مؤقتاً — تم الإبقاء على بيانات الطلاب المحفوظة مسبقاً دون مسحها.'
+              : 'تعذر استكمال جلب القائمة من قاعدة البيانات الآن — تم الإبقاء على البيانات المحفوظة مسبقاً دون مسحها.',
+        };
+      }
+
+      const remoteActiveUsers = mergeAuthoritativeRemoteStudents(fetchRes.users);
+
+      // CRITICAL GUARD: NEVER let a partial cache/timed-out subset (e.g. 2 cached users) overwrite an existing larger directory (e.g. 76 students)
+      const isTruncatedPartialFetch =
+        !fetchRes.isComplete ||
+        fetchRes.fromCache ||
+        (firestoreCount > 5 && fetchRes.users.length < Math.floor(firestoreCount * 0.6));
+
+      if (
+        isTruncatedPartialFetch &&
+        (studentsRef.current.length > remoteActiveUsers.length ||
+          (firestoreCount > 5 && remoteActiveUsers.length <= 2))
+      ) {
+        const mergedWithExisting = mergeAuthoritativeRemoteStudents([
+          ...studentsRef.current,
+          ...remoteActiveUsers,
+        ]);
+        studentsRef.current = mergedWithExisting;
+        setStudents(mergedWithExisting);
+        const preservedCount = Math.max(mergedWithExisting.length, firestoreCount, stableStudentCount);
+        setStableStudentCount(preservedCount);
+        const stillTruncated = firestoreCount > 5 && mergedWithExisting.length < Math.floor(firestoreCount * 0.6);
+        if (stillTruncated) {
+          adminStudentsSyncedThisSession = false;
+          hasLoadedStudentsDirRef.current = false;
+          setHasLoadedStudentsDir(false);
+          markAdminStudentsDirectoryLoaded(false);
+        }
+        saveAdminStudentsDirectory(mergedWithExisting, {
+          emit: false,
+          markDirectoryLoaded: !stillTruncated && mergedWithExisting.length > 2,
+          authoritative: false,
+        });
+        const hasSubstantialData =
+          mergedWithExisting.length >= Math.max(1, firestoreCount - 5) ||
+          mergedWithExisting.length >= Math.min(firestoreCount, 10);
+        return {
+          count: preservedCount,
+          ok: hasSubstantialData,
+          quotaBlocked: fetchRes.quotaBlocked,
+          error:
+            !hasSubstantialData && fetchRes.timedOut
+              ? 'تم جلب جزء من البيانات فقط بسبب بطء الاتصال — تم الحفاظ على القائمة المحفوظة، اضغط تحديث مرة أخرى لاستكمال المزامنة.'
+              : undefined,
+        };
+      }
+
+      // Guard against overwriting a populated saved list if Firestore returned empty unexpectedly
+      if (remoteActiveUsers.length === 0 && studentsRef.current.length > 0 && firestoreCount > 0) {
+        return {
+          count: Math.max(studentsRef.current.length, firestoreCount, stableStudentCount),
+          ok: true,
+          error: undefined,
+        };
+      }
+
+      const finalAuthoritativeCount = Math.max(remoteActiveUsers.length, firestoreCount);
+      studentsRef.current = remoteActiveUsers;
+      setStudents(remoteActiveUsers);
       setStableStudentCount(finalAuthoritativeCount);
-      adminStudentsSyncedThisSession = true;
-      hasLoadedStudentsDirRef.current = true;
-      setHasLoadedStudentsDir(true);
+      adminStudentsSyncedThisSession = !isTruncatedPartialFetch;
+      hasLoadedStudentsDirRef.current = !isTruncatedPartialFetch || remoteActiveUsers.length > 2;
+      setHasLoadedStudentsDir(!isTruncatedPartialFetch || remoteActiveUsers.length > 2);
       setStudentsQuotaBlockedNotice(false);
       setStudentsRefreshError(null);
       syncedAdminStudentAttemptIds.clear();
-      saveAdminStudentsDirectory(activeUsers, {
+      saveAdminStudentsDirectory(remoteActiveUsers, {
         emit: false,
         allowEmpty: firestoreCount === 0,
-        markDirectoryLoaded: true,
-        authoritative: true,
+        markDirectoryLoaded: !isTruncatedPartialFetch,
+        authoritative: !isTruncatedPartialFetch,
       });
-      markAdminStudentsDirectoryLoaded(true);
-      persistStudentsCountFloor(finalAuthoritativeCount, true);
-      saveSyncedFirestoreCountMeta(firestoreCount, activeUsers.length);
+      markAdminStudentsDirectoryLoaded(!isTruncatedPartialFetch);
+      persistStudentsCountFloor(finalAuthoritativeCount, !isTruncatedPartialFetch);
+      saveSyncedFirestoreCountMeta(
+        firestoreCount,
+        remoteActiveUsers.length,
+        isTruncatedPartialFetch ? fetchRes.users.length : firestoreCount
+      );
       syncGlobalStudentCountIfChanged(finalAuthoritativeCount);
-      if (activeUsers.length > 0) {
-        pushStudentsListToServerDirectorySilent(activeUsers);
+      if (remoteActiveUsers.length > 0) {
+        pushStudentsListToServerDirectorySilent(remoteActiveUsers);
       }
       try {
         localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
@@ -1284,11 +1554,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err) {
       reportFirestoreListenerError(err, OperationType.LIST, 'users');
       const quotaHit = isQuotaExceededError(err) || isQuotaExceededActive();
-      if (quotaHit && studentsRef.current.length <= 1) {
-        const idbSnap = await getDocsFromCache(collection(db, 'users')).catch(() => null);
-        if (idbSnap && !idbSnap.empty && !isCancelled?.()) {
-          const cachedList: StudentUser[] = [];
+      if (quotaHit && studentsRef.current.length <= 2) {
+        const [idbDir, idbSnap] = await Promise.all([
+          loadAdminStudentsDirectoryIdb(),
+          getDocsFromCache(collection(db, 'users')).catch(() => null),
+        ]);
+        const cachedList: StudentUser[] = [...idbDir];
+        if (idbSnap && !idbSnap.empty) {
           idbSnap.forEach((d) => cachedList.push({ id: d.id, ...d.data() } as StudentUser));
+        }
+        if (cachedList.length > 0 && !isCancelled?.()) {
           const rescued = mergeAuthoritativeRemoteStudents(cachedList);
           if (rescued.length > studentsRef.current.length) {
             studentsRef.current = rescued;
@@ -1311,11 +1586,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       );
       return {
         count: preservedCount,
-        ok: Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0 || preservedCount > 0,
+        ok: false,
         quotaBlocked: quotaHit,
-        error: !serverSnap
-          ? 'حدث خطأ أثناء الاتصال بقاعدة البيانات — تم الحفاظ على قائمة الطلاب المحفوظة مسبقاً دون مسحها.'
-          : undefined,
+        error: quotaHit
+          ? 'حصة قاعدة البيانات ممتلئة مؤقتاً — تم الحفاظ على قائمة الطلاب المحفوظة مسبقاً دون مسحها.'
+          : 'حدث خطأ أثناء الاتصال بقاعدة البيانات — تم الحفاظ على قائمة الطلاب المحفوظة مسبقاً دون مسحها.',
       };
     }
   };
@@ -1357,13 +1632,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         markAdminStudentsPinned(studentsRef.current.length);
       }
 
-      if (syncRes.error) {
-        setStudentsRefreshError(syncRes.error);
-      }
-
       if (syncRes.ok) {
+        setStudentsRefreshError(syncRes.error || null);
         notifySave(
-          `تم تحديث بيانات الطلاب بنجاح! إجمالي الطلاب: ${syncRes.count} طالب و ${catalogSnap.contentItems.length} عنصر.`
+          `تم تحديث بيانات الطلاب بنجاح! إجمالي الطلاب: ${Math.max(studentsRef.current.length, syncRes.count)} طالب (${studentsRef.current.length} ظاهر في الجدول).`
         );
       } else {
         setStudentsRefreshError(
@@ -5397,7 +5669,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const { unspecifiedCount, vipCount, pausedCount, activeCount, blockedCount } = studentSummary;
           const showLoadStudentsPrompt =
             students.length === 0 ||
-            (!hasLoadedStudentsDir && !adminStudentsSyncedThisSession && students.length <= 1);
+            (!hasLoadedStudentsDir &&
+              !adminStudentsSyncedThisSession &&
+              (students.length <= 1 || (students.length <= 2 && stableStudentCount > 5)));
 
           return (
             <div className="space-y-5">

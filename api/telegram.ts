@@ -3,7 +3,6 @@ import {
   DEFAULT_BOT_USERNAME,
   checkBannedByUserIdOrTg,
   cleanExpiredCheck,
-  fetchTelegramCurrentUserPhotoDataUrl,
   findLinkedTelegramByPhoneInDb,
   getActiveBotUsername,
   getSessionFromDb,
@@ -187,30 +186,6 @@ export default async function handler(req: any, res: any) {
     }
 
     return res.status(200).json({ ok: true, user: resolved.user, source: 'firestore' });
-  }
-
-  // 3b. GET /api/telegram/user-photo
-  if (action === 'user-photo') {
-    if (req.method !== 'GET') {
-      return res.status(405).json({ ok: false, error: 'Method not allowed' });
-    }
-    try {
-      const telegramId = String(req.query?.telegramId || '').trim();
-      if (!telegramId) {
-        return res.status(400).json({ ok: false, error: 'Missing telegramId' });
-      }
-      const botToken = await getTelegramBotToken();
-      if (!botToken) {
-        return res.status(200).json({ ok: false, hasPhoto: false, missingToken: true });
-      }
-      const dataUrl = await fetchTelegramCurrentUserPhotoDataUrl(botToken, telegramId);
-      if (!dataUrl) {
-        return res.status(200).json({ ok: false, hasPhoto: false });
-      }
-      return res.status(200).json({ ok: true, hasPhoto: true, photoUrl: dataUrl });
-    } catch {
-      return res.status(200).json({ ok: false, hasPhoto: false });
-    }
   }
 
   // 4. POST /api/telegram/send-welcome

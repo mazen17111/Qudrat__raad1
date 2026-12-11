@@ -40,7 +40,7 @@ export function markAdminStudentsDirectoryLoaded(loaded = true): void {
 
 function compactStudentForStorage(st: StudentUser, ultraSlim = false): StudentUser {
   const clone: StudentUser = { ...st };
-  const maxDataUrlLen = ultraSlim ? 30_000 : 120_000;
+  const maxDataUrlLen = ultraSlim ? 24_000 : 80_000;
   if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > maxDataUrlLen) {
     delete clone.photoUrl;
   }
@@ -51,6 +51,182 @@ function compactStudentForStorage(st: StudentUser, ultraSlim = false): StudentUs
     clone.watchedVideoIds = clone.watchedVideoIds.slice(-40);
   }
   return clone;
+}
+
+function compactStudentForDirectoryStorage(st: StudentUser, stripAllDataImages = false): StudentUser {
+  const clone: StudentUser = { ...st };
+  const maxDataUrlLen = stripAllDataImages ? 0 : 12_000;
+  if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > maxDataUrlLen) {
+    delete clone.photoUrl;
+  }
+  if (typeof clone.avatarUrl === 'string' && clone.avatarUrl.startsWith('data:') && clone.avatarUrl.length > maxDataUrlLen) {
+    delete clone.avatarUrl;
+  }
+  if (typeof clone.telegramPhotoUrl === 'string' && clone.telegramPhotoUrl.startsWith('data:') && clone.telegramPhotoUrl.length > maxDataUrlLen) {
+    delete clone.telegramPhotoUrl;
+  }
+  if (clone.certificateIssued && typeof clone.certificateIssued.logoUrl === 'string' && clone.certificateIssued.logoUrl.startsWith('data:')) {
+    clone.certificateIssued = { ...clone.certificateIssued, logoUrl: '' };
+  }
+  if (Array.isArray(clone.watchedVideoIds) && clone.watchedVideoIds.length > 20) {
+    clone.watchedVideoIds = clone.watchedVideoIds.slice(-20);
+  }
+  if (Array.isArray(clone.passedLessonIds) && clone.passedLessonIds.length > 30) {
+    clone.passedLessonIds = clone.passedLessonIds.slice(-30);
+  }
+  if (Array.isArray(clone.unlockedLessonIds) && clone.unlockedLessonIds.length > 30) {
+    clone.unlockedLessonIds = clone.unlockedLessonIds.slice(-30);
+  }
+  return clone;
+}
+
+const PERSIST_IDB_NAME = 'raad_persistent_fallback_db_v1';
+const ADMIN_DIR_IDB_STORE = 'admin_directory_v1';
+const ENROLLMENTS_IDB_STORE = 'enrollments_v1';
+
+function openPersistentFallbackDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(PERSIST_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(ADMIN_DIR_IDB_STORE)) {
+            db.createObjectStore(ADMIN_DIR_IDB_STORE);
+          }
+          if (!db.objectStoreNames.contains(ENROLLMENTS_IDB_STORE)) {
+            db.createObjectStore(ENROLLMENTS_IDB_STORE);
+          }
+        } catch {}
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveAdminStudentsDirectoryIdb(students: StudentUser[]): Promise<void> {
+  if (!Array.isArray(students)) return;
+  const db = await openPersistentFallbackDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ADMIN_DIR_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(ADMIN_DIR_IDB_STORE);
+      store.put({ students, savedAt: Date.now() }, 'all_students');
+      tx.oncomplete = () => {
+        try { db.close(); } catch {}
+        resolve();
+      };
+      tx.onerror = () => {
+        try { db.close(); } catch {}
+        resolve();
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+export async function loadAdminStudentsDirectoryIdb(): Promise<StudentUser[]> {
+  const db = await openPersistentFallbackDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(ADMIN_DIR_IDB_STORE, 'readonly');
+      const store = tx.objectStore(ADMIN_DIR_IDB_STORE);
+      const req = store.get('all_students');
+      req.onsuccess = () => {
+        try { db.close(); } catch {}
+        const rec = req.result as { students?: StudentUser[] } | undefined;
+        resolve(Array.isArray(rec?.students) ? dedupeAndSortStudents(rec.students) : []);
+      };
+      req.onerror = () => {
+        try { db.close(); } catch {}
+        resolve([]);
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve([]);
+    }
+  });
+}
+
+async function writeEnrollmentsToIdb(keys: string[], courseIds: string[]): Promise<void> {
+  if (keys.length === 0 || courseIds.length === 0) return;
+  const db = await openPersistentFallbackDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(ENROLLMENTS_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(ENROLLMENTS_IDB_STORE);
+      const now = Date.now();
+      for (const k of keys) {
+        store.put({ courseIds, updatedAt: now }, k);
+      }
+      tx.oncomplete = () => {
+        try { db.close(); } catch {}
+        resolve();
+      };
+      tx.onerror = () => {
+        try { db.close(); } catch {}
+        resolve();
+      };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+export async function loadAccountEnrolledCoursesFromIdb(
+  identity: StudentIdentityKeysInput
+): Promise<string[]> {
+  const keys = buildIdentityKeys(identity);
+  if (keys.length === 0) return [];
+  const db = await openPersistentFallbackDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(ENROLLMENTS_IDB_STORE, 'readonly');
+      const store = tx.objectStore(ENROLLMENTS_IDB_STORE);
+      const merged = new Set<string>();
+      let pending = keys.length;
+      keys.forEach((k) => {
+        const req = store.get(k);
+        req.onsuccess = () => {
+          const rec = req.result as EnrollmentRecord | undefined;
+          if (rec && Array.isArray(rec.courseIds)) {
+            rec.courseIds.forEach((cid) => {
+              if (typeof cid === 'string' && cid.trim()) merged.add(cid.trim());
+            });
+          }
+          pending -= 1;
+          if (pending === 0) {
+            try { db.close(); } catch {}
+            resolve(Array.from(merged));
+          }
+        };
+        req.onerror = () => {
+          pending -= 1;
+          if (pending === 0) {
+            try { db.close(); } catch {}
+            resolve(Array.from(merged));
+          }
+        };
+      });
+    } catch {
+      try { db.close(); } catch {}
+      resolve([]);
+    }
+  });
 }
 
 export function markAdminStudentsPinned(count: number): void {
@@ -260,12 +436,22 @@ export function saveAccountEnrolledCourses(
   for (const key of keys) {
     store[key] = { courseIds: normalized, updatedAt: now };
     if (typeof window !== 'undefined' && normalized.length > 0) {
+      const payload = JSON.stringify(normalized);
       try {
-        localStorage.setItem(`${STANDALONE_ENROLL_PREFIX}${key}`, JSON.stringify(normalized));
-      } catch {}
+        localStorage.setItem(`${STANDALONE_ENROLL_PREFIX}${key}`, payload);
+      } catch {
+        // Reclaim redundant duplicate admin cache if localStorage is saturated so enrollments ALWAYS save
+        try {
+          localStorage.removeItem(ADMIN_STUDENTS_CACHE_KEY);
+          localStorage.setItem(`${STANDALONE_ENROLL_PREFIX}${key}`, payload);
+        } catch {}
+      }
     }
   }
   writeJsonRecord(PERSISTENT_ENROLLMENTS_KEY, store);
+  if (normalized.length > 0) {
+    void writeEnrollmentsToIdb(keys, normalized);
+  }
 
   // Also keep the persistent profile backup synchronized for this exact account
   const accounts = readJsonRecord<StudentUser>(PERSISTENT_ACCOUNTS_KEY);
@@ -583,13 +769,17 @@ export function saveAdminStudentsDirectory(
       }
     }
 
-    const compacted = clean.map((s) => compactStudentForStorage(s, false));
-    let serialized = JSON.stringify(compacted);
+    // Strip heavy inline base64 images from directory list JSON so 76+ students always fit easily inside localStorage 5MB quota
+    const preferStripAll = clean.length > 8;
+    const primaryCompacted = clean.map((s) => compactStudentForDirectoryStorage(s, preferStripAll));
+    let serialized = JSON.stringify(primaryCompacted);
+    const slimSerialized = JSON.stringify(clean.map((s) => compactStudentForDirectoryStorage(s, true)));
+
     try {
       localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
     } catch {
       try {
-        serialized = JSON.stringify(clean.map((s) => compactStudentForStorage(s, true)));
+        serialized = slimSerialized;
         localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
       } catch {}
     }
@@ -597,12 +787,10 @@ export function saveAdminStudentsDirectory(
       localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, serialized);
     } catch {
       try {
-        localStorage.setItem(
-          PERSISTENT_ADMIN_STUDENTS_KEY,
-          JSON.stringify(clean.map((s) => compactStudentForStorage(s, true)))
-        );
+        localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, slimSerialized);
       } catch {}
     }
+    void saveAdminStudentsDirectoryIdb(clean);
     try {
       const allowExactCountOverwrite =
         options.action === 'remove' || Boolean(options.authoritative);

@@ -6,7 +6,6 @@ import {
   Link2,
   Palette,
   RotateCcw,
-  Send,
   Sparkles,
   X,
   AlertCircle,
@@ -22,21 +21,12 @@ import {
   parseCustomAvatarToken,
   sliceGraphemes,
 } from '../utils/studentAvatar';
-import { getStudentAuthMethod } from '../utils/studentPersistenceFallback';
-import {
-  getCachedTelegramUser,
-  getTelegramOriginalPhotoUrl,
-  saveTelegramOriginalPhotoUrl,
-} from '../utils/telegramUserCache';
 
 interface EditAvatarModalProps {
   isOpen: boolean;
   currentUser: StudentUser;
   isDarkMode: boolean;
-  onSave: (
-    nextPhotoUrl: string,
-    extra?: { telegramPhotoUrl?: string }
-  ) => Promise<void> | void;
+  onSave: (nextPhotoUrl: string) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -63,11 +53,8 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
   );
   const [customGlyph, setCustomGlyph] = useState<string>(parsedSavedToken?.customGlyph || '');
   const [isProcessingImage, setIsProcessingImage] = useState(false);
-  const [isFetchingTelegramPhoto, setIsFetchingTelegramPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-
-  const isTelegramStudent = getStudentAuthMethod(currentUser) === 'telegram';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -81,7 +68,6 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
     setError('');
     setSaving(false);
     setIsProcessingImage(false);
-    setIsFetchingTelegramPhoto(false);
   }, [isOpen, currentUser.photoUrl, currentUser.avatarUrl]);
 
   if (!isOpen) return null;
@@ -162,7 +148,7 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
   };
 
   const handleResetDefault = async () => {
-    if (saving || isProcessingImage || isFetchingTelegramPhoto) return;
+    if (saving || isProcessingImage) return;
     setError('');
     setSaving(true);
     try {
@@ -170,79 +156,6 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
     } catch {
       setError('تعذر استعادة الأفاتار الافتراضي الآن.');
     } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleRestoreTelegramPhoto = async () => {
-    if (!isTelegramStudent || saving || isProcessingImage || isFetchingTelegramPhoto) return;
-    setError('');
-    setIsFetchingTelegramPhoto(true);
-
-    const tgId = String(currentUser.telegramId || '').trim();
-    const fallbackSavedPhoto = (() => {
-      const explicit = (currentUser.telegramPhotoUrl || '').trim();
-      if (explicit && isDirectImagePhotoUrl(explicit)) return explicit;
-      if (tgId) {
-        const stored = getTelegramOriginalPhotoUrl(tgId);
-        if (stored && isDirectImagePhotoUrl(stored)) return stored;
-        const cachedTg = getCachedTelegramUser(tgId);
-        const cachedOrig = (cachedTg?.telegramPhotoUrl || '').trim();
-        if (cachedOrig && isDirectImagePhotoUrl(cachedOrig)) return cachedOrig;
-        const cachedHttp = (cachedTg?.photoUrl || '').trim();
-        if (cachedHttp && cachedHttp.startsWith('http')) return cachedHttp;
-      }
-      const curRaw = (currentUser.photoUrl || currentUser.avatarUrl || '').trim();
-      if (curRaw && curRaw.startsWith('http')) return curRaw;
-      return '';
-    })();
-
-    try {
-      let resolvedPhotoUrl = '';
-      if (tgId) {
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 3200);
-        try {
-          const resp = await fetch(
-            `/api/telegram/user-photo?telegramId=${encodeURIComponent(tgId)}`,
-            { cache: 'no-store', signal: controller.signal }
-          );
-          if (resp.ok) {
-            const ctype = resp.headers.get('content-type') || '';
-            if (ctype.includes('application/json')) {
-              const data = await resp.json().catch(() => null);
-              if (data?.ok && data?.photoUrl && isDirectImagePhotoUrl(String(data.photoUrl))) {
-                resolvedPhotoUrl = String(data.photoUrl).trim();
-              }
-            }
-          }
-        } catch {
-        } finally {
-          window.clearTimeout(timer);
-        }
-      }
-
-      if (!resolvedPhotoUrl) {
-        resolvedPhotoUrl = fallbackSavedPhoto;
-      }
-
-      if (!resolvedPhotoUrl) {
-        setError('لا توجد صورة حساب متاحة في التليجرام حالياً (تأكد من تفعيل ظهور صورتك في إعدادات تليجرام).');
-        return;
-      }
-
-      if (tgId) {
-        saveTelegramOriginalPhotoUrl(tgId, resolvedPhotoUrl);
-      }
-      setPhotoDraft(resolvedPhotoUrl);
-      setUrlInput(resolvedPhotoUrl.startsWith('data:') ? '' : resolvedPhotoUrl);
-      setMode('photo');
-      setSaving(true);
-      await onSave(resolvedPhotoUrl, { telegramPhotoUrl: resolvedPhotoUrl });
-    } catch {
-      setError('تعذر استعادة صورة التليجرام الآن، يرجى المحاولة مرة أخرى.');
-    } finally {
-      setIsFetchingTelegramPhoto(false);
       setSaving(false);
     }
   };
@@ -490,31 +403,17 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="submit"
-              disabled={saving || isProcessingImage || isFetchingTelegramPhoto}
+              disabled={saving || isProcessingImage}
               className="flex-1 min-w-[130px] py-3 px-4 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-black text-xs sm:text-sm shadow-lg shadow-sky-600/25 transition flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
             >
               <Check className="w-4 h-4" />
               <span>{saving ? 'جاري الحفظ...' : 'حفظ الصورة'}</span>
             </button>
 
-            {isTelegramStudent && (
-              <button
-                type="button"
-                onClick={handleRestoreTelegramPhoto}
-                disabled={saving || isProcessingImage || isFetchingTelegramPhoto}
-                data-preserve-colors="true"
-                title="استعادة وتعيين صورة حسابك الحالية في التليجرام"
-                className="py-3 px-3.5 rounded-xl font-black text-xs bg-sky-500 hover:bg-sky-400 text-white border border-sky-400/50 shadow-md shadow-sky-500/20 transition flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{isFetchingTelegramPhoto ? 'جاري الجلب...' : 'صورة التليجرام'}</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={handleResetDefault}
-              disabled={saving || isProcessingImage || isFetchingTelegramPhoto}
+              disabled={saving || isProcessingImage}
               title="استعادة الأفاتار الافتراضي"
               className={`py-3 px-3.5 rounded-xl font-black text-xs border transition flex items-center gap-1.5 cursor-pointer ${
                 isDarkMode
@@ -529,7 +428,7 @@ export const EditAvatarModal: React.FC<EditAvatarModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              disabled={saving || isProcessingImage || isFetchingTelegramPhoto}
+              disabled={saving || isProcessingImage}
               className={`py-3 px-4 rounded-xl font-black text-xs sm:text-sm border transition cursor-pointer ${
                 isDarkMode
                   ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'

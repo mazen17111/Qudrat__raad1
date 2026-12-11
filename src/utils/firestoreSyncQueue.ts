@@ -198,6 +198,23 @@ export function queuePendingUserPatch(params: {
   writeSyncStore(store);
 }
 
+export function clearPendingUserEnrollments(userId: string): void {
+  const uid = String(userId || '').trim();
+  if (!uid || typeof window === 'undefined') return;
+  const store = readSyncStore();
+  const entry = store.userPatches[uid];
+  if (!entry || !entry.enrolledCourseIds) return;
+  delete entry.enrolledCourseIds;
+  const hasOtherFields =
+    Object.keys(entry.fields || {}).length > 0 ||
+    (entry.watchedAdd?.length || 0) > 0 ||
+    (entry.watchedRemove?.length || 0) > 0;
+  if (!hasOtherFields) {
+    delete store.userPatches[uid];
+  }
+  writeSyncStore(store);
+}
+
 export function queuePendingExamAttempt(attemptId: string, payload: Record<string, unknown>): void {
   const cleanId = String(attemptId || '').trim();
   if (!cleanId) return;

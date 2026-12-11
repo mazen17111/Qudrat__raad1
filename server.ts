@@ -18,7 +18,6 @@ import {
   proxiedPdfMemoryCache,
 } from './api/_pdfProxyCore';
 import {
-  fetchTelegramCurrentUserPhotoDataUrl,
   syncUserEnrollmentsInDb,
 } from './api/_telegramCore';
 import { initializeApp } from 'firebase/app';
@@ -26,6 +25,10 @@ import {
   getFirestore,
   initializeFirestore,
   doc,
+  documentId,
+  limit,
+  orderBy,
+  startAfter,
   getDoc,
   setDoc,
   updateDoc,
@@ -2332,13 +2335,31 @@ async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promis
         saveServerStudentsSyncMeta();
       }
 
-      const usersSnap = await serverWithTimeout(getDocs(collection(telegramDb, 'users')), 6000);
-      if (!usersSnap) return;
+      const allRemoteDocs: Array<{ id: string; data: any }> = [];
+      const seenPageIds = new Set<string>();
+      const PAGE_SIZE = 35;
+      let lastDoc: any = null;
+      for (let page = 0; page < 40; page++) {
+        const pageQ = lastDoc
+          ? query(collection(telegramDb, 'users'), orderBy(documentId()), startAfter(lastDoc), limit(PAGE_SIZE))
+          : query(collection(telegramDb, 'users'), orderBy(documentId()), limit(PAGE_SIZE));
+        const pageSnap = await serverWithTimeout(getDocs(pageQ), 7500);
+        if (!pageSnap || pageSnap.empty) break;
+        pageSnap.forEach((d: any) => {
+          if (!seenPageIds.has(d.id)) {
+            seenPageIds.add(d.id);
+            allRemoteDocs.push({ id: d.id, data: d.data() || {} });
+          }
+        });
+        if (pageSnap.docs.length < PAGE_SIZE) break;
+        lastDoc = pageSnap.docs[pageSnap.docs.length - 1];
+      }
+      if (allRemoteDocs.length === 0 && firestoreCount > 0) return;
 
       const remoteIds = new Set<string>();
       let anyUpdated = false;
-      usersSnap.forEach((d: any) => {
-        const raw = { id: d.id, ...(d.data() || {}) };
+      allRemoteDocs.forEach((item) => {
+        const raw = { id: item.id, ...item.data };
         if (
           raw.isDeleted &&
           !isServerBanDocEffectiveAfterReset({
@@ -2349,7 +2370,7 @@ async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promis
           clearLegacyBanFieldsOnServerStudent(raw);
         }
         if (isStudentActiveOnServer(raw)) {
-          remoteIds.add(d.id);
+          remoteIds.add(item.id);
           if (upsertStudentInServerDirectory(raw, { fromAdmin: true, deferDiskSave: true })) {
             anyUpdated = true;
           }
@@ -2627,13 +2648,28 @@ async function resolveOrCreateTelegramStudent(params: {
     if (isStaleFromNormalDelete) {
       purgeTelegramUserFromServerCache(telegramIdStr, cached.id);
     } else {
+      const dirEntry =
+        (cached.id ? studentsDirectoryCache.get(String(cached.id)) : null) ||
+        studentsDirectoryCache.get(`tg_${telegramIdStr}`);
+      const cachedCourses = Array.isArray(cached.enrolledCourseIds)
+        ? cached.enrolledCourseIds.filter((c: unknown): c is string => typeof c === 'string' && Boolean(c.trim()))
+        : [];
+      const dirCourses = Array.isArray(dirEntry?.enrolledCourseIds)
+        ? dirEntry.enrolledCourseIds.filter((c: unknown): c is string => typeof c === 'string' && Boolean(c.trim()))
+        : [];
+      const mergedCourses = Array.from(new Set([...cachedCourses, ...dirCourses]));
+      const existingPhoto = typeof cached.photoUrl === 'string' ? cached.photoUrl.trim() : '';
+      const hasCustomPhoto =
+        existingPhoto.startsWith('raad-avatar:') || existingPhoto.startsWith('data:image/');
+
       const updatedCached = {
         ...cached,
         name: (firstName || lastName) ? fullName : (cached.name || fullName),
         telegramId: telegramIdStr,
         telegramUsername: username || cached.telegramUsername || '',
-        photoUrl: photoUrl || cached.photoUrl || '',
+        photoUrl: hasCustomPhoto ? existingPhoto : (existingPhoto || photoUrl || ''),
         telegramChatId: resolvedChatId || cached.telegramChatId || '',
+        enrolledCourseIds: mergedCourses,
         lastLoginAt: nowIso,
       };
 
@@ -2701,6 +2737,18 @@ async function resolveOrCreateTelegramStudent(params: {
 
       if (userDoc) {
         const existingData = userDoc.data();
+        const existingCourses = Array.isArray(existingData.enrolledCourseIds)
+          ? existingData.enrolledCourseIds.filter((c: unknown): c is string => typeof c === 'string' && Boolean(c.trim()))
+          : [];
+        const cachedCourses = Array.isArray(cached?.enrolledCourseIds)
+          ? cached.enrolledCourseIds.filter((c: unknown): c is string => typeof c === 'string' && Boolean(c.trim()))
+          : [];
+        const dirEntry = studentsDirectoryCache.get(userDoc.id) || studentsDirectoryCache.get(`tg_${telegramIdStr}`);
+        const dirCourses = Array.isArray(dirEntry?.enrolledCourseIds)
+          ? dirEntry.enrolledCourseIds.filter((c: unknown): c is string => typeof c === 'string' && Boolean(c.trim()))
+          : [];
+        const mergedCourseIds = Array.from(new Set([...existingCourses, ...cachedCourses, ...dirCourses]));
+
         const resolvedUser = {
           ...existingData,
           id: userDoc.id,
@@ -2709,8 +2757,15 @@ async function resolveOrCreateTelegramStudent(params: {
           telegramUsername: username || existingData.telegramUsername || '',
           photoUrl: photoUrl || existingData.photoUrl || '',
           telegramChatId: resolvedChatId || existingData.telegramChatId || '',
+          enrolledCourseIds: mergedCourseIds,
           lastLoginAt: nowIso,
         };
+
+        if (mergedCourseIds.length > existingCourses.length) {
+          void updateDoc(doc(telegramDb, 'users', userDoc.id), { enrolledCourseIds: mergedCourseIds }).catch((e) =>
+            noteServerFirestoreError(e)
+          );
+        }
 
         persistTelegramUserEntry(resolvedUser);
         return { user: resolvedUser };
@@ -2923,13 +2978,46 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
       )
     );
 
-    persistTelegramUserEntry({
+    const mergedPayload = {
       ...user,
       telegramId: tgIdStr,
       enrolledCourseIds: mergedCourseIds,
-    });
-    if (!String(user.id).startsWith('tg_') && mergedCourseIds.length > 0 && !isServerFirestoreQuotaBackedOff()) {
-      void syncUserEnrollmentsInDb(String(user.id), mergedCourseIds).catch(() => false);
+    };
+    persistTelegramUserEntry(mergedPayload);
+    if (mergedCourseIds.length > 0 && !isServerFirestoreQuotaBackedOff()) {
+      if (!String(user.id).startsWith('tg_')) {
+        void syncUserEnrollmentsInDb(String(user.id), mergedCourseIds).catch(() => false);
+      } else if (telegramDb) {
+        // Sync Telegram fallback user enrollments by resolving/creating real Firestore user doc
+        void (async () => {
+          try {
+            const qStr = query(collection(telegramDb, 'users'), where('telegramId', '==', tgIdStr));
+            const snap = await serverWithTimeout(getDocs(qStr), 2200).catch(() => null);
+            const targetDoc = snap?.docs?.[0];
+            if (targetDoc) {
+              const prevList = Array.isArray(targetDoc.data()?.enrolledCourseIds)
+                ? targetDoc.data().enrolledCourseIds
+                : [];
+              const nextUnion = Array.from(new Set([...prevList, ...mergedCourseIds]));
+              await updateDoc(doc(telegramDb, 'users', targetDoc.id), {
+                enrolledCourseIds: nextUnion,
+                updatedAt: new Date().toISOString(),
+              });
+              persistTelegramUserEntry({ ...mergedPayload, id: targetDoc.id, enrolledCourseIds: nextUnion });
+            } else {
+              const created = await resolveOrCreateTelegramStudent({
+                telegramId: tgIdStr,
+                firstName: user.name,
+                username: user.telegramUsername,
+                photoUrl: user.photoUrl,
+              });
+              if (created?.user?.id && !String(created.user.id).startsWith('tg_')) {
+                await syncUserEnrollmentsInDb(String(created.user.id), mergedCourseIds);
+              }
+            }
+          } catch {}
+        })();
+      }
     }
     res.json({ ok: true, user: telegramUsersCache.get(tgIdStr), source: 'cached' });
     return;
@@ -3318,30 +3406,6 @@ app.post('/api/telegram/purge-cached-user', (req: Request, res: Response) => {
   const purgedDir = purgeStudentFromServerDirectory({ userId: targetUserId, email: cleanEmail, telegramId: tgIdStr });
   const changed = purgedTg || purgedDir;
   res.json({ ok: true, purged: changed });
-});
-
-app.get('/api/telegram/user-photo', async (req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'no-store');
-  try {
-    const telegramId = String(req.query?.telegramId || '').trim();
-    if (!telegramId) {
-      res.status(400).json({ ok: false, error: 'Missing telegramId' });
-      return;
-    }
-    const botToken = await getTelegramBotToken();
-    if (!botToken) {
-      res.json({ ok: false, hasPhoto: false, missingToken: true });
-      return;
-    }
-    const dataUrl = await fetchTelegramCurrentUserPhotoDataUrl(botToken, telegramId);
-    if (!dataUrl) {
-      res.json({ ok: false, hasPhoto: false });
-      return;
-    }
-    res.json({ ok: true, hasPhoto: true, photoUrl: dataUrl });
-  } catch {
-    res.json({ ok: false, hasPhoto: false });
-  }
 });
 
 app.get('/api/students-directory/meta', async (req: Request, res: Response) => {

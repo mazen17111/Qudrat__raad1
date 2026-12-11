@@ -3,23 +3,12 @@ import {
   Send,
   AlertCircle,
   Mail,
-  UserCheck,
-  PlusCircle,
-  ArrowRight,
   Phone,
   ExternalLink,
   CheckCircle2,
   Loader2,
   X,
 } from 'lucide-react';
-import { StudentAvatar } from './StudentAvatar';
-
-export interface TelegramAccount {
-  id: string | number;
-  name: string;
-  username?: string;
-  photoUrl?: string;
-}
 
 export interface BotPhoneLoginState {
   status: 'idle' | 'starting' | 'awaiting_confirmation';
@@ -31,12 +20,7 @@ export interface BotPhoneLoginState {
 }
 
 interface TelegramLoginCardProps {
-  accounts?: TelegramAccount[];
-  defaultSelectedId?: string | number;
-  onLogin?: (selectedAccount: TelegramAccount) => void;
-  onUseAnotherAccount?: () => void;
   widgetNode?: React.ReactNode;
-  isAddingNew?: boolean;
   isLoading?: boolean;
   errorMessage?: string;
   onSwitchToEmail?: () => void;
@@ -48,11 +32,7 @@ interface TelegramLoginCardProps {
 }
 
 export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
-  accounts = [],
-  onLogin,
-  onUseAnotherAccount,
   widgetNode,
-  isAddingNew = false,
   isLoading = false,
   errorMessage,
   onSwitchToEmail,
@@ -63,7 +43,6 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
   onDirectPhoneFallback,
 }) => {
   const [phoneInput, setPhoneInput] = useState('');
-  const showSavedAccounts = accounts.length > 0 && !isAddingNew;
   const isAwaitingBot = botLoginState.status === 'awaiting_confirmation';
   const isStartingBot = botLoginState.status === 'starting';
 
@@ -241,96 +220,18 @@ export const TelegramLoginCard: React.FC<TelegramLoginCardProps> = ({
         </div>
       ) : (
         <>
-          {/* Saved Accounts or Official Telegram Widget */}
-          {showSavedAccounts ? (
-            <div className="my-5 space-y-3">
-              <p className={`text-xs font-bold ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
-                حسابات تليجرام المحفوظة على هذا الجهاز:
-              </p>
-
-              <div className="space-y-2.5">
-                {accounts.map((acc) => (
-                  <button
-                    key={String(acc.id)}
-                    type="button"
-                    disabled={isLoading || isStartingBot}
-                    onClick={() => onLogin?.(acc)}
-                    className={`raad-card-interactive w-full p-3.5 rounded-xl border flex items-center justify-between gap-3 transition cursor-pointer disabled:opacity-60 ${
-                      isDarkMode
-                        ? 'bg-[#0d1e42]/85 border-sky-300/20 hover:border-sky-400/60'
-                        : 'bg-slate-50/90 border-slate-200 hover:border-sky-500/60'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <StudentAvatar
-                        photoUrl={acc.photoUrl}
-                        name={acc.name}
-                        sizeClass="w-10 h-10"
-                        ringClass="ring-1 ring-sky-500/40"
-                        textClass="text-sm"
-                      />
-                      <div className="text-right min-w-0">
-                        <div className={`text-sm font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                          {acc.name}
-                        </div>
-                        {acc.username && (
-                          <div className="text-[11px] text-sky-500 font-semibold truncate" dir="ltr">
-                            @{acc.username}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <span className="px-3 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-400 text-xs font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>{isLoading ? 'دخول...' : 'دخول سريع'}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              {onUseAnotherAccount && (
-                <button
-                  type="button"
-                  onClick={onUseAnotherAccount}
-                  className={`w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer ${
-                    isDarkMode
-                      ? 'bg-[#0d1e42]/75 border-sky-300/20 text-sky-300 hover:bg-[#152d61]'
-                      : 'bg-slate-50 border-slate-200 text-sky-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <PlusCircle className="w-4 h-4" />
-                  <span>تسجيل الدخول بحساب تليجرام آخر</span>
-                </button>
-              )}
+          <div className="my-5 space-y-4">
+            {/* Official Widget Container */}
+            <div
+              className={`p-4 sm:p-5 rounded-xl border flex justify-center items-center min-h-[72px] w-full ${
+                isDarkMode
+                  ? 'bg-[#0d1e42]/80 border-sky-300/20'
+                  : 'bg-slate-50/90 border-slate-200'
+              }`}
+            >
+              {widgetNode}
             </div>
-          ) : (
-            <div className="my-5 space-y-4">
-              {accounts.length > 0 && isAddingNew && onUseAnotherAccount && (
-                <button
-                  type="button"
-                  onClick={onUseAnotherAccount}
-                  className={`text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                    isDarkMode ? 'text-sky-300 hover:text-sky-200' : 'text-sky-700 hover:text-sky-900'
-                  }`}
-                >
-                  <ArrowRight className="w-3.5 h-3.5" />
-                  <span>العودة للحسابات المحفوظة</span>
-                </button>
-              )}
-
-              {/* Official Widget Container */}
-              <div
-                className={`p-4 sm:p-5 rounded-xl border flex justify-center items-center min-h-[72px] w-full ${
-                  isDarkMode
-                    ? 'bg-[#0d1e42]/80 border-sky-300/20'
-                    : 'bg-slate-50/90 border-slate-200'
-                }`}
-              >
-                {widgetNode}
-              </div>
-            </div>
-          )}
+          </div>
 
           {/* Direct Phone Number + Bot Login (Reliable fallback whenever Widget asks for phone or popup is blocked) */}
           {onStartPhoneBotLogin && (
