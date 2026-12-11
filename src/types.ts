@@ -36,6 +36,7 @@ export interface StudentUser {
   phone?: string;
   createdAt: string;
   lastLoginAt?: string;
+  updatedAt?: string;
   enrolledCourseIds?: string[]; // معرّفات الكورسات المفعلة والمدفوعة لهذا الطالب
   customRedMessage?: string; // رسالة مخصصة لكل طالب تظهر له باللون الأحمر
   isRedMessageActive?: boolean; // حالة تفعيل أو إيقاف التنبيه الأحمر (تشغيل / إيقاف)
@@ -48,6 +49,7 @@ export interface StudentUser {
   hasCustomDisplayName?: boolean;
   photoUrl?: string;
   avatarUrl?: string;
+  telegramPhotoUrl?: string;
   isDeleted?: boolean; // علامة الحذف لتسجيل الخروج الفوري للطالب في وقتها
   deletedAt?: string;
   blockedAt?: string;
@@ -327,5 +329,6 @@ export interface SystemSettings {
   authImages?: AuthImagesConfig;
   logoUrl?: string;
   catalogUpdatedAt?: number;
+  cachedStudentsCount?: number;
   updatedAt?: string;
 }

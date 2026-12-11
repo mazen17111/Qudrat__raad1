@@ -40,8 +40,12 @@ export function markAdminStudentsDirectoryLoaded(loaded = true): void {
 
 function compactStudentForStorage(st: StudentUser, ultraSlim = false): StudentUser {
   const clone: StudentUser = { ...st };
-  if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > 2048) {
+  const maxDataUrlLen = ultraSlim ? 30_000 : 120_000;
+  if (typeof clone.photoUrl === 'string' && clone.photoUrl.startsWith('data:') && clone.photoUrl.length > maxDataUrlLen) {
     delete clone.photoUrl;
+  }
+  if (typeof clone.avatarUrl === 'string' && clone.avatarUrl.startsWith('data:') && clone.avatarUrl.length > maxDataUrlLen) {
+    delete clone.avatarUrl;
   }
   if (ultraSlim && Array.isArray(clone.watchedVideoIds) && clone.watchedVideoIds.length > 40) {
     clone.watchedVideoIds = clone.watchedVideoIds.slice(-40);
@@ -68,6 +72,37 @@ export function getAdminStudentsPinnedAt(): number {
     return Number(parsed?.pinnedAt) || 0;
   } catch {
     return 0;
+  }
+}
+
+export function getAdminStudentsPinnedCount(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(ADMIN_STUDENTS_PINNED_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    const n = Number(parsed?.count);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function persistStudentsCountFloor(count: number, forceExact = false): number {
+  const cleanCount = Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0;
+  if (typeof window === 'undefined') return cleanCount;
+  try {
+    const prevRaw = Number(localStorage.getItem(PERSISTENT_STUDENTS_COUNT_KEY) || '0');
+    const prevCount = Number.isFinite(prevRaw) && prevRaw > 0 ? Math.floor(prevRaw) : 0;
+    const nextCount = forceExact ? cleanCount : Math.max(prevCount, cleanCount);
+    localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(nextCount));
+    if (forceExact || nextCount > 0) {
+      const prevPinned = getAdminStudentsPinnedCount();
+      markAdminStudentsPinned(forceExact ? cleanCount : Math.max(prevPinned, nextCount));
+    }
+    return nextCount;
+  } catch {
+    return cleanCount;
   }
 }
 
@@ -137,7 +172,18 @@ function writeJsonRecord<T>(storageKey: string, map: Record<string, T>): void {
   try {
     localStorage.setItem(storageKey, JSON.stringify(map));
   } catch {
-    // Trim oldest excess keys if storage quota is tight
+    // First strip oversized inline base64 images if writing student records so enrollments/profiles fit cleanly
+    try {
+      const compactedEntries = Object.entries(map).map(([k, val]) => {
+        if (val && typeof val === 'object' && ('id' in val || 'photoUrl' in val || 'avatarUrl' in val)) {
+          return [k, compactStudentForStorage(val as unknown as StudentUser, true) as unknown as T];
+        }
+        return [k, val];
+      });
+      localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(compactedEntries)));
+      return;
+    } catch {}
+    // Fallback: keep most recent entries if quota remains tight
     try {
       const entries = Object.entries(map);
       if (entries.length > 40) {
@@ -147,6 +193,8 @@ function writeJsonRecord<T>(storageKey: string, map: Record<string, T>): void {
     } catch {}
   }
 }
+
+const STANDALONE_ENROLL_PREFIX = 'raad_enroll_ids_v1:';
 
 function buildIdentityKeys(input: StudentIdentityKeysInput | null | undefined): string[] {
   if (!input) return [];
@@ -170,7 +218,7 @@ function buildIdentityKeys(input: StudentIdentityKeysInput | null | undefined): 
   return Array.from(new Set(keys));
 }
 
-function normalizeCourseIds(ids: unknown): string[] {
+function normalizeStringIds(ids: unknown): string[] {
   if (!Array.isArray(ids)) return [];
   const clean = new Set<string>();
   for (const item of ids) {
@@ -180,6 +228,19 @@ function normalizeCourseIds(ids: unknown): string[] {
     }
   }
   return Array.from(clean);
+}
+
+function normalizeCourseIds(ids: unknown): string[] {
+  return normalizeStringIds(ids);
+}
+
+function parseTimestampMs(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim()) {
+    const ms = Date.parse(val);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  return 0;
 }
 
 /**
@@ -198,6 +259,11 @@ export function saveAccountEnrolledCourses(
   const now = Date.now();
   for (const key of keys) {
     store[key] = { courseIds: normalized, updatedAt: now };
+    if (typeof window !== 'undefined' && normalized.length > 0) {
+      try {
+        localStorage.setItem(`${STANDALONE_ENROLL_PREFIX}${key}`, JSON.stringify(normalized));
+      } catch {}
+    }
   }
   writeJsonRecord(PERSISTENT_ENROLLMENTS_KEY, store);
 
@@ -247,6 +313,21 @@ export function getAccountEnrolledCourses(identity: StudentIdentityKeysInput): s
         }
       });
     }
+    if (typeof window !== 'undefined') {
+      try {
+        const rawStandalone = localStorage.getItem(`${STANDALONE_ENROLL_PREFIX}${key}`);
+        if (rawStandalone) {
+          const parsedStandalone = JSON.parse(rawStandalone);
+          if (Array.isArray(parsedStandalone)) {
+            parsedStandalone.forEach((cid) => {
+              if (typeof cid === 'string' && cid.trim()) {
+                merged.add(cid.trim());
+              }
+            });
+          }
+        }
+      } catch {}
+    }
   }
 
   // Also check persistent student backup for any enrollments stored directly on that account's backup
@@ -266,29 +347,98 @@ export function getAccountEnrolledCourses(identity: StudentIdentityKeysInput): s
 }
 
 /**
- * Merges a StudentUser's remote/current enrolledCourseIds with their locally persisted
- * enrollments for that exact account, keeping every activated course intact after logout/re-login.
+ * Merges a StudentUser's remote/incoming data with their locally persisted account backup
+ * (enrollments, watched videos, passed/unlocked lessons, exam stats, custom avatar/name, preferences),
+ * guaranteeing zero data loss across browser restarts, offline periods, and manual logout/re-login.
  */
-export function mergeUserWithPersistentEnrollments(user: StudentUser): StudentUser {
+export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
   const localIds = getAccountEnrolledCourses(user);
   const remoteIds = normalizeCourseIds(user.enrolledCourseIds);
-  const combined = normalizeCourseIds([...remoteIds, ...localIds]);
+  const combinedCourses = normalizeCourseIds([...remoteIds, ...localIds]);
 
-  if (combined.length > 0) {
-    saveAccountEnrolledCourses(user, combined);
+  if (combinedCourses.length > 0) {
+    saveAccountEnrolledCourses(user, combinedCourses);
   }
 
-  if (
-    combined.length === remoteIds.length &&
-    combined.every((id, idx) => id === remoteIds[idx])
-  ) {
-    return user;
+  const backup = findPersistentProfileRawOnly(user);
+  if (!backup) {
+    if (
+      combinedCourses.length === remoteIds.length &&
+      combinedCourses.every((id, idx) => id === remoteIds[idx])
+    ) {
+      return user;
+    }
+    return {
+      ...user,
+      enrolledCourseIds: combinedCourses,
+    };
   }
+
+  const remoteUpdatedMs = parseTimestampMs((user as any).updatedAt);
+  const localUpdatedMs = parseTimestampMs((backup as any).updatedAt);
+  const localIsNewer = localUpdatedMs > remoteUpdatedMs;
+
+  const combinedWatched = normalizeStringIds([
+    ...(user.watchedVideoIds || []),
+    ...(backup.watchedVideoIds || []),
+  ]);
+  const combinedPassed = normalizeStringIds([
+    ...(user.passedLessonIds || []),
+    ...(backup.passedLessonIds || []),
+  ]);
+  const combinedUnlocked = normalizeStringIds([
+    ...(user.unlockedLessonIds || []),
+    ...(backup.unlockedLessonIds || []),
+  ]);
+
+  const remoteExams = typeof user.totalExamsTaken === 'number' ? user.totalExamsTaken : 0;
+  const localExams = typeof backup.totalExamsTaken === 'number' ? backup.totalExamsTaken : 0;
+  const mergedExams = Math.max(remoteExams, localExams);
+  const mergedAvg =
+    localExams > remoteExams
+      ? backup.averageScore ?? user.averageScore ?? 0
+      : user.averageScore ?? backup.averageScore ?? 0;
+
+  const remotePhoto = (user.photoUrl || user.avatarUrl || '').trim();
+  const localPhoto = (backup.photoUrl || backup.avatarUrl || '').trim();
+  const mergedPhoto = localIsNewer ? localPhoto : remotePhoto || localPhoto;
+
+  const shouldUseLocalName = Boolean(
+    backup.hasCustomDisplayName &&
+      backup.name &&
+      backup.name.trim() &&
+      (!user.hasCustomDisplayName || localIsNewer)
+  );
 
   return {
     ...user,
-    enrolledCourseIds: combined,
+    enrolledCourseIds: combinedCourses,
+    watchedVideoIds: combinedWatched,
+    passedLessonIds: combinedPassed,
+    unlockedLessonIds: combinedUnlocked,
+    totalExamsTaken: mergedExams,
+    averageScore: mergedAvg,
+    ...(mergedPhoto ? { photoUrl: mergedPhoto, avatarUrl: mergedPhoto } : {}),
+    ...(user.telegramPhotoUrl || backup.telegramPhotoUrl
+      ? { telegramPhotoUrl: user.telegramPhotoUrl || backup.telegramPhotoUrl }
+      : {}),
+    ...(shouldUseLocalName
+      ? { name: backup.name, hasCustomDisplayName: true }
+      : {}),
+    ...(user.examCountdownDate || backup.examCountdownDate
+      ? { examCountdownDate: user.examCountdownDate ?? backup.examCountdownDate }
+      : {}),
+    ...(user.preferredThemeColor || backup.preferredThemeColor
+      ? { preferredThemeColor: user.preferredThemeColor || backup.preferredThemeColor }
+      : {}),
+    ...(user.preferredCustomThemeHex || backup.preferredCustomThemeHex
+      ? { preferredCustomThemeHex: user.preferredCustomThemeHex || backup.preferredCustomThemeHex }
+      : {}),
   };
+}
+
+export function mergeUserWithPersistentEnrollments(user: StudentUser): StudentUser {
+  return mergeUserWithPersistentProfile(user);
 }
 
 function dedupeAndSortStudents(list: StudentUser[]): StudentUser[] {
@@ -374,25 +524,44 @@ export function loadAdminStudentsDirectory(): StudentUser[] {
 }
 
 /**
- * Loads the reliable cached student count so UI counters never disappear or flicker to 0.
+ * Loads the reliable cached student count so UI counters never disappear or flicker to 0 or 1.
  */
-export function loadCachedStudentsCount(): number {
-  if (typeof window === 'undefined') return 0;
+export function loadCachedStudentsCount(fallbackMin = 0): number {
+  if (typeof window === 'undefined') return Math.max(0, Math.floor(fallbackMin || 0));
   try {
     const dir = loadAdminStudentsDirectory();
-    if (dir.length > 0) {
-      localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(dir.length));
-      return dir.length;
-    }
     const rawCount = Number(localStorage.getItem(PERSISTENT_STUDENTS_COUNT_KEY) || '0');
-    return Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+    const savedCount = Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+    const pinnedCount = getAdminStudentsPinnedCount();
+    let lastFirestoreMax = 0;
+    try {
+      const metaRaw = localStorage.getItem('raad_last_firestore_users_count_v1');
+      if (metaRaw) {
+        const parsedMeta = JSON.parse(metaRaw);
+        const fsCount = Number(parsedMeta?.firestoreCount || 0);
+        const actCount = Number(parsedMeta?.activeCount || 0);
+        lastFirestoreMax = Math.max(
+          Number.isFinite(fsCount) && fsCount > 0 ? Math.floor(fsCount) : 0,
+          Number.isFinite(actCount) && actCount > 0 ? Math.floor(actCount) : 0
+        );
+      }
+    } catch {}
+    const cleanFallback = Number.isFinite(fallbackMin) && fallbackMin > 0 ? Math.floor(fallbackMin) : 0;
+    const best = Math.max(dir.length, savedCount, pinnedCount, lastFirestoreMax, cleanFallback);
+    if (best > 0 && best > savedCount) {
+      try {
+        localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(best));
+      } catch {}
+    }
+    return best;
   } catch {
-    return 0;
+    return Math.max(0, Math.floor(fallbackMin || 0));
   }
 }
 
 /**
- * Persists the full active student directory and updates the cached count immediately.
+ * Persists the full active student directory and updates the cached count safely
+ * (never shrinking a previously stored higher count unless explicitly removed or authoritatively replaced).
  */
 export function saveAdminStudentsDirectory(
   students: StudentUser[],
@@ -401,6 +570,7 @@ export function saveAdminStudentsDirectory(
     action?: StudentsDirectoryAction;
     allowEmpty?: boolean;
     markDirectoryLoaded?: boolean;
+    authoritative?: boolean;
   } = {}
 ): StudentUser[] {
   const clean = dedupeAndSortStudents(students);
@@ -434,10 +604,9 @@ export function saveAdminStudentsDirectory(
       } catch {}
     }
     try {
-      localStorage.setItem(PERSISTENT_STUDENTS_COUNT_KEY, String(clean.length));
-      if (clean.length > 0) {
-        markAdminStudentsPinned(clean.length);
-      }
+      const allowExactCountOverwrite =
+        options.action === 'remove' || Boolean(options.authoritative);
+      persistStudentsCountFloor(clean.length, allowExactCountOverwrite);
       if (options.markDirectoryLoaded || clean.length > 1) {
         markAdminStudentsDirectoryLoaded(true);
       }
@@ -479,6 +648,7 @@ export function registerStudentInLocalDirectory(student: StudentUser): StudentUs
     emit: true,
     action: 'upsert',
     markDirectoryLoaded: wasFullDirLoaded,
+    authoritative: false,
   });
 }
 
@@ -506,6 +676,7 @@ export function removeStudentFromLocalDirectory(identity: StudentIdentityKeysInp
     action: 'remove',
     allowEmpty: true,
     markDirectoryLoaded: isAdminStudentsDirectoryLoaded(),
+    authoritative: true,
   });
 }
 
@@ -587,11 +758,24 @@ export function savePersistentStudentProfile(user: StudentUser): void {
     ...getAccountEnrolledCourses(user),
   ]);
 
-  const snapshot: StudentUser = {
+  const snapshot: StudentUser & { updatedAt?: string } = {
     ...(existingBackup || {}),
     ...user,
     authProvider: getStudentAuthMethod(user),
     enrolledCourseIds: mergedEnrollments,
+    watchedVideoIds: normalizeStringIds([
+      ...(existingBackup?.watchedVideoIds || []),
+      ...(user.watchedVideoIds || []),
+    ]),
+    passedLessonIds: normalizeStringIds([
+      ...(existingBackup?.passedLessonIds || []),
+      ...(user.passedLessonIds || []),
+    ]),
+    unlockedLessonIds: normalizeStringIds([
+      ...(existingBackup?.unlockedLessonIds || []),
+      ...(user.unlockedLessonIds || []),
+    ]),
+    updatedAt: (user as any).updatedAt || new Date().toISOString(),
   };
 
   for (const key of keys) {
@@ -609,6 +793,40 @@ export function savePersistentStudentProfile(user: StudentUser): void {
   }
 
   registerStudentInLocalDirectory(snapshot);
+}
+
+function findPersistentProfileRawOnly(criteria: StudentIdentityKeysInput): StudentUser | null {
+  const keys = buildIdentityKeys(criteria);
+  if (keys.length === 0) return null;
+
+  const store = readJsonRecord<StudentUser>(PERSISTENT_ACCOUNTS_KEY);
+  const direct = findExistingAccountFromStore(store, keys);
+  if (direct) return direct;
+
+  const cleanEmail = typeof criteria.email === 'string' ? criteria.email.trim().toLowerCase() : '';
+  const targetUid = typeof criteria.id === 'string' ? criteria.id.trim() : '';
+  const targetGoogleUid = typeof criteria.googleUid === 'string' ? criteria.googleUid.trim() : '';
+  const targetTgId =
+    criteria.telegramId !== undefined && criteria.telegramId !== null
+      ? String(criteria.telegramId).trim()
+      : '';
+
+  if (typeof window !== 'undefined') {
+    const adminLists = [
+      ...readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY),
+      ...readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY),
+    ];
+    const match = adminLists.find((st) => {
+      if (!st || st.isDeleted) return false;
+      if (targetUid && st.id === targetUid) return true;
+      if (targetGoogleUid && st.googleUid === targetGoogleUid) return true;
+      if (targetTgId && st.telegramId && String(st.telegramId).trim() === targetTgId) return true;
+      if (cleanEmail && st.email && st.email.trim().toLowerCase() === cleanEmail) return true;
+      return false;
+    });
+    if (match) return match;
+  }
+  return null;
 }
 
 function findExistingAccountFromStore(
@@ -741,6 +959,11 @@ export function purgePersistentAccountData(identity: StudentIdentityKeysInput): 
     if (enrollmentStore[key]) {
       delete enrollmentStore[key];
       enrollChanged = true;
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem(`${STANDALONE_ENROLL_PREFIX}${key}`);
+      } catch {}
     }
   }
   if (enrollChanged) {

@@ -165,9 +165,6 @@ export function getVersionedCoverUrl(
   const clean = (rawUrl || '').trim();
   const ts = Number(version) || 0;
   if (!clean) {
-    if (courseId === 'course_default_1') {
-      return `/course-covers/course_default_1.jpg${ts ? `?v=${ts}` : ''}`;
-    }
     return '';
   }
   if (clean.startsWith('data:') || clean.startsWith('blob:')) {
@@ -335,6 +332,9 @@ export function getFallbackCourseCoverCandidates(
       pushUnique(cleanPrimary);
     }
     pushUnique(getImageProxyUrl(normalizedPrimary || cleanPrimary, versionToUse));
+    if (courseId && !cleanPrimary.startsWith('data:')) {
+      pushUnique(`/api/course-covers/${encodeURIComponent(courseId)}/image${versionToUse ? `?v=${versionToUse}` : ''}`);
+    }
     return candidates;
   }
 
@@ -387,9 +387,6 @@ export function getFallbackCourseCoverCandidates(
     pushUnique(normEntry || entry.imageUrl);
     pushUnique(getVersionedCoverUrl(courseId, normEntry || entry.imageUrl, entry.sourceVersion || versionToUse));
   }
-  if (courseId === 'course_default_1' && !primaryIsCustom) {
-    pushUnique(`/course-covers/course_default_1.jpg${versionToUse ? `?v=${versionToUse}` : ''}`);
-  }
 
   return candidates;
 }
@@ -410,11 +407,11 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
       isLikelyNonDirectImageUrl(currentUrl) ||
       isLegacyServerUploadsPath(currentUrl);
 
-    // Only replace course URL from local cache if current URL is invalid/generic OR local save has a strictly newer explicit sourceVersion
+    // Only replace course URL from local cache if current URL is invalid/generic OR local save has a strictly newer explicit sourceVersion AND remote also has an explicit version below it
     if (
       entry &&
       (!isGenericDefaultCoverUrl(entry.imageUrl) || Boolean(entry.dataUrl) || Boolean(entry.serverImageUrl)) &&
-      (currentIsInvalidOrGeneric || entrySourceVersion > courseVersion)
+      (currentIsInvalidOrGeneric || (courseVersion > 0 && entrySourceVersion > courseVersion))
     ) {
       const safeDirectEntryUrl =
         entry.imageUrl &&

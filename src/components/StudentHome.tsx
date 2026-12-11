@@ -91,6 +91,7 @@ import {
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
 import { loadCachedContentItems, saveCatalogToCache, syncCatalogFromFirestore } from '../utils/firestoreCache';
+import { saveStudentSessionDurable } from '../utils/studentSessionStore';
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
 import { FileOpenChoiceModal } from './FileOpenChoiceModal';
@@ -132,6 +133,8 @@ interface StudentHomeProps {
   onSecretTriggerAdmin: () => void;
   activeCourse?: CourseItem | null;
   onBackToCourses?: () => void;
+  onEditDisplayName?: () => void;
+  onEditAvatar?: () => void;
   currentThemeColor?: CourseThemeColor;
   onSelectThemeColor?: (color: CourseThemeColor) => void;
   customThemeHex?: string;
@@ -545,6 +548,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   onSecretTriggerAdmin,
   activeCourse,
   onBackToCourses,
+  onEditDisplayName,
+  onEditAvatar,
   currentThemeColor = 'default',
   onSelectThemeColor,
   customThemeHex,
@@ -1127,12 +1132,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     // 1. Instant local optimistic update
     setOptimisticWatchedVideoIds(updated);
 
-    // Persist in local student session immediately
-    try {
-      const updatedUser = { ...currentUser, watchedVideoIds: updated };
-      localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-    } catch {}
+    // Persist in local student session & persistent account backup immediately
+    saveStudentSessionDurable({ ...currentUser, watchedVideoIds: updated });
 
     // 2. Debounce & queue Firestore sync (prevents spam on rapid toggles and preserves offline/quota changes)
     scheduleWatchedVideoSync(videoId, !isCurrentlyWatched);
@@ -1143,11 +1144,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     if (optimisticWatchedVideoIds.includes(videoId)) return;
     const updated = [...optimisticWatchedVideoIds, videoId];
     setOptimisticWatchedVideoIds(updated);
-    try {
-      const updatedUser = { ...currentUser, watchedVideoIds: updated };
-      localStorage.setItem('raad_student_auth_session', JSON.stringify(updatedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(updatedUser));
-    } catch {}
+    saveStudentSessionDurable({ ...currentUser, watchedVideoIds: updated });
     scheduleWatchedVideoSync(videoId, true);
   };
 
@@ -1863,6 +1860,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             currentUser={currentUser}
             onLogout={onLogout}
             onNavigateToCourses={onBackToCourses}
+            onEditDisplayName={onEditDisplayName}
+            onEditAvatar={onEditAvatar}
             currentThemeColor={currentThemeColor}
             onSelectThemeColor={onSelectThemeColor || (() => {})}
             customThemeHex={customThemeHex}

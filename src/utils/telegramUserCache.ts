@@ -3,6 +3,51 @@ import { StudentUser } from '../types';
 const TG_PROFILES_CACHE_KEY = 'raad_cached_tg_profiles';
 const TG_SAVED_ACCOUNTS_KEY = 'raad_saved_telegram_accounts';
 const TG_PENDING_SYNC_KEY = 'raad_pending_tg_sync_profiles';
+const TG_ORIGINAL_PHOTOS_KEY = 'raad_tg_original_photos_v1';
+
+export function isLikelyTelegramProfilePhotoUrl(url?: string | null): boolean {
+  const s = typeof url === 'string' ? url.trim() : '';
+  if (!s) return false;
+  if (s.startsWith('raad-avatar:')) return false;
+  return s.startsWith('https://t.me/') || s.startsWith('https://cdn') || s.startsWith('http://') || s.startsWith('https://') || s.startsWith('data:image/');
+}
+
+export function saveTelegramOriginalPhotoUrl(
+  telegramId: string | number | undefined | null,
+  photoUrl?: string | null
+): void {
+  if (typeof window === 'undefined' || !telegramId) return;
+  const tgKey = String(telegramId).trim();
+  const cleanPhoto = typeof photoUrl === 'string' ? photoUrl.trim() : '';
+  if (!tgKey || !cleanPhoto || cleanPhoto.startsWith('raad-avatar:')) return;
+  // Save if it looks like a real Telegram photo (either http URL or explicit fetched data:image)
+  if (!cleanPhoto.startsWith('http://') && !cleanPhoto.startsWith('https://') && !cleanPhoto.startsWith('data:image/')) {
+    return;
+  }
+  const map = readJsonMap<string>(TG_ORIGINAL_PHOTOS_KEY);
+  if (map[tgKey] !== cleanPhoto) {
+    map[tgKey] = cleanPhoto;
+    writeJsonMap(TG_ORIGINAL_PHOTOS_KEY, map);
+  }
+}
+
+export function getTelegramOriginalPhotoUrl(
+  telegramId: string | number | undefined | null
+): string {
+  if (typeof window === 'undefined' || !telegramId) return '';
+  const tgKey = String(telegramId).trim();
+  if (!tgKey) return '';
+  const map = readJsonMap<string>(TG_ORIGINAL_PHOTOS_KEY);
+  const direct = (map[tgKey] || '').trim();
+  if (direct) return direct;
+
+  const cached = getCachedTelegramUser(tgKey);
+  if (cached?.telegramPhotoUrl) return String(cached.telegramPhotoUrl).trim();
+  if (cached?.photoUrl && !String(cached.photoUrl).startsWith('raad-avatar:') && !String(cached.photoUrl).startsWith('data:image/')) {
+    return String(cached.photoUrl).trim();
+  }
+  return '';
+}
 
 export interface SavedTelegramAccount {
   id: string | number;
@@ -71,8 +116,24 @@ export function saveCachedTelegramUser(user: StudentUser): SavedTelegramAccount[
   if (typeof window === 'undefined' || !user) return [];
   const tgId = user.telegramId ? String(user.telegramId).trim() : '';
   if (tgId) {
+    const rawUserPhoto = (user.photoUrl || user.avatarUrl || '').trim();
+    const rawTgPhoto = (user.telegramPhotoUrl || '').trim();
+    const storedOriginal =
+      rawTgPhoto ||
+      (rawUserPhoto && !rawUserPhoto.startsWith('raad-avatar:') && !rawUserPhoto.startsWith('data:image/')
+        ? rawUserPhoto
+        : getTelegramOriginalPhotoUrl(tgId));
+    if (storedOriginal) {
+      saveTelegramOriginalPhotoUrl(tgId, storedOriginal);
+    }
+
+    const enrichedUser: StudentUser = {
+      ...user,
+      ...(storedOriginal ? { telegramPhotoUrl: storedOriginal } : {}),
+    };
+
     const profiles = readJsonMap<StudentUser>(TG_PROFILES_CACHE_KEY);
-    profiles[tgId] = user;
+    profiles[tgId] = enrichedUser;
     writeJsonMap(TG_PROFILES_CACHE_KEY, profiles);
 
     try {
@@ -80,7 +141,7 @@ export function saveCachedTelegramUser(user: StudentUser): SavedTelegramAccount[
         id: tgId,
         name: user.name,
         username: user.telegramUsername || '',
-        photoUrl: user.photoUrl || '',
+        photoUrl: user.photoUrl || storedOriginal || '',
       };
       const raw = localStorage.getItem(TG_SAVED_ACCOUNTS_KEY);
       const currentList: SavedTelegramAccount[] = raw ? JSON.parse(raw) : [];
@@ -151,6 +212,13 @@ export function removeCachedTelegramUser(
 
   if (tgKey) {
     clearTelegramUserPendingSync(tgKey);
+    try {
+      const photosMap = readJsonMap<string>(TG_ORIGINAL_PHOTOS_KEY);
+      if (photosMap[tgKey]) {
+        delete photosMap[tgKey];
+        writeJsonMap(TG_ORIGINAL_PHOTOS_KEY, photosMap);
+      }
+    } catch {}
   }
 
   // Clear active local sessions if they belong to the deleted user
@@ -201,14 +269,29 @@ export function buildFallbackTelegramUser(params: {
   const telegramIdStr = String(params.telegramId).trim();
   const existing = params.forceFresh ? null : (params.existing || getCachedTelegramUser(telegramIdStr));
   const nowIso = new Date().toISOString();
+  const incomingPhoto = (params.photoUrl || '').trim();
+  if (incomingPhoto && !incomingPhoto.startsWith('raad-avatar:')) {
+    saveTelegramOriginalPhotoUrl(telegramIdStr, incomingPhoto);
+  }
+  const savedOriginal = incomingPhoto && !incomingPhoto.startsWith('raad-avatar:') && !incomingPhoto.startsWith('data:image/')
+    ? incomingPhoto
+    : (existing?.telegramPhotoUrl || getTelegramOriginalPhotoUrl(telegramIdStr) || '');
 
   if (existing) {
+    const existingPhoto = (existing.photoUrl || existing.avatarUrl || '').trim();
+    const hasCustomLocal =
+      existingPhoto.startsWith('raad-avatar:') || existingPhoto.startsWith('data:image/');
+    const resolvedPhoto = hasCustomLocal
+      ? existingPhoto
+      : incomingPhoto || existingPhoto || savedOriginal;
     return {
       ...existing,
+      authProvider: 'telegram',
       name: existing.name || params.name || `طالب_${telegramIdStr}`,
       telegramId: telegramIdStr,
       telegramUsername: params.username || existing.telegramUsername || '',
-      photoUrl: params.photoUrl || existing.photoUrl || '',
+      photoUrl: resolvedPhoto,
+      ...(savedOriginal ? { telegramPhotoUrl: savedOriginal } : {}),
       lastLoginAt: nowIso,
     };
   }
@@ -217,12 +300,14 @@ export function buildFallbackTelegramUser(params: {
 
   return {
     id: freshId,
+    authProvider: 'telegram',
     name: params.name || (params.username ? params.username : `طالب_${telegramIdStr}`),
     email: params.username ? `${params.username.toLowerCase()}@telegram.raad` : `tg_${telegramIdStr}@telegram.raad`,
     password: `tg_${telegramIdStr}_pass`,
     telegramId: telegramIdStr,
     telegramUsername: params.username || '',
-    photoUrl: params.photoUrl || '',
+    photoUrl: incomingPhoto,
+    ...(savedOriginal ? { telegramPhotoUrl: savedOriginal } : {}),
     daysAllowed: 0,
     isUnlimited: false,
     isVip: false,

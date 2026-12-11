@@ -11,6 +11,16 @@ import { exec } from 'child_process';
 import crypto from 'crypto';
 import net from 'net';
 import dns from 'dns/promises';
+import {
+  MAX_PROXY_PDF_ENTRIES,
+  PROXY_PDF_TTL_MS,
+  fetchExternalPdfBuffer,
+  proxiedPdfMemoryCache,
+} from './api/_pdfProxyCore';
+import {
+  fetchTelegramCurrentUserPhotoDataUrl,
+  syncUserEnrollmentsInDb,
+} from './api/_telegramCore';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore,
@@ -2904,7 +2914,7 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
       existingValid && Array.isArray(existingCached?.enrolledCourseIds)
         ? existingCached.enrolledCourseIds
         : [];
-    const mergedCourseIds = Array.from(
+    const mergedCourseIds: string[] = Array.from(
       new Set(
         (replaceEnrollments ? incomingCourseIds : [...existingCourseIds, ...incomingCourseIds])
           .filter((cid: unknown): cid is string => typeof cid === 'string')
@@ -2918,6 +2928,9 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
       telegramId: tgIdStr,
       enrolledCourseIds: mergedCourseIds,
     });
+    if (!String(user.id).startsWith('tg_') && mergedCourseIds.length > 0 && !isServerFirestoreQuotaBackedOff()) {
+      void syncUserEnrollmentsInDb(String(user.id), mergedCourseIds).catch(() => false);
+    }
     res.json({ ok: true, user: telegramUsersCache.get(tgIdStr), source: 'cached' });
     return;
   }
@@ -2937,12 +2950,16 @@ app.post('/api/telegram/resolve-user', async (req: Request, res: Response) => {
     if (deletedAt > 0 && parseIsoMs(cached.createdAt) <= deletedAt) {
       purgeTelegramUserFromServerCache(tgIdStr, cached.id);
     } else {
+      const existingCachedPhoto = String(cached.photoUrl || '').trim();
+      const hasCustomLocal =
+        existingCachedPhoto.startsWith('raad-avatar:') || existingCachedPhoto.startsWith('data:image/');
       res.json({
         ok: true,
         user: {
           ...cached,
           telegramUsername: username || cached.telegramUsername || '',
-          photoUrl: photoUrl || cached.photoUrl || '',
+          photoUrl: hasCustomLocal ? existingCachedPhoto : photoUrl || existingCachedPhoto,
+          ...(photoUrl ? { telegramPhotoUrl: photoUrl } : {}),
           lastLoginAt: new Date().toISOString(),
         },
         source: 'server-cache',
@@ -3301,6 +3318,30 @@ app.post('/api/telegram/purge-cached-user', (req: Request, res: Response) => {
   const purgedDir = purgeStudentFromServerDirectory({ userId: targetUserId, email: cleanEmail, telegramId: tgIdStr });
   const changed = purgedTg || purgedDir;
   res.json({ ok: true, purged: changed });
+});
+
+app.get('/api/telegram/user-photo', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const telegramId = String(req.query?.telegramId || '').trim();
+    if (!telegramId) {
+      res.status(400).json({ ok: false, error: 'Missing telegramId' });
+      return;
+    }
+    const botToken = await getTelegramBotToken();
+    if (!botToken) {
+      res.json({ ok: false, hasPhoto: false, missingToken: true });
+      return;
+    }
+    const dataUrl = await fetchTelegramCurrentUserPhotoDataUrl(botToken, telegramId);
+    if (!dataUrl) {
+      res.json({ ok: false, hasPhoto: false });
+      return;
+    }
+    res.json({ ok: true, hasPhoto: true, photoUrl: dataUrl });
+  } catch {
+    res.json({ ok: false, hasPhoto: false });
+  }
 });
 
 app.get('/api/students-directory/meta', async (req: Request, res: Response) => {
@@ -4393,6 +4434,48 @@ app.get('/api/image-proxy', async (req: Request, res: Response) => {
 
   res.setHeader('Content-Type', fetched.mimeType);
   res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  return res.send(fetched.buffer);
+});
+
+app.options('/api/pdf-proxy', (_req: Request, res: Response) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  return res.status(204).end();
+});
+
+app.get('/api/pdf-proxy', async (req: Request, res: Response) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl || !isSafeExternalImageUrl(rawUrl)) {
+    return res.status(400).end();
+  }
+
+  const cached = proxiedPdfMemoryCache.get(rawUrl);
+  if (cached && Date.now() - cached.cachedAt < PROXY_PDF_TTL_MS) {
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    return res.send(cached.buffer);
+  }
+
+  const fetched = await fetchExternalPdfBuffer(rawUrl);
+  if (!fetched) {
+    return res.status(404).end();
+  }
+
+  if (proxiedPdfMemoryCache.size >= MAX_PROXY_PDF_ENTRIES) {
+    const oldestKey = proxiedPdfMemoryCache.keys().next().value;
+    if (oldestKey) proxiedPdfMemoryCache.delete(oldestKey);
+  }
+  proxiedPdfMemoryCache.set(rawUrl, {
+    buffer: fetched.buffer,
+    mimeType: fetched.mimeType,
+    cachedAt: Date.now(),
+  });
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   return res.send(fetched.buffer);
 });

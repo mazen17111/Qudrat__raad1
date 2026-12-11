@@ -49,6 +49,8 @@ import {
   clearTelegramUserPendingSync,
   removeCachedTelegramUser,
   buildFallbackTelegramUser,
+  getTelegramOriginalPhotoUrl,
+  saveTelegramOriginalPhotoUrl,
 } from '../utils/telegramUserCache';
 import {
   checkLocalStudentLifecycle,
@@ -62,10 +64,10 @@ import {
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import {
   findPersistentStudentProfile,
-  mergeUserWithPersistentEnrollments,
+  mergeUserWithPersistentProfile,
   saveAccountEnrolledCourses,
-  savePersistentStudentProfile,
 } from '../utils/studentPersistenceFallback';
+import { saveStudentSessionDurable } from '../utils/studentSessionStore';
 import { queuePendingUserPatch } from '../utils/firestoreSyncQueue';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
@@ -153,6 +155,47 @@ async function queryWithTimeoutAndCacheFallback(
     }
     throw err;
   }
+}
+
+const EMAIL_VALIDATION_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function formatArabicAuthError(err: any, isSignUpMode: boolean): string {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+
+  if (code.includes('invalid-email')) {
+    return 'صيغة البريد الإلكتروني غير صحيحة، يرجى التحقق منها.';
+  }
+  if (code.includes('weak-password')) {
+    return 'كلمة المرور ضعيفة، يجب أن لا تقل عن 6 أحرف أو أرقام.';
+  }
+  if (code.includes('email-already-in-use')) {
+    return 'هذا البريد الإلكتروني مسجل بالفعل، يرجى تسجيل الدخول.';
+  }
+  if (code.includes('wrong-password') || code.includes('invalid-credential')) {
+    return 'كلمة المرور غير صحيحة أو لا تطابق الحساب المسجل.';
+  }
+  if (code.includes('user-not-found')) {
+    return 'لا يوجد حساب مسجل بهذا البريد الإلكتروني، يمكنك إنشاء حساب جديد.';
+  }
+  if (code.includes('too-many-requests')) {
+    return 'تم إرسال محاولات كثيرة متتالية، يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.';
+  }
+  if (code.includes('permission-denied') || msg.includes('permission')) {
+    return 'تعذر التحقق من صلاحيات الوصول للخادم حالياً، يرجى المحاولة مرة أخرى.';
+  }
+  if (isQuotaExceededError(err)) {
+    return 'الخادم يواجه ضغطاً مؤقتاً حالياً، يرجى المحاولة مرة أخرى بعد قليل أو استخدام الدخول عبر تليجرام.';
+  }
+  if (err instanceof AuthTimeoutError || msg.includes('timeout')) {
+    return 'انتهت مهلة الاتصال بالخادم، يرجى التأكد من الإنترنت والمحاولة مرة أخرى.';
+  }
+  if (isTransientFirestoreError(err) || code.includes('network')) {
+    return 'تعذر الاتصال بالخادم حالياً، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.';
+  }
+  return isSignUpMode
+    ? 'حدث خطأ غير متوقع أثناء إنشاء الحساب، يرجى مراجعة البيانات والمحاولة مرة أخرى.'
+    : 'حدث خطأ غير متوقع أثناء تسجيل الدخول، يرجى التأكد من البريد الإلكتروني وكلمة المرور والمحاولة مرة أخرى.';
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({
@@ -372,7 +415,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         isDefaultMistakesFolder: true,
       });
     }
-    const resolvedFresh = shouldForceFresh ? freshUser : mergeUserWithPersistentEnrollments(freshUser);
+    const resolvedFresh = shouldForceFresh ? freshUser : mergeUserWithPersistentProfile(freshUser);
     return { user: resolvedFresh };
   };
 
@@ -380,13 +423,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
     authenticatedUser: StudentUser,
     options?: { skipServerSync?: boolean }
   ) => {
-    const hydratedUser = mergeUserWithPersistentEnrollments(authenticatedUser);
-    savePersistentStudentProfile(hydratedUser);
-
-    try {
-      localStorage.setItem('raad_student_auth_session', JSON.stringify(hydratedUser));
-      localStorage.setItem('raad_student_session', JSON.stringify(hydratedUser));
-    } catch (e) {}
+    const hydratedUser = mergeUserWithPersistentProfile(authenticatedUser);
+    saveStudentSessionDurable(hydratedUser);
 
     const updatedAccounts = saveCachedTelegramUser(hydratedUser);
     if (updatedAccounts.length > 0) {
@@ -426,6 +464,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
       `طالب_${tgIdStr}`;
     const username = tgUser.username ? String(tgUser.username).trim() : '';
     const photoUrl = tgUser.photo_url ? String(tgUser.photo_url).trim() : '';
+    if (photoUrl) {
+      saveTelegramOriginalPhotoUrl(tgIdStr, photoUrl);
+    }
 
     try {
       // 0ms synchronous local ban/delete check before touching network
@@ -573,14 +614,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 const existingData = activeUserDoc.data() as Partial<StudentUser>;
                 const nextName = (firstName || lastName) ? fullName : (existingData.name || fullName);
                 const nextUsername = username || existingData.telegramUsername || '';
-                const nextPhotoUrl = photoUrl || existingData.photoUrl || '';
+                const existingSavedPhoto = (existingData.photoUrl || '').trim();
+                const hasCustomAvatar =
+                  existingSavedPhoto.startsWith('raad-avatar:') ||
+                  existingSavedPhoto.startsWith('data:image/');
+                const nextPhotoUrl = hasCustomAvatar
+                  ? existingSavedPhoto
+                  : (photoUrl || existingSavedPhoto);
+                const nextTelegramPhotoUrl =
+                  photoUrl || existingData.telegramPhotoUrl || getTelegramOriginalPhotoUrl(tgIdStr) || '';
                 const mergedUser: StudentUser = normalizeStudentPostBanReset({
                   ...(existingData as StudentUser),
                   id: activeUserDoc.id,
+                  authProvider: 'telegram',
                   name: nextName,
                   telegramId: tgIdStr,
                   telegramUsername: nextUsername,
                   photoUrl: nextPhotoUrl,
+                  ...(nextTelegramPhotoUrl ? { telegramPhotoUrl: nextTelegramPhotoUrl } : {}),
                   lastLoginAt: nowIso,
                 });
                 const hasNameDelta = Boolean(
@@ -604,6 +655,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 const newDocRef = doc(collection(db, 'users'));
                 const newUser: StudentUser = {
                   id: newDocRef.id,
+                  authProvider: 'telegram',
                   name: fullName,
                   email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${tgIdStr}@raad.platform`,
                   password: `auto_tg_${tgIdStr}`,
@@ -625,6 +677,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   telegramId: tgIdStr,
                   telegramUsername: username,
                   photoUrl,
+                  ...(photoUrl ? { telegramPhotoUrl: photoUrl } : {}),
                   createdAt: nowIso,
                   lastLoginAt: nowIso,
                 };
@@ -801,16 +854,29 @@ export const AuthView: React.FC<AuthViewProps> = ({
     if (loading) return;
 
     setError('');
-    const cleanEmail = email.trim().toLowerCase();
+    const rawEmail = email.trim();
+    const cleanEmail = rawEmail.toLowerCase();
+    const cleanName = name.trim();
 
     if (!cleanEmail || !password) {
       setError('يرجى كتابة البريد الإلكتروني وكلمة المرور');
       return;
     }
 
-    if (isSignUp && !name.trim()) {
-      setError('يرجى إدخال اسمك الكريم');
+    if (!EMAIL_VALIDATION_REGEX.test(cleanEmail)) {
+      setError('يرجى إدخال بريد إلكتروني صحيح (مثال: name@example.com)');
       return;
+    }
+
+    if (isSignUp) {
+      if (!cleanName || cleanName.length < 2) {
+        setError('يرجى إدخال اسمك الكريم (حرفين على الأقل)');
+        return;
+      }
+      if (password.length < 6) {
+        setError('كلمة المرور ضعيفة، يجب أن لا تقل عن 6 أحرف أو أرقام');
+        return;
+      }
     }
 
     ensureLegacyBansResetOnce();
@@ -818,7 +884,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
     setLoading(true);
 
     try {
-      const lifecycle = await checkStudentLifecycle({ email: cleanEmail });
+      const lifecycle = await checkStudentLifecycle({ email: cleanEmail }).catch(() =>
+        checkLocalStudentLifecycle({ email: cleanEmail })
+      );
       if (attemptId !== authSubmitAttemptRef.current) return;
 
       if (lifecycle.status === 'permanently_banned') {
@@ -830,11 +898,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
         const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
 
+        let userQueryFailed = false;
         const [bannedResult, userResult] = await Promise.all([
           queryWithTimeoutAndCacheFallback(bannedQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-banned-check').catch(
             () => ({ snap: { empty: true, docs: [], forEach: () => {} } as any, fromCache: true, timedOut: false })
           ),
-          queryWithTimeoutAndCacheFallback(userQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-duplicate-check'),
+          queryWithTimeoutAndCacheFallback(userQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-duplicate-check').catch(
+            () => {
+              userQueryFailed = true;
+              return { snap: { empty: true, docs: [], forEach: () => {} } as any, fromCache: true, timedOut: true };
+            }
+          ),
         ]);
 
         if (attemptId !== authSubmitAttemptRef.current) return;
@@ -847,7 +921,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
         let hasActiveExisting = false;
         let hasBannedDoc = false;
-        userResult.snap.docs.forEach((d) => {
+        userResult.snap.docs.forEach((d: any) => {
           const u = d.data() as Partial<StudentUser>;
           if (
             u.isDeleted &&
@@ -876,6 +950,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
           return;
         }
 
+        // Also check local fallback accounts when remote query was from cache or timed out
+        if (!hasActiveExisting && (userQueryFailed || userResult.fromCache || userResult.timedOut)) {
+          const localDup = findPersistentStudentProfile({ email: cleanEmail });
+          if (localDup && !localDup.isDeleted) {
+            const isStaleDeleted = deletedAt > 0 && parseIsoTimestampMs(localDup.createdAt) <= deletedAt;
+            if (!isStaleDeleted) {
+              hasActiveExisting = true;
+            }
+          }
+        }
+
         if (hasActiveExisting) {
           setError('هذا البريد الإلكتروني مسجل بالفعل، يرجى تسجيل الدخول');
           return;
@@ -889,7 +974,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         const nowIso = new Date().toISOString();
         const newUser: StudentUser = {
           id: newUserRef.id,
-          name: name.trim(),
+          authProvider: 'email',
+          name: cleanName,
           email: cleanEmail,
           password: password,
           daysAllowed: 0,
@@ -917,18 +1003,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
           title: 'مجلد الأخطاء',
           isDefaultMistakesFolder: true,
         });
-        savePersistentStudentProfile(newUser);
-        try {
-          localStorage.setItem('raad_student_auth_session', JSON.stringify(newUser));
-          localStorage.setItem('raad_student_session', JSON.stringify(newUser));
-        } catch {}
+        saveStudentSessionDurable(newUser);
 
         const createRes = await runResilientFirestoreWrite(
           () => setDoc(newUserRef, newUser),
           OperationType.CREATE,
           `users/${newUser.id}`,
           AUTH_WRITE_FAST_WAIT_MS
-        );
+        ).catch(() => ({ synced: false }));
         if (!createRes.synced) {
           queuePendingUserPatch({
             userId: newUser.id,
@@ -940,11 +1022,37 @@ export const AuthView: React.FC<AuthViewProps> = ({
         onSuccessAuth(newUser);
       } else {
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
-        const userResult = await queryWithTimeoutAndCacheFallback(
+        let queryError: any = null;
+        let userResult = await queryWithTimeoutAndCacheFallback(
           userQuery,
           AUTH_QUERY_TIMEOUT_MS,
           'signin-user-lookup'
-        );
+        ).catch((err) => {
+          queryError = err;
+          return {
+            snap: { empty: true, docs: [], forEach: () => {} } as any,
+            fromCache: true,
+            timedOut: err instanceof AuthTimeoutError,
+          };
+        });
+
+        // Fallback lookup for legacy mixed-case emails saved from Admin panel if lowercase lookup was empty
+        if (
+          userResult.snap.empty &&
+          rawEmail !== cleanEmail &&
+          !isQuotaExceededActive() &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          const mixedCaseResult = await queryWithTimeoutAndCacheFallback(
+            query(collection(db, 'users'), where('email', '==', rawEmail)),
+            3000,
+            'signin-user-lookup-mixed'
+          ).catch(() => null);
+          if (mixedCaseResult && !mixedCaseResult.snap.empty) {
+            userResult = mixedCaseResult;
+            queryError = null;
+          }
+        }
 
         if (attemptId !== authSubmitAttemptRef.current) return;
 
@@ -952,7 +1060,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
 
         if (userSnap.empty) {
-          if (!userResult.fromCache && !userResult.timedOut) {
+          if (!userResult.fromCache && !userResult.timedOut && !queryError) {
             try {
               const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
               const bannedRes = await queryWithTimeoutAndCacheFallback(
@@ -981,27 +1089,25 @@ export const AuthView: React.FC<AuthViewProps> = ({
             }
             const nowIso = new Date().toISOString();
             const restoredUser = normalizeStudentPostBanReset(
-              mergeUserWithPersistentEnrollments({
+              mergeUserWithPersistentProfile({
                 ...localAccount,
+                authProvider: 'email',
                 lastLoginAt: nowIso,
               })
             );
-            savePersistentStudentProfile(restoredUser);
-            try {
-              localStorage.setItem('raad_student_auth_session', JSON.stringify(restoredUser));
-              localStorage.setItem('raad_student_session', JSON.stringify(restoredUser));
-            } catch {}
+            saveStudentSessionDurable(restoredUser);
             onSuccessAuth(restoredUser);
             return;
           }
 
-          if (isQuotaExceededActive()) {
-            setError('');
-            setShowUnderDevModal(true);
+          if (queryError) {
+            setError(formatArabicAuthError(queryError, false));
+          } else if (isQuotaExceededActive()) {
+            setError('الخادم يواجه ضغطاً مؤقتاً حالياً ولا توجد نسخة محلية لهذا الحساب على جهازك — يرجى المحاولة لاحقاً أو الدخول عبر تليجرام.');
           } else if (userResult.timedOut) {
             setError('استغرقت استجابة الخادم وقتاً طويلاً، يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
           } else {
-            setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو الحساب غير موجود');
+            setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو لم يتم العثور على حساب مسجل بهذا البريد.');
           }
           return;
         }
@@ -1009,7 +1115,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         let foundUser: StudentUser | null = null;
         let foundDeleted = false;
         let foundNormalDeletedStale = false;
-        userSnap.forEach((d) => {
+        userSnap.forEach((d: any) => {
           const rawData = d.data() as Partial<StudentUser> | undefined;
           const u = { ...(rawData || {}), id: d.id } as StudentUser;
           if (
@@ -1033,7 +1139,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
           if (u.password === password) {
-            foundUser = normalizeStudentPostBanReset(u);
+            foundUser = normalizeStudentPostBanReset({ ...u, authProvider: 'email' });
           }
         });
 
@@ -1056,15 +1162,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
         const nowIso = new Date().toISOString();
         const rawAuthenticatedUser: StudentUser = normalizeStudentPostBanReset({
           ...(foundUser as StudentUser),
+          authProvider: 'email',
           lastLoginAt: nowIso,
         });
-        const authenticatedUser = mergeUserWithPersistentEnrollments(rawAuthenticatedUser);
-        savePersistentStudentProfile(authenticatedUser);
-
-        try {
-          localStorage.setItem('raad_student_auth_session', JSON.stringify(authenticatedUser));
-          localStorage.setItem('raad_student_session', JSON.stringify(authenticatedUser));
-        } catch {}
+        const authenticatedUser = mergeUserWithPersistentProfile(rawAuthenticatedUser);
+        saveStudentSessionDurable(authenticatedUser);
 
         const hadExtraPersistedCourses =
           (authenticatedUser.enrolledCourseIds?.length || 0) >
@@ -1095,19 +1197,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
     } catch (err: any) {
       if (attemptId !== authSubmitAttemptRef.current || !isMountedRef.current) return;
-
-      if (err instanceof AuthTimeoutError) {
-        setError('انتهت مهلة الاتصال بالخادم، يرجى المحاولة مرة أخرى.');
-      } else if (isQuotaExceededError(err)) {
+      console.error('Auth Error:', err);
+      if (isQuotaExceededError(err)) {
         handleFirestoreError(err, OperationType.GET, 'users');
-        setError('');
-        setShowUnderDevModal(true);
-      } else if (isTransientFirestoreError(err)) {
-        setError('تعذر الاتصال بقاعدة البيانات حالياً، يرجى التحقق من الإنترنت والمحاولة مرة أخرى.');
-      } else {
-        console.error('Auth Error:', err);
-        setError('تعذر إتمام عملية الدخول حالياً، يرجى المحاولة مرة أخرى.');
       }
+      setError(formatArabicAuthError(err, isSignUp));
     } finally {
       if (isMountedRef.current && attemptId === authSubmitAttemptRef.current) {
         setLoading(false);

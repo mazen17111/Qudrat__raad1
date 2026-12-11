@@ -817,6 +817,8 @@ export async function registerStudentLifecycleAction(params: {
   return ts;
 }
 
+let lifecycleEndpointUnavailable = false;
+
 export async function checkStudentLifecycle(params: {
   userId?: string | null;
   email?: string | null;
@@ -826,10 +828,13 @@ export async function checkStudentLifecycle(params: {
   if (local.status === 'permanently_banned') {
     return local;
   }
+  if (lifecycleEndpointUnavailable) {
+    return local;
+  }
 
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2000);
+    const timer = window.setTimeout(() => controller.abort(), 1600);
     const res = await fetch('/api/student-lifecycle/check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -841,7 +846,17 @@ export async function checkStudentLifecycle(params: {
       signal: controller.signal,
     }).finally(() => window.clearTimeout(timer));
 
+    if (res.status === 404 || res.status === 405) {
+      lifecycleEndpointUnavailable = true;
+      return local;
+    }
+
     if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        lifecycleEndpointUnavailable = true;
+        return local;
+      }
       const remote = await res.json();
       if (remote?.status === 'permanently_banned') {
         // Mirror permanent ban into local registry for offline speed

@@ -13,6 +13,7 @@ import {
   where,
   getDocs,
   addDoc,
+  arrayUnion,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -215,6 +216,123 @@ export async function getActiveBotUsername(botToken: string): Promise<string> {
   return DEFAULT_BOT_USERNAME;
 }
 
+function downloadTelegramFileAsDataUrl(fileUrl: string, timeoutMs = 3500): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const req = https.get(fileUrl, { timeout: timeoutMs }, (resp) => {
+        if (!resp.statusCode || resp.statusCode < 200 || resp.statusCode >= 300) {
+          resp.resume();
+          resolve(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const maxBytes = 512 * 1024; // Cap inline avatar buffer at 512KB
+        resp.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes <= maxBytes) {
+            chunks.push(chunk);
+          }
+        });
+        resp.on('end', () => {
+          if (totalBytes === 0 || totalBytes > maxBytes) {
+            resolve(null);
+            return;
+          }
+          const ctypeHeader = String(resp.headers['content-type'] || '').toLowerCase();
+          const mime =
+            ctypeHeader.startsWith('image/png') || fileUrl.endsWith('.png')
+              ? 'image/png'
+              : ctypeHeader.startsWith('image/webp') || fileUrl.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+          const buf = Buffer.concat(chunks);
+          resolve(`data:${mime};base64,${buf.toString('base64')}`);
+        });
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(null);
+      });
+      req.on('error', () => resolve(null));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Fetches a Telegram user's current profile photo via Bot API on the server
+ * and returns a compact base64 data URI without ever exposing the bot token to clients.
+ */
+export async function fetchTelegramCurrentUserPhotoDataUrl(
+  botToken: string,
+  telegramId: string | number
+): Promise<string | null> {
+  const tgStr = String(telegramId || '').trim();
+  if (!botToken || !tgStr) return null;
+  const userIdArg = /^\d+$/.test(tgStr) ? Number(tgStr) : tgStr;
+  const photosResp = await telegramBotApi<{
+    total_count?: number;
+    photos?: Array<Array<{ file_id: string; width?: number; height?: number }>>;
+  }>(botToken, 'getUserProfilePhotos', { user_id: userIdArg, limit: 1 }, 3200);
+
+  if (!photosResp?.ok || !Array.isArray(photosResp.result?.photos) || photosResp.result.photos.length === 0) {
+    return null;
+  }
+  const sizes = photosResp.result.photos[0];
+  if (!Array.isArray(sizes) || sizes.length === 0) return null;
+  // Prefer medium size (~160px–320px) for fast load and compact storage
+  const picked = sizes.length >= 2 ? sizes[Math.min(sizes.length - 1, 1)] : sizes[0];
+  if (!picked?.file_id) return null;
+
+  const fileResp = await telegramBotApi<{ file_path?: string }>(
+    botToken,
+    'getFile',
+    { file_id: picked.file_id },
+    2600
+  );
+  const filePath = fileResp?.ok ? String(fileResp.result?.file_path || '').trim() : '';
+  if (!filePath) return null;
+
+  return await downloadTelegramFileAsDataUrl(
+    `https://api.telegram.org/file/bot${botToken}/${filePath}`
+  );
+}
+
+export async function syncUserEnrollmentsInDb(
+  userId: string,
+  courseIds: string[]
+): Promise<boolean> {
+  const cleanId = String(userId || '').trim();
+  const cleanCourses = Array.from(
+    new Set(
+      (Array.isArray(courseIds) ? courseIds : [])
+        .filter((c): c is string => typeof c === 'string')
+        .map((c) => c.trim())
+        .filter(Boolean)
+    )
+  );
+  if (!cleanId || cleanId.startsWith('tg_') || cleanCourses.length === 0) return false;
+  try {
+    const db = getDb();
+    await withTimeout(
+      setDoc(
+        doc(db, 'users', cleanId),
+        {
+          enrolledCourseIds: arrayUnion(...cleanCourses),
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ),
+      1500
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getSigningKey(botToken?: string | null): string {
   const base = process.env.SESSION_SECRET || botToken || '';
   if (!base) return 'raad-fallback-ephemeral';
@@ -374,8 +492,10 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
   lastName?: string;
   username?: string;
   photoUrl?: string;
+  telegramPhotoUrl?: string;
   chatId?: string | number;
   phone?: string;
+  enrolledCourseIds?: string[];
 }): Promise<{ user: any; blocked?: boolean; permanent?: boolean }> {
   const db = getDb();
   const tgIdStr = String(params.telegramId).trim();
@@ -383,8 +503,17 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
   const lastName = (params.lastName || '').trim();
   const username = (params.username || '').trim();
   const photoUrl = (params.photoUrl || '').trim();
+  const explicitTgPhoto = (params.telegramPhotoUrl || '').trim();
   const resolvedChatId = params.chatId ? String(params.chatId).trim() : '';
   const resolvedPhone = normalizePhoneNumber(params.phone) || '';
+  const incomingCourses = Array.from(
+    new Set(
+      (Array.isArray(params.enrolledCourseIds) ? params.enrolledCourseIds : [])
+        .filter((c): c is string => typeof c === 'string')
+        .map((c) => c.trim())
+        .filter(Boolean)
+    )
+  );
   const fullName =
     [firstName, lastName].filter(Boolean).join(' ') || username || `طالب_${tgIdStr}`;
   const nowIso = new Date().toISOString();
@@ -424,13 +553,30 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
 
     if (userDoc) {
       const existingData = userDoc.data();
+      const existingCourses = Array.isArray(existingData.enrolledCourseIds)
+        ? existingData.enrolledCourseIds
+            .filter((c: unknown): c is string => typeof c === 'string')
+            .map((c: string) => c.trim())
+            .filter(Boolean)
+        : [];
+      const mergedCourses = Array.from(new Set([...existingCourses, ...incomingCourses]));
+      const existingSavedPhoto = String(existingData.photoUrl || '').trim();
+      const hasCustomAvatar =
+        existingSavedPhoto.startsWith('raad-avatar:') || existingSavedPhoto.startsWith('data:image/');
+      const nextPhotoUrl = hasCustomAvatar ? existingSavedPhoto : photoUrl || existingSavedPhoto;
+      const nextTgPhotoUrl =
+        explicitTgPhoto || photoUrl || String(existingData.telegramPhotoUrl || '').trim();
+
       const resolvedUser = {
         ...existingData,
         id: userDoc.id,
+        authProvider: 'telegram',
         name: firstName || lastName ? fullName : existingData.name || fullName,
         telegramId: tgIdStr,
         telegramUsername: username || existingData.telegramUsername || '',
-        photoUrl: photoUrl || existingData.photoUrl || '',
+        photoUrl: nextPhotoUrl,
+        ...(nextTgPhotoUrl ? { telegramPhotoUrl: nextTgPhotoUrl } : {}),
+        enrolledCourseIds: mergedCourses,
         telegramChatId: resolvedChatId || existingData.telegramChatId || '',
         phone: resolvedPhone || existingData.phone || '',
         lastLoginAt: nowIso,
@@ -442,6 +588,12 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       }
       if (resolvedUser.photoUrl !== (existingData.photoUrl || '')) {
         patch.photoUrl = resolvedUser.photoUrl;
+      }
+      if (nextTgPhotoUrl && nextTgPhotoUrl !== String(existingData.telegramPhotoUrl || '')) {
+        patch.telegramPhotoUrl = nextTgPhotoUrl;
+      }
+      if (mergedCourses.length > existingCourses.length) {
+        patch.enrolledCourseIds = mergedCourses;
       }
       if (resolvedChatId && resolvedChatId !== String(existingData.telegramChatId || '')) {
         patch.telegramChatId = resolvedChatId;
@@ -465,6 +617,7 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
 
     const newUserData = {
       name: fullName,
+      authProvider: 'telegram',
       email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${tgIdStr}@raad.platform`,
       password: `auto_tg_${tgIdStr}`,
       daysAllowed: 0,
@@ -480,13 +633,14 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       watchedVideoIds: [],
       totalExamsTaken: 0,
       averageScore: 0,
-      enrolledCourseIds: [],
+      enrolledCourseIds: incomingCourses,
       preferredThemeColor: 'default',
       telegramId: tgIdStr,
       telegramChatId: resolvedChatId,
       telegramUsername: username,
       phone: resolvedPhone,
       photoUrl,
+      ...(explicitTgPhoto || photoUrl ? { telegramPhotoUrl: explicitTgPhoto || photoUrl } : {}),
       createdAt: nowIso,
       lastLoginAt: nowIso,
     };
@@ -516,6 +670,7 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
   } catch {
     const fallbackUser = {
       id: `tg_${tgIdStr}`,
+      authProvider: 'telegram',
       name: fullName,
       email: username ? `${username.toLowerCase()}@telegram.user` : `tg_${tgIdStr}@raad.platform`,
       password: `auto_tg_${tgIdStr}`,
@@ -532,13 +687,14 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       watchedVideoIds: [],
       totalExamsTaken: 0,
       averageScore: 0,
-      enrolledCourseIds: [],
+      enrolledCourseIds: incomingCourses,
       preferredThemeColor: 'default',
       telegramId: tgIdStr,
       telegramChatId: resolvedChatId,
       telegramUsername: username,
       phone: resolvedPhone,
       photoUrl,
+      ...(explicitTgPhoto || photoUrl ? { telegramPhotoUrl: explicitTgPhoto || photoUrl } : {}),
       createdAt: nowIso,
       lastLoginAt: nowIso,
     };
