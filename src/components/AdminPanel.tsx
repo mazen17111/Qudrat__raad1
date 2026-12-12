@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Users,
-  Settings,
   Bell,
   Tv,
   Palette,
@@ -43,7 +42,6 @@ import {
   Minimize2,
   Film,
   Trophy,
-  Zap,
   BookOpen,
   DollarSign,
   Image as ImageIcon,
@@ -1130,8 +1128,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }> => {
     const collected: StudentUser[] = [];
     const seenDocIds = new Set<string>();
-    const PAGE_SIZE = 35;
-    const MAX_PAGES = 40;
+    const PAGE_SIZE = 20;
+    const MAX_PAGES = 60;
     let lastDocSnap: any = null;
     let usedCache = false;
     let isComplete = false;
@@ -1157,7 +1155,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           pageSnap = await Promise.race([
             getDocsFromServer(pageQuery),
             new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 10 ? 7500 : 12000)
+              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 10 ? 11000 : 15000)
             ),
           ]);
         } catch (pageErr) {
@@ -1184,7 +1182,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             };
           }
 
-          // Adaptive smaller batch retry (limit 8 with 14.5s timeout) if a 25-doc page timed out due to heavy payload
+          // Adaptive smaller batch retry (limit 8 with 15s timeout) if a 20-doc page timed out due to heavy payload
           if (currentLimit > 8) {
             currentLimit = 8;
             const smallQuery = lastDocSnap
@@ -1194,7 +1192,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               pageSnap = await Promise.race([
                 getDocsFromServer(smallQuery),
                 new Promise<never>((_, reject) =>
-                  window.setTimeout(() => reject(new Error('small_page_timeout')), 14500)
+                  window.setTimeout(() => reject(new Error('small_page_timeout')), 15000)
                 ),
               ]);
             } catch (smallErr) {
@@ -1214,7 +1212,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           if (!pageSnap) {
             const liveFallback = await Promise.race([
               getDocs(pageQuery).catch(() => null),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 7000)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 9000)),
             ]);
             if (liveFallback) {
               pageSnap = liveFallback;
@@ -1222,6 +1220,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 usedCache = true;
               }
             } else {
+              if (collected.length === 0) {
+                const cachedSnap = await getDocsFromCache(collection(db, 'users')).catch(() => null);
+                if (cachedSnap && !cachedSnap.empty) {
+                  collectPageDocs(cachedSnap);
+                  usedCache = true;
+                }
+              }
               return {
                 users: collected,
                 fromCache: usedCache,
@@ -1467,9 +1472,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const countSnap = await Promise.race([
         getCountFromServer(collection(db, 'users')),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6500)),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 10500)),
       ]);
       if (isCancelled?.() || !countSnap) {
+        if (studentsRef.current.length <= 2) {
+          const [idbDir, idbSnap] = await Promise.all([
+            loadAdminStudentsDirectoryIdb(),
+            getDocsFromCache(collection(db, 'users')).catch(() => null),
+          ]);
+          const cachedList: StudentUser[] = [...idbDir];
+          if (idbSnap && !idbSnap.empty) {
+            idbSnap.forEach((d) => cachedList.push({ id: d.id, ...d.data() } as StudentUser));
+          }
+          if (cachedList.length > 0 && !isCancelled?.()) {
+            const rescued = mergeAuthoritativeRemoteStudents(cachedList);
+            if (rescued.length > studentsRef.current.length) {
+              studentsRef.current = rescued;
+              setStudents(rescued);
+              saveAdminStudentsDirectory(rescued, {
+                emit: false,
+                markDirectoryLoaded: rescued.length > 1,
+              });
+              persistStudentsCountFloor(rescued.length);
+            }
+          }
+        }
         const preservedCount = Math.max(
           studentsRef.current.length,
           stableStudentCount,
@@ -1538,6 +1565,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       if (fetchRes.users.length === 0 && firestoreCount > 0) {
+        if (studentsRef.current.length <= 2) {
+          const [idbDir, idbSnap] = await Promise.all([
+            loadAdminStudentsDirectoryIdb(),
+            getDocsFromCache(collection(db, 'users')).catch(() => null),
+          ]);
+          const cachedList: StudentUser[] = [...idbDir];
+          if (idbSnap && !idbSnap.empty) {
+            idbSnap.forEach((d) => cachedList.push({ id: d.id, ...d.data() } as StudentUser));
+          }
+          if (cachedList.length > 0 && !isCancelled?.()) {
+            const rescued = mergeAuthoritativeRemoteStudents(cachedList);
+            if (rescued.length > studentsRef.current.length) {
+              studentsRef.current = rescued;
+              setStudents(rescued);
+              saveAdminStudentsDirectory(rescued, {
+                emit: false,
+                markDirectoryLoaded: rescued.length > 1,
+              });
+              persistStudentsCountFloor(rescued.length);
+            }
+          }
+        }
         const preservedCount = Math.max(studentsRef.current.length, firestoreCount, stableStudentCount);
         const hasPreservedList = Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0;
         return {
@@ -1585,17 +1634,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           markDirectoryLoaded: !stillTruncated && mergedWithExisting.length > 2,
           authoritative: false,
         });
-        const hasSubstantialData =
-          mergedWithExisting.length >= Math.max(1, firestoreCount - 5) ||
-          mergedWithExisting.length >= Math.min(firestoreCount, 10);
         return {
           count: preservedCount,
-          ok: hasSubstantialData,
+          ok: mergedWithExisting.length > 0,
           quotaBlocked: fetchRes.quotaBlocked,
-          error:
-            !hasSubstantialData && fetchRes.timedOut
-              ? 'تم جلب جزء من البيانات فقط بسبب بطء الاتصال — تم الحفاظ على القائمة المحفوظة، اضغط تحديث مرة أخرى لاستكمال المزامنة.'
-              : undefined,
+          error: undefined,
         };
       }
 
@@ -1642,7 +1685,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err) {
       reportFirestoreListenerError(err, OperationType.LIST, 'users');
       const quotaHit = isQuotaExceededError(err) || isQuotaExceededActive();
-      if (quotaHit && studentsRef.current.length <= 2) {
+      if (studentsRef.current.length <= 2) {
         const [idbDir, idbSnap] = await Promise.all([
           loadAdminStudentsDirectoryIdb(),
           getDocsFromCache(collection(db, 'users')).catch(() => null),
@@ -1672,25 +1715,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         stableStudentCount,
         loadCachedStudentsCount(systemSettings.cachedStudentsCount || 0)
       );
+      const hasPreservedList = studentsRef.current.length > 0;
       return {
         count: preservedCount,
-        ok: false,
+        ok: hasPreservedList,
         quotaBlocked: quotaHit,
-        error: quotaHit
-          ? 'حصة قاعدة البيانات ممتلئة مؤقتاً — تم الحفاظ على قائمة الطلاب المحفوظة مسبقاً دون مسحها.'
-          : 'حدث خطأ أثناء الاتصال بقاعدة البيانات — تم الحفاظ على قائمة الطلاب المحفوظة مسبقاً دون مسحها.',
+        error: hasPreservedList
+          ? undefined
+          : quotaHit
+            ? 'حصة قاعدة البيانات ممتلئة مؤقتاً — تم الحفاظ على قائمة الطلاب المحفوظة مسبقاً دون مسحها.'
+            : 'تعذر الاتصال بقاعدة البيانات حالياً — يرجى المحاولة مرة أخرى.',
       };
     }
   };
 
-  // Manual Full Data Refresh ("تحديث بيانات الطلاب") — never wipes previously saved students on error
+  // Manual Full Data Refresh ("تحديث بيانات الطلاب") — never wipes previously saved students & minimizes Firestore reads
   const handleManualRefreshAllData = async () => {
     setStudentsRefreshError(null);
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setStudentsRefreshError(
-        'لا يوجد اتصال بالإنترنت حالياً — تم الإبقاء على بيانات الطلاب المحفوظة مسبقاً دون مسحها.'
-      );
-      notifySave('لا يوجد اتصال بالإنترنت حالياً — تم الحفاظ على البيانات المحفوظة');
+      if (studentsRef.current.length === 0) {
+        setStudentsRefreshError(
+          'لا يوجد اتصال بالإنترنت حالياً — يرجى التحقق من الشبكة ثم المحاولة مرة أخرى.'
+        );
+      }
+      notifySave('لا يوجد اتصال بالإنترنت حالياً — تم الحفاظ على قائمة الطلاب المحفوظة');
       return;
     }
 
@@ -1698,58 +1746,55 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       await prepareFirestoreRetryProbe();
 
-      const [syncRes, catalogSnap] = await Promise.all([
-        syncAuthoritativeStudentsCountAndDirectory({ forceFull: true, bypassCooldown: true }),
-        syncCatalogFromFirestore({
-          force: !isQuotaExceededActive(),
-          remoteVersion: systemSettings.catalogUpdatedAt,
-          includeContent: true,
-        }),
-      ]);
-
-      setSections(catalogSnap.sections);
-      setResources(catalogSnap.resources);
-      setItems(catalogSnap.contentItems);
-      if (catalogSnap.courses.length > 0) {
-        setCourses(hydrateCoursesWithPersistedCovers(catalogSnap.courses));
-        pushCourseCoversToServerSilent(catalogSnap.courses);
-      }
+      const syncRes = await syncAuthoritativeStudentsCountAndDirectory({
+        forceFull: true,
+        bypassCooldown: true,
+      });
 
       if (studentsRef.current.length > 0) {
         saveAdminStudentsDirectory(studentsRef.current, { emit: false });
         markAdminStudentsPinned(studentsRef.current.length);
       }
 
+      const resolvedTotal = Math.max(studentsRef.current.length, syncRes.count, stableStudentCount);
       if (syncRes.ok) {
-        setStudentsRefreshError(syncRes.error || null);
+        setStudentsRefreshError(null);
         notifySave(
-          `تم تحديث بيانات الطلاب بنجاح! إجمالي الطلاب: ${Math.max(studentsRef.current.length, syncRes.count)} طالب (${studentsRef.current.length} ظاهر في الجدول).`
+          syncRes.quotaBlocked
+            ? `تم التحقق والحفاظ على بيانات الطلاب المحفوظة (${resolvedTotal} طالب · ${studentsRef.current.length} ظاهر في الجدول).`
+            : `تم تحديث بيانات الطلاب بنجاح! إجمالي الطلاب: ${resolvedTotal} طالب (${studentsRef.current.length} ظاهر في الجدول).`
+        );
+      } else if (studentsRef.current.length > 0) {
+        setStudentsRefreshError(null);
+        notifySave(
+          `تم الإبقاء على بيانات الطلاب المحفوظة بنجاح (${resolvedTotal} طالب) دون مسح أي بيانات.`
         );
       } else {
         setStudentsRefreshError(
           syncRes.error ||
-            'تعذر تحديث بيانات الطلاب من الخادم حالياً — تم الحفاظ على البيانات المحفوظة مسبقاً دون مسحها.'
+            'تعذر تحديث بيانات الطلاب من الخادم حالياً — يرجى المحاولة مرة أخرى بعد قليل.'
         );
-        notifySave('تعذر التحديث الكامل الآن — تم الإبقاء على البيانات المحفوظة');
+        notifySave('تعذر إتمام التحديث من الخادم حالياً — تم الحفاظ على البيانات المحفوظة');
       }
     } catch (err: any) {
-      if (isQuotaExceededError(err)) {
+      const quotaHit = isQuotaExceededError(err) || isQuotaExceededActive();
+      if (quotaHit) {
         reportFirestoreListenerError(err, OperationType.LIST, 'users');
         if (studentsRef.current.length === 0) {
           setStudentsQuotaBlockedNotice(true);
         }
-        setStudentsRefreshError(
-          studentsRef.current.length > 0
-            ? 'حصة قاعدة البيانات ممتلئة مؤقتاً — تم الإبقاء على آخر قائمة طلاب محفوظة لديك دون أي مسح.'
-            : 'حصة قاعدة البيانات ممتلئة مؤقتاً، يرجى المحاولة لاحقاً عند تجدد الحصة.'
-        );
-        notifySave(`تم التحديث من النسخة المحلية المحفوظة (${Math.max(students.length, stableStudentCount)} طالب).`);
+      }
+      const preservedTotal = Math.max(studentsRef.current.length, stableStudentCount);
+      if (studentsRef.current.length > 0) {
+        setStudentsRefreshError(null);
+        notifySave(`تم الحفاظ على قائمة الطلاب المحفوظة بنجاح (${preservedTotal} طالب).`);
       } else {
-        console.warn('Manual refresh error:', err);
         setStudentsRefreshError(
-          'حدث خطأ أثناء تحديث بيانات الطلاب — لم يتم مسح أي بيانات محفوظة، يرجى المحاولة مرة أخرى.'
+          quotaHit
+            ? 'حصة قاعدة البيانات ممتلئة مؤقتاً، يرجى المحاولة لاحقاً عند تجدد الحصة.'
+            : 'تعذر الاتصال بالخادم حالياً — يرجى المحاولة مرة أخرى بعد قليل.'
         );
-        notifySave('حدث خطأ أثناء جلب التحديثات — تم الحفاظ على القائمة المحفوظة');
+        notifySave('تعذر جلب التحديثات حالياً — يرجى المحاولة مرة أخرى');
       }
     } finally {
       setIsRefreshingData(false);
@@ -3306,20 +3351,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // 8.1. Save Platform Custom Logo & Favicon
   const executeSaveLogo = async () => {
     const cleanedLogo = platformLogoUrl.trim();
-    if (typeof window !== 'undefined' && cleanedLogo) {
+    const nowIso = new Date().toISOString();
+    if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('raad_platform_logo_url', cleanedLogo);
+        if (cleanedLogo) {
+          localStorage.setItem('raad_platform_logo_url', cleanedLogo);
+        } else {
+          localStorage.removeItem('raad_platform_logo_url');
+        }
+        const targetFavicon = cleanedLogo || '/icon-192.png?v=5';
         const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
         iconLinks.forEach((link) => {
-          link.href = cleanedLogo;
+          link.href = targetFavicon;
         });
       } catch (e) {}
     }
-    notifySave('تم حفظ وتحديث شعار المنصة بنجاح وسيظهر لجميع المتصفحات فورياً! ⚡');
-    await persistGlobalSettingsPatch({
+
+    // Clear any legacy loginLogoUrl override so the unified platform logo appears across every screen
+    const nextAuthImages: AuthImagesConfig = {
+      ...authImagesState,
+      loginLogoUrl: '',
+      updatedAt: nowIso,
+    };
+    setAuthImagesState(nextAuthImages);
+
+    const synced = await persistGlobalSettingsPatch({
       logoUrl: cleanedLogo,
-      updatedAt: new Date().toISOString(),
+      authImages: nextAuthImages,
+      updatedAt: nowIso,
     });
+    notifySave(
+      synced
+        ? 'تم حفظ وتحديث شعار المنصة بنجاح وسيظهر في جميع الصفحات والمتصفحات فوراً!'
+        : 'تم تحديث الشعار محلياً وجاري تثبيته في السحابة تلقائياً'
+    );
   };
 
   const handleSaveLogo = () => {
@@ -3337,14 +3402,67 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setIsUploadingLogo(true);
     const reader = new FileReader();
     reader.onload = () => {
-      const result = reader.result as string;
-      setPlatformLogoUrl(result);
-      setIsUploadingLogo(false);
-      notifySave(`تم تحميل صورة الشعار "${file.name}"، لا تنس الضغط على حفظ!`);
+      const rawData = reader.result as string;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          let width = img.width || 512;
+          let height = img.height || 512;
+          const maxDim = 512;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            setPlatformLogoUrl(rawData);
+            setIsUploadingLogo(false);
+            notifySave(`تم تحميل صورة الشعار "${file.name}"، لا تنس الضغط على حفظ!`);
+            return;
+          }
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          let compressed = canvas.toDataURL('image/png');
+          if (compressed.length > 160_000) {
+            const webp = canvas.toDataURL('image/webp', 0.86);
+            if (webp.startsWith('data:image/webp') && webp.length <= 160_000) {
+              compressed = webp;
+            } else {
+              compressed = canvas.toDataURL('image/jpeg', 0.84);
+              if (compressed.length > 160_000) {
+                compressed = canvas.toDataURL('image/jpeg', 0.68);
+              }
+            }
+          }
+
+          setPlatformLogoUrl(compressed);
+          setIsUploadingLogo(false);
+          notifySave(`تم تجهيز وضغط شعار "${file.name}" بنجاح، اضغط على حفظ لتطبيقه في جميع الصفحات!`);
+        } catch {
+          setPlatformLogoUrl(rawData);
+          setIsUploadingLogo(false);
+          notifySave(`تم تحميل صورة الشعار "${file.name}"، لا تنس الضغط على حفظ!`);
+        }
+      };
+      img.onerror = () => {
+        setIsUploadingLogo(false);
+        notifySave('تعذر معالجة ملف الصورة — يرجى اختيار صورة بصيغة PNG أو JPG صالحة');
+      };
+      img.src = rawData;
     };
     reader.onerror = () => {
       setIsUploadingLogo(false);
@@ -3913,10 +4031,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const courseWriteRes = await runResilientFirestoreWrite(
         () => setDoc(courseRef, cleanData, { merge: true }),
         OperationType.WRITE,
-        `courses/${courseId}`
+        `courses/${courseId}`,
+        9000
       );
       if (!courseWriteRes.synced) {
         queuePendingCatalogDoc('courses', courseId, cleanData, true);
+        if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
       }
 
       if (shouldForceCoverRefresh) {
@@ -3943,7 +4063,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const mergedCatalog = mergeUpsertCatalog(
         { courses: [cleanData as CourseItem] },
-        { version: catalogVersion, emit: true, markSynced: true, syncServer: true }
+        { version: catalogVersion, emit: true, markSynced: courseWriteRes.synced, syncServer: true }
       );
       setCourses(hydrateCoursesWithPersistedCovers(mergedCatalog.courses));
       setSelectedCourseId(courseId);
@@ -3951,12 +4071,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setEditingCourse(null);
       notifySave(
         hasCourseImageChanged
-          ? 'تم تغيير صورة الكورس وتحديثها للجميع فوراً بنجاح 🖼️⚡'
+          ? 'تم تغيير صورة الكورس وتحديثها للجميع فوراً بنجاح 🖼️'
           : editingCourse
           ? 'تم تعديل وحفظ بيانات الكورس بنجاح 📚'
           : 'تم إضافة الكورس الجديد بنجاح 📚'
       );
-      void bumpCatalogVersion(undefined, { version: catalogVersion });
+      await bumpCatalogVersion(undefined, { version: catalogVersion });
     } catch (err) {
       console.error('Error saving course:', err);
       notifySave('حدث خطأ أثناء حفظ الكورس — تأكد من حجم الصورة أو الاتصال بالإنترنت');
@@ -4026,34 +4146,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setDeletingCourse(null);
       notifySave('تم حذف الكورس وجميع أقسامه ومصادره وفيديوهاته وملفاته واختباراته بنجاح 🗑️');
 
-      void bumpCatalogVersion();
-
       if (!isQuotaExceededActive()) {
         const delCourseRes = await runResilientFirestoreWrite(
           () => deleteDoc(doc(db, 'courses', courseId)),
           OperationType.DELETE,
-          `courses/${courseId}`
+          `courses/${courseId}`,
+          9000
         );
         if (!delCourseRes.synced) {
           queuePendingCatalogDelete('courses', courseId);
         }
-        // Cascade delete children in background with bounded timeout
-        void (async () => {
-          const ops: Promise<any>[] = [];
-          itemIds.forEach((id) => ops.push(deleteDoc(doc(db, 'content_items', id)).catch(() => { queuePendingCatalogDelete('content_items', id); })));
-          resourceIds.forEach((id) => ops.push(deleteDoc(doc(db, 'resources', id)).catch(() => { queuePendingCatalogDelete('resources', id); })));
-          sectionIds.forEach((id) => ops.push(deleteDoc(doc(db, 'sections', id)).catch(() => { queuePendingCatalogDelete('sections', id); })));
-          await Promise.race([
-            Promise.all(ops),
-            new Promise<void>((resolve) => window.setTimeout(resolve, 3500)),
-          ]);
-        })();
+        // Cascade delete children with bounded timeout before bumping catalog version
+        const ops: Promise<any>[] = [];
+        itemIds.forEach((id) => ops.push(deleteDoc(doc(db, 'content_items', id)).catch(() => { queuePendingCatalogDelete('content_items', id); })));
+        resourceIds.forEach((id) => ops.push(deleteDoc(doc(db, 'resources', id)).catch(() => { queuePendingCatalogDelete('resources', id); })));
+        sectionIds.forEach((id) => ops.push(deleteDoc(doc(db, 'sections', id)).catch(() => { queuePendingCatalogDelete('sections', id); })));
+        await Promise.race([
+          Promise.all(ops),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 6000)),
+        ]);
       } else {
         queuePendingCatalogDelete('courses', courseId);
         itemIds.forEach((id) => queuePendingCatalogDelete('content_items', id));
         resourceIds.forEach((id) => queuePendingCatalogDelete('resources', id));
         sectionIds.forEach((id) => queuePendingCatalogDelete('sections', id));
       }
+      await bumpCatalogVersion();
     } catch (err) {
       console.error('Error cascade deleting course:', err);
       notifySave('حدث خطأ أثناء حذف الكورس ومحتوياته');
@@ -4075,23 +4193,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       order: Number(newSectionOrder) || sections.length + 1,
       createdAt: new Date().toISOString(),
     };
-    const mergedCatalog = mergeUpsertCatalog({ sections: [newSec] });
+    const version = Date.now();
+    const mergedCatalog = mergeUpsertCatalog({ sections: [newSec] }, { version });
     setSections(mergedCatalog.sections);
     setNewSectionTitle('');
     setNewSectionDesc('');
     setNewSectionOrder(mergedCatalog.sections.length + 1);
     setIsAddingSection(false);
     setSelectedSectionId(newRef.id);
-    notifySave('تم إضافة القسم بنجاح');
-    void bumpCatalogVersion();
+    notifySave('تم إضافة القسم وحفظه بنجاح');
     const secRes = await runResilientFirestoreWrite(
       () => setDoc(newRef, newSec),
       OperationType.CREATE,
-      `sections/${newRef.id}`
+      `sections/${newRef.id}`,
+      9000
     );
     if (!secRes.synced) {
       queuePendingCatalogDoc('sections', newRef.id, newSec, false);
+      if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
     }
+    await bumpCatalogVersion(undefined, { version });
   };
 
   const handleCreateSection = (e: React.FormEvent) => {
@@ -4118,21 +4239,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       courseId: editingSection.courseId || selectedCourseId || 'course_default_1',
     };
     const mergedSection = { ...editingSection, ...patch };
-    const mergedCatalog = mergeUpsertCatalog({ sections: [mergedSection] });
+    const version = Date.now();
+    const mergedCatalog = mergeUpsertCatalog({ sections: [mergedSection] }, { version });
     setSections(mergedCatalog.sections);
     setEditingSection(null);
     setNewSectionTitle('');
     setNewSectionDesc('');
     notifySave('تم تعديل بيانات القسم وترتيبه بنجاح');
-    void bumpCatalogVersion();
     const secUpdRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'sections', targetId), patch),
       OperationType.UPDATE,
-      `sections/${targetId}`
+      `sections/${targetId}`,
+      9000
     );
     if (!secUpdRes.synced) {
       queuePendingCatalogDoc('sections', targetId, mergedSection, true);
+      if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
     }
+    await bumpCatalogVersion(undefined, { version });
   };
 
   const handleUpdateSection = (e: React.FormEvent) => {
@@ -4151,8 +4275,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const executeReorderSection = async (secId: string, orderNum: number) => {
     const targetSec = sections.find((s) => s.id === secId);
+    const version = Date.now();
     if (targetSec) {
-      const mergedCatalog = mergeUpsertCatalog({ sections: [{ ...targetSec, order: orderNum }] });
+      const mergedCatalog = mergeUpsertCatalog({ sections: [{ ...targetSec, order: orderNum }] }, { version });
       setSections(mergedCatalog.sections);
     } else {
       const updatedSections = sections
@@ -4161,15 +4286,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSections(updatedSections);
     }
     notifySave(`تم تعديل ترتيب القسم إلى (${orderNum}) بنجاح`);
-    void bumpCatalogVersion();
     const secOrderRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'sections', secId), { order: orderNum }),
       OperationType.UPDATE,
-      `sections/${secId}`
+      `sections/${secId}`,
+      9000
     );
     if (!secOrderRes.synced) {
       queuePendingCatalogDoc('sections', secId, { id: secId, order: orderNum }, true);
+      if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
     }
+    await bumpCatalogVersion(undefined, { version });
   };
 
   const handleReorderSection = (secId: string, newOrder: number) => {
@@ -4221,15 +4348,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsAddingResource(false);
     setSelectedResourceId(newRef.id);
     notifySave(`تم إضافة المصدر "${newRes.title}" بنجاح دون المساس بأي محتوى سابق 📚`);
-    void bumpCatalogVersion(undefined, { version });
     const resCreateRes = await runResilientFirestoreWrite(
       () => setDoc(newRef, newRes),
       OperationType.CREATE,
-      `resources/${newRef.id}`
+      `resources/${newRef.id}`,
+      9000
     );
     if (!resCreateRes.synced) {
       queuePendingCatalogDoc('resources', newRef.id, newRes, false);
+      if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
     }
+    await bumpCatalogVersion(undefined, { version });
   };
 
   const handleCreateResource = (e: React.FormEvent) => {
@@ -4257,21 +4386,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       order: Number(newResourceOrder) || editingResource.order || 1,
     };
     const mergedRes = { ...editingResource, ...patch };
-    const mergedCatalog = mergeUpsertCatalog({ resources: [mergedRes] });
+    const version = Date.now();
+    const mergedCatalog = mergeUpsertCatalog({ resources: [mergedRes] }, { version });
     setResources(mergedCatalog.resources);
     setEditingResource(null);
     setNewResourceTitle('');
     setNewResourceDesc('');
     notifySave('تم تعديل بيانات المصدر وترتيبه بنجاح');
-    void bumpCatalogVersion();
     const resUpdRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'resources', targetId), patch),
       OperationType.UPDATE,
-      `resources/${targetId}`
+      `resources/${targetId}`,
+      9000
     );
     if (!resUpdRes.synced) {
       queuePendingCatalogDoc('resources', targetId, mergedRes, true);
+      if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
     }
+    await bumpCatalogVersion(undefined, { version });
   };
 
   const handleUpdateResource = (e: React.FormEvent) => {
@@ -4290,8 +4422,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const executeReorderResource = async (resId: string, orderNum: number) => {
     const targetRes = resources.find((r) => r.id === resId);
+    const version = Date.now();
     if (targetRes) {
-      const mergedCatalog = mergeUpsertCatalog({ resources: [{ ...targetRes, order: orderNum }] });
+      const mergedCatalog = mergeUpsertCatalog({ resources: [{ ...targetRes, order: orderNum }] }, { version });
       setResources(mergedCatalog.resources);
     } else {
       const updatedResources = resources
@@ -4300,15 +4433,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setResources(updatedResources);
     }
     notifySave(`تم تعديل ترتيب المصدر إلى (${orderNum}) بنجاح`);
-    void bumpCatalogVersion();
     const resOrderRes = await runResilientFirestoreWrite(
       () => updateDoc(doc(db, 'resources', resId), { order: orderNum }),
       OperationType.UPDATE,
-      `resources/${resId}`
+      `resources/${resId}`,
+      9000
     );
     if (!resOrderRes.synced) {
       queuePendingCatalogDoc('resources', resId, { id: resId, order: orderNum }, true);
+      if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
     }
+    await bumpCatalogVersion(undefined, { version });
   };
 
   const handleReorderResource = (resId: string, newOrder: number) => {
@@ -4336,15 +4471,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 10B. Move / Copy Content Item Between Resources ("نقل إلى" & "نسخ إلى")
-  const sanitizeContentPayloadForFirestore = (docItem: ContentItem): Record<string, any> => {
-    const clean: Record<string, any> = {};
-    for (const [k, v] of Object.entries(docItem)) {
-      if (v !== undefined) {
-        clean[k] = v;
-      }
+  const sanitizeForFirestoreDeep = <T,>(input: T): T => {
+    if (Array.isArray(input)) {
+      return input.map((entry) =>
+        entry === undefined ? null : sanitizeForFirestoreDeep(entry)
+      ) as unknown as T;
     }
-    return clean;
+    if (input && typeof input === 'object' && Object.getPrototypeOf(input) === Object.prototype) {
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(input as Record<string, any>)) {
+        if (v !== undefined && !(typeof v === 'number' && !Number.isFinite(v))) {
+          out[k] = sanitizeForFirestoreDeep(v);
+        }
+      }
+      return out as T;
+    }
+    return input;
   };
+
+  const sanitizeContentPayloadForFirestore = (docItem: ContentItem): Record<string, any> =>
+    sanitizeForFirestoreDeep(docItem as Record<string, any>);
 
   const handleOpenTransferModal = (item: ContentItem, mode: 'move' | 'copy') => {
     const sourceRes = resources.find((r) => r.id === item.resourceId);
@@ -4392,15 +4538,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setTransferTargetResourceId(newRes.id);
       setTransferQuickResTitle('');
       notifySave(`تم إنشاء المصدر "${title}" وتحديده كوجهة للعملية 📚`);
-      void bumpCatalogVersion(undefined, { version });
       const resCreateRes = await runResilientFirestoreWrite(
         () => setDoc(newRef, newRes),
         OperationType.CREATE,
-        `resources/${newRef.id}`
+        `resources/${newRef.id}`,
+        9000
       );
       if (!resCreateRes.synced) {
         queuePendingCatalogDoc('resources', newRef.id, newRes, false);
+        if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
       }
+      await bumpCatalogVersion(undefined, { version });
     } finally {
       setIsCreatingTransferQuickRes(false);
     }
@@ -4608,7 +4756,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           await batch.commit();
         },
         OperationType.WRITE,
-        `content_items/transfer_${item.id}`
+        `content_items/transfer_${item.id}`,
+        10000
       );
 
       if (!batchRes.synced) {
@@ -4620,8 +4769,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             true
           );
         });
+        if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
       }
-      void bumpCatalogVersion(undefined, { version: catalogVersion });
+      await bumpCatalogVersion(undefined, { version: catalogVersion });
     } catch (err) {
       console.error('Error transferring item:', err);
       notifySave('حدث خطأ أثناء تنفيذ العملية، يرجى المحاولة مرة أخرى');
@@ -4962,7 +5112,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           const autoResWriteRes = await runResilientFirestoreWrite(
             () => setDoc(newResRef, createdAutoResource!),
             OperationType.CREATE,
-            `resources/${newResRef.id}`
+            `resources/${newResRef.id}`,
+            9000
           );
           if (!autoResWriteRes.synced) {
             queuePendingCatalogDoc('resources', newResRef.id, createdAutoResource, false);
@@ -5153,13 +5304,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       }
 
-      // Sanitize all undefined fields so Firestore never rejects the write
-      const sanitizedPayload: any = {};
-      for (const [k, v] of Object.entries(basePayload)) {
-        if (v !== undefined) {
-          sanitizedPayload[k] = v;
-        }
-      }
+      // Sanitize all undefined fields deeply so Firestore never rejects the write
+      const sanitizedPayload: any = sanitizeForFirestoreDeep(basePayload);
 
       // 1. Immediately switch active selectedResourceId and section so user views the saved item right away
       setSelectedResourceId(targetResId);
@@ -5207,7 +5353,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         runResilientFirestoreWrite(
           () => setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true }),
           OperationType.WRITE,
-          `content_items/${targetId}`
+          `content_items/${targetId}`,
+          10000
         ),
         linkedVideoWritePromise ?? Promise.resolve(null),
       ]);
@@ -5226,7 +5373,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           true
         );
       }
-      void bumpCatalogVersion(undefined, { version: catalogVersion });
+      if ((!itemWriteRes.synced || (linkedVideoPatch && !linkedVideoWriteRes?.synced)) && !isQuotaExceededActive()) {
+        void flushPendingFirestoreSync();
+      }
+      await bumpCatalogVersion(undefined, { version: catalogVersion });
 
       try {
         localStorage.removeItem('admin_draft_item_title');
@@ -5312,11 +5462,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         linkedExamIds: updatedLinkedExams,
         linkedFileIds: updatedLinkedFiles,
       };
-      const mergedCatalog = mergeUpsertCatalog({ contentItems: [mergedVideo] });
+      const version = Date.now();
+      const mergedCatalog = mergeUpsertCatalog({ contentItems: [mergedVideo] }, { version });
       setItems(mergedCatalog.contentItems);
       setIsQuickLinkModalOpen(false);
-      notifySave(`تم ربط الاختبار والملف باسم الفيديو "${vid.title}" بنجاح! ⚡`);
-      void bumpCatalogVersion();
+      notifySave(`تم ربط الاختبار والملف باسم الفيديو "${vid.title}" بنجاح!`);
 
       const qlRes = await runResilientFirestoreWrite(
         () =>
@@ -5326,7 +5476,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             updatedAt: new Date().toISOString(),
           }),
         OperationType.UPDATE,
-        `content_items/${quickLinkVideoId}`
+        `content_items/${quickLinkVideoId}`,
+        9000
       );
       if (!qlRes.synced) {
         queuePendingCatalogDoc(
@@ -5339,7 +5490,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           },
           true
         );
+        if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
       }
+      await bumpCatalogVersion(undefined, { version });
     } catch (err) {
       console.error('Error saving quick link:', err);
       notifySave('حدث خطأ أثناء حفظ الربط');
@@ -5619,8 +5772,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         return;
       }
 
-      void bumpCatalogVersion();
       await Promise.all(deleteOps);
+      await bumpCatalogVersion();
     } catch (err) {
       console.error('Error during deletion:', err);
       notifySave('حدث خطأ أثناء تنفيذ الحذف، يرجى المحاولة ثانية');
@@ -5662,6 +5815,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ).trim();
       notifySave('تم حفظ وتثبيت جميع التغييرات والإعدادات بنجاح الآن! ⚡');
 
+      const cleanedPlatformLogo = platformLogoUrl.trim();
+      const logoChangedInGlobalSave = cleanedPlatformLogo !== (systemSettings.logoUrl || '').trim();
+      if (typeof window !== 'undefined') {
+        try {
+          if (cleanedPlatformLogo) {
+            localStorage.setItem('raad_platform_logo_url', cleanedPlatformLogo);
+          } else {
+            localStorage.removeItem('raad_platform_logo_url');
+          }
+          const targetFavicon = cleanedPlatformLogo || '/icon-192.png?v=5';
+          const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
+          iconLinks.forEach((link) => {
+            link.href = targetFavicon;
+          });
+        } catch {}
+      }
+      const resolvedLoginLogoUrl =
+        logoChangedInGlobalSave &&
+        (authImagesState.loginLogoUrl || '').trim() === (systemSettings.authImages?.loginLogoUrl || '').trim()
+          ? ''
+          : (authImagesState.loginLogoUrl || '').trim();
+
       const synced = await persistGlobalSettingsPatch({
         isPlatformLocked: lockSettings.isPlatformLocked,
         lockReason: lockSettings.lockReason,
@@ -5672,7 +5847,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         telegramUsername: lockSettings.telegramUsername,
         followUsUrl: (footerSettings.followUsUrl || '').trim(),
         topAchieversUrl: resolvedTopAchievers,
-        logoUrl: platformLogoUrl.trim(),
+        logoUrl: cleanedPlatformLogo,
         announcement: {
           ...announcementState,
           updatedAt: nowIso,
@@ -5696,7 +5871,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           loginStudioImageUrl: (authImagesState.loginStudioImageUrl || '').trim(),
           loginCardBannerUrl: (authImagesState.loginCardBannerUrl || '').trim(),
           loginBackgroundImageUrl: (authImagesState.loginBackgroundImageUrl || '').trim(),
-          loginLogoUrl: (authImagesState.loginLogoUrl || '').trim(),
+          loginLogoUrl: resolvedLoginLogoUrl,
           updatedAt: nowIso,
         },
         activeTheme: chosenTheme,
@@ -5952,11 +6127,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   return (
     <div data-admin-panel="true" className="min-h-screen bg-[#080c14] text-slate-100 flex flex-col text-right">
       {/* Top Admin Header */}
-      <header className="px-4 md:px-8 h-16 md:h-[72px] bg-[#0f1623]/95 backdrop-blur-xl border-b border-slate-800/80 flex items-center justify-between gap-4 sticky top-0 z-40">
+      <header className="px-4 md:px-8 h-16 md:h-[78px] bg-[#0f1623]/95 backdrop-blur-xl border-b border-slate-800/80 flex items-center justify-between gap-4 sticky top-0 z-40">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
-            <Settings className="w-5 h-5" />
-          </div>
+          <BrandLogo customLogoUrl={platformLogoUrl || systemSettings.logoUrl} size="md" primaryColor="#d97706" />
           <div className="min-w-0">
             <h1 className="text-base md:text-lg font-bold text-white truncate">
               قسم التحكم الإداري الشامل
@@ -9351,12 +9524,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="p-5 md:p-6 rounded-3xl bg-slate-900/90 border-2 border-emerald-500/40 shadow-xl space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-emerald-500/20">
                 <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-2xl bg-emerald-500/20 text-emerald-400">
-                    <Zap className="w-5 h-5 fill-current" />
-                  </div>
+                  <BrandLogo customLogoUrl={platformLogoUrl || systemSettings.logoUrl} size="sm" primaryColor="#059669" />
                   <div>
                     <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
-                      <span>شعار وهوية المنصة (اللوجو والأيقونة لجميع المتصفحات) ⚡</span>
+                      <span>شعار وهوية المنصة (اللوجو والأيقونة لجميع المتصفحات)</span>
                     </h3>
                     <p className="text-xs text-slate-400">
                       يظهر هذا الشعار لجميع الطلاب عند فتح المنصة من أي متصفح وفي علامة التبويب وعند تشغيل الفيديو كصورة مصغرة
@@ -9379,7 +9550,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="md:col-span-4 flex flex-col items-center justify-center p-4 rounded-2xl bg-slate-950/80 border border-slate-800 text-center space-y-2">
                   <span className="text-[11px] font-bold text-slate-400">معاينة الشعار الحالية:</span>
                   <div className="p-3 rounded-2xl bg-slate-900 border border-emerald-500/30 flex items-center justify-center shadow-lg">
-                    <BrandLogo customLogoUrl={platformLogoUrl || systemSettings.logoUrl} size="xl" primaryColor="#059669" />
+                    <BrandLogo customLogoUrl={platformLogoUrl || systemSettings.logoUrl} size="2xl" primaryColor="#059669" />
                   </div>
                   <span className="text-[10px] text-emerald-400 font-bold">
                     {platformLogoUrl ? 'شعار مخصص مفعل ✓' : 'الشعار الافتراضي لمنصة رعد'}

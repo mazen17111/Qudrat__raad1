@@ -14,7 +14,12 @@ import {
   INITIAL_CONTENT_ITEMS,
 } from '../firebase';
 import { CourseItem, SectionItem, ResourceItem, ContentItem } from '../types';
-import { getPendingCatalogState, queueCatalogVersionBump } from './firestoreSyncQueue';
+import {
+  flushPendingFirestoreSync,
+  getPendingCatalogState,
+  getPendingSyncCount,
+  queueCatalogVersionBump,
+} from './firestoreSyncQueue';
 import {
   cacheCourseCoverAssets,
   hydrateCoursesWithPersistedCovers,
@@ -295,13 +300,13 @@ function persistUnifiedAndLegacyKeys(unified: UnifiedCatalogStorage): void {
   safeSetLocalStorage('raad_cached_admin_resources', JSON.stringify(unified.resources));
 
   const itemsJson = JSON.stringify(unified.contentItems);
+  const compactItemsJson = JSON.stringify(stripHeavyInlineDataFromContent(unified.contentItems));
   if (!safeSetLocalStorage(CACHED_CONTENT_ITEMS_KEY, itemsJson)) {
-    safeSetLocalStorage(
-      CACHED_CONTENT_ITEMS_KEY,
-      JSON.stringify(stripHeavyInlineDataFromContent(unified.contentItems))
-    );
+    safeSetLocalStorage(CACHED_CONTENT_ITEMS_KEY, compactItemsJson);
   }
-  safeSetLocalStorage('raad_cached_admin_items', JSON.stringify(unified.contentItems));
+  if (!safeSetLocalStorage('raad_cached_admin_items', itemsJson)) {
+    safeSetLocalStorage('raad_cached_admin_items', compactItemsJson);
+  }
 }
 
 function mergeById<T extends { id: string }>(
@@ -533,10 +538,19 @@ export function isCatalogCacheFresh(remoteVersion?: number, includeContent = tru
     return false;
   }
 
-  // If systemSettings has a catalogUpdatedAt version and our local cache already matches it,
-  // NEVER re-fetch from Firestore until an admin makes a real update and bumps the version!
+  const pending = getPendingCatalogState();
+  if (pending.docs.length > 0 || pending.deletes.length > 0) {
+    // Local unsynced catalog changes are newer than Firestore — preserve them and flush in background
+    if (!isQuotaExceededActive() && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      void flushPendingFirestoreSync();
+    }
+    return true;
+  }
+
+  // If systemSettings has a catalogUpdatedAt version and our local cache already matches or is newer than it,
+  // NEVER re-fetch stale data or roll back local updates!
   if (remoteVersion && remoteVersion > 0) {
-    if (meta.version === remoteVersion) {
+    if (meta.version >= remoteVersion) {
       return true;
     }
     // If we just fetched an unversioned snapshot AFTER the remote catalogUpdatedAt timestamp,
@@ -1192,16 +1206,31 @@ export async function syncCatalogFromFirestore({
 
   inFlightSync = (async () => {
     try {
+      // Flush any locally queued new resources/content/deletes BEFORE reading back from Firestore
+      if (
+        getPendingSyncCount() > 0 &&
+        !isQuotaExceededActive() &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        await flushPendingFirestoreSync().catch(() => {});
+      }
+
       const localMetaBefore = readMeta();
-      const shouldPreferServerCourses =
+      const pendingBeforeSync = getPendingCatalogState();
+      const hasNewerLocalState =
+        pendingBeforeSync.docs.length > 0 ||
+        pendingBeforeSync.deletes.length > 0 ||
+        Boolean(remoteVersion && localMetaBefore.version > remoteVersion);
+
+      const shouldPreferServerCatalog =
         force ||
         localMetaBefore.coursesFetchedAt === 0 ||
-        Boolean(remoteVersion && remoteVersion > 0 && localMetaBefore.version !== remoteVersion);
+        Boolean(remoteVersion && remoteVersion > 0 && localMetaBefore.version < remoteVersion);
 
       const coursesSnapPromise = getCollectionFreshOrFallback(
         'courses',
         force,
-        shouldPreferServerCourses
+        shouldPreferServerCatalog
       ).then((coursesSnap) => {
         // Push fresh course images & metadata to UI immediately without waiting for heavy content_items
         if (syncSeq === activeSyncSequence && !coursesSnap.empty) {
@@ -1210,7 +1239,7 @@ export async function syncCatalogFromFirestore({
           const sortedFast = hydrateCoursesWithPersistedCovers(sortCourses(fastCourses));
           saveCatalogToCache(
             { courses: sortedFast },
-            { emit: true, markSynced: false, isRealData: true }
+            { emit: true, markSynced: false, isRealData: true, merge: hasNewerLocalState }
           );
         }
         return coursesSnap;
@@ -1218,12 +1247,20 @@ export async function syncCatalogFromFirestore({
 
       const [coursesSnap, sectionsSnap, resourcesSnap, itemsSnap] = await Promise.all([
         coursesSnapPromise,
-        includeContent ? getCollectionFreshOrFallback('sections', force) : Promise.resolve(null),
-        includeContent ? getCollectionFreshOrFallback('resources', force) : Promise.resolve(null),
-        includeContent ? getCollectionFreshOrFallback('content_items', force) : Promise.resolve(null),
+        includeContent
+          ? getCollectionFreshOrFallback('sections', force, shouldPreferServerCatalog)
+          : Promise.resolve(null),
+        includeContent
+          ? getCollectionFreshOrFallback('resources', force, shouldPreferServerCatalog)
+          : Promise.resolve(null),
+        includeContent
+          ? getCollectionFreshOrFallback('content_items', force, shouldPreferServerCatalog)
+          : Promise.resolve(null),
       ]);
 
       const existingCachedBeforeSync = getCachedCatalogSnapshot();
+      const existingUnifiedBeforeSync = readUnifiedCatalogFromStorage();
+      const baseDeletedIds = existingUnifiedBeforeSync?.deletedIds || emptyDeletedIds();
       const coursesList: CourseItem[] = [];
       coursesSnap.forEach((d) => coursesList.push({ id: d.id, ...d.data() } as CourseItem));
 
@@ -1232,8 +1269,8 @@ export async function syncCatalogFromFirestore({
         (coursesList.length === 0 && existingCachedBeforeSync.courses.length > 0);
       const resolvedCourses =
         coursesList.length > 0
-          ? coursesSnap.metadata?.fromCache
-            ? mergeById(existingCachedBeforeSync.courses, coursesList, [], mergeCourseRecord)
+          ? coursesSnap.metadata?.fromCache || hasNewerLocalState
+            ? mergeById(existingCachedBeforeSync.courses, coursesList, baseDeletedIds.courses, mergeCourseRecord)
             : coursesList
           : existingCachedBeforeSync.courses;
 
@@ -1245,9 +1282,10 @@ export async function syncCatalogFromFirestore({
         const list: SectionItem[] = [];
         sectionsSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as SectionItem));
         if (list.length > 0) {
-          sectionsList = sectionsSnap.metadata?.fromCache
-            ? sortSections(mergeById(existingCachedBeforeSync.sections, list))
-            : sortSections(list);
+          sectionsList =
+            sectionsSnap.metadata?.fromCache || hasNewerLocalState
+              ? sortSections(mergeById(existingCachedBeforeSync.sections, list, baseDeletedIds.sections))
+              : sortSections(list);
         }
       }
 
@@ -1255,9 +1293,10 @@ export async function syncCatalogFromFirestore({
         const list: ResourceItem[] = [];
         resourcesSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as ResourceItem));
         if (list.length > 0) {
-          resourcesList = resourcesSnap.metadata?.fromCache
-            ? sortResources(mergeById(existingCachedBeforeSync.resources, list))
-            : sortResources(list);
+          resourcesList =
+            resourcesSnap.metadata?.fromCache || hasNewerLocalState
+              ? sortResources(mergeById(existingCachedBeforeSync.resources, list, baseDeletedIds.resources))
+              : sortResources(list);
         }
       }
 
@@ -1274,9 +1313,10 @@ export async function syncCatalogFromFirestore({
           list.push(raw);
         });
         if (list.length > 0) {
-          itemsList = itemsSnap.metadata?.fromCache
-            ? sortContentItems(mergeById(existingCachedBeforeSync.contentItems, list))
-            : sortContentItems(list);
+          itemsList =
+            itemsSnap.metadata?.fromCache || hasNewerLocalState
+              ? sortContentItems(mergeById(existingCachedBeforeSync.contentItems, list, baseDeletedIds.contentItems))
+              : sortContentItems(list);
         }
       }
 
@@ -1294,10 +1334,13 @@ export async function syncCatalogFromFirestore({
       if (syncSeq === activeSyncSequence) {
         catalogQuotaBlockedState = false;
         const shouldMergeWithExisting =
+          hasNewerLocalState ||
           isCoursesEmptyOrFromCache ||
           Boolean(sectionsSnap?.metadata?.fromCache) ||
           Boolean(resourcesSnap?.metadata?.fromCache) ||
           Boolean(itemsSnap?.metadata?.fromCache);
+
+        const resolvedVersion = Math.max(remoteVersion || 0, localMetaBefore.version || 0) || undefined;
 
         const savedSnap = saveCatalogToCache(
           {
@@ -1307,7 +1350,7 @@ export async function syncCatalogFromFirestore({
             ...(itemsSnap ? { contentItems: overlaid.contentItems } : {}),
           },
           {
-            version: remoteVersion,
+            version: resolvedVersion,
             emit: true,
             markSynced: hasSyncedPayload || !coursesSnap.metadata?.fromCache,
             isRealData: hasSyncedPayload || !coursesSnap.metadata?.fromCache,
@@ -1315,12 +1358,12 @@ export async function syncCatalogFromFirestore({
           }
         );
         if (hasSyncedPayload) {
-          pushServerCatalogSnapshotSilent(savedSnap, remoteVersion);
+          pushServerCatalogSnapshotSilent(savedSnap, resolvedVersion);
           pushCourseCoversToServerSilent(savedSnap.courses);
           savedSnap.courses.forEach((c) => {
             if (c?.id && c?.imageUrl) {
               void cacheCourseCoverAssets(c.id, c.imageUrl, {
-                version: c.imageVersion || remoteVersion,
+                version: c.imageVersion || resolvedVersion,
               });
             }
           });

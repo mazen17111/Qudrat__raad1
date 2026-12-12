@@ -580,15 +580,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             : 'bg-white/80 border-sky-200/70 text-slate-900'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 sm:h-[74px] flex items-center justify-between gap-4">
           {/* Zone 1: Brand Wordmark */}
           <a
             href="#hero"
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 min-w-0"
+            className="flex items-center gap-3 whitespace-nowrap shrink-0 min-w-0"
           >
             <BrandLogo
               customLogoUrl={effectiveLogoUrl}
-              size="sm"
+              size="md"
               primaryColor={activeTheme?.primary || '#059669'}
             />
             <span className="text-base sm:text-lg font-extrabold tracking-tight truncate">
@@ -691,10 +691,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
               {/* Right Column: Editorial Typography & Direct Actions */}
               <div className="lg:col-span-6 space-y-6 text-right">
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3.5">
                   <BrandLogo
                     customLogoUrl={effectiveLogoUrl}
-                    size="md"
+                    size="lg"
                     primaryColor={activeTheme?.primary || '#059669'}
                   />
                   <div className="text-xs sm:text-sm font-bold tracking-wide text-emerald-500">

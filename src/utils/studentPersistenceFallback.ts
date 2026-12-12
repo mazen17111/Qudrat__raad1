@@ -477,7 +477,11 @@ export function addAccountEnrolledCourse(
   courseId: string
 ): string[] {
   const existing = getAccountEnrolledCourses(identity);
-  const combined = normalizeCourseIds([...(identity.enrolledCourseIds || []), ...existing, courseId]);
+  const combined = normalizeCourseIds([
+    ...normalizeCourseIds(identity.enrolledCourseIds),
+    ...existing,
+    courseId,
+  ]);
   return saveAccountEnrolledCourses(identity, combined);
 }
 
@@ -565,17 +569,21 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
   const localIsNewer = localUpdatedMs > remoteUpdatedMs;
 
   const combinedWatched = normalizeStringIds([
-    ...(user.watchedVideoIds || []),
-    ...(backup.watchedVideoIds || []),
+    ...normalizeStringIds(user.watchedVideoIds),
+    ...normalizeStringIds(backup.watchedVideoIds),
   ]);
   const combinedPassed = normalizeStringIds([
-    ...(user.passedLessonIds || []),
-    ...(backup.passedLessonIds || []),
+    ...normalizeStringIds(user.passedLessonIds),
+    ...normalizeStringIds(backup.passedLessonIds),
   ]);
   const combinedUnlocked = normalizeStringIds([
-    ...(user.unlockedLessonIds || []),
-    ...(backup.unlockedLessonIds || []),
+    ...normalizeStringIds(user.unlockedLessonIds),
+    ...normalizeStringIds(backup.unlockedLessonIds),
   ]);
+  const combinedReadNotifications = normalizeStringIds([
+    ...normalizeStringIds(user.readNotificationIds),
+    ...normalizeStringIds(backup.readNotificationIds),
+  ]).slice(-200);
 
   const remoteExams = typeof user.totalExamsTaken === 'number' ? user.totalExamsTaken : 0;
   const localExams = typeof backup.totalExamsTaken === 'number' ? backup.totalExamsTaken : 0;
@@ -585,13 +593,25 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
       ? backup.averageScore ?? user.averageScore ?? 0
       : user.averageScore ?? backup.averageScore ?? 0;
 
-  const remotePhoto = (user.photoUrl || user.avatarUrl || '').trim();
-  const localPhoto = (backup.photoUrl || backup.avatarUrl || '').trim();
+  const rawRemotePhoto =
+    typeof user.photoUrl === 'string'
+      ? user.photoUrl
+      : typeof user.avatarUrl === 'string'
+      ? user.avatarUrl
+      : '';
+  const rawLocalPhoto =
+    typeof backup.photoUrl === 'string'
+      ? backup.photoUrl
+      : typeof backup.avatarUrl === 'string'
+      ? backup.avatarUrl
+      : '';
+  const remotePhoto = rawRemotePhoto.trim();
+  const localPhoto = rawLocalPhoto.trim();
   const mergedPhoto = localIsNewer ? localPhoto : remotePhoto || localPhoto;
 
   const shouldUseLocalName = Boolean(
     backup.hasCustomDisplayName &&
-      backup.name &&
+      typeof backup.name === 'string' &&
       backup.name.trim() &&
       (!user.hasCustomDisplayName || localIsNewer)
   );
@@ -652,6 +672,7 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
     watchedVideoIds: combinedWatched,
     passedLessonIds: combinedPassed,
     unlockedLessonIds: combinedUnlocked,
+    ...(combinedReadNotifications.length > 0 ? { readNotificationIds: combinedReadNotifications } : {}),
     totalExamsTaken: mergedExams,
     averageScore: mergedAvg,
     ...(mergedPhoto ? { photoUrl: mergedPhoto, avatarUrl: mergedPhoto } : {}),
@@ -687,13 +708,18 @@ function dedupeAndSortStudents(list: StudentUser[]): StudentUser[] {
       byId.set(st.id, st);
     } else {
       const mergedCourses = normalizeCourseIds([
-        ...(prev.enrolledCourseIds || []),
-        ...(st.enrolledCourseIds || []),
+        ...normalizeCourseIds(prev.enrolledCourseIds),
+        ...normalizeCourseIds(st.enrolledCourseIds),
       ]);
+      const mergedReadNotifications = normalizeStringIds([
+        ...normalizeStringIds(prev.readNotificationIds),
+        ...normalizeStringIds(st.readNotificationIds),
+      ]).slice(-200);
       byId.set(st.id, {
         ...prev,
         ...st,
         enrolledCourseIds: mergedCourses,
+        ...(mergedReadNotifications.length > 0 ? { readNotificationIds: mergedReadNotifications } : {}),
       });
     }
   }
@@ -821,26 +847,28 @@ export function saveAdminStudentsDirectory(
     }
 
     // Strip heavy inline base64 images from directory list JSON so 76+ students always fit easily inside localStorage 5MB quota
-    const preferStripAll = clean.length > 8;
-    const primaryCompacted = clean.map((s) => compactStudentForDirectoryStorage(s, preferStripAll));
-    let serialized = JSON.stringify(primaryCompacted);
-    const slimSerialized = JSON.stringify(clean.map((s) => compactStudentForDirectoryStorage(s, true)));
+    try {
+      const preferStripAll = clean.length > 8;
+      const primaryCompacted = clean.map((s) => compactStudentForDirectoryStorage(s, preferStripAll));
+      let serialized = JSON.stringify(primaryCompacted);
+      const slimSerialized = JSON.stringify(clean.map((s) => compactStudentForDirectoryStorage(s, true)));
 
-    try {
-      localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
-    } catch {
       try {
-        serialized = slimSerialized;
         localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
-      } catch {}
-    }
-    try {
-      localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, serialized);
-    } catch {
+      } catch {
+        try {
+          serialized = slimSerialized;
+          localStorage.setItem(ADMIN_STUDENTS_CACHE_KEY, serialized);
+        } catch {}
+      }
       try {
-        localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, slimSerialized);
-      } catch {}
-    }
+        localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, serialized);
+      } catch {
+        try {
+          localStorage.setItem(PERSISTENT_ADMIN_STUDENTS_KEY, slimSerialized);
+        } catch {}
+      }
+    } catch {}
     void saveAdminStudentsDirectoryIdb(clean);
     try {
       const allowExactCountOverwrite =
@@ -876,8 +904,8 @@ export function registerStudentInLocalDirectory(student: StudentUser): StudentUs
                 ...s,
                 ...student,
                 enrolledCourseIds: normalizeCourseIds([
-                  ...(s.enrolledCourseIds || []),
-                  ...(student.enrolledCourseIds || []),
+                  ...normalizeCourseIds(s.enrolledCourseIds),
+                  ...normalizeCourseIds(student.enrolledCourseIds),
                 ]),
               }
             : s
@@ -992,8 +1020,8 @@ export function savePersistentStudentProfile(user: StudentUser): void {
   const store = readJsonRecord<StudentUser>(PERSISTENT_ACCOUNTS_KEY);
   const existingBackup = findExistingAccountFromStore(store, keys);
   const mergedEnrollments = normalizeCourseIds([
-    ...(existingBackup?.enrolledCourseIds || []),
-    ...(user.enrolledCourseIds || []),
+    ...normalizeCourseIds(existingBackup?.enrolledCourseIds),
+    ...normalizeCourseIds(user.enrolledCourseIds),
     ...getAccountEnrolledCourses(user),
   ]);
 
@@ -1003,17 +1031,21 @@ export function savePersistentStudentProfile(user: StudentUser): void {
     authProvider: getStudentAuthMethod(user),
     enrolledCourseIds: mergedEnrollments,
     watchedVideoIds: normalizeStringIds([
-      ...(existingBackup?.watchedVideoIds || []),
-      ...(user.watchedVideoIds || []),
+      ...normalizeStringIds(existingBackup?.watchedVideoIds),
+      ...normalizeStringIds(user.watchedVideoIds),
     ]),
     passedLessonIds: normalizeStringIds([
-      ...(existingBackup?.passedLessonIds || []),
-      ...(user.passedLessonIds || []),
+      ...normalizeStringIds(existingBackup?.passedLessonIds),
+      ...normalizeStringIds(user.passedLessonIds),
     ]),
     unlockedLessonIds: normalizeStringIds([
-      ...(existingBackup?.unlockedLessonIds || []),
-      ...(user.unlockedLessonIds || []),
+      ...normalizeStringIds(existingBackup?.unlockedLessonIds),
+      ...normalizeStringIds(user.unlockedLessonIds),
     ]),
+    readNotificationIds: normalizeStringIds([
+      ...normalizeStringIds(existingBackup?.readNotificationIds),
+      ...normalizeStringIds(user.readNotificationIds),
+    ]).slice(-200),
     updatedAt: (user as any).updatedAt || new Date().toISOString(),
   };
 
@@ -1052,16 +1084,18 @@ function findPersistentProfileRawOnly(criteria: StudentIdentityKeysInput): Stude
       : '';
 
   if (typeof window !== 'undefined') {
+    const tgProfiles = Object.values(readJsonRecord<StudentUser>('raad_cached_tg_profiles'));
     const adminLists = [
       ...readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY),
       ...readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY),
+      ...tgProfiles,
     ];
     const match = adminLists.find((st) => {
       if (!st || st.isDeleted) return false;
       if (targetUid && st.id === targetUid) return true;
       if (targetGoogleUid && st.googleUid === targetGoogleUid) return true;
       if (targetTgId && st.telegramId && String(st.telegramId).trim() === targetTgId) return true;
-      if (cleanEmail && st.email && st.email.trim().toLowerCase() === cleanEmail) return true;
+      if (cleanEmail && typeof st.email === 'string' && st.email.trim().toLowerCase() === cleanEmail) return true;
       return false;
     });
     if (match) return match;
@@ -1108,16 +1142,18 @@ export function findPersistentStudentProfile(
 
   // Check cached admin students list if available locally
   if (typeof window !== 'undefined') {
+    const tgProfiles = Object.values(readJsonRecord<StudentUser>('raad_cached_tg_profiles'));
     const adminLists = [
       ...readAdminDirectoryListRaw(ADMIN_STUDENTS_CACHE_KEY),
       ...readAdminDirectoryListRaw(PERSISTENT_ADMIN_STUDENTS_KEY),
+      ...tgProfiles,
     ];
     const match = adminLists.find((st) => {
       if (!st || st.isDeleted) return false;
       if (targetUid && st.id === targetUid) return true;
       if (targetGoogleUid && st.googleUid === targetGoogleUid) return true;
       if (targetTgId && st.telegramId && String(st.telegramId).trim() === targetTgId) return true;
-      if (cleanEmail && st.email && st.email.trim().toLowerCase() === cleanEmail) return true;
+      if (cleanEmail && typeof st.email === 'string' && st.email.trim().toLowerCase() === cleanEmail) return true;
       return false;
     });
     if (match) {
@@ -1144,8 +1180,8 @@ export function getAllLocalFallbackStudents(remoteUsers: StudentUser[] = []): St
     }
     const base = preferIncoming ? { ...prev, ...candidate } : { ...candidate, ...prev };
     const mergedCourses = normalizeCourseIds([
-      ...(prev.enrolledCourseIds || []),
-      ...(candidate.enrolledCourseIds || []),
+      ...normalizeCourseIds(prev.enrolledCourseIds),
+      ...normalizeCourseIds(candidate.enrolledCourseIds),
     ]);
     byId.set(candidate.id, {
       ...base,

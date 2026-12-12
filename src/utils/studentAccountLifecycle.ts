@@ -917,6 +917,7 @@ export async function wipeAllClientDataForDeletedStudent(target: {
         localStorage.removeItem(`${PORTAL_CUSTOM_BG_HEX_KEY}_${candidateId}`);
         localStorage.removeItem(`${BORDER_RADIUS_STORAGE_KEY}_${candidateId}`);
         localStorage.removeItem(`raad_exam_theme_manual_mode_${candidateId}`);
+        localStorage.removeItem(`raad_read_notifications_${candidateId}`);
       } catch {}
     }
   }

@@ -148,8 +148,13 @@ async function queryWithTimeoutAndCacheFallback(
     return { snap, fromCache: snap.metadata.fromCache, timedOut: false };
   } catch (err) {
     const timedOut = err instanceof AuthTimeoutError;
-    if (timedOut || isQuotaExceededError(err) || isTransientFirestoreError(err)) {
-      const cachedSnap = await getDocsFromCache(q).catch(() => emptySnap);
+    const cachedSnap = await getDocsFromCache(q).catch(() => emptySnap);
+    if (
+      (cachedSnap && !cachedSnap.empty) ||
+      timedOut ||
+      isQuotaExceededError(err) ||
+      isTransientFirestoreError(err)
+    ) {
       return { snap: cachedSnap, fromCache: true, timedOut };
     }
     throw err;
@@ -187,9 +192,15 @@ async function lookupStudentInServerDirectory(cleanEmail: string): Promise<Stude
 }
 
 function matchesStudentPassword(storedPassword: unknown, enteredPassword: string): boolean {
-  if (typeof storedPassword !== 'string') return false;
-  if (storedPassword === enteredPassword) return true;
-  const trimmedStored = storedPassword.trim();
+  const normalizedStored =
+    typeof storedPassword === 'string'
+      ? storedPassword
+      : typeof storedPassword === 'number' && Number.isFinite(storedPassword)
+      ? String(storedPassword)
+      : '';
+  if (!normalizedStored) return false;
+  if (normalizedStored === enteredPassword) return true;
+  const trimmedStored = normalizedStored.trim();
   const trimmedEntered = enteredPassword.trim();
   return Boolean(trimmedStored.length >= 4 && trimmedStored === trimmedEntered);
 }
@@ -227,7 +238,16 @@ function formatArabicAuthError(err: any, isSignUpMode: boolean): string {
   if (err instanceof AuthTimeoutError || msg.includes('timeout')) {
     return 'انتهت مهلة الاتصال بالخادم، يرجى التأكد من الإنترنت والمحاولة مرة أخرى.';
   }
-  if (isTransientFirestoreError(err) || code.includes('network')) {
+  if (
+    isTransientFirestoreError(err) ||
+    code.includes('network') ||
+    code.includes('unavailable') ||
+    code.includes('internal') ||
+    code.includes('failed-precondition') ||
+    code.includes('cancelled') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('offline')
+  ) {
     return 'تعذر الاتصال بالخادم حالياً، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.';
   }
   return isSignUpMode
@@ -942,13 +962,19 @@ export const AuthView: React.FC<AuthViewProps> = ({
           lastLoginAt: nowIso,
         };
 
-        saveAccountEnrolledCourses(newUser, []);
-        createLocalFolder(newUser.id, {
-          courseId: 'course_default_1',
-          title: 'مجلد الأخطاء',
-          isDefaultMistakesFolder: true,
-        });
-        saveStudentSessionDurable(newUser);
+        try {
+          saveAccountEnrolledCourses(newUser, []);
+        } catch {}
+        try {
+          createLocalFolder(newUser.id, {
+            courseId: 'course_default_1',
+            title: 'مجلد الأخطاء',
+            isDefaultMistakesFolder: true,
+          });
+        } catch {}
+        try {
+          saveStudentSessionDurable(newUser);
+        } catch {}
 
         const createRes = await runResilientFirestoreWrite(
           () => setDoc(newUserRef, stripUndefinedFields(newUser)),
@@ -1035,14 +1061,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
               return;
             }
             const nowIso = new Date().toISOString();
-            const restoredUser = normalizeStudentPostBanReset(
-              mergeUserWithPersistentProfile({
-                ...localAccount,
-                authProvider: 'email',
-                lastLoginAt: nowIso,
-              })
-            );
-            saveStudentSessionDurable(restoredUser);
+            const baseRestored: StudentUser = {
+              ...localAccount,
+              authProvider: 'email',
+              lastLoginAt: nowIso,
+            };
+            let restoredUser = baseRestored;
+            try {
+              restoredUser = normalizeStudentPostBanReset(
+                mergeUserWithPersistentProfile(baseRestored)
+              );
+            } catch {
+              restoredUser = normalizeStudentPostBanReset(baseRestored);
+            }
+            try {
+              saveStudentSessionDurable(restoredUser);
+            } catch {}
             // Self-heal Firestore if initial signup write had timed out or ran offline
             if (restoredUser.id && !restoredUser.id.startsWith('tg_') && !isQuotaExceededActive()) {
               void runResilientFirestoreWrite(
@@ -1076,6 +1110,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         let foundUser: StudentUser | null = null;
         let foundDeleted = false;
         let foundNormalDeletedStale = false;
+        let foundActiveEmailDocCount = 0;
         userSnap.forEach((d: any) => {
           const rawData = d.data() as Partial<StudentUser> | undefined;
           const u = { ...(rawData || {}), id: d.id } as StudentUser;
@@ -1099,20 +1134,38 @@ export const AuthView: React.FC<AuthViewProps> = ({
             );
             return;
           }
+          if (!u.isDeleted) {
+            foundActiveEmailDocCount += 1;
+          }
           if (matchesStudentPassword(u.password, password)) {
             foundUser = normalizeStudentPostBanReset({ ...u, authProvider: 'email' });
           }
         });
 
-        if (foundDeleted) {
+        // Only enforce permanent ban if NO active matching user exists alongside a deleted record
+        if (!foundUser && foundDeleted) {
           setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
           return;
         }
 
-        if (!foundUser && foundNormalDeletedStale) {
+        if (!foundUser && foundNormalDeletedStale && foundActiveEmailDocCount === 0) {
           await wipeAllClientDataForDeletedStudent({ email: cleanEmail });
           setError('تم حذف هذا الحساب مسبقاً، يرجى إنشاء حساب جديد للبدء من جديد.');
           return;
+        }
+
+        // If active doc wasn't matched (e.g., stale/corrupted Firestore doc alongside a valid local/directory copy), check fallback stores
+        if (!foundUser && foundActiveEmailDocCount === 0) {
+          const fallbackAccount =
+            findPersistentStudentProfile({ email: cleanEmail }) ||
+            (await lookupStudentInServerDirectory(cleanEmail));
+          if (fallbackAccount && !fallbackAccount.isDeleted) {
+            if (!matchesStudentPassword(fallbackAccount.password, password)) {
+              setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
+              return;
+            }
+            foundUser = normalizeStudentPostBanReset({ ...fallbackAccount, authProvider: 'email' });
+          }
         }
 
         if (!foundUser) {
@@ -1126,12 +1179,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
           authProvider: 'email',
           lastLoginAt: nowIso,
         });
-        const authenticatedUser = mergeUserWithPersistentProfile(rawAuthenticatedUser);
-        saveStudentSessionDurable(authenticatedUser);
+        let authenticatedUser = rawAuthenticatedUser;
+        try {
+          authenticatedUser = mergeUserWithPersistentProfile(rawAuthenticatedUser);
+        } catch {
+          authenticatedUser = rawAuthenticatedUser;
+        }
+        try {
+          saveStudentSessionDurable(authenticatedUser);
+        } catch {}
 
         const hadExtraPersistedCourses =
-          (authenticatedUser.enrolledCourseIds?.length || 0) >
-          (rawAuthenticatedUser.enrolledCourseIds?.length || 0);
+          (Array.isArray(authenticatedUser.enrolledCourseIds)
+            ? authenticatedUser.enrolledCourseIds.length
+            : 0) >
+          (Array.isArray(rawAuthenticatedUser.enrolledCourseIds)
+            ? rawAuthenticatedUser.enrolledCourseIds.length
+            : 0);
 
         if (hadExtraPersistedCourses) {
           void runResilientFirestoreWrite(
@@ -1467,11 +1531,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
             : 'bg-white/80 border-sky-200/80'
         }`}
       >
-        <div className="px-4 sm:px-6 md:px-10 h-16 flex items-center justify-between gap-3 max-w-7xl mx-auto w-full">
+        <div className="px-4 sm:px-6 md:px-10 h-16 sm:h-[74px] flex items-center justify-between gap-3 max-w-7xl mx-auto w-full">
           <div className="flex items-center gap-3 min-w-0">
             <BrandLogo
               customLogoUrl={effectiveAuthLogo}
-              size="sm"
+              size="md"
               primaryColor={activeTheme?.primary || '#059669'}
             />
             <div className="min-w-0">
@@ -1667,7 +1731,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 >
                   <BrandLogo
                     customLogoUrl={effectiveAuthLogo}
-                    size="md"
+                    size="lg"
                     primaryColor={activeTheme?.primary || '#059669'}
                   />
                   <div>

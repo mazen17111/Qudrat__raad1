@@ -169,20 +169,41 @@ interface NotificationsBellButtonProps {
   notifications?: PlatformNotification[];
   studentId?: string;
   telegramId?: string | number;
+  initialReadIds?: string[];
+  onMarkNotificationsRead?: (allReadIds: string[]) => void;
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
+}
+
+function mergeReadIds(...lists: Array<unknown>): string[] {
+  const seen = new Set<string>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) {
+        seen.add(item.trim());
+      }
+    }
+  }
+  return Array.from(seen).slice(-200);
 }
 
 export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = ({
   notifications,
   studentId,
   telegramId,
+  initialReadIds,
+  onMarkNotificationsRead,
   isDarkMode,
   bgSurface,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const storageKey = `raad_read_notifications_${studentId || 'guest'}`;
+  const tgKey =
+    telegramId !== undefined && telegramId !== null && String(telegramId).trim()
+      ? `raad_read_notifications_tg_${String(telegramId).trim()}`
+      : null;
 
   const sortedNotifications = useMemo(
     () =>
@@ -192,11 +213,27 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
     [notifications, studentId, telegramId]
   );
 
-  const [seenIds, setSeenIds] = useState<string[]>(() => readSeenIds(storageKey));
+  const [seenIds, setSeenIds] = useState<string[]>(() =>
+    mergeReadIds(readSeenIds(storageKey), tgKey ? readSeenIds(tgKey) : [], initialReadIds)
+  );
 
   useEffect(() => {
-    setSeenIds(readSeenIds(storageKey));
-  }, [storageKey]);
+    const merged = mergeReadIds(
+      readSeenIds(storageKey),
+      tgKey ? readSeenIds(tgKey) : [],
+      initialReadIds
+    );
+    setSeenIds((prev) => {
+      if (prev.length === merged.length && merged.every((id, idx) => prev[idx] === id)) {
+        return prev;
+      }
+      return merged;
+    });
+    writeSeenIds(storageKey, merged);
+    if (tgKey && tgKey !== storageKey) {
+      writeSeenIds(tgKey, merged);
+    }
+  }, [storageKey, tgKey, initialReadIds]);
 
   const seenSet = useMemo(() => new Set(seenIds), [seenIds]);
 
@@ -205,16 +242,19 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
     [sortedNotifications, seenSet]
   );
 
-  const markAllAsSeen = () => {
-    if (sortedNotifications.length === 0) return;
-    const allIds = Array.from(new Set([...seenIds, ...sortedNotifications.map((n) => n.id)]));
-    setSeenIds(allIds);
-    writeSeenIds(storageKey, allIds);
-  };
-
   useEffect(() => {
     if (!isOpen) return;
-    markAllAsSeen();
+
+    const unreadIds = sortedNotifications.map((n) => n.id).filter((id) => !seenSet.has(id));
+    if (unreadIds.length > 0) {
+      const merged = mergeReadIds(seenIds, unreadIds);
+      setSeenIds(merged);
+      writeSeenIds(storageKey, merged);
+      if (tgKey && tgKey !== storageKey) {
+        writeSeenIds(tgKey, merged);
+      }
+      onMarkNotificationsRead?.(merged);
+    }
 
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -233,16 +273,10 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [isOpen, sortedNotifications.length]);
+  }, [isOpen, sortedNotifications, seenIds, seenSet, storageKey, tgKey, onMarkNotificationsRead]);
 
   const handleToggle = () => {
-    setIsOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        markAllAsSeen();
-      }
-      return next;
-    });
+    setIsOpen((prev) => !prev);
   };
 
   return (

@@ -420,14 +420,19 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       totalFlushed += 1;
     }
 
-    // 3. Flush queued catalog writes & deletes in batches
-    if ((catalogDocKeys.length > 0 || catalogDeleteKeys.length > 0) && !isQuotaExceededActive()) {
+    // 3. Flush ALL queued catalog writes & deletes in batches of 25
+    while (
+      (Object.keys(store.catalogDocs).length > 0 || Object.keys(store.catalogDeletes).length > 0) &&
+      !isQuotaExceededActive()
+    ) {
+      const remDocKeys = Object.keys(store.catalogDocs);
+      const remDeleteKeys = Object.keys(store.catalogDeletes);
       const batch = writeBatch(db);
       const batchedDocKeys: string[] = [];
       const batchedDeleteKeys: string[] = [];
       let opsCount = 0;
 
-      for (const k of catalogDocKeys) {
+      for (const k of remDocKeys) {
         if (opsCount >= 25) break;
         const entry = store.catalogDocs[k];
         if (!entry) continue;
@@ -435,7 +440,7 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
         batchedDocKeys.push(k);
         opsCount += 1;
       }
-      for (const k of catalogDeleteKeys) {
+      for (const k of remDeleteKeys) {
         if (opsCount >= 25) break;
         const entry = store.catalogDeletes[k];
         if (!entry) continue;
@@ -444,24 +449,25 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
         opsCount += 1;
       }
 
-      if (opsCount > 0) {
-        const res = await runResilientFirestoreWrite(
-          () => batch.commit(),
-          OperationType.WRITE,
-          'catalog_sync_queue',
-          3000
-        );
-        if (res.synced) {
-          batchedDocKeys.forEach((k) => {
-            delete store.catalogDocs[k];
-            totalFlushed += 1;
-          });
-          batchedDeleteKeys.forEach((k) => {
-            delete store.catalogDeletes[k];
-            totalFlushed += 1;
-          });
-        }
+      if (opsCount === 0) break;
+
+      const res = await runResilientFirestoreWrite(
+        () => batch.commit(),
+        OperationType.WRITE,
+        'catalog_sync_queue',
+        10000
+      );
+      if (!res.synced) {
+        break;
       }
+      batchedDocKeys.forEach((k) => {
+        delete store.catalogDocs[k];
+        totalFlushed += 1;
+      });
+      batchedDeleteKeys.forEach((k) => {
+        delete store.catalogDeletes[k];
+        totalFlushed += 1;
+      });
     }
 
     // 4. Flush pending catalogUpdatedAt version bump if all catalog mutations succeeded
@@ -480,7 +486,7 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
           ),
         OperationType.WRITE,
         'system_settings/global',
-        2000
+        6000
       );
       if (verRes.synced) {
         delete store.pendingCatalogVersion;

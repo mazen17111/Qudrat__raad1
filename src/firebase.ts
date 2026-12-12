@@ -250,16 +250,25 @@ export function isQuotaExceededActive(): boolean {
 export function isTransientFirestoreError(error: unknown): boolean {
   if (isQuotaExceededError(error)) return true;
   if (!error) return false;
-  const code = typeof error === 'object' && error !== null ? String((error as any).code || '') : '';
-  const msg = error instanceof Error ? error.message : String(error);
+  const code =
+    typeof error === 'object' && error !== null
+      ? String((error as any).code || '').toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return (
-    code === 'unavailable' ||
-    code === 'deadline-exceeded' ||
-    code === 'aborted' ||
+    code.includes('unavailable') ||
+    code.includes('deadline-exceeded') ||
+    code.includes('aborted') ||
+    code.includes('failed-precondition') ||
+    code.includes('internal') ||
+    code.includes('cancelled') ||
+    code.includes('unknown') ||
     msg.includes('the client is offline') ||
-    msg.includes('Could not reach Cloud Firestore backend') ||
-    msg.includes('Failed to get document because the client is offline') ||
-    msg.includes('network')
+    msg.includes('could not reach cloud firestore backend') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('offline')
   );
 }
 
@@ -338,7 +347,7 @@ export interface ResilientWriteResult {
   error?: unknown;
 }
 
-const DEFAULT_FAST_WRITE_TIMEOUT_MS = 1800;
+const DEFAULT_FAST_WRITE_TIMEOUT_MS = 4000;
 
 /**
  * Executes a Firestore write/update/delete operation safely without ever hanging UI buttons

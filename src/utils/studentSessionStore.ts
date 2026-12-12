@@ -66,6 +66,9 @@ function buildMinimalSyncSessionUser(user: StudentUser): StudentUser {
     isRedMessageActive: user.isRedMessageActive,
     certificateIssued: user.certificateIssued,
     hasCustomDisplayName: user.hasCustomDisplayName,
+    readNotificationIds: Array.isArray(user.readNotificationIds)
+      ? user.readNotificationIds.slice(-200)
+      : [],
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
   };

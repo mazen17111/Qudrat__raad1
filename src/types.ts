@@ -71,6 +71,7 @@ export interface StudentUser {
   unlockedLessonIds?: string[]; // معرّفات الدروس المفتوحة بالتسلسل
   examCountdownDate?: string | null; // تاريخ موعد الاختبار المحدد من الطالب
   examCountdownStartDate?: string | null; // تاريخ بدء العد التنازلي للاختبار
+  readNotificationIds?: string[]; // معرّفات الإشعارات التي قرأها الطالب لمنع عودتها كغير مقروءة بعد تسجيل الخروج
 }
 
 export type CourseThemeColor = 'default' | 'red' | 'green' | 'blue' | 'purple' | 'pink' | 'orange' | 'black' | 'custom';

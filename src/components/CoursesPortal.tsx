@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import {
   BookOpen,
   Lock,
@@ -9,7 +9,6 @@ import {
   Sun,
   Moon,
   ChevronLeft,
-  Zap,
   ZoomIn,
   X,
   Check,
@@ -98,6 +97,7 @@ interface CoursesPortalProps {
   onSelectBackgroundTheme?: (theme: PortalBackgroundTheme) => void;
   customBackgroundHex?: string;
   onSelectCustomBackgroundHex?: (hex: string) => void;
+  onMarkNotificationsRead?: (allReadIds: string[]) => void;
   isWaitingForCatalogDueToQuota?: boolean;
   isRetryingCatalog?: boolean;
   onRetryCatalogSync?: () => void;
@@ -206,8 +206,10 @@ const MemoEnrolledCourseCard = React.memo<{
   enterBtnClass: string;
   enterBtnStyle?: React.CSSProperties;
   enterCourseLabel: string;
+  logoUrl?: string;
+  primaryColor?: string;
   onSelectCourse: (course: CourseItem) => void;
-}>(({ course, isDarkMode, bgSurface, enterBtnClass, enterBtnStyle, enterCourseLabel, onSelectCourse }) => (
+}>(({ course, isDarkMode, bgSurface, enterBtnClass, enterBtnStyle, enterCourseLabel, logoUrl, primaryColor, onSelectCourse }) => (
   <article
     data-bg-surface={bgSurface?.tone}
     style={
@@ -264,7 +266,7 @@ const MemoEnrolledCourseCard = React.memo<{
       style={enterBtnStyle}
       className={`w-full py-3 px-4 rounded-xl font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer ${enterBtnClass}`}
     >
-      <Zap className="w-4 h-4" />
+      <BrandLogo customLogoUrl={logoUrl} size="xs" primaryColor={primaryColor} />
       <span>{enterCourseLabel}</span>
     </button>
   </article>
@@ -282,6 +284,8 @@ const MemoAvailableCourseCard = React.memo<{
   enterCourseBtn: string;
   activatePaidBtn: string;
   activateFreeBtn: string;
+  logoUrl?: string;
+  primaryColor?: string;
   onSelectCourseId: (courseId: string) => void;
   onActivateClick: (course: CourseItem) => void;
 }>(({
@@ -296,6 +300,8 @@ const MemoAvailableCourseCard = React.memo<{
   enterCourseBtn,
   activatePaidBtn,
   activateFreeBtn,
+  logoUrl,
+  primaryColor,
   onSelectCourseId,
   onActivateClick,
 }) => (
@@ -401,7 +407,7 @@ const MemoAvailableCourseCard = React.memo<{
     >
       {isEnrolled ? (
         <>
-          <Zap className="w-4 h-4" />
+          <BrandLogo customLogoUrl={logoUrl} size="xs" primaryColor={primaryColor} />
           <span>{enterCourseBtn}</span>
         </>
       ) : course.isLocked ? (
@@ -441,6 +447,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   onSelectBackgroundTheme,
   customBackgroundHex,
   onSelectCustomBackgroundHex,
+  onMarkNotificationsRead,
   isWaitingForCatalogDueToQuota = false,
   isRetryingCatalog = false,
   onRetryCatalogSync,
@@ -536,7 +543,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
     loadSavedCustomBackgroundHex(currentUser?.id)
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLocalRadiusStyle(borderRadiusStyle ?? loadSavedBorderRadiusStyle(currentUser?.id));
     setLocalBackgroundTheme(backgroundTheme ?? loadSavedBackgroundTheme(currentUser?.id));
     setLocalCustomBackgroundHex(customBackgroundHex ?? loadSavedCustomBackgroundHex(currentUser?.id));
@@ -731,7 +738,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               }
             : undefined
         }
-        className={`sticky top-0 z-40 px-4 sm:px-6 lg:px-10 h-16 sm:h-[70px] border-b backdrop-blur-xl flex items-center justify-between gap-3 transition-colors ${
+        className={`sticky top-0 z-40 px-4 sm:px-6 lg:px-10 h-16 sm:h-[76px] border-b backdrop-blur-xl flex items-center justify-between gap-3 transition-colors ${
           bgSurface
             ? ''
             : currentThemeColor === 'black'
@@ -778,6 +785,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             notifications={systemSettings.notifications}
             studentId={currentUser?.id}
             telegramId={currentUser?.telegramId}
+            initialReadIds={currentUser?.readNotificationIds}
+            onMarkNotificationsRead={onMarkNotificationsRead}
             isDarkMode={isDarkMode}
             bgSurface={bgSurface}
           />
@@ -1575,6 +1584,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   isDarkMode={isDarkMode}
                   bgSurface={bgSurface}
                   primaryColor={waitingPrimaryColor}
+                  logoUrl={systemSettings.logoUrl}
                   isRetrying={isRetryingCatalog}
                   onRetry={onRetryCatalogSync}
                 />
@@ -1637,7 +1647,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           data-preserve-colors="true"
                           className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm transition cursor-pointer"
                         >
-                          <Zap className="w-4 h-4" />
+                          <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary || '#2563eb'} />
                           <span>{t.portalEmptyBtn}</span>
                           <ChevronLeft className="w-4 h-4" />
                         </button>
@@ -1654,6 +1664,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           enterBtnClass={enterBtnClass}
                           enterBtnStyle={enterBtnStyle}
                           enterCourseLabel={t.enterCourseBtn}
+                          logoUrl={systemSettings.logoUrl}
+                          primaryColor={activeTheme?.primary || '#2563eb'}
                           onSelectCourse={onSelectCourse}
                         />
                       ))}
@@ -1672,6 +1684,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   isDarkMode={isDarkMode}
                   bgSurface={bgSurface}
                   primaryColor={waitingPrimaryColor}
+                  logoUrl={systemSettings.logoUrl}
                   isRetrying={isRetryingCatalog}
                   onRetry={onRetryCatalogSync}
                 />
@@ -1729,6 +1742,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           enterCourseBtn={t.enterCourseBtn}
                           activatePaidBtn={t.activatePaidBtn}
                           activateFreeBtn={t.activateFreeBtn}
+                          logoUrl={systemSettings.logoUrl}
+                          primaryColor={activeTheme?.primary || '#2563eb'}
                           onSelectCourseId={setSelectedCourseId}
                           onActivateClick={handleActivateClick}
                         />
@@ -1953,7 +1968,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
                       }`}
                     >
-                      <Zap className="w-3.5 h-3.5 text-emerald-500" />
+                      <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
                       <span>إرسال إشعار تحويل عبر الواتساب</span>
                     </a>
                   </div>
@@ -2018,7 +2033,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
                       }`}
                     >
-                      <Zap className="w-3.5 h-3.5 text-sky-400" />
+                      <Send className="w-3.5 h-3.5 text-sky-400" />
                       <span>إرسال إشعار تحويل عبر التليجرام</span>
                     </a>
                   </div>

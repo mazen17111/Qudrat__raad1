@@ -10,9 +10,9 @@ import {
   Minimize2,
   AlertCircle,
   RefreshCw,
-  Zap,
   Captions,
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 
 declare global {
   interface Window {
@@ -143,6 +143,7 @@ interface PlatformYouTubePlayerProps {
   onEnded?: () => void;
   watermarkContent?: React.ReactNode;
   isDarkMode?: boolean;
+  logoUrl?: string;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -153,6 +154,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
   onEnded,
   watermarkContent,
   isDarkMode,
+  logoUrl,
 }) => {
   const isLightMode = useIsLightTheme(isDarkMode);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -585,7 +587,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
                   : 'bg-[#0b1120]/90 border-white/15 text-white shadow-lg'
               }`}
             >
-              <Zap className={`w-3.5 h-3.5 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+              <BrandLogo customLogoUrl={logoUrl} size="xs" />
               <span className="truncate max-w-[220px] sm:max-w-md">{title || 'منصة أقسام رعد التعليمية'}</span>
             </div>
           </div>
@@ -648,13 +650,13 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
 
             <div className="mt-4 max-w-lg space-y-1.5 px-3 relative z-10">
               <div
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold ${
+                className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-bold ${
                   isLightMode
                     ? 'bg-white/95 border-amber-300 text-amber-800 shadow-sm'
                     : 'bg-white/[0.07] border-white/15 text-amber-300'
                 }`}
               >
-                <Zap className={`w-3.5 h-3.5 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                <BrandLogo customLogoUrl={logoUrl} size="xs" />
                 <span>استوديو أقسام رعد التعليمي</span>
               </div>
               {title && (
@@ -735,7 +737,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
                 : 'bg-[#090d17]/85 border-white/12 text-amber-300 shadow'
             }`}
           >
-            <Zap className={`w-3 h-3 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+            <BrandLogo customLogoUrl={logoUrl} size="xs" />
             <span>أقسام رعد</span>
           </div>
         )}
@@ -843,13 +845,13 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
                   </span>
 
                   <span
-                    className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
+                    className={`hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
                       isLightMode
                         ? 'bg-amber-50 border-amber-200 text-amber-900'
                         : 'bg-white/[0.06] border-white/10 text-amber-300'
                     }`}
                   >
-                    <Zap className={`w-3 h-3 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                    <BrandLogo customLogoUrl={logoUrl} size="xs" />
                     <span>أقسام رعد</span>
                   </span>
                 </div>

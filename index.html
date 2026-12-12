@@ -300,8 +300,78 @@
             var img = document.getElementById('initial-boot-logo-img');
             var fallback = document.getElementById('initial-boot-logo-fallback');
 
-            var themeMode = localStorage.getItem('raad_theme_mode');
-            var isLight = themeMode === 'light';
+            var explicitLogout = localStorage.getItem('raad_student_explicit_logout_v1') === '1';
+            var activeSession = null;
+            if (!explicitLogout) {
+              var sessionKeys = ['raad_student_auth_session', 'raad_student_session', 'raad_student_session_min_v1'];
+              for (var i = 0; i < sessionKeys.length; i++) {
+                var rawSess = localStorage.getItem(sessionKeys[i]);
+                if (!rawSess) continue;
+                try {
+                  var parsedSess = JSON.parse(rawSess);
+                  if (parsedSess && parsedSess.id) {
+                    activeSession = parsedSess;
+                    break;
+                  }
+                } catch (err) {}
+              }
+            }
+
+            var uid = activeSession && activeSession.id ? String(activeSession.id) : '';
+            var validHex = function(h) {
+              return typeof h === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(h.trim());
+            };
+            var normHex = function(h) {
+              var t = String(h || '').trim().toLowerCase();
+              if (/^#[0-9a-f]{6}$/.test(t)) return t;
+              if (/^#[0-9a-f]{3}$/.test(t)) return '#' + t[1] + t[1] + t[2] + t[2] + t[3] + t[3];
+              return '#0ea5e9';
+            };
+
+            var savedColor = uid ? localStorage.getItem('raad_student_course_theme_' + uid) : localStorage.getItem('raad_student_course_theme_color');
+            var remoteColor = activeSession && activeSession.preferredThemeColor ? String(activeSession.preferredThemeColor) : '';
+            var resolvedColor = (remoteColor && remoteColor !== 'default')
+              ? remoteColor
+              : (savedColor || remoteColor || 'default');
+
+            var isDark = true;
+            var savedDarkFlag = localStorage.getItem('raad_platform_theme_dark');
+            var legacyThemeMode = localStorage.getItem('raad_theme_mode');
+            if (activeSession && typeof activeSession.preferredDarkMode === 'boolean') {
+              isDark = activeSession.preferredDarkMode;
+            } else if (savedDarkFlag !== null) {
+              isDark = savedDarkFlag === 'true';
+            } else if (legacyThemeMode === 'light') {
+              isDark = false;
+            }
+            if (resolvedColor === 'black' && activeSession) {
+              isDark = true;
+            }
+
+            var root = document.documentElement;
+            if (isDark) {
+              root.classList.add('dark');
+              root.classList.remove('light');
+            } else {
+              root.classList.remove('dark');
+              root.classList.add('light');
+            }
+            if (resolvedColor === 'black' && activeSession) {
+              root.classList.add('theme-black');
+            } else {
+              root.classList.remove('theme-black');
+            }
+
+            var savedRadius = (uid ? localStorage.getItem('raad_platform_border_radius_' + uid) : null) ||
+              (activeSession && activeSession.preferredBorderRadius) ||
+              localStorage.getItem('raad_platform_border_radius') ||
+              'rounded';
+            var isSharp = savedRadius === 'sharp';
+            root.classList.toggle('radius-rounded', !isSharp);
+            root.classList.toggle('radius-sharp', isSharp);
+            root.dataset.borderRadius = isSharp ? 'sharp' : 'rounded';
+
+            var isLight = !isDark;
             if (isLight && splash) {
               splash.style.background = 'radial-gradient(circle at 50% 42%, #ffffff 0%, #f1f5f9 78%)';
               if (orbit) orbit.style.borderColor = 'rgba(15, 23, 42, 0.1)';
@@ -313,7 +383,38 @@
 
             var cachedRaw = localStorage.getItem('raad_cached_system_settings');
             var cached = cachedRaw ? JSON.parse(cachedRaw) : null;
+            var presetHexMap = {
+              red: '#ef4444',
+              green: '#10b981',
+              blue: '#3b82f6',
+              purple: '#8b5cf6',
+              pink: '#ec4899',
+              orange: '#f97316',
+              black: '#cbd5e1'
+            };
             var primary = (cached && cached.activeTheme && cached.activeTheme.primary) || '#d97706';
+            if (activeSession && resolvedColor && resolvedColor !== 'default') {
+              if (resolvedColor === 'custom') {
+                var savedHex = (uid ? localStorage.getItem('raad_student_custom_theme_hex_' + uid) : null) ||
+                  (activeSession && activeSession.preferredCustomThemeHex) ||
+                  localStorage.getItem('raad_student_custom_theme_hex');
+                if (validHex(savedHex)) primary = normHex(savedHex);
+              } else if (presetHexMap[resolvedColor]) {
+                primary = presetHexMap[resolvedColor];
+              }
+            }
+
+            if (validHex(primary)) {
+              var cleanHex = normHex(primary).slice(1);
+              var r = parseInt(cleanHex.slice(0, 2), 16);
+              var g = parseInt(cleanHex.slice(2, 4), 16);
+              var b = parseInt(cleanHex.slice(4, 6), 16);
+              root.style.setProperty('--raad-theme-primary', normHex(primary));
+              root.style.setProperty('--raad-theme-border-hover', 'rgba(' + r + ', ' + g + ', ' + b + ', 0.65)');
+              root.style.setProperty('--raad-theme-glow', 'rgba(' + r + ', ' + g + ', ' + b + ', 0.28)');
+              root.style.setProperty('--raad-theme-glow-soft', 'rgba(' + r + ', ' + g + ', ' + b + ', 0.16)');
+            }
+
             var rawStoredLogo = localStorage.getItem('raad_platform_logo_url') || (cached && cached.logoUrl) || '';
             var logoUrl = (rawStoredLogo && rawStoredLogo.indexOf('7lrqlq') === -1)
               ? rawStoredLogo

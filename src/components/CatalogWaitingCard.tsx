@@ -1,11 +1,13 @@
 import React from 'react';
-import { RefreshCw, Zap, ChevronRight, CheckCircle2 } from 'lucide-react';
+import { RefreshCw, ChevronRight, CheckCircle2 } from 'lucide-react';
 import { BackgroundSurfacePalette } from '../utils/backgroundTheme';
+import { BrandLogo } from './BrandLogo';
 
 interface CatalogWaitingCardProps {
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
   primaryColor?: string;
+  logoUrl?: string;
   isRetrying?: boolean;
   onRetry?: () => void;
   onBackToCourses?: () => void;
@@ -17,6 +19,7 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
   isDarkMode,
   bgSurface,
   primaryColor = '#2563eb',
+  logoUrl,
   isRetrying = false,
   onRetry,
   onBackToCourses,
@@ -52,14 +55,8 @@ export const CatalogWaitingCard: React.FC<CatalogWaitingCardProps> = ({
       />
 
       <div className="relative z-10 max-w-lg mx-auto space-y-5">
-        <div
-          data-preserve-colors="true"
-          style={{
-            background: `linear-gradient(135deg, ${primaryColor}, #f59e0b)`,
-          }}
-          className="w-16 h-16 mx-auto rounded-2xl flex items-center justify-center text-white shadow-lg shadow-amber-500/20"
-        >
-          <Zap className="w-8 h-8 fill-white/90" />
+        <div className="flex justify-center">
+          <BrandLogo customLogoUrl={logoUrl} size="xl" primaryColor={primaryColor} />
         </div>
 
         <div className="space-y-3">

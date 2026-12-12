@@ -5,7 +5,7 @@ import { getImageProxyUrl, normalizeDirectExternalImageUrl } from '../utils/cour
 
 interface BrandLogoProps {
   customLogoUrl?: string;
-  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl';
   primaryColor?: string;
 }
 
@@ -15,30 +15,62 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   primaryColor = '#d97706',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [liveStoredLogo, setLiveStoredLogo] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return localStorage.getItem('raad_platform_logo_url') || '';
+    } catch {
+      return '';
+    }
+  });
 
-  const resolvedBaseLogo = resolvePlatformLogoUrl(customLogoUrl);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncStoredLogo = (ev?: Event) => {
+      try {
+        const detailLogo = (ev as CustomEvent<{ logoUrl?: string }> | undefined)?.detail?.logoUrl;
+        const stored = localStorage.getItem('raad_platform_logo_url') || '';
+        setLiveStoredLogo(typeof detailLogo === 'string' ? detailLogo : stored);
+      } catch {}
+    };
+    window.addEventListener('raad-system-settings-updated', syncStoredLogo);
+    window.addEventListener('storage', syncStoredLogo);
+    return () => {
+      window.removeEventListener('raad-system-settings-updated', syncStoredLogo);
+      window.removeEventListener('storage', syncStoredLogo);
+    };
+  }, []);
+
+  const resolvedBaseLogo = resolvePlatformLogoUrl(customLogoUrl || liveStoredLogo);
 
   useEffect(() => {
     setImgFailed(false);
   }, [resolvedBaseLogo]);
 
   const sizeMap = {
-    sm: 'w-7 h-7 text-xs',
-    md: 'w-10 h-10 text-sm',
-    lg: 'w-14 h-14 text-base',
-    xl: 'w-20 h-20 text-xl',
-    '2xl': 'w-32 h-32 sm:w-44 sm:h-44 text-3xl',
-    '3xl': 'w-36 h-36 sm:w-48 sm:h-48 text-4xl',
+    xs: 'w-5 h-5 sm:w-6 sm:h-6 text-[10px]',
+    sm: 'w-9 h-9 sm:w-10 sm:h-10 text-xs',
+    md: 'w-12 h-12 sm:w-14 sm:h-14 text-sm',
+    lg: 'w-16 h-16 sm:w-20 sm:h-20 text-base',
+    xl: 'w-24 h-24 sm:w-28 sm:h-28 text-xl',
+    '2xl': 'w-36 h-36 sm:w-48 sm:h-48 text-3xl',
+    '3xl': 'w-40 h-40 sm:w-52 sm:h-52 text-4xl',
   };
 
   const iconSizeMap = {
-    sm: 'w-4 h-4',
-    md: 'w-5 h-5',
-    lg: 'w-7 h-7',
-    xl: 'w-10 h-10',
-    '2xl': 'w-16 h-16 sm:w-20 sm:h-20',
-    '3xl': 'w-20 h-20 sm:w-24 sm:h-24',
+    xs: 'w-3.5 h-3.5',
+    sm: 'w-5 h-5',
+    md: 'w-7 h-7',
+    lg: 'w-9 h-9',
+    xl: 'w-12 h-12',
+    '2xl': 'w-20 h-20 sm:w-24 sm:h-24',
+    '3xl': 'w-24 h-24 sm:w-28 sm:h-28',
   };
+
+  const frameClass =
+    size === 'xs'
+      ? 'rounded-lg overflow-hidden shrink-0'
+      : 'rounded-2xl overflow-hidden shrink-0 shadow-md';
 
   const normalizedLogoUrl = resolvedBaseLogo.startsWith('data:')
     ? resolvedBaseLogo
@@ -46,7 +78,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
   if (normalizedLogoUrl && !imgFailed) {
     return (
-      <div className={`rounded-2xl overflow-hidden shrink-0 shadow-md ${sizeMap[size]}`}>
+      <div className={`${frameClass} ${sizeMap[size]}`}>
         <img
           src={normalizedLogoUrl}
           alt="شعار منصة أقسام رعد"
@@ -79,7 +111,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   return (
     <div
       data-preserve-colors="true"
-      className={`rounded-2xl shrink-0 flex items-center justify-center text-white shadow-lg shadow-amber-500/10 font-black transition-transform transform hover:scale-105 ${sizeMap[size]}`}
+      className={`${frameClass} flex items-center justify-center text-white shadow-lg shadow-amber-500/10 font-black transition-transform transform hover:scale-105 ${sizeMap[size]}`}
       style={{
         background: `linear-gradient(135deg, ${primaryColor}, #f59e0b)`,
       }}

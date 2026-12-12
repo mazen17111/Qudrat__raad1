@@ -14,10 +14,10 @@ import {
   Captions,
   Move,
   X,
-  Zap,
 } from 'lucide-react';
 import { resolveVideoUrl } from '../firebase';
 import { PlatformYouTubePlayer } from './PlatformYouTubePlayer';
+import { BrandLogo } from './BrandLogo';
 
 function useIsLightTheme(isDarkModeProp?: boolean): boolean {
   const [docIsLight, setDocIsLight] = useState<boolean>(() =>
@@ -41,6 +41,7 @@ interface SmartVideoPlayerProps {
   url: string;
   backupUrl?: string;
   title?: string;
+  logoUrl?: string;
   onEnded?: () => void;
   className?: string;
   watermarkContent?: React.ReactNode;
@@ -105,6 +106,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
   url,
   backupUrl,
   title,
+  logoUrl,
   onEnded,
   className = 'w-full h-full object-contain',
   watermarkContent,
@@ -827,6 +829,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
         key={`yt-${videoId}`}
         videoId={videoId}
         title={title}
+        logoUrl={logoUrl}
         onEnded={onEnded}
         watermarkContent={watermarkContent}
         isDarkMode={isDarkMode}
@@ -978,7 +981,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           >
             <div className="flex items-center gap-1.5 min-w-0">
               <Move className={`w-3.5 h-3.5 shrink-0 ${isLightMode ? 'text-blue-600' : 'text-sky-400'}`} />
-              <Zap className={`w-3.5 h-3.5 shrink-0 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+              <BrandLogo customLogoUrl={logoUrl} size="xs" />
               <span className="text-[11px] font-bold truncate">{title || 'منصة أقسام رعد'}</span>
             </div>
             <div className="flex items-center gap-1 shrink-0" onPointerDown={(e) => e.stopPropagation()}>
@@ -1239,13 +1242,13 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
               {!isFloatingPiP && (
                 <div className="mt-4 max-w-lg space-y-1.5 px-3 relative z-10">
                   <div
-                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold ${
+                    className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-bold ${
                       isLightMode
                         ? 'bg-white/95 border-amber-300 text-amber-800 shadow-sm'
                         : 'bg-white/[0.07] border-white/15 text-amber-300'
                     }`}
                   >
-                    <Zap className={`w-3.5 h-3.5 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                    <BrandLogo customLogoUrl={logoUrl} size="xs" />
                     <span>استوديو أقسام رعد التعليمي</span>
                   </div>
                   {title && (
@@ -1365,7 +1368,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                   : 'bg-[#090d17]/85 border-white/12 text-amber-300 shadow'
               }`}
             >
-              <Zap className={`w-3 h-3 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+              <BrandLogo customLogoUrl={logoUrl} size="xs" />
               <span>أقسام رعد</span>
             </div>
           )}
@@ -1477,13 +1480,13 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                     </span>
 
                     <span
-                      className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
+                      className={`hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
                         isLightMode
                           ? 'bg-amber-50 border-amber-200 text-amber-900'
                           : 'bg-white/[0.06] border-white/10 text-amber-300'
                       }`}
                     >
-                      <Zap className={`w-3 h-3 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                      <BrandLogo customLogoUrl={logoUrl} size="xs" />
                       <span>أقسام رعد</span>
                     </span>
                   </div>

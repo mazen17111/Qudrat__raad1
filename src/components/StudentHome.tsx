@@ -20,7 +20,6 @@ import {
   ShieldAlert,
   Flame,
   AlertTriangle,
-  Zap,
   Lock,
   Layers,
   HelpCircle,
@@ -91,7 +90,13 @@ import {
   getStudentFoldersSnapshot,
   subscribeStudentFolders,
 } from '../utils/studentFoldersStore';
-import { loadCachedContentItems, saveCatalogToCache, syncCatalogFromFirestore } from '../utils/firestoreCache';
+import {
+  loadCachedContentItems,
+  loadCachedResources,
+  loadCachedSections,
+  saveCatalogToCache,
+  syncCatalogFromFirestore,
+} from '../utils/firestoreCache';
 import { saveStudentSessionDurable } from '../utils/studentSessionStore';
 import { ExamStartOverlay } from './ExamStartOverlay';
 import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
@@ -144,6 +149,7 @@ interface StudentHomeProps {
   onSelectBorderRadiusStyle?: (style: 'rounded' | 'sharp') => void;
   backgroundTheme?: PortalBackgroundTheme;
   customBackgroundHex?: string;
+  onMarkNotificationsRead?: (allReadIds: string[]) => void;
   preloadedSections?: SectionItem[];
   preloadedResources?: ResourceItem[];
   preloadedContentItems?: ContentItem[];
@@ -559,6 +565,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   onSelectBorderRadiusStyle,
   backgroundTheme = 'natural',
   customBackgroundHex,
+  onMarkNotificationsRead,
   preloadedSections,
   preloadedResources,
   preloadedContentItems,
@@ -697,24 +704,15 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     setIsManualExamTheme(true);
   };
 
-  // Educational Data with instant preloaded data & cache fallback
+  // Educational Data with instant preloaded data & unified cache fallback
   const [sections, setSections] = useState<SectionItem[]>(() => {
     if (preloadedSections && preloadedSections.length > 0) {
       return preloadedSections;
     }
-    try {
-      const cached = localStorage.getItem('raad_cached_sections');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          if (parsed.some((s: SectionItem) => s.id === 'sec_hamada')) {
-            try { localStorage.removeItem('raad_cached_sections'); } catch (e) {}
-            return INITIAL_SECTIONS;
-          }
-          return parsed;
-        }
-      }
-    } catch (e) {}
+    const cachedSections = loadCachedSections();
+    if (cachedSections && cachedSections.length > 0) {
+      return cachedSections;
+    }
     return preloadedSections || INITIAL_SECTIONS;
   });
 
@@ -722,19 +720,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     if (preloadedResources && preloadedResources.length > 0) {
       return preloadedResources;
     }
-    try {
-      const cached = localStorage.getItem('raad_cached_resources');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          if (parsed.some((r: ResourceItem) => r.id === 'res_hamada_main')) {
-            try { localStorage.removeItem('raad_cached_resources'); } catch (e) {}
-            return INITIAL_RESOURCES;
-          }
-          return parsed;
-        }
-      }
-    } catch (e) {}
+    const cachedResources = loadCachedResources();
+    if (cachedResources && cachedResources.length > 0) {
+      return cachedResources;
+    }
     return preloadedResources || INITIAL_RESOURCES;
   });
 
@@ -742,27 +731,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     if (preloadedContentItems && preloadedContentItems.length > 0) {
       return preloadedContentItems;
     }
-    try {
-      const cached = localStorage.getItem('raad_cached_content_items');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          if (parsed.some((i: ContentItem) => i.id === 'item_video_1' || i.id === 'item_exam_1' || (i.url && i.url.includes('BigBuckBunny')))) {
-            try { localStorage.removeItem('raad_cached_content_items'); } catch (e) {}
-            return INITIAL_CONTENT_ITEMS;
-          }
-          return parsed.map((i: ContentItem) =>
-            i.type === 'video'
-              ? {
-                  ...i,
-                  url: resolveVideoUrl(i),
-                  ...(i.backupUrl ? { backupUrl: resolveVideoUrl(i.backupUrl) } : {}),
-                }
-              : i
-          );
-        }
-      }
-    } catch (e) {}
+    const cachedContent = loadCachedContentItems();
+    if (cachedContent && cachedContent.length > 0) {
+      return cachedContent;
+    }
     return preloadedContentItems || INITIAL_CONTENT_ITEMS;
   });
 
@@ -773,26 +745,20 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     try {
       const cachedId = localStorage.getItem('raad_cached_selected_section_id');
       if (cachedId && cachedId !== 'sec_hamada') return cachedId;
-      const cachedSecs = localStorage.getItem('raad_cached_sections');
-      if (cachedSecs) {
-        const parsed = JSON.parse(cachedSecs);
-        if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].id !== 'sec_hamada') return parsed[0].id;
-      }
     } catch (e) {}
-    return INITIAL_SECTIONS[0]?.id || '';
+    const cachedSecs = loadCachedSections();
+    if (cachedSecs && cachedSecs.length > 0) return cachedSecs[0].id;
+    return preloadedSections?.[0]?.id || INITIAL_SECTIONS[0]?.id || '';
   });
 
   const [selectedResourceId, setSelectedResourceId] = useState<string>(() => {
     try {
       const cachedId = localStorage.getItem('raad_cached_selected_resource_id');
       if (cachedId && cachedId !== 'res_hamada_main') return cachedId;
-      const cachedRes = localStorage.getItem('raad_cached_resources');
-      if (cachedRes) {
-        const parsed = JSON.parse(cachedRes);
-        if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].id !== 'res_hamada_main') return parsed[0].id;
-      }
     } catch (e) {}
-    return INITIAL_RESOURCES[0]?.id || '';
+    const cachedRes = loadCachedResources();
+    if (cachedRes && cachedRes.length > 0) return cachedRes[0].id;
+    return preloadedResources?.[0]?.id || INITIAL_RESOURCES[0]?.id || '';
   });
 
   const isMatchingActiveExam = Boolean(
@@ -816,22 +782,23 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   );
 
   const [activeVideo, setActiveVideo] = useState<ContentItem | null>(() => {
-    try {
-      const cached = localStorage.getItem('raad_cached_content_items');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed)) {
-          const firstVid = parsed.find((i: ContentItem) => i.type === 'video' && i.id !== 'item_video_1' && !i.url?.includes('BigBuckBunny'));
-          if (firstVid) {
-            return {
-              ...firstVid,
-              url: resolveVideoUrl(firstVid),
-              ...(firstVid.backupUrl ? { backupUrl: resolveVideoUrl(firstVid.backupUrl) } : {}),
-            };
-          }
-        }
+    const sourceItems =
+      preloadedContentItems && preloadedContentItems.length > 0
+        ? preloadedContentItems
+        : loadCachedContentItems();
+    if (Array.isArray(sourceItems) && sourceItems.length > 0) {
+      const firstVid = sourceItems.find(
+        (i: ContentItem) =>
+          i.type === 'video' && i.id !== 'item_video_1' && !i.url?.includes('BigBuckBunny')
+      );
+      if (firstVid) {
+        return {
+          ...firstVid,
+          url: resolveVideoUrl(firstVid),
+          ...(firstVid.backupUrl ? { backupUrl: resolveVideoUrl(firstVid.backupUrl) } : {}),
+        };
       }
-    } catch (e) {}
+    }
     return INITIAL_CONTENT_ITEMS.find((i) => i.type === 'video') || null;
   });
 
@@ -1766,7 +1733,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {/* ================= 1. SLIM 3-ZONE TOP APP BAR ================= */}
       <header
         data-bg-surface={bgSurface?.tone}
-        className={`sticky top-0 z-30 px-4 sm:px-6 lg:px-10 h-16 border-b backdrop-blur-xl flex items-center justify-between gap-3 transition ${
+        className={`sticky top-0 z-30 px-4 sm:px-6 lg:px-10 h-16 sm:h-[76px] border-b backdrop-blur-xl flex items-center justify-between gap-3 transition ${
           bgSurface
             ? ''
             : currentThemeColor === 'black'
@@ -1837,6 +1804,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             notifications={systemSettings.notifications}
             studentId={currentUser?.id}
             telegramId={currentUser?.telegramId}
+            initialReadIds={currentUser?.readNotificationIds}
+            onMarkNotificationsRead={onMarkNotificationsRead}
             isDarkMode={isDarkMode}
             bgSurface={bgSurface}
           />
@@ -2164,6 +2133,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               isDarkMode={isDarkMode}
               bgSurface={bgSurface}
               primaryColor={activeTheme?.primary}
+              logoUrl={systemSettings.logoUrl}
               isRetrying={isRetryingCatalog}
               onRetry={onRetryCatalogSync}
               onBackToCourses={onBackToCourses}
@@ -2698,6 +2668,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           backupUrl={effectiveIntroLesson.backupUrl}
                           title={effectiveIntroLesson.title || 'الحصة التعريفية'}
                           isDarkMode={isDarkMode}
+                          logoUrl={systemSettings.logoUrl}
                           watermarkContent={
                             <div
                               className={`absolute top-3 left-3 z-10 pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded-xl border select-none ${
@@ -2900,6 +2871,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       backupUrl={activeVideoItem.backupUrl}
                       title={activeVideoItem.title}
                       isDarkMode={isDarkMode}
+                      logoUrl={systemSettings.logoUrl}
                       pipTrigger={lessonPipTrigger}
                       pipActionRef={lessonPipActionRef}
                       onEnded={() => handleVideoEnded(activeVideoItem.id)}
@@ -3270,7 +3242,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                     style={linkedExamTheme.buttonStyle}
                                     className={`group/btn w-full lg:w-auto lg:min-w-[205px] py-3.5 px-6 rounded-2xl ${linkedExamTheme.button} font-black text-sm transition-all flex items-center justify-center gap-2.5 cursor-pointer whitespace-nowrap shadow-lg`}
                                   >
-                                    <Zap className="w-4 h-4 shrink-0" />
+                                    <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary} />
                                     <span>{t.startExamBtn}</span>
                                     <ChevronLeft className="w-4 h-4 shrink-0 transition-transform duration-200 group-hover/btn:-translate-x-1" />
                                   </button>
@@ -3887,6 +3859,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               title={activeVideo.title}
               externalVideoRef={miniVideoRef}
               isDarkMode={isDarkMode}
+              logoUrl={systemSettings.logoUrl}
             />
           </div>
         </div>

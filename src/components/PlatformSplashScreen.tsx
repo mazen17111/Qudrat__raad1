@@ -49,7 +49,7 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
       <div className="relative z-10 flex flex-col items-center text-center max-w-sm w-full space-y-8">
         {/* Rotating Square Frame with Standalone Center Logo (No Inner Box) */}
         <div className="raad-boot-float">
-          <div className="relative w-48 h-48 sm:w-56 sm:h-56 flex items-center justify-center">
+          <div className="relative w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center">
             <div
               aria-hidden="true"
               data-transparent-overlay="true"
@@ -65,20 +65,28 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
               }}
             />
 
-            <div className="relative z-10 flex items-center justify-center w-32 h-32 sm:w-40 sm:h-40">
+            <div className="relative z-10 flex items-center justify-center w-40 h-40 sm:w-48 sm:h-48">
               {resolvedLogoUrl && !imgFailed ? (
                 <img
                   src={resolvedLogoUrl}
                   alt="شعار منصة أقسام رعد"
                   referrerPolicy="no-referrer"
-                  onError={() => setImgFailed(true)}
+                  onError={(ev) => {
+                    const el = ev.currentTarget;
+                    if (el.dataset.fallbackDefaultTried !== '1' && !resolvedLogoUrl.startsWith('/icon-512.png')) {
+                      el.dataset.fallbackDefaultTried = '1';
+                      el.src = '/icon-512.png?v=5';
+                      return;
+                    }
+                    setImgFailed(true);
+                  }}
                   loading="eager"
                   decoding="sync"
                   className="w-full h-full object-contain drop-shadow-[0_14px_30px_rgba(0,0,0,0.28)]"
                 />
               ) : (
                 <Zap
-                  className="w-20 h-20 sm:w-24 sm:h-24"
+                  className="w-24 h-24 sm:w-28 sm:h-28"
                   fill="currentColor"
                   style={{
                     color: primaryColor,

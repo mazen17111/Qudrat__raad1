@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import {
   StudentUser,
   SystemSettings,
@@ -203,6 +203,60 @@ function saveThemeForUser(userId: string | null | undefined, color: CourseThemeC
   } catch (e) {}
 }
 
+function resolvePreferredThemeColorForUser(user?: Partial<StudentUser> | null): CourseThemeColor {
+  if (!user?.id) {
+    try {
+      const saved = localStorage.getItem(COURSE_THEME_STORAGE_KEY);
+      const normalizedSaved = normalizeThemeColor(saved);
+      if (normalizedSaved) return normalizedSaved;
+    } catch {}
+    return 'default';
+  }
+  const remoteColor = normalizeThemeColor(user.preferredThemeColor);
+  const localColor = getSavedThemeForUser(user.id);
+  if (remoteColor && remoteColor !== 'default') return remoteColor;
+  if (localColor && localColor !== 'default') return localColor;
+  return remoteColor || localColor || 'default';
+}
+
+function applyDocumentThemeVarsSync(params: {
+  color: CourseThemeColor;
+  customHex?: string;
+  defaultTheme: SystemSettings['activeTheme'];
+  isDarkMode: boolean;
+  hasUser: boolean;
+  isAdminOpen: boolean;
+}): void {
+  if (typeof document === 'undefined') return;
+  const { color, customHex, defaultTheme, isDarkMode, hasUser, isAdminOpen } = params;
+  const effectiveDark = hasUser && !isAdminOpen && color === 'black' ? true : isDarkMode;
+  const root = document.documentElement;
+  root.classList.toggle('dark', effectiveDark);
+  root.classList.toggle('light', !effectiveDark);
+  root.classList.toggle('theme-black', Boolean(hasUser && !isAdminOpen && color === 'black'));
+
+  const effective = getEffectiveCourseTheme(color, defaultTheme, customHex);
+  const hex = color === 'black' ? '#cbd5e1' : effective.primary || '#2563eb';
+  const clean = hex.replace('#', '');
+  let r = 37;
+  let g = 99;
+  let b = 235;
+  if (clean.length === 6) {
+    const parsedR = parseInt(clean.slice(0, 2), 16);
+    const parsedG = parseInt(clean.slice(2, 4), 16);
+    const parsedB = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(parsedR) && !Number.isNaN(parsedG) && !Number.isNaN(parsedB)) {
+      r = parsedR;
+      g = parsedG;
+      b = parsedB;
+    }
+  }
+  root.style.setProperty('--raad-theme-primary', hex);
+  root.style.setProperty('--raad-theme-border-hover', `rgba(${r}, ${g}, ${b}, 0.65)`);
+  root.style.setProperty('--raad-theme-glow', `rgba(${r}, ${g}, ${b}, 0.28)`);
+  root.style.setProperty('--raad-theme-glow-soft', `rgba(${r}, ${g}, ${b}, 0.16)`);
+}
+
 interface TelegramRedirectPayload {
   id: string;
   first_name?: string;
@@ -342,6 +396,13 @@ export default function App() {
   }, [currentUser]);
 
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    if (currentUser?.id) {
+      const initialColor = resolvePreferredThemeColorForUser(currentUser);
+      if (initialColor === 'black') return true;
+      if (typeof currentUser.preferredDarkMode === 'boolean') {
+        return currentUser.preferredDarkMode;
+      }
+    }
     try {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
       if (savedTheme !== null) {
@@ -1249,9 +1310,23 @@ export default function App() {
       const appliedRadius = saveAndApplyBorderRadiusStyle(resolvedRadius, uidForPrefs);
       setBorderRadiusStyle(appliedRadius);
 
-      if (typeof targetUser.preferredDarkMode === 'boolean') {
-        setIsDarkMode(targetUser.preferredDarkMode);
+      const nextDark =
+        resolvedColor === 'black'
+          ? true
+          : typeof targetUser.preferredDarkMode === 'boolean'
+          ? targetUser.preferredDarkMode
+          : isDarkMode;
+      if (resolvedColor === 'black' || typeof targetUser.preferredDarkMode === 'boolean') {
+        setIsDarkMode(nextDark);
       }
+      applyDocumentThemeVarsSync({
+        color: resolvedColor,
+        customHex: resolvedHex,
+        defaultTheme: systemSettings.activeTheme,
+        isDarkMode: nextDark,
+        hasUser: true,
+        isAdminOpen,
+      });
       return resolvedColor;
     };
 
@@ -1466,16 +1541,28 @@ export default function App() {
 
   // Border Radius Preference (100% localStorage + CSS classes, scoped per user)
   const [borderRadiusStyle, setBorderRadiusStyle] = useState<BorderRadiusStyle>(() => {
-    const initial = loadSavedBorderRadiusStyle(currentUser?.id);
+    const initial: BorderRadiusStyle =
+      currentUser?.preferredBorderRadius === 'sharp' || currentUser?.preferredBorderRadius === 'rounded'
+        ? currentUser.preferredBorderRadius
+        : loadSavedBorderRadiusStyle(currentUser?.id);
     applyBorderRadiusStyleToDocument(initial);
     return initial;
   });
 
-  useEffect(() => {
-    setBorderRadiusStyle(loadSavedBorderRadiusStyle(currentUser?.id));
+  useLayoutEffect(() => {
+    if (
+      currentUser?.preferredBorderRadius === 'sharp' ||
+      currentUser?.preferredBorderRadius === 'rounded'
+    ) {
+      setBorderRadiusStyle(saveAndApplyBorderRadiusStyle(currentUser.preferredBorderRadius, currentUser.id));
+    } else {
+      const loaded = loadSavedBorderRadiusStyle(currentUser?.id);
+      applyBorderRadiusStyleToDocument(loaded);
+      setBorderRadiusStyle(loaded);
+    }
   }, [currentUser?.id]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyBorderRadiusStyleToDocument(borderRadiusStyle);
   }, [borderRadiusStyle]);
 
@@ -1487,10 +1574,11 @@ export default function App() {
     }
   };
 
-  // Sync dark / light theme to document HTML element & localStorage
-  useEffect(() => {
+  // Sync dark / light theme to document HTML element & localStorage before paint
+  useLayoutEffect(() => {
     try {
       localStorage.setItem(THEME_STORAGE_KEY, String(isDarkMode));
+      localStorage.setItem('raad_theme_mode', isDarkMode ? 'dark' : 'light');
     } catch (e) {}
 
     if (isDarkMode) {
@@ -1741,9 +1829,25 @@ export default function App() {
         : savedLocalRadius || 'rounded';
     setBorderRadiusStyle(saveAndApplyBorderRadiusStyle(resolvedRadius, persistentMerged.id));
 
-    if (typeof persistentMerged.preferredDarkMode === 'boolean') {
-      setIsDarkMode(persistentMerged.preferredDarkMode);
+    const resolvedDarkMode =
+      resolvedColor === 'black'
+        ? true
+        : typeof persistentMerged.preferredDarkMode === 'boolean'
+        ? persistentMerged.preferredDarkMode
+        : isDarkMode;
+    if (resolvedColor === 'black' || typeof persistentMerged.preferredDarkMode === 'boolean') {
+      setIsDarkMode(resolvedDarkMode);
     }
+
+    // Apply all DOM CSS classes and theme variables synchronously before React transitions to the portal
+    applyDocumentThemeVarsSync({
+      color: resolvedColor,
+      customHex: resolvedCustomHex,
+      defaultTheme: systemSettings.activeTheme,
+      isDarkMode: resolvedDarkMode,
+      hasUser: true,
+      isAdminOpen,
+    });
 
     const syncedUser: StudentUser = {
       ...persistentMerged,
@@ -1756,11 +1860,15 @@ export default function App() {
         ? { preferredDarkMode: persistentMerged.preferredDarkMode }
         : {}),
     };
-    saveStudentSessionDurable(syncedUser);
+    try {
+      saveStudentSessionDurable(syncedUser);
+    } catch {}
     pushStudentToServerDirectorySilent(syncedUser);
 
     if (syncedUser.telegramId) {
-      saveCachedTelegramUser(syncedUser);
+      try {
+        saveCachedTelegramUser(syncedUser);
+      } catch {}
     }
 
     // Mark profile cache fresh since AuthView just loaded/verified this student document (avoids immediate duplicate getDoc)
@@ -2069,31 +2177,14 @@ export default function App() {
     setIsEditAvatarOpen(false);
   };
 
-  const [courseThemeColor, setCourseThemeColor] = useState<CourseThemeColor>(() => {
-    if (currentUser?.id) {
-      const savedForUser = getSavedThemeForUser(currentUser.id);
-      if (savedForUser) return savedForUser;
-      const normalizedUserColor = normalizeThemeColor(currentUser.preferredThemeColor);
-      if (normalizedUserColor) return normalizedUserColor;
-      return 'default';
-    }
-    try {
-      const saved = localStorage.getItem(COURSE_THEME_STORAGE_KEY);
-      const normalizedSaved = normalizeThemeColor(saved);
-      if (normalizedSaved) {
-        return normalizedSaved;
-      }
-    } catch (e) {}
-    return 'default';
-  });
+  const [courseThemeColor, setCourseThemeColor] = useState<CourseThemeColor>(() =>
+    resolvePreferredThemeColorForUser(currentUser)
+  );
 
-  // Sync preferredThemeColor if user changes, never discarding saved per-user preference
-  useEffect(() => {
+  // Sync preferredThemeColor synchronously before paint when user changes, never letting 'default' mask a non-default choice
+  useLayoutEffect(() => {
     if (currentUser?.id) {
-      const savedLocal = getSavedThemeForUser(currentUser.id);
-      const userColor: CourseThemeColor = savedLocal
-        || normalizeThemeColor(currentUser.preferredThemeColor)
-        || 'default';
+      const userColor = resolvePreferredThemeColorForUser(currentUser);
       setCourseThemeColor(userColor);
       saveThemeForUser(currentUser.id, userColor);
     } else {
@@ -2101,15 +2192,22 @@ export default function App() {
     }
   }, [currentUser?.id]);
 
-  const [customThemeHex, setCustomThemeHex] = useState<string>(() =>
-    loadSavedCustomThemeHex(currentUser?.id)
-  );
+  const [customThemeHex, setCustomThemeHex] = useState<string>(() => {
+    const savedLocalHex = loadSavedCustomThemeHex(currentUser?.id);
+    return currentUser?.preferredCustomThemeHex
+      ? normalizeThemeHex(currentUser.preferredCustomThemeHex, savedLocalHex)
+      : savedLocalHex;
+  });
 
-  const [backgroundTheme, setBackgroundTheme] = useState<PortalBackgroundTheme>(() =>
-    loadSavedBackgroundTheme(currentUser?.id)
-  );
-  const [customBackgroundHex, setCustomBackgroundHex] = useState<string>(() =>
-    loadSavedCustomBackgroundHex(currentUser?.id)
+  const [backgroundTheme, setBackgroundTheme] = useState<PortalBackgroundTheme>(() => {
+    const localBg = loadSavedBackgroundTheme(currentUser?.id);
+    const remoteBg = currentUser?.preferredBackgroundTheme;
+    return (
+      remoteBg && remoteBg !== 'default' && remoteBg !== 'natural' ? remoteBg : localBg
+    ) as PortalBackgroundTheme;
+  });
+  const [customBackgroundHex, setCustomBackgroundHex] = useState<string>(
+    () => currentUser?.preferredCustomBackgroundHex || loadSavedCustomBackgroundHex(currentUser?.id)
   );
 
   const scheduleStudentPreferencesSync = (prefPatch: Partial<StudentUser>) => {
@@ -2171,7 +2269,25 @@ export default function App() {
     }, 1100);
   };
 
-  useEffect(() => {
+  const handleMarkNotificationsRead = (allReadIds: string[]) => {
+    if (!currentUser?.id || !Array.isArray(allReadIds) || allReadIds.length === 0) return;
+    const existingSet = new Set(
+      Array.isArray(currentUser.readNotificationIds)
+        ? currentUser.readNotificationIds.filter((id): id is string => typeof id === 'string')
+        : []
+    );
+    const hasNew = allReadIds.some((id) => typeof id === 'string' && id.trim() && !existingSet.has(id.trim()));
+    if (!hasNew) return;
+    const merged = Array.from(
+      new Set([
+        ...existingSet,
+        ...allReadIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())).map((id) => id.trim()),
+      ])
+    ).slice(-200);
+    scheduleStudentPreferencesSync({ readNotificationIds: merged });
+  };
+
+  useLayoutEffect(() => {
     if (!currentUser?.id) {
       setBackgroundTheme('natural');
       setCustomBackgroundHex('#1e3a5f');
@@ -2209,11 +2325,17 @@ export default function App() {
     }
   };
 
-  // Apply charcoal/black mode globally when student's active theme is 'black'
-  useEffect(() => {
-    const isAllBlack = Boolean(currentUser && !isAdminOpen && courseThemeColor === 'black');
-    document.documentElement.classList.toggle('theme-black', isAllBlack);
-  }, [currentUser, isAdminOpen, courseThemeColor]);
+  // Apply charcoal/black mode and CSS variables synchronously before paint
+  useLayoutEffect(() => {
+    applyDocumentThemeVarsSync({
+      color: courseThemeColor,
+      customHex: customThemeHex,
+      defaultTheme: systemSettings.activeTheme,
+      isDarkMode,
+      hasUser: Boolean(currentUser),
+      isAdminOpen,
+    });
+  }, [currentUser, isAdminOpen, courseThemeColor, customThemeHex, systemSettings.activeTheme, isDarkMode]);
 
   const handleSelectCourseThemeColor = (color: CourseThemeColor) => {
     const previousColor = courseThemeColor;
@@ -2440,6 +2562,7 @@ export default function App() {
                   onSelectBackgroundTheme={handleSelectBackgroundTheme}
                   customBackgroundHex={customBackgroundHex}
                   onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
+                  onMarkNotificationsRead={handleMarkNotificationsRead}
                 />
             </ErrorBoundary>
           ) : (
@@ -2473,6 +2596,7 @@ export default function App() {
                   onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
                   backgroundTheme={backgroundTheme}
                   customBackgroundHex={customBackgroundHex}
+                  onMarkNotificationsRead={handleMarkNotificationsRead}
                   preloadedSections={sections}
                   preloadedResources={resources}
                   preloadedContentItems={contentItems}
