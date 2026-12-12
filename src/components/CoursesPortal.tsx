@@ -527,7 +527,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   }, []);
 
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
-    loadSavedBorderRadiusStyle()
+    loadSavedBorderRadiusStyle(currentUser?.id)
   );
   const [localBackgroundTheme, setLocalBackgroundTheme] = useState<PortalBackgroundTheme>(() =>
     loadSavedBackgroundTheme(currentUser?.id)
@@ -535,6 +535,12 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   const [localCustomBackgroundHex, setLocalCustomBackgroundHex] = useState<string>(() =>
     loadSavedCustomBackgroundHex(currentUser?.id)
   );
+
+  useEffect(() => {
+    setLocalRadiusStyle(borderRadiusStyle ?? loadSavedBorderRadiusStyle(currentUser?.id));
+    setLocalBackgroundTheme(backgroundTheme ?? loadSavedBackgroundTheme(currentUser?.id));
+    setLocalCustomBackgroundHex(customBackgroundHex ?? loadSavedCustomBackgroundHex(currentUser?.id));
+  }, [currentUser?.id, borderRadiusStyle, backgroundTheme, customBackgroundHex]);
 
   const activeRadiusStyle: BorderRadiusStyle = borderRadiusStyle ?? localRadiusStyle;
   const activeBackgroundTheme: PortalBackgroundTheme = backgroundTheme ?? localBackgroundTheme;
@@ -551,7 +557,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   );
 
   const handleRadiusSelect = (style: BorderRadiusStyle) => {
-    const applied = saveAndApplyBorderRadiusStyle(style);
+    const applied = saveAndApplyBorderRadiusStyle(style, currentUser?.id);
     setLocalRadiusStyle(applied);
     onSelectBorderRadiusStyle?.(applied);
   };
@@ -771,6 +777,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
           <NotificationsBellButton
             notifications={systemSettings.notifications}
             studentId={currentUser?.id}
+            telegramId={currentUser?.telegramId}
             isDarkMode={isDarkMode}
             bgSurface={bgSurface}
           />

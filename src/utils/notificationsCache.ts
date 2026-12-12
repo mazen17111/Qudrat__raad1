@@ -52,6 +52,12 @@ export function normalizePlatformNotificationsList(list: unknown): PlatformNotif
       message,
       color,
       isPinned: Boolean(item.isPinned),
+      ...(typeof item.targetUserId === 'string' && item.targetUserId.trim()
+        ? { targetUserId: item.targetUserId.trim() }
+        : {}),
+      ...(typeof item.targetStudentName === 'string' && item.targetStudentName.trim()
+        ? { targetStudentName: item.targetStudentName.trim() }
+        : {}),
       createdAt:
         typeof item.createdAt === 'string' && item.createdAt.trim()
           ? item.createdAt

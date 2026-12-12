@@ -56,14 +56,17 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
     [backgroundTheme, isDarkMode, customBackgroundHex]
   );
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
-    loadSavedBorderRadiusStyle()
+    loadSavedBorderRadiusStyle(currentUser?.id)
   );
+  useEffect(() => {
+    setLocalRadiusStyle(borderRadiusStyle ?? loadSavedBorderRadiusStyle(currentUser?.id));
+  }, [currentUser?.id, borderRadiusStyle]);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const activeRadiusStyle: BorderRadiusStyle = borderRadiusStyle ?? localRadiusStyle;
 
   const handleRadiusSelect = (style: BorderRadiusStyle) => {
     setLocalRadiusStyle(style);
-    saveAndApplyBorderRadiusStyle(style);
+    saveAndApplyBorderRadiusStyle(style, currentUser?.id);
     onSelectBorderRadiusStyle?.(style);
   };
 

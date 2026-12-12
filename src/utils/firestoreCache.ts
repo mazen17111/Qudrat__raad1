@@ -38,6 +38,7 @@ export const USER_PROFILE_CACHE_TTL_MS = 60 * 60 * 1000; // 60 minutes
 const SETTINGS_FETCHED_AT_KEY = 'raad_settings_fetched_at_v1';
 const SETTINGS_BOOT_SYNCED_KEY = 'raad_settings_boot_synced_v1';
 const getUserProfileFetchedAtKey = (userId: string) => `raad_user_profile_fetched_at_${userId}`;
+const getUserProfileTabSyncedKey = (userId: string) => `raad_user_profile_tab_synced_${userId}`;
 const CATALOG_UPDATED_EVENT = 'raad-catalog-updated';
 
 export interface CatalogDeletedIds {
@@ -100,6 +101,10 @@ export function isUserProfileCacheFresh(
 ): boolean {
   if (!userId || typeof window === 'undefined') return false;
   try {
+    // Allow 1 profile read per fresh browser tab load so admin locks/whitelists/alerts apply immediately without background polling
+    if (sessionStorage.getItem(getUserProfileTabSyncedKey(userId)) !== '1') {
+      return false;
+    }
     const ts = Number(localStorage.getItem(getUserProfileFetchedAtKey(userId)) || '0');
     return ts > 0 && Date.now() - ts < maxAgeMs;
   } catch {
@@ -111,6 +116,7 @@ export function markUserProfileSynced(userId?: string | null): void {
   if (!userId || typeof window === 'undefined') return;
   try {
     localStorage.setItem(getUserProfileFetchedAtKey(userId), String(Date.now()));
+    sessionStorage.setItem(getUserProfileTabSyncedKey(userId), '1');
   } catch {}
 }
 
@@ -119,6 +125,7 @@ export function clearUserProfileSyncMeta(userId?: string | null): void {
   try {
     if (userId) {
       localStorage.removeItem(getUserProfileFetchedAtKey(userId));
+      sessionStorage.removeItem(getUserProfileTabSyncedKey(userId));
     }
   } catch {}
 }
@@ -901,22 +908,35 @@ export function subscribeCatalogUpdated(listener: (snapshot: CatalogSnapshot) =>
 
 function overlayPendingLocalCatalogMutations(snapshot: CatalogSnapshot): CatalogSnapshot {
   const pending = getPendingCatalogState();
-  if (pending.docs.length === 0 && pending.deletes.length === 0) {
+  const existingUnified = readUnifiedCatalogFromStorage();
+  const baseDeleted = existingUnified?.deletedIds || emptyDeletedIds();
+
+  const deletedCourses = new Set([
+    ...baseDeleted.courses,
+    ...pending.deletes.filter((d) => d.collection === 'courses').map((d) => d.docId),
+  ]);
+  const deletedSections = new Set([
+    ...baseDeleted.sections,
+    ...pending.deletes.filter((d) => d.collection === 'sections').map((d) => d.docId),
+  ]);
+  const deletedResources = new Set([
+    ...baseDeleted.resources,
+    ...pending.deletes.filter((d) => d.collection === 'resources').map((d) => d.docId),
+  ]);
+  const deletedItems = new Set([
+    ...baseDeleted.contentItems,
+    ...pending.deletes.filter((d) => d.collection === 'content_items').map((d) => d.docId),
+  ]);
+
+  if (
+    pending.docs.length === 0 &&
+    deletedCourses.size === 0 &&
+    deletedSections.size === 0 &&
+    deletedResources.size === 0 &&
+    deletedItems.size === 0
+  ) {
     return snapshot;
   }
-
-  const deletedCourses = new Set(
-    pending.deletes.filter((d) => d.collection === 'courses').map((d) => d.docId)
-  );
-  const deletedSections = new Set(
-    pending.deletes.filter((d) => d.collection === 'sections').map((d) => d.docId)
-  );
-  const deletedResources = new Set(
-    pending.deletes.filter((d) => d.collection === 'resources').map((d) => d.docId)
-  );
-  const deletedItems = new Set(
-    pending.deletes.filter((d) => d.collection === 'content_items').map((d) => d.docId)
-  );
 
   const pendingCourses = pending.docs
     .filter((d) => d.collection === 'courses')
@@ -1091,12 +1111,14 @@ export async function checkAndSyncNewerServerCatalog(forceCheck = false): Promis
       ]);
       if (!serverSnap) return null;
 
+      const overlaidServerSnap = overlayPendingLocalCatalogMutations(serverSnap);
       const resolvedSnapVersion = Math.max(serverVersion, serverUpdatedAt, Date.now());
-      const mergedSnap = saveCatalogToCache(serverSnap, {
+      const mergedSnap = saveCatalogToCache(overlaidServerSnap, {
         version: resolvedSnapVersion,
         emit: true,
         markSynced: true,
         isRealData: true,
+        merge: true,
       });
       mergedSnap.courses.forEach((c) => {
         if (c?.id && c?.imageUrl) {
@@ -1201,23 +1223,42 @@ export async function syncCatalogFromFirestore({
         includeContent ? getCollectionFreshOrFallback('content_items', force) : Promise.resolve(null),
       ]);
 
+      const existingCachedBeforeSync = getCachedCatalogSnapshot();
       const coursesList: CourseItem[] = [];
       coursesSnap.forEach((d) => coursesList.push({ id: d.id, ...d.data() } as CourseItem));
 
-      let sectionsList = loadCachedSections();
-      let resourcesList = loadCachedResources();
-      let itemsList = loadCachedContentItems();
+      const isCoursesEmptyOrFromCache =
+        coursesSnap.metadata?.fromCache === true ||
+        (coursesList.length === 0 && existingCachedBeforeSync.courses.length > 0);
+      const resolvedCourses =
+        coursesList.length > 0
+          ? coursesSnap.metadata?.fromCache
+            ? mergeById(existingCachedBeforeSync.courses, coursesList, [], mergeCourseRecord)
+            : coursesList
+          : existingCachedBeforeSync.courses;
+
+      let sectionsList = existingCachedBeforeSync.sections;
+      let resourcesList = existingCachedBeforeSync.resources;
+      let itemsList = existingCachedBeforeSync.contentItems;
 
       if (sectionsSnap) {
         const list: SectionItem[] = [];
         sectionsSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as SectionItem));
-        sectionsList = sortSections(list);
+        if (list.length > 0) {
+          sectionsList = sectionsSnap.metadata?.fromCache
+            ? sortSections(mergeById(existingCachedBeforeSync.sections, list))
+            : sortSections(list);
+        }
       }
 
       if (resourcesSnap) {
         const list: ResourceItem[] = [];
         resourcesSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as ResourceItem));
-        resourcesList = sortResources(list);
+        if (list.length > 0) {
+          resourcesList = resourcesSnap.metadata?.fromCache
+            ? sortResources(mergeById(existingCachedBeforeSync.resources, list))
+            : sortResources(list);
+        }
       }
 
       if (itemsSnap) {
@@ -1232,11 +1273,15 @@ export async function syncCatalogFromFirestore({
           }
           list.push(raw);
         });
-        itemsList = sortContentItems(list);
+        if (list.length > 0) {
+          itemsList = itemsSnap.metadata?.fromCache
+            ? sortContentItems(mergeById(existingCachedBeforeSync.contentItems, list))
+            : sortContentItems(list);
+        }
       }
 
       const overlaid = overlayPendingLocalCatalogMutations({
-        courses: sortCourses(coursesList),
+        courses: sortCourses(resolvedCourses),
         sections: sectionsList,
         resources: resourcesList,
         contentItems: itemsList,
@@ -1248,6 +1293,12 @@ export async function syncCatalogFromFirestore({
       }
       if (syncSeq === activeSyncSequence) {
         catalogQuotaBlockedState = false;
+        const shouldMergeWithExisting =
+          isCoursesEmptyOrFromCache ||
+          Boolean(sectionsSnap?.metadata?.fromCache) ||
+          Boolean(resourcesSnap?.metadata?.fromCache) ||
+          Boolean(itemsSnap?.metadata?.fromCache);
+
         const savedSnap = saveCatalogToCache(
           {
             courses: overlaid.courses,
@@ -1260,6 +1311,7 @@ export async function syncCatalogFromFirestore({
             emit: true,
             markSynced: hasSyncedPayload || !coursesSnap.metadata?.fromCache,
             isRealData: hasSyncedPayload || !coursesSnap.metadata?.fromCache,
+            merge: shouldMergeWithExisting,
           }
         );
         if (hasSyncedPayload) {

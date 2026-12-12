@@ -62,6 +62,11 @@ export interface StudentUser {
   pausedAt?: string; // تاريخ ووقت قفل العداد
   preferredThemeColor?: CourseThemeColor; // ثيم ولون الكورس المخصص المختار من الطالب
   preferredCustomThemeHex?: string; // اللون المخصص الذي يختاره الطالب بحرية
+  preferredBackgroundTheme?: string; // ثيم الخلفية المفضل للطالب
+  preferredCustomBackgroundHex?: string; // لون الخلفية المخصص (Hex)
+  preferredBorderRadius?: 'rounded' | 'sharp'; // نمط الحواف المفضل
+  preferredDarkMode?: boolean; // تفضيل الوضع الليلي/النهاري
+  preferencesUpdatedAt?: string; // وقت آخر تعديل لإعدادات المظهر
   passedLessonIds?: string[]; // معرّفات الدروس التي حقق فيها الطالب 100% في اختبارها
   unlockedLessonIds?: string[]; // معرّفات الدروس المفتوحة بالتسلسل
   examCountdownDate?: string | null; // تاريخ موعد الاختبار المحدد من الطالب
@@ -220,6 +225,8 @@ export interface PlatformNotification {
   message: string;
   color: NotificationColor;
   isPinned: boolean;
+  targetUserId?: string; // عند التوجيه لطالب محدد فقط (يترك فارغاً للجميع)
+  targetStudentName?: string;
   createdAt: string;
   updatedAt?: string;
 }

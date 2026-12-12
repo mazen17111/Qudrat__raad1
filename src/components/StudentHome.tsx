@@ -48,6 +48,7 @@ import { PlatformFooter } from './PlatformFooter';
 import { ExamCountdownCard } from './ExamCountdownCard';
 import { LessonStudyTimer } from './LessonStudyTimer';
 import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
+import { NotificationsBellButton } from './NotificationsBellButton';
 import {
   PortalBackgroundTheme,
   BackgroundSurfacePalette,
@@ -1523,70 +1524,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   const isWhitelisted = currentUser.isIndividuallyWhitelisted === true;
   const isBlacklisted = isStudentBlockedAfterReset(currentUser);
 
-  // Case A: Platform is Locked globally
-  if (systemSettings.isPlatformLocked && !isWhitelisted) {
-    const isMaintenance = systemSettings.lockReason === 'maintenance';
-    const whatsappNum = systemSettings.whatsappNumber || '966500000000';
-    const whatsappUrl = `https://wa.me/${whatsappNum}?text=${encodeURIComponent(`السلام عليكم، أرغب في تفعيل وتجديد اشتراكي في منصة أقسام رعد - الطالب: ${currentUser.name}`)}`;
-
-    return (
-      <div className="min-h-screen bg-[#080c14] flex flex-col items-center justify-between p-6 text-center text-white">
-        <div className="flex-1 flex flex-col items-center justify-center max-w-lg w-full">
-          {isMaintenance ? (
-            <div className="space-y-6 w-full">
-              <div className="mx-auto w-20 h-20 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                <Wrench className="w-10 h-10" />
-              </div>
-              <h1 className="text-2xl md:text-3xl font-bold">يوجد صيانة حالياً بالمنصة</h1>
-              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm md:text-base leading-relaxed">
-                {systemSettings.maintenanceMessage || systemSettings.lockMessage || 'يوجد صيانة حالياً في المنصة لتطوير السيرفرات وتحديث المحتوى، سنعود قريباً بإذن الله.'}
-              </div>
-
-              <SupervisorContactButtons
-                settings={systemSettings}
-                studentName={currentUser.name}
-                contextText="صيانة بالمنصة"
-              />
-            </div>
-          ) : (
-            <div className="space-y-6 w-full">
-              <div className="mx-auto w-20 h-20 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                <MessageCircle className="w-10 h-10" />
-              </div>
-              <h1 className="text-2xl md:text-3xl font-bold">تفعيل وانتهاء الاشتراك</h1>
-              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm md:text-base leading-relaxed">
-                {systemSettings.subscriptionMessage || systemSettings.lockMessage || 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.'}
-              </div>
-
-              <SupervisorContactButtons
-                settings={systemSettings}
-                studentName={currentUser.name}
-                contextText="تفعيل وانتهاء الاشتراك"
-              />
-            </div>
-          )}
-
-          <div className="pt-8">
-            <button
-              onClick={onLogout}
-              className="px-6 py-2.5 rounded-xl bg-[#0f1623] hover:bg-slate-800 text-slate-300 text-xs md:text-sm font-bold border border-slate-800 transition cursor-pointer"
-            >
-              تسجيل الخروج
-            </button>
-          </div>
-        </div>
-
-        <PlatformFooter
-          isDarkMode={true}
-          systemSettings={systemSettings}
-          onSecretTriggerAdmin={onSecretTriggerAdmin}
-        />
-      </div>
-    );
-  }
-
-  // Case B: Platform is Open, but student is individually blocked
-  if (!systemSettings.isPlatformLocked && isBlacklisted) {
+  // Case A: Student is individually blocked (always overrides global lock)
+  if (isBlacklisted) {
     const reason = currentUser.blockedReason || 'supervisor';
 
     return (
@@ -1638,6 +1577,68 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 settings={systemSettings}
                 studentName={currentUser.name}
                 contextText="استفسار عن قفل المنصة"
+              />
+            </div>
+          )}
+
+          <div className="pt-8">
+            <button
+              onClick={onLogout}
+              className="px-6 py-2.5 rounded-xl bg-[#0f1623] hover:bg-slate-800 text-slate-300 text-xs md:text-sm font-bold border border-slate-800 transition cursor-pointer"
+            >
+              تسجيل الخروج
+            </button>
+          </div>
+        </div>
+
+        <PlatformFooter
+          isDarkMode={true}
+          systemSettings={systemSettings}
+          onSecretTriggerAdmin={onSecretTriggerAdmin}
+        />
+      </div>
+    );
+  }
+
+  // Case B: Platform is Locked globally (unless individually whitelisted)
+  if (systemSettings.isPlatformLocked && !isWhitelisted) {
+    const isMaintenance = systemSettings.lockReason === 'maintenance';
+    const whatsappNum = systemSettings.whatsappNumber || '966500000000';
+    const whatsappUrl = `https://wa.me/${whatsappNum}?text=${encodeURIComponent(`السلام عليكم، أرغب في تفعيل وتجديد اشتراكي في منصة أقسام رعد - الطالب: ${currentUser.name}`)}`;
+
+    return (
+      <div className="min-h-screen bg-[#080c14] flex flex-col items-center justify-between p-6 text-center text-white">
+        <div className="flex-1 flex flex-col items-center justify-center max-w-lg w-full">
+          {isMaintenance ? (
+            <div className="space-y-6 w-full">
+              <div className="mx-auto w-20 h-20 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                <Wrench className="w-10 h-10" />
+              </div>
+              <h1 className="text-2xl md:text-3xl font-bold">يوجد صيانة حالياً بالمنصة</h1>
+              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm md:text-base leading-relaxed">
+                {systemSettings.maintenanceMessage || systemSettings.lockMessage || 'يوجد صيانة حالياً في المنصة لتطوير السيرفرات وتحديث المحتوى، سنعود قريباً بإذن الله.'}
+              </div>
+
+              <SupervisorContactButtons
+                settings={systemSettings}
+                studentName={currentUser.name}
+                contextText="صيانة بالمنصة"
+              />
+            </div>
+          ) : (
+            <div className="space-y-6 w-full">
+              <div className="mx-auto w-20 h-20 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                <MessageCircle className="w-10 h-10" />
+              </div>
+              <h1 className="text-2xl md:text-3xl font-bold">تفعيل وانتهاء الاشتراك</h1>
+              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm md:text-base leading-relaxed">
+                {systemSettings.subscriptionMessage || systemSettings.lockMessage || 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.'}
+              </div>
+
+              <SupervisorContactButtons
+                settings={systemSettings}
+                studentName={currentUser.name}
+                contextText="تفعيل وانتهاء الاشتراك"
               />
             </div>
           )}
@@ -1832,6 +1833,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
         {/* Zone 3: Compact Utility Controls (without Back button) */}
         <div className="flex items-center gap-2 shrink-0">
+          <NotificationsBellButton
+            notifications={systemSettings.notifications}
+            studentId={currentUser?.id}
+            telegramId={currentUser?.telegramId}
+            isDarkMode={isDarkMode}
+            bgSurface={bgSurface}
+          />
+
           <button
             onClick={toggleDarkMode}
             style={

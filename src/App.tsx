@@ -150,6 +150,8 @@ import {
 } from './utils/courseThemes';
 import {
   PortalBackgroundTheme,
+  PORTAL_BACKGROUND_STORAGE_KEY,
+  PORTAL_CUSTOM_BG_HEX_KEY,
   loadSavedBackgroundTheme,
   loadSavedCustomBackgroundHex,
   saveBackgroundTheme,
@@ -486,6 +488,10 @@ export default function App() {
   const splashSequenceIdRef = useRef<number>(0);
   const inFlightSettingsFetchRef = useRef<Promise<SystemSettings | null> | null>(null);
   const inFlightProfileFetchRef = useRef<Map<string, Promise<void>>>(new Map());
+  const lastStudentFocusSyncAtRef = useRef<number>(0);
+  const prefsSyncTimerRef = useRef<number | null>(null);
+  const pendingPrefsPatchRef = useRef<Record<string, any>>({});
+  const pendingPrefsUserRef = useRef<StudentUser | null>(null);
   const isLoggingOutRef = useRef<boolean>(false);
   const authEpochRef = useRef<number>(0);
 
@@ -493,60 +499,100 @@ export default function App() {
     fetched: Partial<SystemSettings> & { updatedAt?: string },
     options: { isAuthoritativeRemote?: boolean } = {}
   ): SystemSettings => {
+    let cachedLocal: (Partial<SystemSettings> & { updatedAt?: string }) | null = null;
+    try {
+      const raw = localStorage.getItem(CACHED_SETTINGS_KEY);
+      if (raw) cachedLocal = JSON.parse(raw);
+    } catch {}
+
+    const parseTimeMs = (v: unknown): number => {
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+      if (typeof v === 'string' && v.trim()) {
+        const ms = Date.parse(v);
+        if (Number.isFinite(ms)) return ms;
+      }
+      return 0;
+    };
+
+    const fetchedTs = parseTimeMs(fetched.updatedAt);
+    const localTs = parseTimeMs(cachedLocal?.updatedAt);
+    const preferLocalOverStaleRemote =
+      Boolean(cachedLocal) &&
+      localTs > 0 &&
+      (fetchedTs === 0 || localTs > fetchedTs) &&
+      options.isAuthoritativeRemote !== undefined;
+
+    const effectiveSource: Partial<SystemSettings> & { updatedAt?: string } =
+      preferLocalOverStaleRemote && cachedLocal
+        ? { ...fetched, ...cachedLocal }
+        : { ...(cachedLocal || {}), ...fetched };
+
     const mergedFeatures: FeaturesConfig = {
       telegramMainGroupUrl:
-        fetched.features?.telegramMainGroupUrl ||
+        effectiveSource.features?.telegramMainGroupUrl ||
         DEFAULT_SETTINGS.features?.telegramMainGroupUrl ||
         'https://t.me/raad_qiyas_main',
       telegramDiscussionGroupUrl:
-        fetched.features?.telegramDiscussionGroupUrl ||
+        effectiveSource.features?.telegramDiscussionGroupUrl ||
         DEFAULT_SETTINGS.features?.telegramDiscussionGroupUrl ||
         'https://t.me/raad_qiyas_discussion',
       topAchieversUrl:
-        fetched.features?.topAchieversUrl ||
-        fetched.topAchieversUrl ||
+        effectiveSource.features?.topAchieversUrl ||
+        effectiveSource.topAchieversUrl ||
         DEFAULT_SETTINGS.topAchieversUrl ||
         '',
-      isDiagnosticEnabled: fetched.features?.isDiagnosticEnabled ?? true,
-      isFriendsChallengeEnabled: fetched.features?.isFriendsChallengeEnabled ?? true,
+      isDiagnosticEnabled: effectiveSource.features?.isDiagnosticEnabled ?? true,
+      isFriendsChallengeEnabled: effectiveSource.features?.isFriendsChallengeEnabled ?? true,
     };
     const mergedIntroLesson: IntroLessonConfig = {
-      isActive: fetched.introLesson?.isActive ?? true,
+      isActive: effectiveSource.introLesson?.isActive ?? true,
       title:
-        fetched.introLesson?.title ||
+        effectiveSource.introLesson?.title ||
         DEFAULT_SETTINGS.introLesson?.title ||
         'الحصة التعريفية لشرح المنصة وطريقة الاستفادة منها',
-      videoUrl: fetched.introLesson?.videoUrl || DEFAULT_SETTINGS.introLesson?.videoUrl || '',
-      description: fetched.introLesson?.description || DEFAULT_SETTINGS.introLesson?.description,
+      videoUrl: effectiveSource.introLesson?.videoUrl || DEFAULT_SETTINGS.introLesson?.videoUrl || '',
+      description: effectiveSource.introLesson?.description || DEFAULT_SETTINGS.introLesson?.description,
     };
     const resolvedNotifications = resolveNotificationsForSettings(fetched.notifications, {
       remoteUpdatedAt: fetched.updatedAt,
       isAuthoritativeRemote: options.isAuthoritativeRemote,
       persist: true,
     });
+
+    const fetchedAuthTs = parseTimeMs(fetched.authImages?.updatedAt);
+    const localAuthTs = parseTimeMs(cachedLocal?.authImages?.updatedAt);
+    const chosenAuthImages =
+      cachedLocal?.authImages &&
+      localAuthTs > fetchedAuthTs &&
+      options.isAuthoritativeRemote !== undefined
+        ? cachedLocal.authImages
+        : effectiveSource.authImages;
+
+    const cleanLoginLogo =
+      chosenAuthImages?.loginLogoUrl && !chosenAuthImages.loginLogoUrl.includes('7lrqlq')
+        ? chosenAuthImages.loginLogoUrl
+        : '';
+
     return {
       ...DEFAULT_SETTINGS,
-      ...fetched,
-      logoUrl: resolvePlatformLogoUrl(fetched.logoUrl),
-      followUsUrl: fetched.followUsUrl || DEFAULT_SETTINGS.followUsUrl || '',
+      ...effectiveSource,
+      logoUrl: resolvePlatformLogoUrl(effectiveSource.logoUrl),
+      followUsUrl: effectiveSource.followUsUrl || DEFAULT_SETTINGS.followUsUrl || '',
       topAchieversUrl:
-        fetched.topAchieversUrl ||
-        fetched.features?.topAchieversUrl ||
+        effectiveSource.topAchieversUrl ||
+        effectiveSource.features?.topAchieversUrl ||
         DEFAULT_SETTINGS.topAchieversUrl ||
         '',
       notifications: resolvedNotifications,
       features: mergedFeatures,
       introLesson: mergedIntroLesson,
       authImages: {
-        landingHeroImageUrl: fetched.authImages?.landingHeroImageUrl || '',
-        loginStudioImageUrl: fetched.authImages?.loginStudioImageUrl || '',
-        loginCardBannerUrl: fetched.authImages?.loginCardBannerUrl || '',
-        loginBackgroundImageUrl: fetched.authImages?.loginBackgroundImageUrl || '',
-        loginLogoUrl:
-          fetched.authImages?.loginLogoUrl && !fetched.authImages.loginLogoUrl.includes('7lrqlq')
-            ? fetched.authImages.loginLogoUrl
-            : '',
-        updatedAt: fetched.authImages?.updatedAt,
+        landingHeroImageUrl: chosenAuthImages?.landingHeroImageUrl || '',
+        loginStudioImageUrl: chosenAuthImages?.loginStudioImageUrl || '',
+        loginCardBannerUrl: chosenAuthImages?.loginCardBannerUrl || '',
+        loginBackgroundImageUrl: chosenAuthImages?.loginBackgroundImageUrl || '',
+        loginLogoUrl: cleanLoginLogo,
+        updatedAt: chosenAuthImages?.updatedAt,
       },
     };
   };
@@ -1159,8 +1205,58 @@ export default function App() {
     window.addEventListener('raad-students-updated', handleLocalStudentUpdate);
     window.addEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
 
+    const hydrateUserVisualPreferences = (targetUser: StudentUser): CourseThemeColor => {
+      const uidForPrefs = targetUser.id;
+      const remoteColor = normalizeThemeColor(targetUser.preferredThemeColor);
+      const localColor = getSavedThemeForUser(uidForPrefs);
+      const resolvedColor: CourseThemeColor =
+        remoteColor && remoteColor !== 'default'
+          ? remoteColor
+          : localColor || remoteColor || 'default';
+      saveThemeForUser(uidForPrefs, resolvedColor);
+      setCourseThemeColor(resolvedColor);
+
+      const savedHex = loadSavedCustomThemeHex(uidForPrefs);
+      const resolvedHex = targetUser.preferredCustomThemeHex
+        ? normalizeThemeHex(targetUser.preferredCustomThemeHex, savedHex)
+        : savedHex;
+      saveCustomThemeHex(resolvedHex, uidForPrefs);
+      setCustomThemeHex(resolvedHex);
+
+      const rawBg = targetUser.preferredBackgroundTheme;
+      const localBg = loadSavedBackgroundTheme(uidForPrefs);
+      const resolvedBg = (
+        rawBg && rawBg !== 'default' && rawBg !== 'natural'
+          ? rawBg
+          : localBg || rawBg || 'natural'
+      ) as PortalBackgroundTheme;
+      const appliedBg = saveBackgroundTheme(resolvedBg, uidForPrefs);
+      setBackgroundTheme(appliedBg);
+
+      const localBgHex = loadSavedCustomBackgroundHex(uidForPrefs);
+      const resolvedBgHex = targetUser.preferredCustomBackgroundHex || localBgHex;
+      if (resolvedBgHex) {
+        const appliedBgHex = saveCustomBackgroundHex(resolvedBgHex, uidForPrefs);
+        setCustomBackgroundHex(appliedBgHex);
+      }
+
+      const rawRadius = targetUser.preferredBorderRadius;
+      const localRadius = loadSavedBorderRadiusStyle(uidForPrefs);
+      const resolvedRadius: BorderRadiusStyle =
+        rawRadius === 'sharp' || rawRadius === 'rounded'
+          ? rawRadius
+          : localRadius || 'rounded';
+      const appliedRadius = saveAndApplyBorderRadiusStyle(resolvedRadius, uidForPrefs);
+      setBorderRadiusStyle(appliedRadius);
+
+      if (typeof targetUser.preferredDarkMode === 'boolean') {
+        setIsDarkMode(targetUser.preferredDarkMode);
+      }
+      return resolvedColor;
+    };
+
     const fetchAndApplyStudentProfile = async (targetUid: string, force = false): Promise<void> => {
-      if (!targetUid || targetUid.startsWith('tg_')) return;
+      if (!targetUid) return;
       if (!force && isUserProfileCacheFresh(targetUid)) {
         return;
       }
@@ -1175,17 +1271,49 @@ export default function App() {
 
       const task = (async () => {
         try {
-          const docSnap = await Promise.race([
-            getDoc(doc(db, 'users', targetUid)),
-            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
-          ]);
-          if (!docSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
-            return;
-          }
-          markUserProfileSynced(targetUid);
+          let resolvedDocId: string | null = null;
+          let rawRemote: Partial<StudentUser> | null = null;
+          let existsRemotely = false;
+          let fromCache = false;
 
-          if (!docSnap.exists()) {
-            if (docSnap.metadata.fromCache) return;
+          if (targetUid.startsWith('tg_')) {
+            const tgVal = String(currentUser.telegramId || targetUid.replace(/^tg_/, '')).trim();
+            if (!tgVal) return;
+            const tgSnap = await Promise.race([
+              getDocs(query(collection(db, 'users'), where('telegramId', '==', tgVal))),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
+            ]);
+            if (!tgSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
+              return;
+            }
+            markUserProfileSynced(targetUid);
+            fromCache = tgSnap.metadata.fromCache;
+            if (!tgSnap.empty) {
+              const firstDoc = tgSnap.docs[0];
+              resolvedDocId = firstDoc.id;
+              rawRemote = firstDoc.data() as Partial<StudentUser>;
+              existsRemotely = true;
+              markUserProfileSynced(firstDoc.id);
+            }
+          } else {
+            const docSnap = await Promise.race([
+              getDoc(doc(db, 'users', targetUid)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
+            ]);
+            if (!docSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
+              return;
+            }
+            markUserProfileSynced(targetUid);
+            fromCache = docSnap.metadata.fromCache;
+            if (docSnap.exists()) {
+              resolvedDocId = docSnap.id;
+              rawRemote = docSnap.data() as Partial<StudentUser>;
+              existsRemotely = true;
+            }
+          }
+
+          if (!existsRemotely || !rawRemote || !resolvedDocId) {
+            if (fromCache) return;
             const lifecycle = await checkStudentLifecycle({
               userId: targetUid,
               email: currentUser.email,
@@ -1202,9 +1330,13 @@ export default function App() {
               return;
             }
             // Account is valid and not deleted/banned (e.g. offline/queued registration): keep session active and self-heal Firestore once
-            if (!isQuotaExceededActive()) {
+            if (!targetUid.startsWith('tg_') && !isQuotaExceededActive()) {
+              const cleanUserPayload: Record<string, any> = {};
+              for (const [k, v] of Object.entries(currentUser)) {
+                if (v !== undefined) cleanUserPayload[k] = v;
+              }
               void runResilientFirestoreWrite(
-                () => setDoc(doc(db, 'users', targetUid), currentUser, { merge: true }),
+                () => setDoc(doc(db, 'users', targetUid), cleanUserPayload, { merge: true }),
                 OperationType.WRITE,
                 `users/${targetUid}`,
                 1400
@@ -1213,7 +1345,6 @@ export default function App() {
             return;
           }
 
-          const rawRemote = docSnap.data() as Partial<StudentUser>;
           if (
             rawRemote?.isDeleted &&
             isBanDocEffectiveAfterReset({
@@ -1227,7 +1358,7 @@ export default function App() {
             return;
           }
 
-          const updated = normalizeStudentPostBanReset({ id: docSnap.id, ...rawRemote } as StudentUser);
+          const updated = normalizeStudentPostBanReset({ id: resolvedDocId, ...rawRemote } as StudentUser);
           const lifecycle = checkLocalStudentLifecycle({
             userId: updated.id,
             email: updated.email,
@@ -1244,52 +1375,40 @@ export default function App() {
             return;
           }
 
-          const savedLocal = getSavedThemeForUser(targetUid);
-          const remoteColor = normalizeThemeColor(updated.preferredThemeColor);
-
-          let resolvedColor: CourseThemeColor;
-          if (savedLocal) {
-            resolvedColor = savedLocal;
-          } else if (remoteColor) {
-            resolvedColor = remoteColor;
-            saveThemeForUser(targetUid, remoteColor);
-          } else {
-            resolvedColor = 'default';
-          }
-
-          const rawUser: StudentUser = {
-            ...updated,
+          const mergedUser = mergeUserWithPersistentProfile(updated);
+          const resolvedColor = hydrateUserVisualPreferences(mergedUser);
+          const finalUser: StudentUser = {
+            ...mergedUser,
             preferredThemeColor: resolvedColor,
           };
-          const mergedUser = mergeUserWithPersistentProfile(rawUser);
-          saveStudentSessionDurable(mergedUser);
+          saveStudentSessionDurable(finalUser);
+          pushStudentToServerDirectorySilent(finalUser);
 
           const remoteEnrolledCount = Array.isArray(rawRemote.enrolledCourseIds)
             ? rawRemote.enrolledCourseIds.length
             : 0;
-          if ((mergedUser.enrolledCourseIds?.length || 0) > remoteEnrolledCount) {
-            const extraCourses = mergedUser.enrolledCourseIds || [];
+          if ((finalUser.enrolledCourseIds?.length || 0) > remoteEnrolledCount) {
+            const extraCourses = finalUser.enrolledCourseIds || [];
             const res = await runResilientFirestoreWrite(
               () =>
                 setDoc(
-                  doc(db, 'users', targetUid),
+                  doc(db, 'users', resolvedDocId!),
                   { enrolledCourseIds: arrayUnion(...extraCourses) },
                   { merge: true }
                 ),
               OperationType.UPDATE,
-              `users/${targetUid}`,
+              `users/${resolvedDocId}`,
               1200
             );
             if (!res.synced) {
-              queuePendingUserPatch({ userId: targetUid, enrolledCourseIds: extraCourses });
+              queuePendingUserPatch({ userId: resolvedDocId, enrolledCourseIds: extraCourses });
             }
           }
 
-          setCurrentUser(mergedUser);
-          setCourseThemeColor(resolvedColor);
-          if (mergedUser.telegramId) {
-            saveCachedTelegramUser(mergedUser);
-            clearTelegramUserPendingSync(mergedUser.telegramId);
+          setCurrentUser(finalUser);
+          if (finalUser.telegramId) {
+            saveCachedTelegramUser(finalUser);
+            clearTelegramUserPendingSync(finalUser.telegramId);
           }
         } catch (error) {
           reportFirestoreListenerError(error, OperationType.GET, `users/${targetUid}`);
@@ -1302,14 +1421,32 @@ export default function App() {
       await task;
     };
 
-    if (!uid.startsWith('tg_') && !isUserProfileCacheFresh(uid)) {
+    if (!isUserProfileCacheFresh(uid)) {
       void fetchAndApplyStudentProfile(uid, false);
     }
+
+    // Lightweight 60s-throttled sync on tab focus/return so admin actions (lock, whitelist, red alert, courses) reflect cross-device without polling or onSnapshot
+    const handleStudentTabFocusSync = () => {
+      if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
+      if (document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (isQuotaExceededActive()) return;
+      const now = Date.now();
+      if (now - lastStudentFocusSyncAtRef.current < 60_000) return;
+      lastStudentFocusSyncAtRef.current = now;
+      void fetchLatestGlobalSettingsFromServer(2200, true);
+      void fetchAndApplyStudentProfile(uid, true);
+    };
+
+    window.addEventListener('focus', handleStudentTabFocusSync);
+    document.addEventListener('visibilitychange', handleStudentTabFocusSync);
 
     return () => {
       window.removeEventListener(STUDENT_LIFECYCLE_UPDATED_EVENT, handleLifecycleEvent);
       window.removeEventListener('raad-students-updated', handleLocalStudentUpdate);
       window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+      window.removeEventListener('focus', handleStudentTabFocusSync);
+      document.removeEventListener('visibilitychange', handleStudentTabFocusSync);
     };
   }, [currentUser?.id]);
 
@@ -1345,6 +1482,9 @@ export default function App() {
   const handleSelectBorderRadiusStyle = (style: BorderRadiusStyle) => {
     const applied = saveAndApplyBorderRadiusStyle(style, currentUser?.id);
     setBorderRadiusStyle(applied);
+    if (currentUser?.id) {
+      scheduleStudentPreferencesSync({ preferredBorderRadius: applied });
+    }
   };
 
   // Sync dark / light theme to document HTML element & localStorage
@@ -1363,7 +1503,13 @@ export default function App() {
   }, [isDarkMode]);
 
   const toggleDarkMode = () => {
-    setIsDarkMode((prev) => !prev);
+    setIsDarkMode((prev) => {
+      const next = !prev;
+      if (currentUser?.id) {
+        scheduleStudentPreferencesSync({ preferredDarkMode: next });
+      }
+      return next;
+    });
   };
 
   // Auth & Admin Route Guards: protect deep links when logged out and restore intended route after login
@@ -1454,16 +1600,24 @@ export default function App() {
     isLoggingOutRef.current = true;
 
     // 1. Immediately transition React state back to Landing / Auth screen
+    if (prefsSyncTimerRef.current) {
+      window.clearTimeout(prefsSyncTimerRef.current);
+      prefsSyncTimerRef.current = null;
+    }
+    pendingPrefsPatchRef.current = {};
+    pendingPrefsUserRef.current = null;
     splashSequenceIdRef.current += 1;
     clearSplashTimers();
     setShowSplashScreen(false);
     setIsSplashFading(false);
     setCourseThemeColor('default');
+    setBackgroundTheme('natural');
+    setBorderRadiusStyle('rounded');
     setActiveCourseId(null);
     setIsAdminUnlocked(false);
     setCurrentUser(null);
 
-    // 2. Selectively clear ONLY active session & ephemeral navigation keys, preserving ALL student content & preferences
+    // 2. Selectively clear ONLY active session & unscoped global UI keys, preserving ALL per-user student content & preferences
     clearStudentActiveSessionOnly();
     try {
       const ephemeralExactKeys = [
@@ -1473,6 +1627,11 @@ export default function App() {
         'raad_cached_selected_resource_id',
         'raad_certificate_origin',
         'raad_reloaded_for_version',
+        COURSE_THEME_STORAGE_KEY,
+        BORDER_RADIUS_STORAGE_KEY,
+        PORTAL_BACKGROUND_STORAGE_KEY,
+        PORTAL_CUSTOM_BG_HEX_KEY,
+        'raad_student_custom_theme_hex_v1',
       ];
       ephemeralExactKeys.forEach((k) => localStorage.removeItem(k));
       for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -1495,13 +1654,15 @@ export default function App() {
       }
     } catch {}
 
-    // 4. Terminate Firebase Authentication session on server & browser IndexedDB (0 Firestore reads/writes)
-    try {
-      await signOut(auth);
-    } catch (err) {
-      console.warn('Firebase Auth signOut notice:', err);
+    // 4. Terminate Firebase Authentication session only if active so email re-login never contends with IDB cleanup
+    if (auth.currentUser) {
+      try {
+        await signOut(auth);
+      } catch (err) {
+        console.warn('Firebase Auth signOut notice:', err);
+      }
+      await clearAuthIndexedDb();
     }
-    await clearAuthIndexedDb();
   };
 
   // Guard Firebase Auth state changes: NEVER auto-login after logout or when no valid active session exists
@@ -1537,14 +1698,63 @@ export default function App() {
   const handleStudentLoginSuccess = (user: StudentUser) => {
     isLoggingOutRef.current = false;
     authEpochRef.current += 1;
-    const savedLocal = getSavedThemeForUser(user.id);
-    const remoteColor = normalizeThemeColor(user.preferredThemeColor);
-    const resolvedColor: CourseThemeColor = savedLocal || remoteColor || 'default';
-
+    lastStudentFocusSyncAtRef.current = Date.now();
     const persistentMerged = mergeUserWithPersistentProfile(user);
+
+    const savedLocalColor = getSavedThemeForUser(persistentMerged.id);
+    const remoteColor = normalizeThemeColor(persistentMerged.preferredThemeColor);
+    const resolvedColor: CourseThemeColor =
+      remoteColor && remoteColor !== 'default'
+        ? remoteColor
+        : savedLocalColor || remoteColor || 'default';
+    saveThemeForUser(persistentMerged.id, resolvedColor);
+    setCourseThemeColor(resolvedColor);
+
+    const savedLocalHex = loadSavedCustomThemeHex(persistentMerged.id);
+    const resolvedCustomHex = persistentMerged.preferredCustomThemeHex
+      ? normalizeThemeHex(persistentMerged.preferredCustomThemeHex, savedLocalHex)
+      : savedLocalHex;
+    saveCustomThemeHex(resolvedCustomHex, persistentMerged.id);
+    setCustomThemeHex(resolvedCustomHex);
+
+    const savedLocalBg = loadSavedBackgroundTheme(persistentMerged.id);
+    const resolvedBg = (
+      persistentMerged.preferredBackgroundTheme &&
+      persistentMerged.preferredBackgroundTheme !== 'default' &&
+      persistentMerged.preferredBackgroundTheme !== 'natural'
+        ? persistentMerged.preferredBackgroundTheme
+        : savedLocalBg || persistentMerged.preferredBackgroundTheme || 'natural'
+    ) as PortalBackgroundTheme;
+    const appliedBg = saveBackgroundTheme(resolvedBg, persistentMerged.id);
+    setBackgroundTheme(appliedBg);
+
+    const savedLocalBgHex = loadSavedCustomBackgroundHex(persistentMerged.id);
+    const resolvedBgHex = persistentMerged.preferredCustomBackgroundHex || savedLocalBgHex;
+    if (resolvedBgHex) {
+      setCustomBackgroundHex(saveCustomBackgroundHex(resolvedBgHex, persistentMerged.id));
+    }
+
+    const savedLocalRadius = loadSavedBorderRadiusStyle(persistentMerged.id);
+    const resolvedRadius: BorderRadiusStyle =
+      persistentMerged.preferredBorderRadius === 'sharp' || persistentMerged.preferredBorderRadius === 'rounded'
+        ? persistentMerged.preferredBorderRadius
+        : savedLocalRadius || 'rounded';
+    setBorderRadiusStyle(saveAndApplyBorderRadiusStyle(resolvedRadius, persistentMerged.id));
+
+    if (typeof persistentMerged.preferredDarkMode === 'boolean') {
+      setIsDarkMode(persistentMerged.preferredDarkMode);
+    }
+
     const syncedUser: StudentUser = {
       ...persistentMerged,
       preferredThemeColor: resolvedColor,
+      preferredCustomThemeHex: resolvedCustomHex,
+      preferredBackgroundTheme: appliedBg,
+      ...(resolvedBgHex ? { preferredCustomBackgroundHex: resolvedBgHex } : {}),
+      preferredBorderRadius: resolvedRadius,
+      ...(typeof persistentMerged.preferredDarkMode === 'boolean'
+        ? { preferredDarkMode: persistentMerged.preferredDarkMode }
+        : {}),
     };
     saveStudentSessionDurable(syncedUser);
     pushStudentToServerDirectorySilent(syncedUser);
@@ -1902,11 +2112,78 @@ export default function App() {
     loadSavedCustomBackgroundHex(currentUser?.id)
   );
 
+  const scheduleStudentPreferencesSync = (prefPatch: Partial<StudentUser>) => {
+    if (!currentUser?.id) return;
+    const nowIso = new Date().toISOString();
+    const fullPatch: Record<string, any> = {
+      ...prefPatch,
+      preferencesUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    let updatedSnapshot: StudentUser | null = null;
+    setCurrentUser((prev) => {
+      if (!prev) return prev;
+      const updated: StudentUser = {
+        ...prev,
+        ...prefPatch,
+        preferencesUpdatedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      updatedSnapshot = updated;
+      saveStudentSessionDurable(updated);
+      return updated;
+    });
+
+    const userForPush = updatedSnapshot || {
+      ...currentUser,
+      ...prefPatch,
+      preferencesUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    pendingPrefsPatchRef.current = {
+      ...pendingPrefsPatchRef.current,
+      ...fullPatch,
+    };
+    pendingPrefsUserRef.current = userForPush;
+
+    if (prefsSyncTimerRef.current) {
+      window.clearTimeout(prefsSyncTimerRef.current);
+    }
+    prefsSyncTimerRef.current = window.setTimeout(() => {
+      prefsSyncTimerRef.current = null;
+      const targetUser = pendingPrefsUserRef.current;
+      const patchToSync = { ...pendingPrefsPatchRef.current };
+      pendingPrefsPatchRef.current = {};
+      if (!targetUser?.id) return;
+      pushStudentToServerDirectorySilent(targetUser);
+      if (targetUser.id.startsWith('tg_') || isQuotaExceededActive()) return;
+      void runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'users', targetUser.id), patchToSync, { merge: true }),
+        OperationType.UPDATE,
+        `users/${targetUser.id}`,
+        1400
+      ).then((res) => {
+        if (!res.synced) {
+          queuePendingUserPatch({ userId: targetUser.id, fields: patchToSync });
+        }
+      });
+    }, 1100);
+  };
+
   useEffect(() => {
-    setBackgroundTheme(loadSavedBackgroundTheme(currentUser?.id));
-    setCustomBackgroundHex(loadSavedCustomBackgroundHex(currentUser?.id));
-    const savedCustomHex = loadSavedCustomThemeHex(currentUser?.id);
-    if (currentUser?.preferredCustomThemeHex) {
+    if (!currentUser?.id) {
+      setBackgroundTheme('natural');
+      setCustomBackgroundHex('#1e3a5f');
+      setCustomThemeHex(loadSavedCustomThemeHex(undefined));
+      return;
+    }
+    const remoteBg = currentUser.preferredBackgroundTheme;
+    const localBg = loadSavedBackgroundTheme(currentUser.id);
+    setBackgroundTheme((remoteBg && remoteBg !== 'default' && remoteBg !== 'natural' ? remoteBg : localBg) as PortalBackgroundTheme);
+    setCustomBackgroundHex(currentUser.preferredCustomBackgroundHex || loadSavedCustomBackgroundHex(currentUser.id));
+    const savedCustomHex = loadSavedCustomThemeHex(currentUser.id);
+    if (currentUser.preferredCustomThemeHex) {
       setCustomThemeHex(normalizeThemeHex(currentUser.preferredCustomThemeHex, savedCustomHex));
     } else {
       setCustomThemeHex(savedCustomHex);
@@ -1916,11 +2193,20 @@ export default function App() {
   const handleSelectBackgroundTheme = (theme: PortalBackgroundTheme) => {
     const saved = saveBackgroundTheme(theme, currentUser?.id);
     setBackgroundTheme(saved);
+    if (currentUser?.id) {
+      scheduleStudentPreferencesSync({ preferredBackgroundTheme: saved });
+    }
   };
 
   const handleSelectCustomBackgroundHex = (hex: string) => {
     const saved = saveCustomBackgroundHex(hex, currentUser?.id);
     setCustomBackgroundHex(saved);
+    if (currentUser?.id) {
+      scheduleStudentPreferencesSync({
+        preferredBackgroundTheme: 'custom',
+        preferredCustomBackgroundHex: saved,
+      });
+    }
   };
 
   // Apply charcoal/black mode globally when student's active theme is 'black'
@@ -1934,17 +2220,14 @@ export default function App() {
     setCourseThemeColor(color);
     saveThemeForUser(currentUser?.id, color);
 
+    const prefPatch: Partial<StudentUser> = { preferredThemeColor: color };
     if (color === 'black') {
       setIsDarkMode(true);
+      prefPatch.preferredDarkMode = true;
     }
 
-    if (currentUser?.id && previousColor !== color) {
-      setCurrentUser((prev) => {
-        if (!prev) return prev;
-        const updated = { ...prev, preferredThemeColor: color };
-        saveStudentSessionDurable(updated);
-        return updated;
-      });
+    if (currentUser?.id && (previousColor !== color || color === 'black')) {
+      scheduleStudentPreferencesSync(prefPatch);
     }
   };
 
@@ -1955,15 +2238,9 @@ export default function App() {
     saveThemeForUser(currentUser?.id, 'custom');
 
     if (currentUser?.id) {
-      setCurrentUser((prev) => {
-        if (!prev) return prev;
-        const updated = {
-          ...prev,
-          preferredThemeColor: 'custom' as CourseThemeColor,
-          preferredCustomThemeHex: normalized,
-        };
-        saveStudentSessionDurable(updated);
-        return updated;
+      scheduleStudentPreferencesSync({
+        preferredThemeColor: 'custom',
+        preferredCustomThemeHex: normalized,
       });
     }
   };

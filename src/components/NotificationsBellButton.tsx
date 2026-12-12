@@ -105,6 +105,21 @@ export function getNotificationColorMeta(color?: string): NotificationColorMeta 
   return NOTIFICATION_COLOR_STYLES.blue;
 }
 
+export function isNotificationVisibleToStudent(
+  notification: PlatformNotification,
+  studentId?: string,
+  telegramId?: string | number
+): boolean {
+  const target = (notification.targetUserId || '').trim();
+  if (!target) return true;
+  if (studentId && target === studentId.trim()) return true;
+  if (telegramId !== undefined && telegramId !== null && String(telegramId).trim()) {
+    const tgKey = `tg_${String(telegramId).trim()}`;
+    if (target === tgKey || target === String(telegramId).trim()) return true;
+  }
+  return false;
+}
+
 export function sortPlatformNotifications(list?: PlatformNotification[]): PlatformNotification[] {
   if (!Array.isArray(list)) return [];
   return [...list].sort((a, b) => {
@@ -153,6 +168,7 @@ function writeSeenIds(storageKey: string, ids: string[]): void {
 interface NotificationsBellButtonProps {
   notifications?: PlatformNotification[];
   studentId?: string;
+  telegramId?: string | number;
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
 }
@@ -160,6 +176,7 @@ interface NotificationsBellButtonProps {
 export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = ({
   notifications,
   studentId,
+  telegramId,
   isDarkMode,
   bgSurface,
 }) => {
@@ -168,8 +185,11 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
   const storageKey = `raad_read_notifications_${studentId || 'guest'}`;
 
   const sortedNotifications = useMemo(
-    () => sortPlatformNotifications(notifications),
-    [notifications]
+    () =>
+      sortPlatformNotifications(notifications).filter((n) =>
+        isNotificationVisibleToStudent(n, studentId, telegramId)
+      ),
+    [notifications, studentId, telegramId]
   );
 
   const [seenIds, setSeenIds] = useState<string[]>(() => readSeenIds(storageKey));
@@ -384,16 +404,29 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
                         </div>
                       </div>
 
-                      {item.isPinned && (
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0 ${
-                            isDarkMode ? palette.pinBadgeDark : palette.pinBadgeLight
-                          }`}
-                        >
-                          <Pin className="w-3 h-3" />
-                          <span>مثبت</span>
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1 shrink-0">
+                        {item.targetUserId && (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                              isDarkMode
+                                ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                                : 'bg-amber-100 text-amber-900 border-amber-300'
+                            }`}
+                          >
+                            خاص بك
+                          </span>
+                        )}
+                        {item.isPinned && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0 ${
+                              isDarkMode ? palette.pinBadgeDark : palette.pinBadgeLight
+                            }`}
+                          >
+                            <Pin className="w-3 h-3" />
+                            <span>مثبت</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <p className="text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap break-words font-medium">
@@ -412,18 +445,25 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
 
 interface PinnedNotificationsStripProps {
   notifications?: PlatformNotification[];
+  studentId?: string;
+  telegramId?: string | number;
   isDarkMode: boolean;
   className?: string;
 }
 
 export const PinnedNotificationsStrip: React.FC<PinnedNotificationsStripProps> = ({
   notifications,
+  studentId,
+  telegramId,
   isDarkMode,
   className = '',
 }) => {
   const pinnedList = useMemo(
-    () => sortPlatformNotifications(notifications).filter((n) => n.isPinned),
-    [notifications]
+    () =>
+      sortPlatformNotifications(notifications).filter(
+        (n) => n.isPinned && isNotificationVisibleToStudent(n, studentId, telegramId)
+      ),
+    [notifications, studentId, telegramId]
   );
 
   if (pinnedList.length === 0) return null;

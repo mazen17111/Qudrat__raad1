@@ -137,6 +137,7 @@ import {
 } from '../utils/courseCoversCache';
 import {
   clearPendingNotificationsSync,
+  flushPendingFirestoreSync,
   queuePendingCatalogDelete,
   queuePendingCatalogDoc,
   queuePendingNotificationsSync,
@@ -149,6 +150,7 @@ import {
   pushServerNotificationsSnapshotSilent,
   savePersistentNotifications,
 } from '../utils/notificationsCache';
+import { getCachedExamAttempts } from '../utils/examAttemptsCache';
 import { removeCachedTelegramUser, saveCachedTelegramUser } from '../utils/telegramUserCache';
 import {
   BannedAccountMetaEntry,
@@ -380,7 +382,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isUploadingBank1, setIsUploadingBank1] = useState(false);
   const [isUploadingBank2, setIsUploadingBank2] = useState(false);
   const [isSavingCourse, setIsSavingCourse] = useState(false);
-  const [showCourseImageConfirmModal, setShowCourseImageConfirmModal] = useState(false);
   const [isRestoringCourses, setIsRestoringCourses] = useState(false);
 
   // Students list initialized immediately from persistent local directory cache (0 Firestore reads)
@@ -570,13 +571,54 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [certFormNotes, setCertFormNotes] = useState<string>('تقديراً لاجتيازه كافة الاختبارات والمحاضرات بتفوق واقتدار نتمنى له دوام التوفيق والنجاح.');
   const [isIssuingCert, setIsIssuingCert] = useState<boolean>(false);
 
-  // Unified Delete Confirmation Modal State (Sections, Resources, Items)
+  // Unified Save Confirmation Modal State ("حفظ الآن" across all Admin Panel actions)
+  interface UnifiedSaveDetail {
+    label: string;
+    value: string;
+  }
+  interface UnifiedSaveConfirmRequest {
+    title: string;
+    actionSummary: string;
+    details?: UnifiedSaveDetail[];
+    previewImageUrl?: string;
+    confirmButtonLabel?: string;
+    onConfirm: () => Promise<void> | void;
+  }
+  const [unifiedSaveConfirm, setUnifiedSaveConfirm] = useState<UnifiedSaveConfirmRequest | null>(null);
+  const [isExecutingConfirmedSave, setIsExecutingConfirmedSave] = useState(false);
+
+  const requestUnifiedSaveConfirmation = (req: UnifiedSaveConfirmRequest) => {
+    setUnifiedSaveConfirm(req);
+  };
+
+  const handleConfirmUnifiedSave = async () => {
+    if (!unifiedSaveConfirm || isExecutingConfirmedSave) return;
+    const actionToRun = unifiedSaveConfirm.onConfirm;
+    setIsExecutingConfirmedSave(true);
+    try {
+      await actionToRun();
+      setUnifiedSaveConfirm(null);
+    } finally {
+      setIsExecutingConfirmedSave(false);
+    }
+  };
+
+  // Unified Delete Confirmation Modal State (Explicit Supervisor-Only Deletions)
   interface DeleteTarget {
-    type: 'section' | 'resource' | 'item';
+    type:
+      | 'section'
+      | 'resource'
+      | 'item'
+      | 'notification'
+      | 'announcement'
+      | 'live_stream'
+      | 'red_message'
+      | 'certificate';
     id: string;
     title: string;
     itemType?: 'video' | 'exam' | 'file';
     subtitle?: string;
+    student?: StudentUser;
   }
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [isDeletingTarget, setIsDeletingTarget] = useState(false);
@@ -613,6 +655,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [notifMessage, setNotifMessage] = useState('');
   const [notifColor, setNotifColor] = useState<NotificationColor>('blue');
   const [notifPinned, setNotifPinned] = useState(false);
+  const [notifTargetUserId, setNotifTargetUserId] = useState('');
 
   // Live Stream State
   const [liveStreamState, setLiveStreamState] = useState(systemSettings.liveStream);
@@ -774,7 +817,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isUploadingServerFile, setIsUploadingServerFile] = useState<boolean>(false);
   const [serverUploadProgress, setServerUploadProgress] = useState<number>(0);
   const [isSavingItem, setIsSavingItem] = useState<boolean>(false);
-  const [isConfirmSaveOpen, setIsConfirmSaveOpen] = useState<boolean>(false);
   const [itemDurationMinutes, setItemDurationMinutes] = useState<number>(15);
   const [showAsEducationalVideo, setShowAsEducationalVideo] = useState<boolean>(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -930,12 +972,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return s;
     });
     updateLocalStudents(() => nextStudents, updatedStudentRef);
+
+    const cleanFirestorePatch: Record<string, any> = {};
+    for (const [k, v] of Object.entries(firestorePatch)) {
+      if (v !== undefined) {
+        cleanFirestorePatch[k] = v;
+      }
+    }
+
     if (!studentId.startsWith('tg_')) {
       await runResilientFirestoreWrite(
-        () => updateDoc(doc(db, 'users', studentId), firestorePatch),
+        () => updateDoc(doc(db, 'users', studentId), cleanFirestorePatch),
         OperationType.UPDATE,
         `users/${studentId}`
       );
+    } else if (!isQuotaExceededActive()) {
+      const tgVal = String(
+        updatedStudentRef?.telegramId || studentId.replace(/^tg_/, '')
+      ).trim();
+      if (tgVal) {
+        try {
+          const tgSnap = await Promise.race([
+            getDocs(query(collection(db, 'users'), where('telegramId', '==', tgVal))),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
+          ]);
+          if (tgSnap && !tgSnap.empty) {
+            const targetDocId = tgSnap.docs[0].id;
+            await runResilientFirestoreWrite(
+              () => updateDoc(doc(db, 'users', targetDocId), cleanFirestorePatch),
+              OperationType.UPDATE,
+              `users/${targetDocId}`
+            );
+          } else if (updatedStudentRef) {
+            const cleanFullUser: Record<string, any> = {};
+            for (const [k, v] of Object.entries({ ...updatedStudentRef, ...cleanFirestorePatch })) {
+              if (v !== undefined) cleanFullUser[k] = v;
+            }
+            await runResilientFirestoreWrite(
+              () => setDoc(doc(db, 'users', studentId), cleanFullUser, { merge: true }),
+              OperationType.WRITE,
+              `users/${studentId}`
+            );
+          }
+        } catch {}
+      }
     }
   };
 
@@ -1050,7 +1130,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }> => {
     const collected: StudentUser[] = [];
     const seenDocIds = new Set<string>();
-    const PAGE_SIZE = 25;
+    const PAGE_SIZE = 35;
     const MAX_PAGES = 40;
     let lastDocSnap: any = null;
     let usedCache = false;
@@ -1077,7 +1157,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           pageSnap = await Promise.race([
             getDocsFromServer(pageQuery),
             new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 10 ? 10500 : 14500)
+              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 10 ? 7500 : 12000)
             ),
           ]);
         } catch (pageErr) {
@@ -1275,6 +1355,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             if (mergedServer.length >= serverSnap.firestoreCount) {
               adminStudentsSyncedThisSession = true;
               setStudentsQuotaBlockedNotice(false);
+              // Preview Express already completed a full authoritative Firestore sync — skip duplicate client-side list read ("نوفر نوفر نوفر")
+              if (!serverSnap.firestoreQuotaBlocked) {
+                syncGlobalStudentCountIfChanged(expectedCount);
+                try {
+                  localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+                } catch {}
+                return { count: expectedCount, ok: true };
+              }
             }
           }
         }
@@ -1865,22 +1953,57 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Lazy load exam_attempts ONLY for the single student whose dossier the admin expands (0 reads on Admin open!)
   useEffect(() => {
     if (!expandedStudentId) return;
+    const targetSt = studentsRef.current.find((s) => s.id === expandedStudentId);
+    const candidateIds = Array.from(
+      new Set(
+        [
+          expandedStudentId,
+          ...(targetSt?.telegramId ? [`tg_${String(targetSt.telegramId).trim()}`] : []),
+        ].filter(Boolean)
+      )
+    ).slice(0, 10);
+
+    // Always merge locally cached attempts immediately (0 Firestore reads)
+    const localCachedForStudent = candidateIds.flatMap((cid) => getCachedExamAttempts(cid));
+    if (localCachedForStudent.length > 0) {
+      setExamAttempts((prev) => {
+        const seen = new Set(prev.map((a) => a.id));
+        const additions = localCachedForStudent.filter((a) => a.id && !seen.has(a.id));
+        if (additions.length === 0) return prev;
+        return [...additions, ...prev].sort((a, b) => {
+          const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          return tB - tA;
+        });
+      });
+    }
+
     if (syncedAdminStudentAttemptIds.has(expandedStudentId) || isQuotaExceededActive()) return;
 
     let cancelled = false;
+    const attemptsQuery =
+      candidateIds.length > 1
+        ? query(collection(db, 'exam_attempts'), where('userId', 'in', candidateIds))
+        : query(collection(db, 'exam_attempts'), where('userId', '==', expandedStudentId));
+
     Promise.race([
-      getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', expandedStudentId))),
+      getDocs(attemptsQuery),
       new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
     ])
       .then((snapshot) => {
         if (cancelled || !snapshot) return;
-        const studentList: ExamAttempt[] = [];
+        const studentList: ExamAttempt[] = [...localCachedForStudent];
+        const seenAttemptIds = new Set(studentList.map((a) => a.id));
         snapshot.forEach((d) => {
-          studentList.push({ id: d.id, ...d.data() } as ExamAttempt);
+          if (!seenAttemptIds.has(d.id)) {
+            seenAttemptIds.add(d.id);
+            studentList.push({ id: d.id, ...d.data() } as ExamAttempt);
+          }
         });
         syncedAdminStudentAttemptIds.add(expandedStudentId);
         setExamAttempts((prev) => {
-          const others = prev.filter((a) => a.userId !== expandedStudentId);
+          const candidateSet = new Set(candidateIds);
+          const others = prev.filter((a) => !candidateSet.has(a.userId));
           const merged = [...studentList, ...others].sort((a, b) => {
             const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
             const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
@@ -1984,10 +2107,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 1. Set Subscription Days, VIP, or Unlimited for student
-  const handleSaveStudentDays = async (isUnlimited = false, isVip = false) => {
-    if (!studentForDaysModal) return;
-    const targetId = studentForDaysModal.id;
-    const targetName = studentForDaysModal.name;
+  const executeSaveStudentDays = async (
+    targetStudent: StudentUser,
+    isUnlimited = false,
+    isVip = false,
+    daysAmount = selectedDaysAmount
+  ) => {
+    const targetId = targetStudent.id;
+    const targetName = targetStudent.name;
     setStudentForDaysModal(null);
     if (isVip) {
       const patch: Partial<StudentUser> = {
@@ -2016,7 +2143,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       notifySave(`تم إلغاء الاشتراك وفتح المنصة للطالب "${targetName}" بشكل مفتوح دائم ⚡`);
       await persistStudentPatch(targetId, patch, { ...patch, subscriptionEndDate: null });
     } else {
-      const days = Number(selectedDaysAmount);
+      const days = Number(daysAmount);
       const startDate = new Date().toISOString();
       const endDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
       const patch: Partial<StudentUser> = {
@@ -2034,8 +2161,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSaveStudentDays = (isUnlimited = false, isVip = false) => {
+    if (!studentForDaysModal) return;
+    const targetStudent = studentForDaysModal;
+    const daysAmount = Number(selectedDaysAmount);
+    const modeLabel = isVip
+      ? 'ترقية إلى حساب VIP ماسي (وصول دائم)'
+      : isUnlimited
+      ? 'فتح المنصة بشكل دائم بدون قيود'
+      : `تحديد مدة الاشتراك (${daysAmount} يوم)`;
+
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ تعديلات اشتراك الطالب',
+      actionSummary: modeLabel,
+      details: [
+        { label: 'اسم الطالب', value: targetStudent.name },
+        { label: 'الإجراء', value: modeLabel },
+      ],
+      onConfirm: () => executeSaveStudentDays(targetStudent, isUnlimited, isVip, daysAmount),
+    });
+  };
+
   // Reset student back to "غير محدد"
-  const handleResetToUnspecified = async (studentId: string, studentName: string) => {
+  const executeResetToUnspecified = async (studentId: string, studentName: string) => {
     setStudentForDaysModal(null);
     const patch: Partial<StudentUser> = {
       daysAllowed: 0,
@@ -2051,8 +2199,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistStudentPatch(studentId, patch);
   };
 
+  const handleResetToUnspecified = (studentId: string, studentName: string) => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ حالة الطالب',
+      actionSummary: 'إعادة حالة الاشتراك إلى «غير محدد»',
+      details: [
+        { label: 'اسم الطالب', value: studentName },
+        { label: 'الحالة الجديدة', value: 'غير محدد ⏳' },
+      ],
+      onConfirm: () => executeResetToUnspecified(studentId, studentName),
+    });
+  };
+
   // Toggle VIP directly
-  const handleToggleVip = async (student: StudentUser) => {
+  const executeToggleVip = async (student: StudentUser) => {
     const willBeVip = !student.isVip;
     const patch: Partial<StudentUser> = {
       isVip: willBeVip,
@@ -2067,8 +2227,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistStudentPatch(student.id, patch);
   };
 
+  const handleToggleVip = (student: StudentUser) => {
+    const willBeVip = !student.isVip;
+    requestUnifiedSaveConfirmation({
+      title: 'تعديل حالة VIP للطالب',
+      actionSummary: willBeVip ? 'ترقية الحساب إلى VIP ماسي 👑' : 'إلغاء وضع VIP للطالب',
+      details: [
+        { label: 'اسم الطالب', value: student.name },
+        { label: 'الوضع الجديد', value: willBeVip ? 'VIP ماسي دائم' : 'حساب عادي (غير محدد)' },
+      ],
+      onConfirm: () => executeToggleVip(student),
+    });
+  };
+
   // Freeze / Pause Counter & Resume Counter
-  const handleTogglePauseCounter = async (student: StudentUser) => {
+  const executeTogglePauseCounter = async (student: StudentUser, closeDaysModal = false) => {
+    if (closeDaysModal) {
+      setStudentForDaysModal(null);
+    }
     if (!student.isCounterPaused) {
       let remainingDays = 0;
       if (student.subscriptionEndDate) {
@@ -2100,16 +2276,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleTogglePauseCounter = (student: StudentUser, closeDaysModal = false) => {
+    requestUnifiedSaveConfirmation({
+      title: student.isCounterPaused ? 'استئناف عداد الاشتراك' : 'تجميد وقفل عداد الاشتراك',
+      actionSummary: student.isCounterPaused
+        ? 'إعادة تشغيل عداد الأيام للطالب'
+        : 'إيقاف وتجميد عداد الأيام وحفظ المتبقي',
+      details: [{ label: 'اسم الطالب', value: student.name }],
+      onConfirm: () => executeTogglePauseCounter(student, closeDaysModal),
+    });
+  };
+
   // 2. Individual Student Block Modal Handlers
-  const handleSaveIndividualBlock = async () => {
-    if (!studentForBlockModal) return;
-    const targetId = studentForBlockModal.id;
-    const targetName = studentForBlockModal.name;
+  const executeSaveIndividualBlock = async (
+    targetStudent: StudentUser,
+    reasonType: 'maintenance' | 'subscription' | 'supervisor',
+    customMsg: string
+  ) => {
+    const targetId = targetStudent.id;
+    const targetName = targetStudent.name;
     const nowIso = new Date().toISOString();
     const patch: Partial<StudentUser> = {
       isIndividuallyBlocked: true,
-      blockedReason: blockReasonType,
-      blockedCustomMessage: blockCustomMessage.trim(),
+      isIndividuallyWhitelisted: false,
+      blockedReason: reasonType,
+      blockedCustomMessage: customMsg.trim(),
       blockedAt: nowIso,
       keptBannedAfterReset: true,
     };
@@ -2118,7 +2309,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistStudentPatch(targetId, patch);
   };
 
-  const handleUnblockStudent = async (studentId: string) => {
+  const handleSaveIndividualBlock = () => {
+    if (!studentForBlockModal) return;
+    const targetStudent = studentForBlockModal;
+    const reasonType = blockReasonType;
+    const customMsg = blockCustomMessage;
+    const reasonAr =
+      reasonType === 'maintenance'
+        ? 'بداعي الصيانة'
+        : reasonType === 'subscription'
+        ? 'انتهاء الاشتراك'
+        : 'قفل من المشرف';
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ قفل المنصة على الطالب',
+      actionSummary: 'تطبيق القفل الفردي على حساب الطالب',
+      details: [
+        { label: 'اسم الطالب', value: targetStudent.name },
+        { label: 'سبب القفل', value: reasonAr },
+        ...(customMsg.trim() ? [{ label: 'الرسالة المخصصة', value: customMsg.trim() }] : []),
+      ],
+      onConfirm: () => executeSaveIndividualBlock(targetStudent, reasonType, customMsg),
+    });
+  };
+
+  const executeUnblockStudent = async (studentId: string) => {
     if (studentForBlockModal?.id === studentId) {
       setStudentForBlockModal(null);
     }
@@ -2158,6 +2372,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         status: 'active',
       }
     );
+  };
+
+  const handleUnblockStudent = (studentId: string) => {
+    const targetStudent = studentsRef.current.find((s) => s.id === studentId);
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ فك قفل الطالب',
+      actionSummary: 'إعادة فتح المنصة لهذا الطالب',
+      details: [{ label: 'اسم الطالب', value: targetStudent?.name || studentId }],
+      onConfirm: () => executeUnblockStudent(studentId),
+    });
   };
 
   // Banned Accounts Manager Modal Handlers ("الحسابات المحظورة" - cache-first & 0 unnecessary Firestore ops)
@@ -2249,7 +2473,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     void loadBannedAccountsData(false);
   };
 
-  const handleUnbanFromBannedModal = async (entry: BannedAccountMetaEntry) => {
+  const executeUnbanFromBannedModal = async (entry: BannedAccountMetaEntry) => {
     setProcessingBannedKey(entry.key);
     try {
       // 1. Immediate local & cache clear (0 Firestore cost)
@@ -2351,7 +2575,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleKeepBannedFromModal = async (entry: BannedAccountMetaEntry) => {
+  const handleUnbanFromBannedModal = (entry: BannedAccountMetaEntry) => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ قرار فك الحظر',
+      actionSummary: 'إزالة الحظر وإعادة تفعيل الحساب كحساب نشط',
+      details: [
+        { label: 'الحساب', value: entry.name || entry.email || entry.telegramId || entry.key },
+      ],
+      onConfirm: () => executeUnbanFromBannedModal(entry),
+    });
+  };
+
+  const executeKeepBannedFromModal = async (entry: BannedAccountMetaEntry) => {
     setProcessingBannedKey(entry.key);
     try {
       const updated = confirmKeepBanInLocalCaches(entry);
@@ -2402,16 +2637,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleKeepBannedFromModal = (entry: BannedAccountMetaEntry) => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ قرار إبقاء الحظر',
+      actionSummary: 'تثبيت الحظر وإبقاء الحساب ضمن المحظورين',
+      details: [
+        { label: 'الحساب', value: entry.name || entry.email || entry.telegramId || entry.key },
+      ],
+      onConfirm: () => executeKeepBannedFromModal(entry),
+    });
+  };
+
   // Handler for activating student course from Admin Panel
   const handleOpenCourseActivationModal = (student: StudentUser) => {
     setStudentForCourseActivation(student);
     setSelectedCoursesForStudent(student.enrolledCourseIds || []);
   };
 
-  const handleConfirmStudentCourseActivation = async () => {
-    if (!studentForCourseActivation) return;
-    const targetStudent = studentForCourseActivation;
-    const nextCourses = [...selectedCoursesForStudent];
+  const executeConfirmStudentCourseActivation = async (
+    targetStudent: StudentUser,
+    nextCourses: string[]
+  ) => {
     setIsSavingStudentActivation(true);
     setStudentForCourseActivation(null);
     notifySave(`تم تفعيل الكورسات للطالب "${targetStudent.name}" وفتح المنصة له بنجاح ⚡`);
@@ -2440,11 +2686,69 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleConfirmStudentCourseActivation = () => {
+    if (!studentForCourseActivation) return;
+    const targetStudent = studentForCourseActivation;
+    const nextCourses = [...selectedCoursesForStudent];
+    const courseNames = nextCourses
+      .map((cid) => courses.find((c) => c.id === cid)?.title || cid)
+      .join('، ');
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ تفعيل الكورسات للطالب',
+      actionSummary: 'اعتماد الكورسات المحددة وفتح المنصة للطالب',
+      details: [
+        { label: 'اسم الطالب', value: targetStudent.name },
+        { label: 'الكورسات المفعلة', value: courseNames || 'بدون كورسات مفعلة' },
+      ],
+      onConfirm: () => executeConfirmStudentCourseActivation(targetStudent, nextCourses),
+    });
+  };
+
   // 3. Toggle Whitelist (when platform is globally locked)
-  const handleToggleStudentWhitelist = async (student: StudentUser) => {
+  const executeToggleStudentWhitelist = async (student: StudentUser) => {
     const nextVal = !student.isIndividuallyWhitelisted;
-    notifySave('تم تحديث حالة استثناء الطالب بنجاح');
-    await persistStudentPatch(student.id, { isIndividuallyWhitelisted: nextVal });
+    notifySave(
+      nextVal
+        ? `تم استثناء الطالب "${student.name}" من القفل — المنصة مفتوحة له دائماً ✅`
+        : `تم إلغاء الاستثناء للطالب "${student.name}"`
+    );
+    if (nextVal) {
+      await persistStudentPatch(
+        student.id,
+        {
+          isIndividuallyWhitelisted: true,
+          isIndividuallyBlocked: false,
+          blockedReason: undefined,
+          blockedCustomMessage: '',
+          blockedAt: undefined,
+          keptBannedAfterReset: false,
+          status: 'active',
+        },
+        {
+          isIndividuallyWhitelisted: true,
+          isIndividuallyBlocked: false,
+          blockedReason: null,
+          blockedCustomMessage: '',
+          blockedAt: null,
+          keptBannedAfterReset: false,
+          status: 'active',
+        }
+      );
+    } else {
+      await persistStudentPatch(student.id, { isIndividuallyWhitelisted: false });
+    }
+  };
+
+  const handleToggleStudentWhitelist = (student: StudentUser) => {
+    const nextVal = !student.isIndividuallyWhitelisted;
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ حالة استثناء الطالب',
+      actionSummary: nextVal
+        ? 'استثناء الطالب من القفل العام وفتح المنصة له'
+        : 'إلغاء استثناء الطالب من القفل العام',
+      details: [{ label: 'اسم الطالب', value: student.name }],
+      onConfirm: () => executeToggleStudentWhitelist(student),
+    });
   };
 
   // 4. Delete Student: Permanent Ban vs Normal Full Reset Delete
@@ -2567,7 +2871,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 4.1. Save / Update Custom Red Message for specific student
-  const handleSaveCustomRedMessage = async (studentId: string, message: string) => {
+  const executeSaveCustomRedMessage = async (studentId: string, message: string) => {
     setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: true }));
     try {
       const cleanMsg = message.trim();
@@ -2581,15 +2885,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSaveCustomRedMessage = (studentId: string, message: string) => {
+    const targetStudent = studentsRef.current.find((s) => s.id === studentId);
+    const cleanMsg = message.trim();
+    if (!cleanMsg) {
+      notifySave('يرجى كتابة نص التنبيه أولاً', { variant: 'error' });
+      return;
+    }
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وإرسال التنبيه الأحمر للطالب',
+      actionSummary: 'تفعيل رسالة التنبيه الحمراء في حساب الطالب',
+      details: [
+        { label: 'اسم الطالب', value: targetStudent?.name || studentId },
+        { label: 'نص التنبيه', value: cleanMsg },
+      ],
+      onConfirm: () => executeSaveCustomRedMessage(studentId, cleanMsg),
+    });
+  };
+
   // 4.1.1. Toggle pause / play of custom red message
-  const handleToggleRedMessageActive = async (studentId: string, currentActive?: boolean) => {
+  const executeToggleRedMessageActive = async (studentId: string, currentActive?: boolean) => {
     const nextStatus = currentActive === false ? true : false;
     notifySave(nextStatus ? 'تم تشغيل وتفعيل التنبيه للطالب 🟢' : 'تم إيقاف التنبيه مؤقتاً ⏸️');
     await persistStudentPatch(studentId, { isRedMessageActive: nextStatus });
   };
 
-  // 4.1.2. Delete custom red message permanently
-  const handleDeleteCustomRedMessage = async (studentId: string) => {
+  const handleToggleRedMessageActive = (studentId: string, currentActive?: boolean) => {
+    const targetStudent = studentsRef.current.find((s) => s.id === studentId);
+    const nextStatus = currentActive === false;
+    requestUnifiedSaveConfirmation({
+      title: 'تعديل حالة التنبيه الأحمر',
+      actionSummary: nextStatus ? 'تشغيل وعرض التنبيه للطالب' : 'إيقاف عرض التنبيه مؤقتاً',
+      details: [{ label: 'اسم الطالب', value: targetStudent?.name || studentId }],
+      onConfirm: () => executeToggleRedMessageActive(studentId, currentActive),
+    });
+  };
+
+  // 4.1.2. Delete custom red message permanently (explicit supervisor action)
+  const executeDeleteCustomRedMessage = async (studentId: string) => {
     setIsSavingRedMessage((prev) => ({ ...prev, [studentId]: true }));
     setStudentRedMessageInput((prev) => ({ ...prev, [studentId]: '' }));
     notifySave('تم حذف التنبيه الأحمر نهائياً من حساب الطالب 🗑️');
@@ -2603,8 +2936,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // 4.1.3. Delete / Revoke student certificate permanently
-  const handleDeleteStudentCertificate = async (student: StudentUser) => {
+  // 4.1.3. Delete / Revoke student certificate permanently (explicit supervisor action)
+  const executeDeleteStudentCertificate = async (student: StudentUser) => {
     notifySave(`تم حذف وإلغاء الشهادة من حساب الطالب "${student.name}" بنجاح 🗑️`);
     await persistStudentPatch(student.id, { certificateIssued: null });
   };
@@ -2624,9 +2957,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 4.3. Confirm issuance of certificate
-  const handleConfirmIssueCertificate = async () => {
-    if (!issuingCertStudent) return;
-    const targetStudent = issuingCertStudent;
+  const executeConfirmIssueCertificate = async (
+    targetStudent: StudentUser,
+    formVals: { course: string; grade: string; director: string; platform: string; notes: string }
+  ) => {
     setIsIssuingCert(true);
     setIssuingCertStudent(null);
     try {
@@ -2637,18 +2971,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const certData: CertificateData = {
         certificateId: `cert_${targetStudent.id}_${Date.now()}`,
         studentName: targetStudent.name,
-        courseTitle: certFormCourse.trim() || 'دورة القدرات العامة الشاملة',
+        courseTitle: formVals.course.trim() || 'دورة القدرات العامة الشاملة',
         issueDate: new Date().toLocaleDateString('ar-SA', {
           year: 'numeric',
           month: 'long',
           day: 'numeric',
         }),
-        gradeText: certFormGrade.trim() || 'ممتاز مرتفع بنسبة 100%',
-        directorName: certFormDirector.trim() || 'أ. رعد / المشرف العام',
-        platformName: certFormPlatform.trim() || 'منصة أقسام رعد للقدرات',
+        gradeText: formVals.grade.trim() || 'ممتاز مرتفع بنسبة 100%',
+        directorName: formVals.director.trim() || 'أ. رعد / المشرف العام',
+        platformName: formVals.platform.trim() || 'منصة أقسام رعد للقدرات',
         serialNumber: serialNum,
         logoUrl: systemSettings.logoUrl || '',
-        notes: certFormNotes.trim(),
+        notes: formVals.notes.trim(),
       };
 
       notifySave(`تم إصدار الشهادة الرسمية للطالب "${targetStudent.name}" بنجاح! 🎓`);
@@ -2658,8 +2992,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleConfirmIssueCertificate = () => {
+    if (!issuingCertStudent) return;
+    const targetStudent = issuingCertStudent;
+    const formVals = {
+      course: certFormCourse,
+      grade: certFormGrade,
+      director: certFormDirector,
+      platform: certFormPlatform,
+      notes: certFormNotes,
+    };
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وإصدار الشهادة الرسمية',
+      actionSummary: 'اعتماد وتثبيت الشهادة الرسمية في حساب الطالب',
+      details: [
+        { label: 'اسم الطالب', value: targetStudent.name },
+        { label: 'الدورة', value: formVals.course.trim() || 'دورة القدرات العامة الشاملة' },
+        { label: 'التقدير', value: formVals.grade.trim() || 'ممتاز مرتفع بنسبة 100%' },
+      ],
+      onConfirm: () => executeConfirmIssueCertificate(targetStudent, formVals),
+    });
+  };
+
   // 5. Save Platform Lock (Global)
-  const handleSaveLock = async () => {
+  const executeSaveLock = async () => {
     notifySave('تم تحديث وحفظ إعدادات قفل المنصة بنجاح!');
     await persistGlobalSettingsPatch({
       isPlatformLocked: lockSettings.isPlatformLocked,
@@ -2674,8 +3030,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
+  const handleSaveLock = () => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ إعدادات قفل المنصة والتواصل',
+      actionSummary: lockSettings.isPlatformLocked
+        ? 'تفعيل القفل العام للمنصة وحفظ رسائل التواصل'
+        : 'حفظ المنصة مفتوحة وتحديث بيانات التواصل',
+      details: [
+        { label: 'حالة المنصة', value: lockSettings.isPlatformLocked ? 'مقفلة 🔒' : 'مفتوحة للجميع 🔓' },
+        {
+          label: 'داعي القفل',
+          value: lockSettings.lockReason === 'maintenance' ? 'الصيانة والتحديث' : 'تفعيل الاشتراك',
+        },
+        { label: 'الواتساب', value: lockSettings.whatsappNumber || 'غير محدد' },
+        { label: 'التليجرام', value: lockSettings.telegramUsername || 'غير محدد' },
+      ],
+      onConfirm: executeSaveLock,
+    });
+  };
+
   // 5b. Save Footer Links (تابعنا + تجارب المتفوقين)
-  const handleSaveFooter = async () => {
+  const executeSaveFooter = async () => {
     setIsSavingFooter(true);
     try {
       const cleanFollowUs = (footerSettings.followUsUrl || '').trim();
@@ -2693,14 +3068,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSaveFooter = () => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ روابط الفوتر',
+      actionSummary: 'تحديث وحفظ روابط «تابعنا» و«تجارب المتفوقين»',
+      details: [
+        { label: 'رابط تابعنا', value: (footerSettings.followUsUrl || '').trim() || 'فارغ' },
+        { label: 'رابط تجارب المتفوقين', value: (footerSettings.topAchieversUrl || '').trim() || 'فارغ' },
+      ],
+      onConfirm: executeSaveFooter,
+    });
+  };
+
   // 6. Save Announcement
-  const handleSaveAnnouncement = async () => {
+  const executeSaveAnnouncement = async () => {
     notifySave('تم حفظ التنبيه العام لجميع الطلاب!');
     await persistGlobalSettingsPatch({
       announcement: {
         ...announcementState,
         updatedAt: new Date().toISOString(),
       },
+    });
+  };
+
+  const handleSaveAnnouncement = () => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ ونشر التنبيه العام',
+      actionSummary: announcementState.isActive
+        ? 'تفعيل ونشر شريط التنبيه العام لجميع الطلاب'
+        : 'حفظ إعدادات التنبيه العام',
+      details: [
+        { label: 'حالة الظهور', value: announcementState.isActive ? 'ظاهر للطلاب 🟢' : 'مخفي ⏸️' },
+        { label: 'العنوان', value: announcementState.title.trim() || 'بدون عنوان' },
+        { label: 'النص', value: announcementState.message.trim() || 'بدون نص' },
+      ],
+      onConfirm: executeSaveAnnouncement,
     });
   };
 
@@ -2713,7 +3115,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const store = savePersistentNotifications(nextList, {
       removedIds,
       hasPendingSync: true,
-      mergeExisting: false,
+      mergeExisting: removedIds.length === 0,
       emit: true,
       syncServer: true,
     });
@@ -2734,13 +3136,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleCreateNotification = async () => {
+  const executeCreateNotification = async () => {
     const cleanMessage = notifMessage.trim();
     const cleanTitle = notifTitle.trim();
-    if (!cleanMessage) {
-      notifySave('يرجى كتابة نص الرسالة أولاً', { variant: 'error' });
-      return;
-    }
+    if (!cleanMessage) return;
+
+    const cleanTargetId = notifTargetUserId.trim();
+    const targetStudent = cleanTargetId
+      ? studentsRef.current.find((s) => s.id === cleanTargetId)
+      : undefined;
 
     const nowIso = new Date().toISOString();
     const newItem: PlatformNotification = {
@@ -2749,6 +3153,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       message: cleanMessage,
       color: notifColor,
       isPinned: notifPinned,
+      ...(cleanTargetId ? { targetUserId: cleanTargetId, targetStudentName: targetStudent?.name || 'طالب محدد' } : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -2758,8 +3163,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setNotifTitle('');
     setNotifMessage('');
     setNotifPinned(false);
+    setNotifTargetUserId('');
     notifySave(
-      newItem.isPinned
+      targetStudent
+        ? `تم إرسال الإشعار الخاص للطالب "${targetStudent.name}" بنجاح 🔔`
+        : newItem.isPinned
         ? 'تم رفع وتثبيت الإشعار وسيظهر مثبتاً في زر الإشعارات للطلاب 📌'
         : 'تم رفع الإشعار بنجاح وسيظهر للطلاب في زر الإشعارات 🔔'
     );
@@ -2767,7 +3175,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistAdminNotificationsChange(nextList, nowIso);
   };
 
-  const handleTogglePinNotification = async (id: string) => {
+  const handleCreateNotification = () => {
+    const cleanMessage = notifMessage.trim();
+    if (!cleanMessage) {
+      notifySave('يرجى كتابة نص الرسالة أولاً', { variant: 'error' });
+      return;
+    }
+    const cleanTargetId = notifTargetUserId.trim();
+    const targetStudent = cleanTargetId
+      ? studentsRef.current.find((s) => s.id === cleanTargetId)
+      : undefined;
+
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ ونشر الإشعار للطلاب',
+      actionSummary: targetStudent
+        ? `إرسال إشعار خاص إلى الطالب: ${targetStudent.name}`
+        : 'نشر إشعار عام في زر الإشعارات لجميع الطلاب',
+      details: [
+        { label: 'العنوان', value: notifTitle.trim() || 'رسالة من الإدارة' },
+        { label: 'اللون', value: getNotificationColorMeta(notifColor).label },
+        { label: 'التثبيت', value: notifPinned ? 'مثبت في الأعلى 📌' : 'عادي' },
+        { label: 'نص الرسالة', value: cleanMessage },
+      ],
+      onConfirm: executeCreateNotification,
+    });
+  };
+
+  const executeTogglePinNotification = async (id: string) => {
     const target = notificationsList.find((n) => n.id === id);
     if (!target) return;
     const willPin = !target.isPinned;
@@ -2780,7 +3214,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistAdminNotificationsChange(nextList, nowIso);
   };
 
-  const handleChangeNotificationColor = async (id: string, color: NotificationColor) => {
+  const handleTogglePinNotification = (id: string) => {
+    const target = notificationsList.find((n) => n.id === id);
+    if (!target) return;
+    const willPin = !target.isPinned;
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ حالة تثبيت الإشعار',
+      actionSummary: willPin ? 'تثبيت الرسالة في أعلى الإشعارات' : 'إلغاء تثبيت الرسالة',
+      details: [{ label: 'الإشعار', value: target.title || target.message.slice(0, 60) }],
+      onConfirm: () => executeTogglePinNotification(id),
+    });
+  };
+
+  const executeChangeNotificationColor = async (id: string, color: NotificationColor) => {
     const nowIso = new Date().toISOString();
     const nextList = notificationsList.map((n) =>
       n.id === id ? { ...n, color, updatedAt: nowIso } : n
@@ -2790,16 +3236,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistAdminNotificationsChange(nextList, nowIso);
   };
 
-  const handleDeleteNotification = async (id: string) => {
-    const nowIso = new Date().toISOString();
-    const nextList = notificationsList.filter((n) => n.id !== id);
-    setNotificationsList(nextList);
-    notifySave('تم حذف الرسالة وإزالتها من عند جميع الطلاب 🗑️');
-    await persistAdminNotificationsChange(nextList, nowIso, [id]);
+  const handleChangeNotificationColor = (id: string, color: NotificationColor) => {
+    const target = notificationsList.find((n) => n.id === id);
+    if (!target || target.color === color) return;
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ تعديل لون الإشعار',
+      actionSummary: `تغيير لون الرسالة إلى «${getNotificationColorMeta(color).label}»`,
+      details: [{ label: 'الإشعار', value: target.title || target.message.slice(0, 60) }],
+      onConfirm: () => executeChangeNotificationColor(id, color),
+    });
+  };
+
+  const handleDeleteNotification = (id: string) => {
+    const target = notificationsList.find((n) => n.id === id);
+    setDeleteTarget({
+      type: 'notification',
+      id,
+      title: target?.title?.trim() || target?.message?.slice(0, 60) || 'هذا الإشعار',
+      subtitle: 'سيتم حذف هذا الإشعار نهائياً من قائمة التنبيهات ولن يظهر للطلاب.',
+    });
   };
 
   // 7. Save Live Stream
-  const handleSaveLiveStream = async () => {
+  const executeSaveLiveStream = async () => {
     notifySave('تم تحديث بيانات البث المباشر بنجاح!');
     await persistGlobalSettingsPatch({
       liveStream: {
@@ -2809,9 +3268,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
+  const handleSaveLiveStream = () => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ بيانات البث المباشر',
+      actionSummary: liveStreamState.isActive
+        ? 'تفعيل ونشر البث المباشر لجميع الطلاب'
+        : 'حفظ إعدادات البث المباشر',
+      details: [
+        { label: 'حالة البث', value: liveStreamState.isActive ? 'نشط ومباشر 🔴' : 'متوقف' },
+        { label: 'عنوان البث', value: liveStreamState.title.trim() || 'بدون عنوان' },
+        { label: 'مقدم البث', value: liveStreamState.hostName.trim() || 'غير محدد' },
+      ],
+      onConfirm: executeSaveLiveStream,
+    });
+  };
+
   // 8. Save Theme ("تصاميمي")
-  const handleSaveTheme = async () => {
-    const themeObj = THEME_PRESETS.find((t) => t.id === selectedThemeId) || THEME_PRESETS[0];
+  const executeSaveTheme = async (themeObj: ThemeConfig) => {
+    setSelectedThemeId(themeObj.id);
     notifySave(`تم تطبيق وحفظ تصميم "${themeObj.name}" لجميع طلاب المنصة فورياً!`);
     await persistGlobalSettingsPatch({
       activeTheme: themeObj,
@@ -2819,8 +3293,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
+  const handleSaveTheme = () => {
+    const themeObj = THEME_PRESETS.find((t) => t.id === selectedThemeId) || THEME_PRESETS[0];
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وتطبيق تصميم المنصة',
+      actionSummary: `تطبيق تصميم «${themeObj.name}» على المنصة لجميع الطلاب`,
+      details: [{ label: 'التصميم المختار', value: themeObj.name }],
+      onConfirm: () => executeSaveTheme(themeObj),
+    });
+  };
+
   // 8.1. Save Platform Custom Logo & Favicon
-  const handleSaveLogo = async () => {
+  const executeSaveLogo = async () => {
     const cleanedLogo = platformLogoUrl.trim();
     if (typeof window !== 'undefined' && cleanedLogo) {
       try {
@@ -2835,6 +3319,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistGlobalSettingsPatch({
       logoUrl: cleanedLogo,
       updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleSaveLogo = () => {
+    const cleanedLogo = platformLogoUrl.trim();
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وتحديث شعار المنصة',
+      actionSummary: cleanedLogo
+        ? 'اعتماد الشعار المخصص وتحديثه في جميع المتصفحات'
+        : 'اعتماد الشعار الافتراضي للمنصة',
+      previewImageUrl: cleanedLogo || undefined,
+      details: [{ label: 'الشعار', value: cleanedLogo ? 'شعار مخصص' : 'الشعار الافتراضي لمنصة رعد' }],
+      onConfirm: executeSaveLogo,
     });
   };
 
@@ -2925,7 +3422,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleSaveAuthImages = async () => {
+  const executeSaveAuthImages = async () => {
     setIsSavingAuthImages(true);
     try {
       const cleanedAuthImages: AuthImagesConfig = {
@@ -2944,6 +3441,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } finally {
       setIsSavingAuthImages(false);
     }
+  };
+
+  const handleSaveAuthImages = () => {
+    const customSlotsCount = [
+      authImagesState.landingHeroImageUrl,
+      authImagesState.loginStudioImageUrl,
+      authImagesState.loginCardBannerUrl,
+      authImagesState.loginBackgroundImageUrl,
+      authImagesState.loginLogoUrl,
+    ].filter((u) => Boolean(u && u.trim())).length;
+
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ صور صفحة تسجيل الدخول والواجهة',
+      actionSummary: 'اعتماد وحفظ صور التسجيل والواجهة الرئيسية للجميع',
+      details: [{ label: 'عدد الصور المخصصة', value: `${customSlotsCount} صور` }],
+      onConfirm: executeSaveAuthImages,
+    });
   };
 
   // Select Course for Intro Lesson Tab
@@ -2988,7 +3502,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 8.5. Save Intro Lesson ("الحصة التعريفية") per course
-  const handleSaveIntroLesson = async () => {
+  const executeSaveIntroLesson = async () => {
     const targetCourse = courses.find((c) => c.id === selectedIntroCourseId) || courses[0];
     if (!targetCourse) {
       notifySave('يرجى اختيار الكورس أولاً');
@@ -3076,6 +3590,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSaveIntroLesson = () => {
+    const targetCourse = courses.find((c) => c.id === selectedIntroCourseId) || courses[0];
+    if (!targetCourse) {
+      notifySave('يرجى اختيار الكورس أولاً');
+      return;
+    }
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ فيديو الحصة التعريفية',
+      actionSummary: `حفظ واعتماد الحصة التعريفية لكورس «${targetCourse.title}»`,
+      details: [
+        { label: 'الكورس', value: targetCourse.title },
+        { label: 'عنوان الحصة', value: introLessonState.title?.trim() || `الحصة التعريفية - ${targetCourse.title}` },
+        { label: 'الحالة', value: introLessonState.isActive !== false ? 'مفعلة وتظهر للطلاب 🟢' : 'مخفية ⏸️' },
+      ],
+      onConfirm: executeSaveIntroLesson,
+    });
+  };
+
   const handleIntroVideoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -3136,7 +3668,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setCourseFormBank2('');
     setCourseFormPaymentMessage('الرجاء تحويل المبلغ على أحد الحسابين أعلاه ثم إرسال الإشعار لتفعيل الكورس فوراً.');
     setCourseFormOrder(courses.length + 1);
-    setShowCourseImageConfirmModal(false);
     setIsAddingCourse(true);
   };
 
@@ -3167,7 +3698,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setCourseFormBank2(course.bankAccountImage2 || '');
     setCourseFormPaymentMessage(course.paymentMessage || 'الرجاء تحويل المبلغ على أحد الحسابين أعلاه ثم إرسال الإشعار لتفعيل الكورس فوراً.');
     setCourseFormOrder(course.order || 1);
-    setShowCourseImageConfirmModal(false);
     setIsAddingCourse(true);
   };
 
@@ -3176,18 +3706,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     target: 'cover' | 'bank1' | 'bank2',
     rawDataFallback?: string
   ): Promise<boolean> => {
-    const applyResolvedUrl = (resolvedUrl: string, serverUrl?: string) => {
+    const applyResolvedUrl = (resolvedUrl: string) => {
       if (target === 'cover') {
         setCourseFormImage(resolvedUrl);
-        if (editingCourse?.id) {
-          saveCourseCoverLocally(editingCourse.id, resolvedUrl, {
-            ...(resolvedUrl.startsWith('data:image/') ? { dataUrl: resolvedUrl } : {}),
-            ...(serverUrl ? { serverImageUrl: serverUrl } : {}),
-            version: Date.now(),
-            forceRefresh: true,
-            emit: true,
-          });
-        }
       } else if (target === 'bank1') {
         setCourseFormBank1(resolvedUrl);
       } else {
@@ -3198,7 +3719,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     // Prefer inline compressed DataURL when within Firestore size budget so any new device renders cover immediately
     if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 420_000) {
       applyResolvedUrl(rawDataFallback);
-      notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
+      notifySave(`تم تجهيز الصورة "${file.name}"، اضغط حفظ الآن لاعتمادها 🖼️`);
       return true;
     }
 
@@ -3214,8 +3735,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const data = await resp.json().catch(() => null);
         const uploadedUrl = data?.url || data?.localUrl || '';
         if (uploadedUrl) {
-          applyResolvedUrl(uploadedUrl, uploadedUrl);
-          notifySave(`تم رفع وحفظ الصورة "${file.name}" بنجاح 🖼️`);
+          applyResolvedUrl(uploadedUrl);
+          notifySave(`تم رفع الصورة "${file.name}"، اضغط حفظ الآن لاعتمادها 🖼️`);
           return true;
         }
       }
@@ -3223,7 +3744,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     if (rawDataFallback && rawDataFallback.startsWith('data:image/') && rawDataFallback.length <= 850_000) {
       applyResolvedUrl(rawDataFallback);
-      notifySave(`تم تجهيز وحفظ الصورة "${file.name}" بنجاح 🖼️`);
+      notifySave(`تم تجهيز الصورة "${file.name}"، اضغط حفظ الآن لاعتمادها 🖼️`);
       return true;
     }
     return false;
@@ -3280,22 +3801,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }
           if (target === 'cover') {
             setCourseFormImage(finalDataUrl);
-            if (editingCourse?.id) {
-              const nowVer = Date.now();
-              saveCourseCoverLocally(editingCourse.id, finalDataUrl, {
-                dataUrl: finalDataUrl,
-                version: nowVer,
-                forceRefresh: true,
-                emit: false,
-              });
-            }
           } else if (target === 'bank1') {
             setCourseFormBank1(finalDataUrl);
           } else {
             setCourseFormBank2(finalDataUrl);
           }
           finishUploadFlag();
-          notifySave(`تم تجهيز وضغط الصورة "${file.name}" بنجاح 🖼️`);
+          notifySave(`تم تجهيز وضغط الصورة "${file.name}"، اضغط حفظ الآن لاعتمادها 🖼️`);
         } catch {
           void uploadCourseImageDirectFallback(file, target, rawData).then((ok) => {
             finishUploadFlag();
@@ -3320,7 +3832,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleRestoreCourses = async () => {
+  const executeRestoreCourses = async () => {
     setIsRestoringCourses(true);
     try {
       const res = await restoreDefaultCoursesAndContent();
@@ -3337,6 +3849,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } finally {
       setIsRestoringCourses(false);
     }
+  };
+
+  const handleRestoreCourses = () => {
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ واسترجاع الكورسات الافتراضية',
+      actionSummary: 'استرجاع الكورس الافتراضي ومحتوياته وتثبيتها بالمنصة',
+      details: [{ label: 'الإجراء', value: 'استرجاع وحفظ كورس التسريبات VIP ومحتوياته دون مسح المحتوى الحالي' }],
+      onConfirm: executeRestoreCourses,
+    });
   };
 
   const hasCourseImageChanged = Boolean(
@@ -3426,7 +3947,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       );
       setCourses(hydrateCoursesWithPersistedCovers(mergedCatalog.courses));
       setSelectedCourseId(courseId);
-      setShowCourseImageConfirmModal(false);
       setIsAddingCourse(false);
       setEditingCourse(null);
       notifySave(
@@ -3445,17 +3965,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleSaveCourse = async (e: React.FormEvent) => {
+  const handleSaveCourse = (e: React.FormEvent) => {
     e.preventDefault();
     if (!courseFormTitle.trim()) {
       notifySave('يرجى كتابة اسم الكورس أولاً');
       return;
     }
-    if (editingCourse && hasCourseImageChanged) {
-      setShowCourseImageConfirmModal(true);
-      return;
-    }
-    await performSaveCourse();
+    const previewImg =
+      courseFormImage.trim() ||
+      editingCourse?.imageUrl ||
+      DEFAULT_COURSE_COVER_FALLBACK;
+
+    requestUnifiedSaveConfirmation({
+      title: editingCourse ? 'حفظ تعديلات الكورس' : 'حفظ وإضافة كورس جديد',
+      actionSummary: editingCourse
+        ? hasCourseImageChanged
+          ? `تحديث بيانات وصورة غلاف كورس «${courseFormTitle.trim()}» للجميع`
+          : `حفظ تعديلات كورس «${courseFormTitle.trim()}»`
+        : `إضافة وحفظ كورس جديد باسم «${courseFormTitle.trim()}»`,
+      previewImageUrl: previewImg,
+      details: [
+        { label: 'اسم الكورس', value: courseFormTitle.trim() },
+        { label: 'الحالة', value: courseFormIsLocked ? `مقفول (${courseFormPrice.trim() || '199 ريال'})` : 'مفتوح مجاناً 🔓' },
+        ...(hasCourseImageChanged ? [{ label: 'صورة الغلاف', value: 'تم اختيار صورة غلاف جديدة 🖼️' }] : []),
+      ],
+      onConfirm: performSaveCourse,
+    });
   };
 
   const handleDeleteCourse = async (courseId: string) => {
@@ -3529,8 +4064,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // ================= CONTENT CRUD =================
   // 9. Section CRUD
-  const handleCreateSection = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeCreateSection = async () => {
     if (!newSectionTitle.trim()) return;
     const newRef = doc(collection(db, 'sections'));
     const newSec: SectionItem = {
@@ -3560,8 +4094,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleUpdateSection = async (e: React.FormEvent) => {
+  const handleCreateSection = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newSectionTitle.trim()) return;
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وإضافة قسم جديد',
+      actionSummary: `إضافة القسم «${newSectionTitle.trim()}» إلى المنصة`,
+      details: [
+        { label: 'اسم القسم', value: newSectionTitle.trim() },
+        { label: 'الترتيب', value: String(Number(newSectionOrder) || sections.length + 1) },
+      ],
+      onConfirm: executeCreateSection,
+    });
+  };
+
+  const executeUpdateSection = async () => {
     if (!editingSection || !newSectionTitle.trim()) return;
     const targetId = editingSection.id;
     const patch = {
@@ -3588,8 +4135,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleReorderSection = async (secId: string, newOrder: number) => {
-    const orderNum = Number(newOrder);
+  const handleUpdateSection = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSection || !newSectionTitle.trim()) return;
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ تعديلات القسم',
+      actionSummary: `تعديل بيانات القسم «${newSectionTitle.trim()}»`,
+      details: [
+        { label: 'اسم القسم', value: newSectionTitle.trim() },
+        { label: 'الترتيب', value: String(Number(newSectionOrder) || editingSection.order || 1) },
+      ],
+      onConfirm: executeUpdateSection,
+    });
+  };
+
+  const executeReorderSection = async (secId: string, orderNum: number) => {
     const targetSec = sections.find((s) => s.id === secId);
     if (targetSec) {
       const mergedCatalog = mergeUpsertCatalog({ sections: [{ ...targetSec, order: orderNum }] });
@@ -3612,6 +4172,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleReorderSection = (secId: string, newOrder: number) => {
+    const orderNum = Number(newOrder);
+    const targetSec = sections.find((s) => s.id === secId);
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ تعديل ترتيب القسم',
+      actionSummary: `تغيير ترتيب القسم «${targetSec?.title || 'القسم'}» إلى #${orderNum}`,
+      details: [
+        { label: 'القسم', value: targetSec?.title || secId },
+        { label: 'الترتيب الجديد', value: `#${orderNum}` },
+      ],
+      onConfirm: () => executeReorderSection(secId, orderNum),
+    });
+  };
+
   const handleDeleteSection = (secId: string, secTitle?: string) => {
     const sec = sections.find((s) => s.id === secId);
     setDeleteTarget({
@@ -3623,8 +4197,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 10. Resource CRUD
-  const handleCreateResource = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeCreateResource = async () => {
     const targetSecId = selectedSectionId || effectiveSectionId;
     if (!newResourceTitle.trim() || !targetSecId) return;
     const targetSec = sections.find((s) => s.id === targetSecId);
@@ -3659,8 +4232,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleUpdateResource = async (e: React.FormEvent) => {
+  const handleCreateResource = (e: React.FormEvent) => {
     e.preventDefault();
+    const targetSecId = selectedSectionId || effectiveSectionId;
+    if (!newResourceTitle.trim() || !targetSecId) return;
+    const targetSec = sections.find((s) => s.id === targetSecId);
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وإضافة مصدر تعليمي جديد',
+      actionSummary: `إضافة المصدر «${newResourceTitle.trim()}» داخل قسم «${targetSec?.title || 'القسم'}»`,
+      details: [
+        { label: 'اسم المصدر', value: newResourceTitle.trim() },
+        { label: 'القسم', value: targetSec?.title || 'القسم المحدد' },
+      ],
+      onConfirm: executeCreateResource,
+    });
+  };
+
+  const executeUpdateResource = async () => {
     if (!editingResource || !newResourceTitle.trim()) return;
     const targetId = editingResource.id;
     const patch = {
@@ -3686,8 +4274,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleReorderResource = async (resId: string, newOrder: number) => {
-    const orderNum = Number(newOrder);
+  const handleUpdateResource = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingResource || !newResourceTitle.trim()) return;
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ تعديلات المصدر',
+      actionSummary: `تحديث بيانات المصدر «${newResourceTitle.trim()}»`,
+      details: [
+        { label: 'اسم المصدر', value: newResourceTitle.trim() },
+        { label: 'الترتيب', value: String(Number(newResourceOrder) || editingResource.order || 1) },
+      ],
+      onConfirm: executeUpdateResource,
+    });
+  };
+
+  const executeReorderResource = async (resId: string, orderNum: number) => {
     const targetRes = resources.find((r) => r.id === resId);
     if (targetRes) {
       const mergedCatalog = mergeUpsertCatalog({ resources: [{ ...targetRes, order: orderNum }] });
@@ -3708,6 +4309,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!resOrderRes.synced) {
       queuePendingCatalogDoc('resources', resId, { id: resId, order: orderNum }, true);
     }
+  };
+
+  const handleReorderResource = (resId: string, newOrder: number) => {
+    const orderNum = Number(newOrder);
+    const targetRes = resources.find((r) => r.id === resId);
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ تعديل ترتيب المصدر',
+      actionSummary: `تغيير ترتيب المصدر «${targetRes?.title || 'المصدر'}» إلى #${orderNum}`,
+      details: [
+        { label: 'المصدر', value: targetRes?.title || resId },
+        { label: 'الترتيب الجديد', value: `#${orderNum}` },
+      ],
+      onConfirm: () => executeReorderResource(resId, orderNum),
+    });
   };
 
   const handleDeleteResource = (resId: string, resTitle?: string) => {
@@ -3749,7 +4364,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setTransferModalState({ item, mode });
   };
 
-  const handleCreateTransferQuickResource = async () => {
+  const executeCreateTransferQuickResource = async () => {
     const title = transferQuickResTitle.trim();
     if (!title || isCreatingTransferQuickRes) return;
     const sourceRes = transferModalState
@@ -3791,7 +4406,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleExecuteTransferItem = async () => {
+  const handleCreateTransferQuickResource = () => {
+    const title = transferQuickResTitle.trim();
+    if (!title || isCreatingTransferQuickRes) return;
+    const sourceRes = transferModalState
+      ? resources.find((r) => r.id === transferModalState.item.resourceId)
+      : null;
+    const targetSecId = sourceRes?.sectionId || effectiveSectionId || sections[0]?.id || '';
+    if (!targetSecId) return;
+    const targetSec = sections.find((s) => s.id === targetSecId);
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وإنشاء مصدر سريع جديد',
+      actionSummary: `إضافة المصدر «${title}» داخل قسم «${targetSec?.title || 'القسم'}»`,
+      details: [
+        { label: 'اسم المصدر', value: title },
+        { label: 'القسم', value: targetSec?.title || 'القسم المحدد' },
+      ],
+      onConfirm: executeCreateTransferQuickResource,
+    });
+  };
+
+  const executeTransferItemConfirmed = async () => {
     if (!transferModalState || isExecutingTransfer) return;
     const { item, mode } = transferModalState;
     const targetRes = resources.find((r) => r.id === transferTargetResourceId);
@@ -3993,6 +4628,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } finally {
       setIsExecutingTransfer(false);
     }
+  };
+
+  const handleExecuteTransferItem = () => {
+    if (!transferModalState || isExecutingTransfer) return;
+    const { item, mode } = transferModalState;
+    const targetRes = resources.find((r) => r.id === transferTargetResourceId);
+    if (!targetRes) {
+      notifySave('يرجى اختيار المصدر المستهدف أولاً');
+      return;
+    }
+    if (mode === 'move' && targetRes.id === item.resourceId) {
+      notifySave('العنصر موجود بالفعل في هذا المصدر؛ يرجى اختيار مصدر آخر للنقل');
+      return;
+    }
+    const sourceRes = resources.find((r) => r.id === item.resourceId);
+    const isMove = mode === 'move';
+    requestUnifiedSaveConfirmation({
+      title: isMove ? 'حفظ ونقل المحتوى' : 'حفظ ونسخ المحتوى',
+      actionSummary: isMove
+        ? `نقل «${item.title}» إلى المصدر «${targetRes.title}»`
+        : `نسخ «${item.title}» إلى المصدر «${targetRes.title}»`,
+      details: [
+        { label: 'العنصر', value: item.title },
+        { label: 'من المصدر', value: sourceRes?.title || 'المصدر الحالي' },
+        { label: 'إلى المصدر', value: targetRes.title },
+        { label: 'الملحقات', value: transferIncludeAttachments ? 'بالملحقات المربوطة ✓' : 'بدون ملحقات' },
+      ],
+      onConfirm: executeTransferItemConfirmed,
+    });
   };
 
   // 11. Content Item CRUD & Direct File Upload (Video, PDF, Exam files)
@@ -4239,7 +4903,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Request to Save: opens confirmation modal "هل فعلاً تريد حفظ التعديلات؟"
+  // Request to Save: opens unified confirmation modal
   const handleRequestSaveItem = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const resolvedTitle = (
@@ -4255,7 +4919,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
-    setIsConfirmSaveOpen(true);
+    const typeLabel =
+      itemType === 'video' ? 'فيديو تعليمي 🎥' : itemType === 'exam' ? 'اختبار تفاعلي 📝' : 'ملف / مستند 📁';
+    requestUnifiedSaveConfirmation({
+      title: editingItem ? 'حفظ تعديلات المحتوى' : 'حفظ ونشر محتوى جديد',
+      actionSummary: editingItem
+        ? `تحديث وحفظ ${typeLabel} «${resolvedTitle}»`
+        : `إضافة وحفظ ${typeLabel} «${resolvedTitle}»`,
+      details: [
+        { label: 'العنوان', value: resolvedTitle },
+        { label: 'النوع', value: typeLabel },
+        ...(itemUrl || itemFileName ? [{ label: 'الرابط / الملف', value: itemFileName || itemUrl }] : []),
+      ],
+      onConfirm: executeSaveContentItem,
+    });
   };
 
   const handleSaveContentItem = handleRequestSaveItem;
@@ -4306,7 +4983,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     if (!resolvedTitle || !targetResId) {
       notifySave('يرجى كتابة عنوان العنصر وتحديد المصدر');
-      setIsConfirmSaveOpen(false);
       return;
     }
 
@@ -4334,7 +5010,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (!finalUrl) {
           notifySave('يرجى إدخال رابط الفيديو المباشر أو انتظار اكتمال رفع الفيديو قبل الحفظ');
           setIsSavingItem(false);
-          setIsConfirmSaveOpen(false);
           return;
         }
 
@@ -4562,7 +5237,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       userClearedTitleRef.current = false;
       itemTitleRef.current = '';
       pinnedTitleRef.current = '';
-      setIsConfirmSaveOpen(false);
       setIsAddingItem(false);
       setEditingItem(null);
       setItemTitle('');
@@ -4620,7 +5294,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleSaveQuickLink = async () => {
+  const executeSaveQuickLink = async () => {
     if (!quickLinkVideoId) {
       notifySave('يرجى اختيار اسم الفيديو أولاً');
       return;
@@ -4674,6 +5348,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSaveQuickLink = () => {
+    if (!quickLinkVideoId) {
+      notifySave('يرجى اختيار اسم الفيديو أولاً');
+      return;
+    }
+    const vid = items.find((i) => i.id === quickLinkVideoId);
+    const linkedExamTitle = quickLinkExamId
+      ? items.find((i) => i.id === quickLinkExamId)?.title || quickLinkExamId
+      : 'بدون اختبار';
+    const linkedFileTitle = quickLinkFileId
+      ? items.find((i) => i.id === quickLinkFileId)?.title || quickLinkFileId
+      : 'بدون ملف';
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ ربط الاختبار والملف بالفيديو',
+      actionSummary: `تثبيت الربط على الفيديو «${vid?.title || 'الفيديو المحدد'}»`,
+      details: [
+        { label: 'الفيديو', value: vid?.title || quickLinkVideoId },
+        { label: 'الاختبار المربوط', value: linkedExamTitle },
+        { label: 'الملف المربوط', value: linkedFileTitle },
+      ],
+      onConfirm: executeSaveQuickLink,
+    });
+  };
+
   const handleOpenAddItem = (type: 'video' | 'exam' | 'file', targetResId?: string) => {
     setEditingItem(null);
     setItemType(type);
@@ -4721,7 +5419,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         explanation: '',
       },
     ]);
-    setIsConfirmSaveOpen(false);
     setIsAddingItem(true);
   };
 
@@ -4883,6 +5580,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             if (!res.synced) queuePendingCatalogDelete('content_items', itemId);
           })
         );
+      } else if (target.type === 'notification') {
+        const nowIso = new Date().toISOString();
+        const nextList = notificationsList.filter((n) => n.id !== target.id);
+        setNotificationsList(nextList);
+        notifySave('تم حذف الرسالة من الإشعارات بنجاح 🗑️');
+        await persistAdminNotificationsChange(nextList, nowIso, [target.id]);
+        return;
+      } else if (target.type === 'announcement') {
+        const cleared = {
+          isActive: false,
+          title: '',
+          message: '',
+          type: 'info' as const,
+          updatedAt: new Date().toISOString(),
+        };
+        setAnnouncementState(cleared);
+        notifySave('تم مسح وإلغاء التنبيه العام بنجاح 🗑️');
+        await persistGlobalSettingsPatch({ announcement: cleared });
+        return;
+      } else if (target.type === 'live_stream') {
+        const cleared = {
+          isActive: false,
+          title: '',
+          streamUrl: '',
+          hostName: '',
+          updatedAt: new Date().toISOString(),
+        };
+        setLiveStreamState(cleared);
+        notifySave('تم إيقاف وحذف بيانات البث المباشر بنجاح 🗑️');
+        await persistGlobalSettingsPatch({ liveStream: cleared });
+        return;
+      } else if (target.type === 'red_message') {
+        await executeDeleteCustomRedMessage(target.id);
+        return;
+      } else if (target.type === 'certificate' && target.student) {
+        await executeDeleteStudentCertificate(target.student);
+        return;
       }
 
       void bumpCatalogVersion();
@@ -4895,30 +5629,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Instantly apply theme when selected
-  const handleSelectAndApplyTheme = async (theme: ThemeConfig) => {
+  // Select theme card & ask confirmation before applying permanently ("حفظ الآن")
+  const handleSelectAndApplyTheme = (theme: ThemeConfig) => {
     setSelectedThemeId(theme.id);
-    notifySave(`تم تطبيق وتفعيل تصميم "${theme.name}" على المنصة فورياً 🎨`);
-    await persistGlobalSettingsPatch({
-      activeTheme: theme,
-      updatedAt: new Date().toISOString(),
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ وتطبيق تصميم المنصة',
+      actionSummary: `تطبيق تصميم «${theme.name}» على المنصة لجميع الطلاب`,
+      details: [{ label: 'التصميم المختار', value: theme.name }],
+      onConfirm: () => executeSaveTheme(theme),
     });
   };
 
   const [isGlobalSaving, setIsGlobalSaving] = useState(false);
 
-  // Save all global changes (settings, lock, theme, announcements, live stream) immediately
-  const handleSaveAllGlobalChanges = async () => {
+  // Save all global changes (settings, lock, theme, announcements, live stream) immediately after confirmation
+  const executeSaveAllGlobalChanges = async () => {
     setIsGlobalSaving(true);
     try {
       const chosenTheme = THEME_PRESETS.find((t) => t.id === selectedThemeId) || systemSettings.activeTheme;
       const nowIso = new Date().toISOString();
       const notifStore = savePersistentNotifications(notificationsList, {
         hasPendingSync: true,
-        mergeExisting: false,
+        mergeExisting: true,
         emit: true,
         syncServer: true,
       });
+      const resolvedTopAchievers = (
+        footerSettings.topAchieversUrl ||
+        lockSettings.topAchieversUrl ||
+        featuresState.topAchieversUrl ||
+        ''
+      ).trim();
       notifySave('تم حفظ وتثبيت جميع التغييرات والإعدادات بنجاح الآن! ⚡');
 
       const synced = await persistGlobalSettingsPatch({
@@ -4929,6 +5670,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         subscriptionMessage: lockSettings.subscriptionMessage,
         whatsappNumber: lockSettings.whatsappNumber,
         telegramUsername: lockSettings.telegramUsername,
+        followUsUrl: (footerSettings.followUsUrl || '').trim(),
+        topAchieversUrl: resolvedTopAchievers,
+        logoUrl: platformLogoUrl.trim(),
         announcement: {
           ...announcementState,
           updatedAt: nowIso,
@@ -4936,15 +5680,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         notifications: notifStore.notifications,
         liveStream: {
           ...liveStreamState,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         },
         introLesson: {
           ...introLessonState,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         },
         features: {
           ...featuresState,
-          updatedAt: new Date().toISOString(),
+          topAchieversUrl: resolvedTopAchievers,
+          updatedAt: nowIso,
         },
         authImages: {
           landingHeroImageUrl: (authImagesState.landingHeroImageUrl || '').trim(),
@@ -4952,7 +5697,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           loginCardBannerUrl: (authImagesState.loginCardBannerUrl || '').trim(),
           loginBackgroundImageUrl: (authImagesState.loginBackgroundImageUrl || '').trim(),
           loginLogoUrl: (authImagesState.loginLogoUrl || '').trim(),
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         },
         activeTheme: chosenTheme,
         cachedStudentsCount: Math.max(studentsRef.current.length, stableStudentCount),
@@ -4961,6 +5706,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (synced) {
         clearPendingNotificationsSync();
         markNotificationsSynced();
+        void flushPendingFirestoreSync();
       } else {
         queuePendingNotificationsSync({
           notifications: notifStore.notifications,
@@ -4977,8 +5723,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSaveAllGlobalChanges = () => {
+    const chosenTheme = THEME_PRESETS.find((t) => t.id === selectedThemeId) || systemSettings.activeTheme;
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ كافة التغييرات والإعدادات العامة',
+      actionSummary: 'حفظ وتثبيت جميع إعدادات المنصة والتصاميم والإشعارات وصور التسجيل وروابط الفوتر',
+      details: [
+        { label: 'حالة المنصة', value: lockSettings.isPlatformLocked ? 'مقفلة 🔒' : 'مفتوحة 🔓' },
+        { label: 'التصميم النشط', value: chosenTheme?.name || 'الافتراضي' },
+        { label: 'الإشعارات المحفوظة', value: `${notificationsList.length} إشعار` },
+      ],
+      onConfirm: executeSaveAllGlobalChanges,
+    });
+  };
+
   // Dedicated save for Features tab per course
-  const handleSaveFeatures = async () => {
+  const executeSaveFeatures = async () => {
     const targetCourse = courses.find((c) => c.id === selectedFeaturesCourseId) || courses[0];
     if (!targetCourse) {
       notifySave('يرجى اختيار الكورس أولاً');
@@ -5055,6 +5815,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } finally {
       setIsSavingFeatures(false);
     }
+  };
+
+  const handleSaveFeatures = () => {
+    const targetCourse = courses.find((c) => c.id === selectedFeaturesCourseId) || courses[0];
+    if (!targetCourse) {
+      notifySave('يرجى اختيار الكورس أولاً');
+      return;
+    }
+    requestUnifiedSaveConfirmation({
+      title: 'حفظ المميزات وروابط التليجرام',
+      actionSummary: `حفظ روابط التليجرام والمميزات الخاصة بكورس «${targetCourse.title}»`,
+      details: [
+        { label: 'الكورس', value: targetCourse.title },
+        { label: 'اختبار تحديد المستوى', value: featuresState.isDiagnosticEnabled !== false ? 'مفعل ✓' : 'معطل' },
+        { label: 'تحدي الأصدقاء', value: featuresState.isFriendsChallengeEnabled !== false ? 'مفعل ✓' : 'معطل' },
+      ],
+      onConfirm: executeSaveFeatures,
+    });
   };
 
   const currentCourse = useMemo(
@@ -5297,7 +6075,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             title="حفظ كافة الإعدادات والخيارات والتصاميم والتنبيهات فوراً"
           >
             <Save className="w-4 h-4" />
-            <span>{isGlobalSaving ? 'جاري الحفظ...' : 'حفظ التغييرات'}</span>
+            <span>{isGlobalSaving ? 'جاري الحفظ...' : 'حفظ الآن'}</span>
           </button>
 
           <button
@@ -5938,7 +6716,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                         const isExpanded = expandedStudentId === st.id;
                         const studentWatchedIds = st.watchedVideoIds || [];
-                        const studentAttempts = attemptsByUserId.get(st.id) || [];
+                        const tgAttemptKey = st.telegramId ? `tg_${String(st.telegramId).trim()}` : '';
+                        const rawAttempts = [
+                          ...(attemptsByUserId.get(st.id) || []),
+                          ...(tgAttemptKey && tgAttemptKey !== st.id ? attemptsByUserId.get(tgAttemptKey) || [] : []),
+                        ];
+                        const studentAttempts = Array.from(
+                          new Map(rawAttempts.map((a) => [a.id, a])).values()
+                        );
                         const currentRedInput =
                           studentRedMessageInput[st.id] !== undefined
                             ? studentRedMessageInput[st.id]
@@ -6299,14 +7084,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                         </div>
                                       </div>
 
-                                      <button
-                                        type="button"
-                                        onClick={() => setExpandedStudentId(null)}
-                                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer"
-                                      >
-                                        <span>إغلاق الملف</span>
-                                        <X className="w-4 h-4" />
-                                      </button>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setNotifTargetUserId(st.id);
+                                            setActiveTab('announcement');
+                                          }}
+                                          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/40 text-xs font-bold transition cursor-pointer"
+                                        >
+                                          <Bell className="w-3.5 h-3.5" />
+                                          <span>إرسال إشعار خاص</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setExpandedStudentId(null)}
+                                          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer"
+                                        >
+                                          <span>إغلاق الملف</span>
+                                          <X className="w-4 h-4" />
+                                        </button>
+                                      </div>
                                     </div>
 
                                     {/* 4 Cards Grid */}
@@ -6527,9 +7325,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                                 type="button"
                                                 disabled={isSavingRedMessage[st.id]}
                                                 onClick={() => {
-                                                  if (window.confirm(`هل أنت متأكد من حذف التنبيه الأحمر نهائياً للطالب (${st.name})؟`)) {
-                                                    handleDeleteCustomRedMessage(st.id);
-                                                  }
+                                                  setDeleteTarget({
+                                                    type: 'red_message',
+                                                    id: st.id,
+                                                    title: `التنبيه الأحمر للطالب (${st.name})`,
+                                                    subtitle: 'سيتم حذف رسالة التنبيه الأحمر نهائياً من حساب الطالب ولن تظهر له بعد الآن.',
+                                                  });
                                                 }}
                                                 className="py-2.5 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
                                                 title="حذف التنبيه نهائياً من حساب الطالب"
@@ -6598,9 +7399,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                               <button
                                                 type="button"
                                                 onClick={() => {
-                                                  if (window.confirm(`هل أنت متأكد من حذف وإلغاء شهادة الطالب (${st.name}) نهائياً؟ ستختفي الشهادة من حسابه فوراً.`)) {
-                                                    handleDeleteStudentCertificate(st);
-                                                  }
+                                                  setDeleteTarget({
+                                                    type: 'certificate',
+                                                    id: st.id,
+                                                    title: `شهادة الطالب (${st.name})`,
+                                                    subtitle: 'سيتم حذف وإلغاء الشهادة من حساب الطالب نهائياً وستختفي من ملفه.',
+                                                    student: st,
+                                                  });
                                                 }}
                                                 className="py-2.5 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
                                                 title="حذف وإلغاء الشهادة من عند الطالب"
@@ -6875,7 +7680,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="flex items-center gap-2 px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs md:text-sm transition shadow-lg shadow-rose-600/25"
                 >
                   <Save className="w-4 h-4" />
-                  <span>حفظ إعدادات القفل</span>
+                  <span>حفظ الآن (إعدادات القفل)</span>
                 </button>
               </div>
             </div>
@@ -6931,6 +7736,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         />
                       </label>
                     </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-slate-300">
+                      توجيه الإشعار إلى:
+                    </label>
+                    <select
+                      value={notifTargetUserId}
+                      onChange={(e) => setNotifTargetUserId(e.target.value)}
+                      className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-sky-500 cursor-pointer"
+                    >
+                      <option value="">جميع الطلاب (إشعار عام للمنصة)</option>
+                      {students.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          طالب محدد: {st.name} ({st.email || (st.telegramUsername ? `@${st.telegramUsername}` : st.id)})
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="space-y-2">
@@ -7005,7 +7828,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className="flex items-center gap-2 px-6 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs md:text-sm transition shadow-lg shadow-sky-600/25 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
-                      <span>رفع ونشر الرسالة للطلاب</span>
+                      <span>حفظ الآن ونشر الإشعار للطلاب</span>
                     </button>
                   </div>
                 </div>
@@ -7041,6 +7864,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   <strong className={`text-sm font-extrabold ${palette.titleDark}`}>
                                     {item.title && item.title.trim() ? item.title : 'رسالة من الإدارة'}
                                   </strong>
+                                  {item.targetUserId && (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md border bg-amber-500/20 text-amber-200 border-amber-400/40 text-[10px] font-bold">
+                                      خاص: {item.targetStudentName || item.targetUserId}
+                                    </span>
+                                  )}
                                   {item.isPinned && (
                                     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${palette.pinBadgeDark}`}>
                                       <Pin className="w-3 h-3" />
@@ -7201,17 +8029,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="pt-2 flex items-center justify-between gap-3">
                     <button
                       type="button"
-                      onClick={async () => {
-                        const cleared = {
-                          isActive: false,
-                          title: '',
-                          message: '',
-                          type: 'info' as const,
-                          updatedAt: new Date().toISOString(),
-                        };
-                        setAnnouncementState(cleared);
-                        notifySave('تم مسح وإلغاء التنبيه العام بنجاح 🗑️');
-                        await persistGlobalSettingsPatch({ announcement: cleared });
+                      onClick={() => {
+                        setDeleteTarget({
+                          type: 'announcement',
+                          id: 'announcement',
+                          title: 'التنبيه العام (الشريط العلوي)',
+                          subtitle: 'سيتم مسح وإلغاء ظهور شريط التنبيه العام لجميع الطلاب نهائياً.',
+                        });
                       }}
                       className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
                     >
@@ -7224,7 +8048,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className="flex items-center gap-2 px-6 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-black text-xs md:text-sm transition shadow-lg shadow-amber-600/25"
                     >
                       <Save className="w-4 h-4" />
-                      <span>حفظ التنبيه ونشره للطلاب</span>
+                      <span>حفظ الآن ونشر التنبيه للطلاب</span>
                     </button>
                   </div>
                 </div>
@@ -7302,17 +8126,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="pt-2 flex items-center justify-between gap-3">
                 <button
                   type="button"
-                  onClick={async () => {
-                    const cleared = {
-                      isActive: false,
-                      title: '',
-                      streamUrl: '',
-                      hostName: '',
-                      updatedAt: new Date().toISOString(),
-                    };
-                    setLiveStreamState(cleared);
-                    notifySave('تم إيقاف وحذف بيانات البث المباشر بنجاح 🗑️');
-                    await persistGlobalSettingsPatch({ liveStream: cleared });
+                  onClick={() => {
+                    setDeleteTarget({
+                      type: 'live_stream',
+                      id: 'live_stream',
+                      title: 'بيانات البث المباشر',
+                      subtitle: 'سيتم إيقاف البث المباشر ومسح بياناته نهائياً.',
+                    });
                   }}
                   className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
                 >
@@ -7325,7 +8145,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="flex items-center gap-2 px-6 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs md:text-sm transition shadow-lg shadow-purple-600/25"
                 >
                   <Save className="w-4 h-4" />
-                  <span>حفظ وتفعيل البث المباشر</span>
+                  <span>حفظ الآن وتفعيل البث المباشر</span>
                 </button>
               </div>
             </div>
@@ -8523,7 +9343,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="flex items-center gap-2 px-8 py-3 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-sm shadow-xl shadow-amber-500/25 transition cursor-pointer"
               >
                 <Save className="w-5 h-5" />
-                <span>حفظ وتطبيق التصميم للجميع</span>
+                <span>حفظ الآن وتطبيق التصميم للجميع</span>
               </button>
             </div>
 
@@ -8550,7 +9370,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm shadow-lg shadow-emerald-600/30 transition cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>حفظ الشعار وتطبيقه للجميع</span>
+                  <span>حفظ الآن وتطبيق الشعار للجميع</span>
                 </button>
               </div>
 
@@ -8761,7 +9581,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="flex items-center gap-2 px-6 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-teal-600/20 transition cursor-pointer disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
-                <span>{isSavingAuthImages ? 'جاري الحفظ...' : 'حفظ وتطبيق صور التسجيل للجميع'}</span>
+                <span>{isSavingAuthImages ? 'جاري الحفظ...' : 'حفظ الآن وتطبيق صور التسجيل للجميع'}</span>
               </button>
             </div>
 
@@ -9147,7 +9967,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span>
                     {isSavingIntroLesson
                       ? 'جاري الحفظ...'
-                      : `حفظ فيديو الحصة التعريفية لكورس (${courses.find((c) => c.id === selectedIntroCourseId)?.title || 'الكورس المحدد'}) 🎬`}
+                      : `حفظ الآن — الحصة التعريفية (${courses.find((c) => c.id === selectedIntroCourseId)?.title || 'الكورس المحدد'}) 🎬`}
                   </span>
                 </button>
               </div>
@@ -9179,7 +9999,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>
                   {isSavingFeatures
                     ? 'جاري الحفظ...'
-                    : `حفظ روابط التليجرام والمميزات لكورس (${courses.find((c) => c.id === selectedFeaturesCourseId)?.title || 'الكورس المحدد'}) ⚡`}
+                    : `حفظ الآن — المميزات (${courses.find((c) => c.id === selectedFeaturesCourseId)?.title || 'الكورس المحدد'}) ⚡`}
                 </span>
               </button>
             </div>
@@ -9509,7 +10329,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span>
                     {isSavingFeatures
                       ? 'جاري الحفظ...'
-                      : `حفظ روابط التليجرام والمميزات لكورس (${courses.find((c) => c.id === selectedFeaturesCourseId)?.title || 'الكورس المحدد'}) ⚡`}
+                      : `حفظ الآن — المميزات (${courses.find((c) => c.id === selectedFeaturesCourseId)?.title || 'الكورس المحدد'}) ⚡`}
                   </span>
                 </button>
               </div>
@@ -9643,7 +10463,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-black text-xs md:text-sm shadow-xl shadow-sky-600/25 transition cursor-pointer disabled:opacity-50"
                 >
                   <Save className="w-4 h-4" />
-                  <span>{isSavingFooter ? 'جاري الحفظ...' : 'حفظ روابط الفوتر ⚡'}</span>
+                  <span>{isSavingFooter ? 'جاري الحفظ...' : 'حفظ الآن (روابط الفوتر) ⚡'}</span>
                 </button>
               </div>
             </div>
@@ -9788,7 +10608,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 onClick={() => handleSaveStudentDays(false, true)}
                 className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 text-xs font-black transition shadow-md shadow-amber-500/30 cursor-pointer shrink-0"
               >
-                تفعيل VIP 👑
+                حفظ الآن (تفعيل VIP) 👑
               </button>
             </div>
 
@@ -9807,10 +10627,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  handleTogglePauseCounter(studentForDaysModal);
-                  setStudentForDaysModal(null);
-                }}
+                onClick={() => handleTogglePauseCounter(studentForDaysModal, true)}
                 className={`px-3.5 py-2 rounded-xl text-xs font-black transition shadow-sm cursor-pointer shrink-0 flex items-center gap-1.5 ${
                   studentForDaysModal.isCounterPaused
                     ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
@@ -9850,7 +10667,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 onClick={() => handleSaveStudentDays(false, false)}
                 className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg shadow-blue-600/25 cursor-pointer"
               >
-                حفظ عدد الأيام
+                حفظ الآن (عدد الأيام)
               </button>
             </div>
           </div>
@@ -9954,7 +10771,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 onClick={handleSaveIndividualBlock}
                 className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition shadow-lg shadow-rose-600/25"
               >
-                تأكيد القفل على الطالب
+                حفظ الآن (قفل الطالب)
               </button>
             </div>
           </div>
@@ -10080,7 +10897,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="submit"
                 className="px-4 py-2 text-xs bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl"
               >
-                {editingSection ? 'حفظ التعديل' : 'إضافة القسم'}
+                {editingSection ? 'حفظ الآن' : 'حفظ الآن (إضافة القسم)'}
               </button>
             </div>
           </form>
@@ -10145,7 +10962,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="submit"
                 className="px-4 py-2 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl"
               >
-                {editingResource ? 'حفظ التعديل' : 'إضافة المصدر'}
+                {editingResource ? 'حفظ الآن' : 'حفظ الآن (إضافة المصدر)'}
               </button>
             </div>
           </form>
@@ -11346,96 +12163,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <span>جاري الحفظ فوراً...</span>
                     </>
                   ) : (
-                    <span>{editingItem ? 'حفظ التعديلات فوراً ✓' : 'حفظ ونشر المحتوى'}</span>
+                    <span>{editingItem ? 'حفظ الآن ✓' : 'حفظ الآن ونشر المحتوى'}</span>
                   )}
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ================= MODAL: CONFIRM SAVE CHANGES (تأكيد حفظ التعديلات) ================= */}
-      {isConfirmSaveOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-200">
-          <div className="bg-slate-900 border-2 border-emerald-500/70 rounded-3xl p-6 max-w-md w-full space-y-5 shadow-2xl shadow-emerald-500/25">
-            <div className="flex items-center gap-3 pb-3 border-b border-slate-800">
-              <div className="p-3 rounded-2xl bg-emerald-500/20 text-emerald-400">
-                <ShieldCheck className="w-6 h-6 stroke-[2.5]" />
-              </div>
-              <div>
-                <h3 className="text-base font-black text-white">
-                  تأكيد حفظ التعديلات في Firebase ⚡
-                </h3>
-                <p className="text-xs text-emerald-400 font-bold">
-                  {editingItem ? 'تحديث وتعديل المحتوى فورياً' : 'نشر وحفظ جديد'}
-                </p>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-3">
-              <p className="text-sm font-black text-slate-100 text-center leading-relaxed">
-                هل فعلاً تريد حفظ التعديلات؟
-              </p>
-              <div className="text-xs space-y-2.5 pt-2 border-t border-slate-800/80">
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-slate-400 font-bold">العنوان:</span>
-                  <span className="text-white font-black truncate max-w-[210px]">
-                    {itemTitle.trim() || itemTitleRef.current.trim() || pinnedTitleRef.current.trim() || (editingItem ? editingItem.title : '') || 'بدون عنوان'}
-                  </span>
-                </div>
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-slate-400 font-bold">نوع المحتوى:</span>
-                  <span className="text-emerald-400 font-black">
-                    {itemType === 'video' ? '🎥 فيديو تعليمي' : itemType === 'exam' ? '📝 اختبار تفاعلي' : '📁 ملف / مستند'}
-                  </span>
-                </div>
-                {itemType === 'video' && (
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-slate-400 font-bold">العرض تحت الفيديو:</span>
-                    <span className="text-emerald-400 font-black">
-                      {showAsEducationalVideo ? 'فيديو تعليمي ✓' : `${itemDurationMinutes || 15} دقيقة`}
-                    </span>
-                  </div>
-                )}
-                {(itemUrl || itemFileName) && (
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-slate-400 font-bold">الرابط / الملف:</span>
-                    <span className="text-blue-300 font-mono text-[10px] truncate max-w-[210px]" dir="ltr">
-                      {itemFileName || itemUrl}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsConfirmSaveOpen(false)}
-                disabled={isSavingItem}
-                className="px-4 py-2.5 text-xs text-slate-400 hover:text-white font-bold rounded-xl transition cursor-pointer"
-              >
-                إلغاء وتراجع
-              </button>
-              <button
-                type="button"
-                onClick={executeSaveContentItem}
-                disabled={isSavingItem}
-                className="px-6 py-2.5 text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black rounded-xl shadow-lg shadow-emerald-600/30 transition flex items-center gap-2 cursor-pointer"
-              >
-                {isSavingItem ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>جاري الحفظ في Firebase...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="w-4 h-4 stroke-[3]" />
-                    <span>نعم، احفظ التعديلات فوراً ✓</span>
-                  </>
-                )}
-              </button>
             </div>
           </div>
         </div>
@@ -11630,7 +12361,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 disabled={!quickLinkVideoId || isSavingQuickLink}
                 className="px-6 py-2.5 text-xs md:text-sm bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50 text-slate-950 font-black rounded-xl shadow-lg shadow-amber-500/20 transition flex items-center gap-2 cursor-pointer"
               >
-                {isSavingQuickLink ? 'جاري حفظ الربط...' : 'حفظ وتطبيق الربط الآن ⚡'}
+                {isSavingQuickLink ? 'جاري حفظ الربط...' : 'حفظ الآن وتطبيق الربط ⚡'}
               </button>
             </div>
           </div>
@@ -11651,6 +12382,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   ? 'حذف قسم رئيسي'
                   : deleteTarget.type === 'resource'
                   ? 'حذف مصدر تعليمي'
+                  : deleteTarget.type === 'notification'
+                  ? 'حذف إشعار للطلاب'
+                  : deleteTarget.type === 'announcement'
+                  ? 'حذف التنبيه العام'
+                  : deleteTarget.type === 'live_stream'
+                  ? 'إيقاف وحذف البث المباشر'
+                  : deleteTarget.type === 'red_message'
+                  ? 'حذف التنبيه الأحمر للطالب'
+                  : deleteTarget.type === 'certificate'
+                  ? 'حذف وإلغاء الشهادة'
                   : `حذف ${deleteTarget.itemType === 'video' ? 'فيديو' : deleteTarget.itemType === 'exam' ? 'اختبار' : 'ملف'}`}
               </span>
               <h3 className="text-xl font-black text-white">
@@ -11694,6 +12435,92 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
+      {/* ================= MODAL: UNIFIED SAVE NOW CONFIRMATION ("حفظ الآن" FOR ALL ADMIN ACTIONS) ================= */}
+      {unifiedSaveConfirm && (
+        <div className="fixed inset-0 z-[9999999] flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-150">
+          <div className="bg-slate-900 border-2 border-emerald-500/70 rounded-3xl p-6 md:p-7 max-w-md w-full space-y-5 shadow-2xl shadow-emerald-500/25 text-right">
+            <div className="flex items-center gap-3 pb-3 border-b border-slate-800">
+              <div className="p-3 rounded-2xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 shrink-0">
+                <ShieldCheck className="w-6 h-6 stroke-[2.5]" />
+              </div>
+              <div>
+                <h3 className="text-base md:text-lg font-black text-white">
+                  {unifiedSaveConfirm.title}
+                </h3>
+                <p className="text-xs text-emerald-400 font-bold mt-0.5">
+                  {unifiedSaveConfirm.actionSummary}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-3">
+              <div className="text-center space-y-1.5">
+                <p className="text-sm md:text-base font-black text-white leading-relaxed">
+                  هل فعلاً تود حفظ هذه التعديلات نهائياً؟
+                </p>
+                <p className="text-xs font-bold text-amber-300 leading-relaxed">
+                  ولن يتم حذفها إلا من قِبل المشرف
+                </p>
+              </div>
+
+              {unifiedSaveConfirm.previewImageUrl && (
+                <div className="w-full h-32 rounded-2xl overflow-hidden border border-emerald-500/35 bg-slate-900">
+                  <img
+                    src={unifiedSaveConfirm.previewImageUrl}
+                    alt="معاينة الصورة قبل الحفظ النهائي"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+
+              {unifiedSaveConfirm.details && unifiedSaveConfirm.details.length > 0 && (
+                <div className="text-xs space-y-2 pt-2.5 border-t border-slate-800/80">
+                  {unifiedSaveConfirm.details.map((d, dIdx) => (
+                    <div key={`${d.label}_${dIdx}`} className="flex items-start justify-between gap-3">
+                      <span className="text-slate-400 font-bold shrink-0">{d.label}:</span>
+                      <span className="text-white font-black text-left break-words max-w-[230px]" dir="auto">
+                        {d.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row-reverse items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isExecutingConfirmedSave}
+                onClick={() => void handleConfirmUnifiedSave()}
+                className="w-full sm:flex-1 py-3 px-4 text-xs md:text-sm bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-black rounded-2xl shadow-lg shadow-emerald-600/30 transition flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isExecutingConfirmedSave ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جاري الحفظ نهائياً...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4 stroke-[3]" />
+                    <span>{unifiedSaveConfirm.confirmButtonLabel || 'نعم، احفظ الآن نهائياً ✓'}</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={isExecutingConfirmedSave}
+                onClick={() => setUnifiedSaveConfirm(null)}
+                className="w-full sm:w-auto px-5 py-3 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 font-bold rounded-2xl transition cursor-pointer"
+              >
+                إلغاء وتراجع
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ================= MODAL: ADD / EDIT COURSE ================= */}
       {isAddingCourse && (
         <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/75 overflow-y-auto animate-in fade-in duration-200">
@@ -11715,7 +12542,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setShowCourseImageConfirmModal(false);
                   setIsAddingCourse(false);
                   setEditingCourse(null);
                 }}
@@ -11795,7 +12621,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
                     ) : (
                       <AdminCourseCoverPreview
-                        courseId={editingCourse?.id}
+                        courseId={hasCourseImageChanged ? undefined : editingCourse?.id}
                         imageUrl={courseFormImage}
                         imageVersion={editingCourse?.imageVersion}
                         alt="معاينة الغلاف"
@@ -11976,7 +12802,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setShowCourseImageConfirmModal(false);
                     setIsAddingCourse(false);
                     setEditingCourse(null);
                   }}
@@ -11997,82 +12822,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   ) : (
                     <>
                       <Save className="w-4 h-4" />
-                      <span>
-                        {editingCourse
-                          ? hasCourseImageChanged
-                            ? 'تأكيد وحفظ تعديلات الكورس'
-                            : 'حفظ تعديلات الكورس'
-                          : 'إضافة الكورس الآن 📚'}
-                      </span>
+                      <span>حفظ الآن</span>
                     </>
                   )}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* ================= MODAL: CONFIRM COURSE IMAGE CHANGE ================= */}
-      {showCourseImageConfirmModal && editingCourse && (
-        <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4 bg-black/75 animate-in fade-in duration-150">
-          <div className="bg-slate-900 border border-purple-500/40 rounded-3xl p-6 md:p-7 max-w-md w-full shadow-2xl text-right space-y-5">
-            <div className="flex items-center gap-3">
-              <div className="p-3 rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-400 shrink-0">
-                <ImageIcon className="w-6 h-6" />
-              </div>
-              <div>
-                <h3 className="text-base md:text-lg font-black text-white">
-                  هل تود التغيير فعلاً؟
-                </h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  سيتم تغيير صورة غلاف كورس «{courseFormTitle || editingCourse.title}» وتحديثها لتظهر لجميع الطلاب فوراً.
-                </p>
-              </div>
-            </div>
-
-            {/* Preview New Image */}
-            <div className="space-y-2">
-              <div className="text-[11px] font-bold text-slate-300">معاينة الصورة الجديدة:</div>
-              <div className="w-full h-36 rounded-2xl overflow-hidden border border-purple-500/40 bg-slate-950">
-                <AdminCourseCoverPreview
-                  courseId={editingCourse.id}
-                  imageUrl={courseFormImage.trim() || DEFAULT_COURSE_COVER_FALLBACK}
-                  imageVersion={Date.now()}
-                  alt="معاينة الصورة الجديدة للكورس"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row-reverse items-center gap-2.5 pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                disabled={isSavingCourse}
-                onClick={() => void performSaveCourse()}
-                className="w-full sm:flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-black text-xs md:text-sm transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 cursor-pointer"
-              >
-                {isSavingCourse ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>جاري التحديث للجميع...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>نعم، تأكيد التغيير والتحديث للجميع</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                disabled={isSavingCourse}
-                onClick={() => setShowCourseImageConfirmModal(false)}
-                className="w-full sm:w-auto px-5 py-3 rounded-2xl text-xs font-bold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 transition cursor-pointer"
-              >
-                تراجع
-              </button>
-            </div>
           </div>
         </div>
       )}
@@ -12277,7 +13032,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 ) : (
                   <>
                     <CheckCircle2 className="w-5 h-5" />
-                    <span>تم ✓ (تفعيل الكورس وفتح المنصة للطالب)</span>
+                    <span>حفظ الآن وتفعيل الكورس للطالب ✓</span>
                   </>
                 )}
               </button>
@@ -12432,7 +13187,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 ) : (
                   <>
                     <Award className="w-5 h-5" />
-                    <span>اعتماد وإصدار الشهادة فورياً 🎓</span>
+                    <span>حفظ الآن وإصدار الشهادة 🎓</span>
                   </>
                 )}
               </button>
@@ -12912,8 +13667,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {isExecutingTransfer
                       ? 'جارٍ التنفيذ...'
                       : isMove
-                      ? 'تأكيد النقل الآن'
-                      : 'تأكيد النسخ الآن'}
+                      ? 'حفظ الآن (نقل المحتوى)'
+                      : 'حفظ الآن (نسخ المحتوى)'}
                   </span>
                 </button>
               </div>

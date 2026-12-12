@@ -596,6 +596,56 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
       (!user.hasCustomDisplayName || localIsNewer)
   );
 
+  const remotePrefMs = Math.max(
+    parseTimestampMs((user as any).preferencesUpdatedAt),
+    remoteUpdatedMs
+  );
+  const localPrefMs = Math.max(
+    parseTimestampMs((backup as any).preferencesUpdatedAt),
+    localUpdatedMs
+  );
+  const localPrefsNewer = localPrefMs > remotePrefMs;
+
+  const pickPref = <T,>(
+    localVal: T | undefined,
+    remoteVal: T | undefined,
+    isMeaningful?: (v: T | undefined) => boolean
+  ): T | undefined => {
+    const hasLocal = isMeaningful ? isMeaningful(localVal) : localVal !== undefined && localVal !== '';
+    const hasRemote = isMeaningful ? isMeaningful(remoteVal) : remoteVal !== undefined && remoteVal !== '';
+    if (localPrefsNewer) {
+      return hasLocal ? localVal : hasRemote ? remoteVal : localVal ?? remoteVal;
+    }
+    return hasRemote ? remoteVal : hasLocal ? localVal : remoteVal ?? localVal;
+  };
+
+  const mergedThemeColor = pickPref(
+    backup.preferredThemeColor,
+    user.preferredThemeColor,
+    (v) => Boolean(v && v !== 'default')
+  ) || (localPrefsNewer ? backup.preferredThemeColor : user.preferredThemeColor) || user.preferredThemeColor || backup.preferredThemeColor;
+
+  const mergedCustomThemeHex = pickPref(backup.preferredCustomThemeHex, user.preferredCustomThemeHex);
+  const mergedBackgroundTheme = pickPref(
+    backup.preferredBackgroundTheme,
+    user.preferredBackgroundTheme,
+    (v) => Boolean(v && v !== 'default' && v !== 'natural')
+  ) || (localPrefsNewer ? backup.preferredBackgroundTheme : user.preferredBackgroundTheme) || user.preferredBackgroundTheme || backup.preferredBackgroundTheme;
+  const mergedCustomBgHex = pickPref(backup.preferredCustomBackgroundHex, user.preferredCustomBackgroundHex);
+  const mergedBorderRadius = pickPref(backup.preferredBorderRadius, user.preferredBorderRadius);
+  const mergedDarkMode =
+    localPrefsNewer && typeof backup.preferredDarkMode === 'boolean'
+      ? backup.preferredDarkMode
+      : typeof user.preferredDarkMode === 'boolean'
+      ? user.preferredDarkMode
+      : typeof backup.preferredDarkMode === 'boolean'
+      ? backup.preferredDarkMode
+      : undefined;
+  const mergedPrefsUpdatedAt =
+    localPrefsNewer && backup.preferencesUpdatedAt
+      ? backup.preferencesUpdatedAt
+      : user.preferencesUpdatedAt || backup.preferencesUpdatedAt;
+
   return {
     ...user,
     enrolledCourseIds: combinedCourses,
@@ -614,12 +664,13 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
     ...(user.examCountdownDate || backup.examCountdownDate
       ? { examCountdownDate: user.examCountdownDate ?? backup.examCountdownDate }
       : {}),
-    ...(user.preferredThemeColor || backup.preferredThemeColor
-      ? { preferredThemeColor: user.preferredThemeColor || backup.preferredThemeColor }
-      : {}),
-    ...(user.preferredCustomThemeHex || backup.preferredCustomThemeHex
-      ? { preferredCustomThemeHex: user.preferredCustomThemeHex || backup.preferredCustomThemeHex }
-      : {}),
+    ...(mergedThemeColor ? { preferredThemeColor: mergedThemeColor } : {}),
+    ...(mergedCustomThemeHex ? { preferredCustomThemeHex: mergedCustomThemeHex } : {}),
+    ...(mergedBackgroundTheme ? { preferredBackgroundTheme: mergedBackgroundTheme } : {}),
+    ...(mergedCustomBgHex ? { preferredCustomBackgroundHex: mergedCustomBgHex } : {}),
+    ...(mergedBorderRadius ? { preferredBorderRadius: mergedBorderRadius } : {}),
+    ...(typeof mergedDarkMode === 'boolean' ? { preferredDarkMode: mergedDarkMode } : {}),
+    ...(mergedPrefsUpdatedAt ? { preferencesUpdatedAt: mergedPrefsUpdatedAt } : {}),
   };
 }
 
@@ -966,8 +1017,9 @@ export function savePersistentStudentProfile(user: StudentUser): void {
     updatedAt: (user as any).updatedAt || new Date().toISOString(),
   };
 
+  const compactSnapshot = compactStudentForStorage(snapshot, true);
   for (const key of keys) {
-    store[key] = snapshot;
+    store[key] = compactSnapshot;
   }
   writeJsonRecord(PERSISTENT_ACCOUNTS_KEY, store);
 
@@ -980,7 +1032,7 @@ export function savePersistentStudentProfile(user: StudentUser): void {
     writeJsonRecord(PERSISTENT_ENROLLMENTS_KEY, enrollmentStore);
   }
 
-  registerStudentInLocalDirectory(snapshot);
+  registerStudentInLocalDirectory(compactSnapshot);
 }
 
 function findPersistentProfileRawOnly(criteria: StudentIdentityKeysInput): StudentUser | null {

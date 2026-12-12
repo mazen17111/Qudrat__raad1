@@ -136,9 +136,10 @@ async function queryWithTimeoutAndCacheFallback(
   fromCache: boolean;
   timedOut: boolean;
 }> {
+  const emptySnap = { empty: true, docs: [], forEach: () => {} } as any;
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (isQuotaExceededActive() || isOffline) {
-    const cachedSnap = await getDocsFromCache(q).catch(() => ({ empty: true, docs: [], forEach: () => {} } as any));
+    const cachedSnap = await getDocsFromCache(q).catch(() => emptySnap);
     return { snap: cachedSnap, fromCache: true, timedOut: false };
   }
 
@@ -148,11 +149,49 @@ async function queryWithTimeoutAndCacheFallback(
   } catch (err) {
     const timedOut = err instanceof AuthTimeoutError;
     if (timedOut || isQuotaExceededError(err) || isTransientFirestoreError(err)) {
-      const cachedSnap = await getDocsFromCache(q).catch(() => ({ empty: true, docs: [], forEach: () => {} } as any));
+      const cachedSnap = await getDocsFromCache(q).catch(() => emptySnap);
       return { snap: cachedSnap, fromCache: true, timedOut };
     }
     throw err;
   }
+}
+
+function stripUndefinedFields<T extends Record<string, any>>(obj: T): Record<string, any> {
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+async function lookupStudentInServerDirectory(cleanEmail: string): Promise<StudentUser | null> {
+  try {
+    const res = await fetchWithTimeout('/api/students-directory', { method: 'GET', cache: 'no-store' }, 1800);
+    const ctype = res.headers.get('content-type') || '';
+    if (!res.ok || !ctype.includes('application/json')) return null;
+    const data = await res.json();
+    const list: StudentUser[] = Array.isArray(data?.students) ? data.students : [];
+    const match = list.find(
+      (st) =>
+        st &&
+        !st.isDeleted &&
+        typeof st.email === 'string' &&
+        st.email.trim().toLowerCase() === cleanEmail
+    );
+    return match || null;
+  } catch {
+    return null;
+  }
+}
+
+function matchesStudentPassword(storedPassword: unknown, enteredPassword: string): boolean {
+  if (typeof storedPassword !== 'string') return false;
+  if (storedPassword === enteredPassword) return true;
+  const trimmedStored = storedPassword.trim();
+  const trimmedEntered = enteredPassword.trim();
+  return Boolean(trimmedStored.length >= 4 && trimmedStored === trimmedEntered);
 }
 
 const EMAIL_VALIDATION_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -227,6 +266,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [telegramLoading, setTelegramLoading] = useState(false);
+  const [telegramWidgetReady, setTelegramWidgetReady] = useState(false);
+  const [telegramWidgetSlow, setTelegramWidgetSlow] = useState(false);
   const [error, setError] = useState('');
   const [showUnderDevModal, setShowUnderDevModal] = useState(false);
   const telegramContainerRef = useRef<HTMLDivElement>(null);
@@ -688,14 +729,45 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   useEffect(() => {
-    if (viewMode !== 'login' || authMode !== 'telegram' || telegramLoading) return;
+    if (viewMode !== 'login') return;
 
     (window as any).onTelegramAuth = (user: any) => {
       handleTelegramAuthSuccess(user);
     };
 
-    if (telegramContainerRef.current) {
-      telegramContainerRef.current.innerHTML = '';
+    const container = telegramContainerRef.current;
+    if (!container) return;
+
+    const markReadyWhenIframeLoaded = (iframe: HTMLIFrameElement) => {
+      const finish = () => {
+        if (isMountedRef.current) {
+          setTelegramWidgetReady(true);
+          setTelegramWidgetSlow(false);
+        }
+      };
+      iframe.addEventListener('load', finish, { once: true });
+      // In case iframe already finished painting synchronously from cache
+      if (iframe.getAttribute('src') && iframe.clientHeight > 0) {
+        finish();
+      }
+    };
+
+    const existingIframe = container.querySelector('iframe[id^="telegram-login"]') as HTMLIFrameElement | null;
+    if (existingIframe) {
+      markReadyWhenIframeLoaded(existingIframe);
+      return;
+    }
+
+    const observer = new MutationObserver(() => {
+      const iframe = container.querySelector('iframe[id^="telegram-login"]') as HTMLIFrameElement | null;
+      if (iframe) {
+        markReadyWhenIframeLoaded(iframe);
+        observer.disconnect();
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    if (!container.querySelector('script[src*="telegram-widget"]')) {
       const script = document.createElement('script');
       script.src = 'https://telegram.org/js/telegram-widget.js?22';
       script.setAttribute('data-telegram-login', 'Ra3d6_bot');
@@ -705,9 +777,22 @@ export const AuthView: React.FC<AuthViewProps> = ({
       script.setAttribute('data-userpic', 'true');
       script.setAttribute('data-onauth', 'onTelegramAuth(user)');
       script.async = true;
-      telegramContainerRef.current.appendChild(script);
+      container.appendChild(script);
     }
-  }, [viewMode, isSignUp, authMode, telegramLoading]);
+
+    const slowTimer = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      const iframe = container.querySelector('iframe[id^="telegram-login"]') as HTMLIFrameElement | null;
+      if (!iframe || iframe.clientHeight === 0) {
+        setTelegramWidgetSlow(true);
+      }
+    }, 3200);
+
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(slowTimer);
+    };
+  }, [viewMode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -866,7 +951,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         saveStudentSessionDurable(newUser);
 
         const createRes = await runResilientFirestoreWrite(
-          () => setDoc(newUserRef, newUser),
+          () => setDoc(newUserRef, stripUndefinedFields(newUser)),
           OperationType.CREATE,
           `users/${newUser.id}`,
           AUTH_WRITE_FAST_WAIT_MS
@@ -874,7 +959,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         if (!createRes.synced) {
           queuePendingUserPatch({
             userId: newUser.id,
-            fields: newUser as unknown as Record<string, unknown>,
+            fields: stripUndefinedFields(newUser),
           });
         }
 
@@ -941,9 +1026,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
 
-          const localAccount = findPersistentStudentProfile({ email: cleanEmail });
+          const localAccount =
+            findPersistentStudentProfile({ email: cleanEmail }) ||
+            (await lookupStudentInServerDirectory(cleanEmail));
           if (localAccount && !localAccount.isDeleted) {
-            if (localAccount.password !== password) {
+            if (!matchesStudentPassword(localAccount.password, password)) {
               setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
               return;
             }
@@ -956,6 +1043,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
               })
             );
             saveStudentSessionDurable(restoredUser);
+            // Self-heal Firestore if initial signup write had timed out or ran offline
+            if (restoredUser.id && !restoredUser.id.startsWith('tg_') && !isQuotaExceededActive()) {
+              void runResilientFirestoreWrite(
+                () =>
+                  setDoc(
+                    doc(db, 'users', restoredUser.id),
+                    stripUndefinedFields(restoredUser),
+                    { merge: true }
+                  ),
+                OperationType.WRITE,
+                `users/${restoredUser.id}`,
+                1500
+              );
+            }
             onSuccessAuth(restoredUser);
             return;
           }
@@ -998,7 +1099,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             );
             return;
           }
-          if (u.password === password) {
+          if (matchesStudentPassword(u.password, password)) {
             foundUser = normalizeStudentPostBanReset({ ...u, authProvider: 'email' });
           }
         });
@@ -1490,7 +1591,14 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </button>
             </div>
 
-            {authMode === 'telegram' ? (
+            <div
+              className={
+                authMode === 'telegram'
+                  ? 'block'
+                  : 'pointer-events-none opacity-0 h-0 overflow-hidden absolute -z-10'
+              }
+              aria-hidden={authMode !== 'telegram'}
+            >
               <TelegramLoginCard
                 isLoading={telegramLoading}
                 errorMessage={error}
@@ -1502,10 +1610,39 @@ export const AuthView: React.FC<AuthViewProps> = ({
                       <span>جاري التحقق من حساب تليجرام...</span>
                     </div>
                   ) : (
-                    <div
-                      ref={telegramContainerRef}
-                      className="telegram-login-widget flex items-center justify-center w-full min-h-[46px]"
-                    />
+                    <div className="w-full flex flex-col items-center justify-center gap-2">
+                      {!telegramWidgetReady && (
+                        <div
+                          className={`inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl border text-xs font-bold ${
+                            isDarkMode
+                              ? 'bg-sky-500/15 border-sky-400/30 text-sky-200'
+                              : 'bg-sky-50 border-sky-200 text-sky-700'
+                          }`}
+                        >
+                          <Sparkles className="w-4 h-4 animate-spin shrink-0" />
+                          <span>جاري تحميل زر تليجرام السريع...</span>
+                        </div>
+                      )}
+                      <div
+                        ref={telegramContainerRef}
+                        className={`telegram-login-widget flex items-center justify-center w-full transition-opacity duration-150 ${
+                          telegramWidgetReady ? 'min-h-[46px] opacity-100' : 'h-0 overflow-hidden opacity-0'
+                        }`}
+                      />
+                      {telegramWidgetSlow && !telegramWidgetReady && (
+                        <a
+                          href="https://t.me/Ra3d6_bot?start=login"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-bold underline underline-offset-4 ${
+                            isDarkMode ? 'text-sky-300 hover:text-sky-200' : 'text-sky-700 hover:text-sky-900'
+                          }`}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>فتح البوت مباشرة (@Ra3d6_bot) في حال تأخر ظهور الزر</span>
+                        </a>
+                      )}
+                    </div>
                   )
                 }
                 onSwitchToEmail={() => {
@@ -1513,7 +1650,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   setError('');
                 }}
               />
-            ) : (
+            </div>
+
+            {authMode === 'email' && (
               <div
                 className={`w-full p-5 sm:p-8 rounded-2xl border transition-all ${
                   isDarkMode

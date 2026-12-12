@@ -21,19 +21,19 @@ export function getStudentAccessLockState(
   const isWhitelisted = currentUser.isIndividuallyWhitelisted === true;
   const isBlacklisted = isStudentBlockedAfterReset(currentUser);
 
-  // 1. Global platform lock (unless individually whitelisted)
-  if (systemSettings.isPlatformLocked && !isWhitelisted) {
-    return systemSettings.lockReason === 'maintenance'
-      ? 'global_maintenance'
-      : 'global_subscription';
-  }
-
-  // 2. Individual student block
-  if (!systemSettings.isPlatformLocked && isBlacklisted) {
+  // 1. Individual student block ALWAYS enforces lock even if global lock changes
+  if (isBlacklisted) {
     const reason = currentUser.blockedReason || 'supervisor';
     if (reason === 'maintenance') return 'individual_maintenance';
     if (reason === 'subscription') return 'individual_subscription';
     return 'individual_supervisor';
+  }
+
+  // 2. Global platform lock (unless individually whitelisted)
+  if (systemSettings.isPlatformLocked && !isWhitelisted) {
+    return systemSettings.lockReason === 'maintenance'
+      ? 'global_maintenance'
+      : 'global_subscription';
   }
 
   // 3. Subscription time expiration
