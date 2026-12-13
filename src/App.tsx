@@ -434,8 +434,14 @@ export default function App() {
       const cached = localStorage.getItem(CACHED_SETTINGS_KEY);
       const rawSavedLogo = localStorage.getItem('raad_platform_logo_url') || '';
       const savedLogo = resolvePlatformLogoUrl(rawSavedLogo);
-      if (rawSavedLogo.includes('7lrqlq')) {
-        localStorage.removeItem('raad_platform_logo_url');
+      if (
+        rawSavedLogo &&
+        (rawSavedLogo.includes('7lrqlq') ||
+          rawSavedLogo.includes('/icon-512.png') ||
+          rawSavedLogo.includes('/icon-192.png') ||
+          rawSavedLogo.includes('favicon.svg'))
+      ) {
+        localStorage.setItem('raad_platform_logo_url', DEFAULT_PLATFORM_LOGO_URL);
       }
       if (cached) {
         const parsed = JSON.parse(cached);
@@ -577,7 +583,9 @@ export default function App() {
 
     const fetchedTs = parseTimeMs(fetched.updatedAt);
     const localTs = parseTimeMs(cachedLocal?.updatedAt);
+    // CRITICAL ANTI-ROLLBACK GUARD: Authoritative remote Firestore data MUST ALWAYS win over stale localStorage (especially platform lock state, logo, and catalog version).
     const preferLocalOverStaleRemote =
+      options.isAuthoritativeRemote !== true &&
       Boolean(cachedLocal) &&
       localTs > 0 &&
       (fetchedTs === 0 || localTs > fetchedTs) &&
@@ -587,6 +595,27 @@ export default function App() {
       preferLocalOverStaleRemote && cachedLocal
         ? { ...fetched, ...cachedLocal }
         : { ...(cachedLocal || {}), ...fetched };
+
+    if (options.isAuthoritativeRemote === true) {
+      if (typeof fetched.isPlatformLocked === 'boolean') {
+        effectiveSource.isPlatformLocked = fetched.isPlatformLocked;
+      }
+      if (fetched.lockReason !== undefined) {
+        effectiveSource.lockReason = fetched.lockReason;
+      }
+      if (fetched.lockMessage !== undefined) {
+        effectiveSource.lockMessage = fetched.lockMessage;
+      }
+      if (fetched.maintenanceMessage !== undefined) {
+        effectiveSource.maintenanceMessage = fetched.maintenanceMessage;
+      }
+      if (fetched.subscriptionMessage !== undefined) {
+        effectiveSource.subscriptionMessage = fetched.subscriptionMessage;
+      }
+      if (fetched.logoUrl !== undefined) {
+        effectiveSource.logoUrl = fetched.logoUrl;
+      }
+    }
 
     const mergedFeatures: FeaturesConfig = {
       telegramMainGroupUrl:
@@ -623,6 +652,7 @@ export default function App() {
     const fetchedAuthTs = parseTimeMs(fetched.authImages?.updatedAt);
     const localAuthTs = parseTimeMs(cachedLocal?.authImages?.updatedAt);
     const chosenAuthImages =
+      options.isAuthoritativeRemote !== true &&
       cachedLocal?.authImages &&
       localAuthTs > fetchedAuthTs &&
       options.isAuthoritativeRemote !== undefined
@@ -630,7 +660,10 @@ export default function App() {
         : effectiveSource.authImages;
 
     const cleanLoginLogo =
-      chosenAuthImages?.loginLogoUrl && !chosenAuthImages.loginLogoUrl.includes('7lrqlq')
+      chosenAuthImages?.loginLogoUrl &&
+      !chosenAuthImages.loginLogoUrl.includes('7lrqlq') &&
+      !chosenAuthImages.loginLogoUrl.includes('/icon-512.png') &&
+      !chosenAuthImages.loginLogoUrl.includes('/icon-192.png')
         ? chosenAuthImages.loginLogoUrl
         : '';
 
@@ -1172,12 +1205,11 @@ export default function App() {
     const rawLogo = resolvePlatformLogoUrl(systemSettings.logoUrl);
     try {
       localStorage.setItem('raad_platform_logo_url', rawLogo);
-      if (rawLogo === DEFAULT_PLATFORM_LOGO_URL) {
-        return;
-      }
       const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
       iconLinks.forEach((link) => {
-        link.href = rawLogo;
+        if (link.href !== rawLogo) {
+          link.href = rawLogo;
+        }
       });
     } catch (e) {}
   }, [systemSettings.logoUrl]);
@@ -1525,7 +1557,7 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
-  // Listen to immediate local Admin settings updates even when not logged in as a student (e.g. testing/Admin exit)
+  // Listen to immediate local Admin settings updates and ensure unauthenticated tabs/Chrome also sync lock state on focus (60s throttle)
   useEffect(() => {
     const handleLocalSettingsUpdate = (ev: Event) => {
       const customEv = ev as CustomEvent<Partial<SystemSettings>>;
@@ -1533,11 +1565,25 @@ export default function App() {
         applyFreshSystemSettings(customEv.detail);
       }
     };
+    const handleGuestFocusSettingsSync = () => {
+      if (currentUser?.id || isAdminOpen) return;
+      if (document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (isQuotaExceededActive()) return;
+      const now = Date.now();
+      if (now - lastStudentFocusSyncAtRef.current < 60_000) return;
+      lastStudentFocusSyncAtRef.current = now;
+      void fetchLatestGlobalSettingsFromServer(2200, true);
+    };
     window.addEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+    window.addEventListener('focus', handleGuestFocusSettingsSync);
+    document.addEventListener('visibilitychange', handleGuestFocusSettingsSync);
     return () => {
       window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+      window.removeEventListener('focus', handleGuestFocusSettingsSync);
+      document.removeEventListener('visibilitychange', handleGuestFocusSettingsSync);
     };
-  }, []);
+  }, [currentUser?.id, isAdminOpen]);
 
   // Border Radius Preference (100% localStorage + CSS classes, scoped per user)
   const [borderRadiusStyle, setBorderRadiusStyle] = useState<BorderRadiusStyle>(() => {

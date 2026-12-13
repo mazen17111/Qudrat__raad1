@@ -1771,7 +1771,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         >
           <BrandLogo
             customLogoUrl={systemSettings.logoUrl}
-            size="md"
+            size="sm"
             primaryColor={activeTheme?.primary || '#2563eb'}
           />
           <div className="min-w-0">
@@ -2299,16 +2299,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
                   {/* 2. Section Resources / Sources */}
                   <div className="p-4">
-                    <div className="flex items-center justify-between mb-3">
-                      <span className={`text-xs font-bold tabular-nums ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                        {t.resourcesHeader} ({currentSectionResources.length})
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <span className={`text-xs font-extrabold flex items-center gap-1.5 tabular-nums ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                        <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: activeTheme?.primary || '#2563eb' }} />
+                        <span>{t.resourcesHeader} ({currentSectionResources.length})</span>
                       </span>
                       <span className="text-[11px] font-bold truncate max-w-[55%]" style={{ color: activeTheme?.accent || '#2563eb' }}>
                         {selectedSectionObj?.title}
                       </span>
                     </div>
 
-                    <div className="flex flex-col gap-1.5 max-h-52 overflow-y-auto pr-0.5">
+                    <div className="flex flex-col gap-1.5">
                       {currentSectionResources.length === 0 ? (
                         <div className="py-5 text-center text-xs text-slate-500 font-bold">
                           لا توجد مصادر في هذا القسم بعد
@@ -2333,6 +2334,70 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   {/* 3. Resource Content Tabs & Items */}
                   {effectiveResourceId && (
                     <div className="p-4 space-y-3.5">
+                      {/* Active Resource Highlight Banner («المصدر الحالي») */}
+                      {selectedResourceObj && (
+                        <div
+                          style={
+                            bgSurface
+                              ? {
+                                  backgroundColor: bgSurface.menuItemBg,
+                                  borderColor: bgSurface.menuBorder,
+                                  color: bgSurface.textPrimary,
+                                }
+                              : isDarkMode
+                              ? {
+                                  borderColor: `${activeTheme?.primary || '#2563eb'}55`,
+                                  backgroundColor: `${activeTheme?.primary || '#2563eb'}14`,
+                                }
+                              : {
+                                  borderColor: `${activeTheme?.primary || '#2563eb'}45`,
+                                  backgroundColor: `${activeTheme?.primary || '#2563eb'}0d`,
+                                }
+                          }
+                          className="p-3 rounded-2xl border flex items-start gap-2.5 transition-colors"
+                        >
+                          <div
+                            className="w-8 h-8 rounded-xl flex items-center justify-center text-white shrink-0 mt-0.5"
+                            style={{ backgroundColor: activeTheme?.primary || '#2563eb' }}
+                          >
+                            <Folder className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className="text-[10px] font-black tracking-wide"
+                                style={{ color: activeTheme?.accent || activeTheme?.primary || '#2563eb' }}
+                              >
+                                المصدر الحالي
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold tabular-nums shrink-0 ${
+                                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                                }`}
+                              >
+                                {resourceVideos.length} فيديو · {resourceExams.length} اختبار · {resourceFiles.length} ملف
+                              </span>
+                            </div>
+                            <h4
+                              className={`text-sm font-black truncate mt-0.5 ${
+                                isDarkMode ? 'text-white' : 'text-slate-950'
+                              }`}
+                            >
+                              {selectedResourceObj.title}
+                            </h4>
+                            {selectedResourceObj.description && (
+                              <p
+                                className={`text-[11px] mt-0.5 line-clamp-2 ${
+                                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                                }`}
+                              >
+                                {selectedResourceObj.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-3 gap-2 sm:gap-2.5" role="tablist" aria-label="أقسام المحتوى">
                         {/* Videos Rectangular Card */}
                         <button
@@ -2528,7 +2593,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       </div>
 
                       {activeTab === 'videos' && (
-                        <div className="space-y-1.5 max-h-96 overflow-y-auto pr-0.5">
+                        <div className="space-y-1.5">
                           {resourceVideos.length === 0 ? (
                             <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noVideosMsg}</div>
                           ) : (
@@ -2551,7 +2616,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       )}
 
                       {activeTab === 'exams' && (
-                        <div className="space-y-2 max-h-96 overflow-y-auto pr-0.5">
+                        <div className="space-y-2">
                           {resourceExams.length === 0 ? (
                             <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noExamsMsg}</div>
                           ) : (
@@ -2572,7 +2637,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       )}
 
                       {activeTab === 'files' && (
-                        <div className="space-y-1.5 max-h-96 overflow-y-auto pr-0.5">
+                        <div className="space-y-1.5">
                           {resourceFiles.length === 0 ? (
                             <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noFilesMsg}</div>
                           ) : (
@@ -2677,7 +2742,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   : 'bg-white/95 border-slate-200 text-slate-900'
                               }`}
                             >
-                              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="sm" primaryColor={activeTheme?.primary} />
+                              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary} />
                               <span className={`text-[11px] font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                                 أقسام رعد
                               </span>
@@ -2777,13 +2842,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold flex-wrap">
                             <span className={isDarkMode ? 'text-slate-400' : 'text-slate-500'}>
                               {selectedSectionObj?.title}
                             </span>
                             <span className={isDarkMode ? 'text-slate-600' : 'text-slate-400'}>·</span>
-                            <span style={{ color: activeTheme?.accent || '#3b82f6' }} className="truncate">
-                              {selectedResourceObj?.title || 'عام'}
+                            <span
+                              style={{ color: activeTheme?.accent || activeTheme?.primary || '#3b82f6' }}
+                              className="inline-flex items-center gap-1 font-extrabold truncate"
+                            >
+                              <Folder className="w-3 h-3 shrink-0" />
+                              <span>المصدر: {selectedResourceObj?.title || 'عام'}</span>
                             </span>
                           </div>
                           <div className="flex items-center gap-2 mt-0.5 flex-wrap">
@@ -2883,7 +2952,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               : 'bg-white/95 border-slate-200 text-slate-900'
                           }`}
                         >
-                          <BrandLogo customLogoUrl={systemSettings.logoUrl} size="sm" primaryColor={activeTheme?.primary} />
+                          <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary} />
                           <span className={`text-[11px] font-bold tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                             أقسام رعد
                           </span>
@@ -2912,11 +2981,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       </p>
                     )}
 
-                    <div className={`pt-1.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-                      isDarkMode ? 'border-slate-800/70 text-slate-400' : 'border-slate-200 text-slate-600 font-semibold'
+                    <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
+                      isDarkMode ? 'border-slate-800/70 text-slate-300' : 'border-slate-200 text-slate-700 font-semibold'
                     }`}>
-                      <span>المصدر: {selectedResourceObj?.title || 'عام'}</span>
-                      <span className={isDarkMode ? 'text-amber-400' : 'text-amber-600'}>
+                      <span className="inline-flex items-center gap-1.5 font-bold">
+                        <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: activeTheme?.primary || '#2563eb' }} />
+                        <span>المصدر:</span>
+                        <span style={{ color: activeTheme?.accent || activeTheme?.primary || '#2563eb' }}>
+                          {selectedResourceObj?.title || 'عام'}
+                        </span>
+                      </span>
+                      <span className={isDarkMode ? 'text-amber-400 font-bold' : 'text-amber-600 font-bold'}>
                         منصة أقسام رعد — تعلم بتركيز واتقان
                       </span>
                     </div>
@@ -3772,7 +3847,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
-              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="sm" primaryColor={activeTheme?.primary} />
+              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary} />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className={`text-[10px] font-extrabold ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
@@ -3848,7 +3923,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   : 'bg-white/95 border-slate-200 text-slate-900'
               }`}
             >
-              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="sm" primaryColor={activeTheme?.primary} />
+              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary} />
               <span className={`text-[10px] font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>رعد</span>
             </div>
 

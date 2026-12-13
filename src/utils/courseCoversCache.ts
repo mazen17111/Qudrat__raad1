@@ -4,7 +4,6 @@ export const COURSE_COVERS_STORAGE_KEY = 'raad_course_covers_v1';
 const COURSE_COVERS_CACHE_NAME = 'raad-course-covers-v1';
 const COURSE_COVERS_UPDATED_EVENT = 'raad-course-covers-updated';
 const MAX_LOCALSTORAGE_DATAURL_CHARS = 480_000;
-const GENERIC_DEFAULT_COVER_PREFIX = 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173';
 
 export interface PersistedCourseCoverEntry {
   courseId: string;
@@ -102,7 +101,7 @@ export function subscribeCourseCoversUpdated(listener: () => void): () => void {
 
 export function isGenericDefaultCoverUrl(url?: string | null): boolean {
   const clean = (url || '').trim();
-  return !clean || clean.startsWith(GENERIC_DEFAULT_COVER_PREFIX);
+  return !clean || clean.includes('images.unsplash.com');
 }
 
 export function isLikelyNonDirectImageUrl(url?: string | null): boolean {
@@ -415,6 +414,7 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
     ) {
       const safeDirectEntryUrl =
         entry.imageUrl &&
+        !isGenericDefaultCoverUrl(entry.imageUrl) &&
         !isLikelyNonDirectImageUrl(entry.imageUrl) &&
         !isLegacyServerUploadsPath(entry.imageUrl)
           ? normalizeDirectExternalImageUrl(entry.imageUrl)
@@ -459,7 +459,7 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
       return course;
     }
 
-    if (entry) {
+    if (entry && !isGenericDefaultCoverUrl(entry.imageUrl)) {
       const safeDirectEntryUrl =
         entry.imageUrl &&
         !isLikelyNonDirectImageUrl(entry.imageUrl) &&
@@ -474,6 +474,10 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
         changed = true;
         return { ...course, imageUrl: replacement, imageVersion: entrySourceVersion || entry.updatedAt };
       }
+    }
+    if (currentUrl && currentUrl.includes('images.unsplash.com')) {
+      changed = true;
+      return { ...course, imageUrl: '' };
     }
     return course;
   });

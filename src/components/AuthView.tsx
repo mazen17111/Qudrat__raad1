@@ -36,6 +36,7 @@ import {
   collection,
   query,
   where,
+  limit,
   getDocs,
   getDocsFromCache,
   doc,
@@ -62,6 +63,7 @@ import {
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import {
   findPersistentStudentProfile,
+  loadAdminStudentsDirectoryIdb,
   mergeUserWithPersistentProfile,
   saveAccountEnrolledCourses,
 } from '../utils/studentPersistenceFallback';
@@ -173,7 +175,7 @@ function stripUndefinedFields<T extends Record<string, any>>(obj: T): Record<str
 
 async function lookupStudentInServerDirectory(cleanEmail: string): Promise<StudentUser | null> {
   try {
-    const res = await fetchWithTimeout('/api/students-directory', { method: 'GET', cache: 'no-store' }, 1800);
+    const res = await fetchWithTimeout('/api/students-directory', { method: 'GET', cache: 'no-store' }, 900);
     const ctype = res.headers.get('content-type') || '';
     if (!res.ok || !ctype.includes('application/json')) return null;
     const data = await res.json();
@@ -189,6 +191,61 @@ async function lookupStudentInServerDirectory(cleanEmail: string): Promise<Stude
   } catch {
     return null;
   }
+}
+
+async function lookupStudentInLocalAndIdbFallbacks(cleanEmail: string): Promise<StudentUser | null> {
+  try {
+    const directLocal = findPersistentStudentProfile({ email: cleanEmail });
+    if (directLocal && !directLocal.isDeleted) {
+      return directLocal;
+    }
+  } catch {}
+
+  try {
+    const idbList = await loadAdminStudentsDirectoryIdb();
+    const idbMatch = idbList.find(
+      (st) =>
+        st &&
+        !st.isDeleted &&
+        typeof st.email === 'string' &&
+        st.email.trim().toLowerCase() === cleanEmail
+    );
+    if (idbMatch) return idbMatch;
+  } catch {}
+
+  try {
+    const cachedAllSnap = await getDocsFromCache(collection(db, 'users'));
+    let matchedFromCache: StudentUser | null = null;
+    cachedAllSnap.forEach((d) => {
+      if (matchedFromCache) return;
+      const data = d.data() as Partial<StudentUser> | undefined;
+      if (
+        data &&
+        !data.isDeleted &&
+        typeof data.email === 'string' &&
+        data.email.trim().toLowerCase() === cleanEmail
+      ) {
+        matchedFromCache = { ...(data || {}), id: d.id } as StudentUser;
+      }
+    });
+    if (matchedFromCache) return matchedFromCache;
+  } catch {}
+
+  return await lookupStudentInServerDirectory(cleanEmail);
+}
+
+function getStudentCandidatePasswords(u: Partial<StudentUser> & Record<string, any>): unknown[] {
+  return [u?.password, u?.rawPassword, u?.pass, u?.userPassword];
+}
+
+function matchesAnyStudentPassword(
+  u: (Partial<StudentUser> & Record<string, any>) | null | undefined,
+  enteredPassword: string
+): boolean {
+  if (!u) return false;
+  return getStudentCandidatePasswords(u).some((candidate) =>
+    matchesStudentPassword(candidate, enteredPassword)
+  );
 }
 
 function matchesStudentPassword(storedPassword: unknown, enteredPassword: string): boolean {
@@ -1007,28 +1064,107 @@ export const AuthView: React.FC<AuthViewProps> = ({
           };
         });
 
-        // Fallback lookup for legacy mixed-case emails saved from Admin panel if lowercase lookup was empty
+        // Fallback lookup for legacy mixed-case emails (e.g. "Ahmed@gmail.com" or user-entered caps)
+        const capitalizedEmail = cleanEmail.charAt(0).toUpperCase() + cleanEmail.slice(1);
+        const altEmails = Array.from(new Set([rawEmail, capitalizedEmail])).filter(
+          (candidate) => candidate && candidate !== cleanEmail
+        );
         if (
           userResult.snap.empty &&
-          rawEmail !== cleanEmail &&
+          altEmails.length > 0 &&
           !isQuotaExceededActive() &&
           (typeof navigator === 'undefined' || navigator.onLine !== false)
         ) {
-          const mixedCaseResult = await queryWithTimeoutAndCacheFallback(
-            query(collection(db, 'users'), where('email', '==', rawEmail)),
-            3000,
-            'signin-user-lookup-mixed'
-          ).catch(() => null);
-          if (mixedCaseResult && !mixedCaseResult.snap.empty) {
-            userResult = mixedCaseResult;
-            queryError = null;
+          for (const altEmail of altEmails) {
+            const mixedCaseResult = await queryWithTimeoutAndCacheFallback(
+              query(collection(db, 'users'), where('email', '==', altEmail)),
+              2500,
+              'signin-user-lookup-mixed'
+            ).catch(() => null);
+            if (mixedCaseResult && !mixedCaseResult.snap.empty) {
+              userResult = mixedCaseResult;
+              queryError = null;
+              break;
+            }
           }
         }
 
         if (attemptId !== authSubmitAttemptRef.current) return;
 
-        const userSnap = userResult.snap;
+        let userSnap = userResult.snap;
         const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
+
+        // If indexed exact match is still empty, check local/IDB/server fallback first, then bounded case-insensitive Firestore scan
+        if (userSnap.empty) {
+          const fallbackAccountEarly = await lookupStudentInLocalAndIdbFallbacks(cleanEmail);
+          if (fallbackAccountEarly && !fallbackAccountEarly.isDeleted) {
+            const matchesPwd = matchesAnyStudentPassword(fallbackAccountEarly as any, password);
+            if (!matchesPwd) {
+              setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
+              return;
+            }
+            const nowIso = new Date().toISOString();
+            const safeNormalized = (() => {
+              try {
+                return normalizeStudentPostBanReset(
+                  mergeUserWithPersistentProfile({
+                    ...fallbackAccountEarly,
+                    email: cleanEmail,
+                    authProvider: 'email',
+                    lastLoginAt: nowIso,
+                  })
+                );
+              } catch {
+                return {
+                  ...fallbackAccountEarly,
+                  email: cleanEmail,
+                  authProvider: 'email' as const,
+                  lastLoginAt: nowIso,
+                };
+              }
+            })();
+            try {
+              saveStudentSessionDurable(safeNormalized);
+            } catch {}
+            if (safeNormalized.id && !safeNormalized.id.startsWith('tg_') && !isQuotaExceededActive()) {
+              void runResilientFirestoreWrite(
+                () =>
+                  setDoc(
+                    doc(db, 'users', safeNormalized.id),
+                    stripUndefinedFields(safeNormalized),
+                    { merge: true }
+                  ),
+                OperationType.WRITE,
+                `users/${safeNormalized.id}`,
+                1500
+              );
+            }
+            onSuccessAuth(safeNormalized);
+            return;
+          }
+
+          if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            try {
+              const boundedSnap = await withTimeout(
+                getDocs(query(collection(db, 'users'), limit(160))),
+                3800,
+                'signin-user-case-insensitive-fallback'
+              );
+              const matchedDocs = boundedSnap.docs.filter((d) => {
+                const em = (d.data() as Partial<StudentUser> | undefined)?.email;
+                return typeof em === 'string' && em.trim().toLowerCase() === cleanEmail;
+              });
+              if (matchedDocs.length > 0) {
+                userSnap = {
+                  empty: false,
+                  docs: matchedDocs,
+                  forEach: (cb: (docSnap: any) => void) => matchedDocs.forEach(cb),
+                } as any;
+                queryError = null;
+              }
+            } catch {}
+          }
+        }
 
         if (userSnap.empty) {
           if (!userResult.fromCache && !userResult.timedOut && !queryError) {
@@ -1036,7 +1172,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               const bannedQuery = query(collection(db, 'banned_emails'), where('email', '==', cleanEmail));
               const bannedRes = await queryWithTimeoutAndCacheFallback(
                 bannedQuery,
-                3000,
+                2500,
                 'signin-banned-check'
               );
               if (bannedRes.snap.docs.some((d: any) => isBanDocEffectiveAfterReset(d.data() as any))) {
@@ -1052,55 +1188,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
             return;
           }
 
-          const localAccount =
-            findPersistentStudentProfile({ email: cleanEmail }) ||
-            (await lookupStudentInServerDirectory(cleanEmail));
-          if (localAccount && !localAccount.isDeleted) {
-            if (!matchesStudentPassword(localAccount.password, password)) {
-              setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
-              return;
-            }
-            const nowIso = new Date().toISOString();
-            const baseRestored: StudentUser = {
-              ...localAccount,
-              authProvider: 'email',
-              lastLoginAt: nowIso,
-            };
-            let restoredUser = baseRestored;
-            try {
-              restoredUser = normalizeStudentPostBanReset(
-                mergeUserWithPersistentProfile(baseRestored)
-              );
-            } catch {
-              restoredUser = normalizeStudentPostBanReset(baseRestored);
-            }
-            try {
-              saveStudentSessionDurable(restoredUser);
-            } catch {}
-            // Self-heal Firestore if initial signup write had timed out or ran offline
-            if (restoredUser.id && !restoredUser.id.startsWith('tg_') && !isQuotaExceededActive()) {
-              void runResilientFirestoreWrite(
-                () =>
-                  setDoc(
-                    doc(db, 'users', restoredUser.id),
-                    stripUndefinedFields(restoredUser),
-                    { merge: true }
-                  ),
-                OperationType.WRITE,
-                `users/${restoredUser.id}`,
-                1500
-              );
-            }
-            onSuccessAuth(restoredUser);
-            return;
-          }
-
-          if (queryError) {
-            setError(formatArabicAuthError(queryError, false));
-          } else if (isQuotaExceededActive()) {
+          if (queryError && isQuotaExceededError(queryError)) {
             setError('الخادم يواجه ضغطاً مؤقتاً حالياً ولا توجد نسخة محلية لهذا الحساب على جهازك — يرجى المحاولة لاحقاً أو الدخول عبر تليجرام.');
           } else if (userResult.timedOut) {
             setError('استغرقت استجابة الخادم وقتاً طويلاً، يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
+          } else if (queryError) {
+            setError(formatArabicAuthError(queryError, false));
           } else {
             setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو لم يتم العثور على حساب مسجل بهذا البريد.');
           }
@@ -1108,12 +1201,13 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
 
         let foundUser: StudentUser | null = null;
+        let firstActiveDocUser: StudentUser | null = null;
         let foundDeleted = false;
         let foundNormalDeletedStale = false;
         let foundActiveEmailDocCount = 0;
         userSnap.forEach((d: any) => {
           const rawData = d.data() as Partial<StudentUser> | undefined;
-          const u = { ...(rawData || {}), id: d.id } as StudentUser;
+          const u = { ...(rawData || {}), id: d.id, email: (rawData?.email || cleanEmail).trim().toLowerCase() } as StudentUser;
           if (
             u.isDeleted &&
             isBanDocEffectiveAfterReset({
@@ -1136,14 +1230,31 @@ export const AuthView: React.FC<AuthViewProps> = ({
           }
           if (!u.isDeleted) {
             foundActiveEmailDocCount += 1;
+            if (!firstActiveDocUser) firstActiveDocUser = u;
           }
-          if (matchesStudentPassword(u.password, password)) {
-            foundUser = normalizeStudentPostBanReset({ ...u, authProvider: 'email' });
+          if (matchesAnyStudentPassword(u as any, password)) {
+            try {
+              foundUser = normalizeStudentPostBanReset({ ...u, authProvider: 'email' });
+            } catch {
+              foundUser = { ...u, authProvider: 'email' };
+            }
           }
         });
 
+        // Self-heal if Firestore doc matched the email cleanly but stored password was blank/missing while local fallback holds the verified password
+        if (!foundUser && firstActiveDocUser && !getStudentCandidatePasswords(firstActiveDocUser as any).some(Boolean)) {
+          const fallbackForDoc = await lookupStudentInLocalAndIdbFallbacks(cleanEmail);
+          if (fallbackForDoc && matchesAnyStudentPassword(fallbackForDoc as any, password)) {
+            foundUser = {
+              ...(firstActiveDocUser as StudentUser),
+              password,
+              authProvider: 'email',
+            };
+          }
+        }
+
         // Only enforce permanent ban if NO active matching user exists alongside a deleted record
-        if (!foundUser && foundDeleted) {
+        if (!foundUser && foundDeleted && foundActiveEmailDocCount === 0) {
           setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
           return;
         }
@@ -1154,17 +1265,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
           return;
         }
 
-        // If active doc wasn't matched (e.g., stale/corrupted Firestore doc alongside a valid local/directory copy), check fallback stores
-        if (!foundUser && foundActiveEmailDocCount === 0) {
-          const fallbackAccount =
-            findPersistentStudentProfile({ email: cleanEmail }) ||
-            (await lookupStudentInServerDirectory(cleanEmail));
-          if (fallbackAccount && !fallbackAccount.isDeleted) {
-            if (!matchesStudentPassword(fallbackAccount.password, password)) {
-              setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
-              return;
+        // Check local/IndexedDB fallback stores if active doc wasn't matched cleanly
+        if (!foundUser) {
+          const fallbackAccount = await lookupStudentInLocalAndIdbFallbacks(cleanEmail);
+          if (fallbackAccount && !fallbackAccount.isDeleted && matchesAnyStudentPassword(fallbackAccount as any, password)) {
+            try {
+              foundUser = normalizeStudentPostBanReset({
+                ...(firstActiveDocUser || fallbackAccount),
+                ...fallbackAccount,
+                email: cleanEmail,
+                authProvider: 'email',
+              });
+            } catch {
+              foundUser = {
+                ...fallbackAccount,
+                email: cleanEmail,
+                authProvider: 'email',
+              };
             }
-            foundUser = normalizeStudentPostBanReset({ ...fallbackAccount, authProvider: 'email' });
           }
         }
 
@@ -1174,11 +1292,24 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
 
         const nowIso = new Date().toISOString();
-        const rawAuthenticatedUser: StudentUser = normalizeStudentPostBanReset({
-          ...(foundUser as StudentUser),
-          authProvider: 'email',
-          lastLoginAt: nowIso,
-        });
+        const rawAuthenticatedUser: StudentUser = (() => {
+          try {
+            return normalizeStudentPostBanReset({
+              ...(foundUser as StudentUser),
+              email: cleanEmail,
+              authProvider: 'email',
+              lastLoginAt: nowIso,
+            });
+          } catch {
+            return {
+              ...(foundUser as StudentUser),
+              email: cleanEmail,
+              authProvider: 'email',
+              lastLoginAt: nowIso,
+            };
+          }
+        })();
+
         let authenticatedUser = rawAuthenticatedUser;
         try {
           authenticatedUser = mergeUserWithPersistentProfile(rawAuthenticatedUser);
@@ -1197,12 +1328,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
             ? rawAuthenticatedUser.enrolledCourseIds.length
             : 0);
 
-        if (hadExtraPersistedCourses) {
+        if (hadExtraPersistedCourses || (rawDataHasUpperEmail(foundUser) && authenticatedUser.id)) {
           void runResilientFirestoreWrite(
             () =>
               setDoc(
                 doc(db, 'users', authenticatedUser.id),
-                { enrolledCourseIds: authenticatedUser.enrolledCourseIds },
+                {
+                  email: cleanEmail,
+                  enrolledCourseIds: authenticatedUser.enrolledCourseIds || [],
+                  lastLoginAt: nowIso,
+                },
                 { merge: true }
               ),
             OperationType.UPDATE,
@@ -1226,6 +1361,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
       if (isQuotaExceededError(err)) {
         handleFirestoreError(err, OperationType.GET, 'users');
       }
+      if (!isSignUp) {
+        const emergencyAccount = await lookupStudentInLocalAndIdbFallbacks(email.trim().toLowerCase());
+        if (emergencyAccount && !emergencyAccount.isDeleted) {
+          if (matchesAnyStudentPassword(emergencyAccount as any, password)) {
+            try {
+              saveStudentSessionDurable(emergencyAccount);
+            } catch {}
+            onSuccessAuth({ ...emergencyAccount, authProvider: 'email', lastLoginAt: new Date().toISOString() });
+            return;
+          }
+          setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
+          return;
+        }
+      }
       setError(formatArabicAuthError(err, isSignUp));
     } finally {
       if (isMountedRef.current && attemptId === authSubmitAttemptRef.current) {
@@ -1233,6 +1382,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
     }
   };
+
+  function rawDataHasUpperEmail(u: StudentUser | null): boolean {
+    return Boolean(u?.email && u.email !== u.email.trim().toLowerCase());
+  }
 
   const activeTheme = systemSettings.activeTheme;
   const effectiveAuthLogo = systemSettings.authImages?.loginLogoUrl?.trim() || systemSettings.logoUrl;
@@ -1731,7 +1884,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 >
                   <BrandLogo
                     customLogoUrl={effectiveAuthLogo}
-                    size="lg"
+                    size="xl"
                     primaryColor={activeTheme?.primary || '#059669'}
                   />
                   <div>

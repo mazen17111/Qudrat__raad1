@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Zap } from 'lucide-react';
-import { resolvePlatformLogoUrl } from '../firebase';
+import { DEFAULT_PLATFORM_LOGO_URL, resolvePlatformLogoUrl } from '../firebase';
+import { getImageProxyUrl } from '../utils/courseCoversCache';
 
 interface PlatformSplashScreenProps {
   logoUrl?: string;
@@ -73,9 +74,17 @@ export const PlatformSplashScreen: React.FC<PlatformSplashScreenProps> = ({
                   referrerPolicy="no-referrer"
                   onError={(ev) => {
                     const el = ev.currentTarget;
-                    if (el.dataset.fallbackDefaultTried !== '1' && !resolvedLogoUrl.startsWith('/icon-512.png')) {
+                    if (el.dataset.proxyTried !== '1') {
+                      const proxyUrl = getImageProxyUrl(resolvedLogoUrl);
+                      if (proxyUrl) {
+                        el.dataset.proxyTried = '1';
+                        el.src = proxyUrl;
+                        return;
+                      }
+                    }
+                    if (el.dataset.fallbackDefaultTried !== '1' && resolvedLogoUrl !== DEFAULT_PLATFORM_LOGO_URL) {
                       el.dataset.fallbackDefaultTried = '1';
-                      el.src = '/icon-512.png?v=5';
+                      el.src = DEFAULT_PLATFORM_LOGO_URL;
                       return;
                     }
                     setImgFailed(true);

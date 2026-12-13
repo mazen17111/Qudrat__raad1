@@ -218,7 +218,7 @@ export const PlatformFooter: React.FC<PlatformFooterProps> = ({
               <div className="flex items-center gap-3">
                 <BrandLogo
                   customLogoUrl={resolvedSettings.logoUrl}
-                  size="lg"
+                  size="md"
                   primaryColor={primaryColor}
                 />
                 <h2

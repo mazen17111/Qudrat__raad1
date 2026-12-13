@@ -613,11 +613,18 @@ export const THEME_PRESETS: ThemeConfig[] = [
   }
 ];
 
-export const DEFAULT_PLATFORM_LOGO_URL = '/icon-512.png?v=5';
+export const DEFAULT_PLATFORM_LOGO_URL = 'https://x02.me/i/q9rmdtM.png';
 
 export function resolvePlatformLogoUrl(rawUrl?: string | null): string {
   const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!clean || clean === 'default' || clean.includes('7lrqlq') || clean.includes('favicon.svg')) {
+  if (
+    !clean ||
+    clean === 'default' ||
+    clean.includes('7lrqlq') ||
+    clean.includes('favicon.svg') ||
+    clean.includes('/icon-512.png') ||
+    clean.includes('/icon-192.png')
+  ) {
     return DEFAULT_PLATFORM_LOGO_URL;
   }
   return clean;
@@ -670,7 +677,7 @@ export const INITIAL_COURSES: CourseItem[] = [
     id: 'course_default_1',
     title: 'دورة أقسام رعد المجانية',
     description: 'الدورة الأساسية لمنصة أقسام رعد: شروحات شاملة، حل التجميعات الحديثة، واختبارات محاكية.',
-    imageUrl: 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80',
+    imageUrl: '',
     isLocked: false,
     order: 1,
     createdAt: new Date().toISOString()
@@ -997,7 +1004,7 @@ export async function restoreDefaultCoursesAndContent(): Promise<{ restored: boo
         id: 'course_default_1',
         title: 'كورس القدرات العامة الشامل (تأسيس وتدريب ومحاكيات)',
         description: 'الكورس الشامل الأساسي: دورة متكاملة في التأسيس اللفظي والكمي، حل التجميعات الحديثة، واختبارات محاكية بنظام نمر ونظام المنصة.',
-        imageUrl: 'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80',
+        imageUrl: '',
         isLocked: false,
         price: 'مجاني / متاح',
         bankAccountImage1: '',
@@ -1016,11 +1023,11 @@ export async function restoreDefaultCoursesAndContent(): Promise<{ restored: boo
         id: 'course_default_2',
         title: 'كورس التسريبات والنماذج الذهبية المقفلة (VIP)',
         description: 'كورس مكثف وخاص بالنماذج الحديثة المتوقعة وتجميعات النماذج المنقحة كافية للتقفيل التام مع حصص سرية ومتابعة فردية.',
-        imageUrl: 'https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?w=800&auto=format&fit=crop&q=80',
+        imageUrl: '',
         isLocked: true,
         price: '199 ريال سعودي',
-        bankAccountImage1: 'https://images.unsplash.com/photo-1559526324-4b87b5e36e44?w=800&auto=format&fit=crop&q=80',
-        bankAccountImage2: 'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=800&auto=format&fit=crop&q=80',
+        bankAccountImage1: '',
+        bankAccountImage2: '',
         paymentMessage: 'الرجاء التحويل إلى أحد الحسابين الموضحين في الصورتين أعلاه، ثم إرسال إشعار التحويل عبر الواتساب لتفعيل الكورس فوراً.',
         order: 2,
         createdAt: new Date().toISOString(),

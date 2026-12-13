@@ -694,7 +694,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="flex items-center gap-3.5">
                   <BrandLogo
                     customLogoUrl={effectiveLogoUrl}
-                    size="lg"
+                    size="xl"
                     primaryColor={activeTheme?.primary || '#059669'}
                   />
                   <div className="text-xs sm:text-sm font-bold tracking-wide text-emerald-500">

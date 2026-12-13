@@ -16,49 +16,52 @@
     <link rel="dns-prefetch" href="https://oauth.telegram.org" />
     <link rel="preconnect" href="https://oauth.telegram.org" crossorigin />
     <link rel="preload" as="script" href="https://telegram.org/js/telegram-widget.js?22" />
-    <!-- Official Google Search & Browser Favicons (Enlarged Platform Logo in Multiples of 48px + Multi-size ICO) -->
-    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=5" />
-    <link rel="icon" type="image/png" sizes="144x144" href="/favicon-144x144.png?v=5" />
-    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png?v=5" />
-    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png?v=5" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=5" />
-    <link rel="shortcut icon" href="/favicon.ico?v=5" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=5" />
-    <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-precomposed.png?v=5" />
+    <!-- Official Google Search & Browser Favicons -->
+    <link rel="icon" type="image/png" sizes="192x192" href="https://x02.me/i/q9rmdtM.png" />
+    <link rel="icon" type="image/png" sizes="144x144" href="https://x02.me/i/q9rmdtM.png" />
+    <link rel="icon" type="image/png" sizes="96x96" href="https://x02.me/i/q9rmdtM.png" />
+    <link rel="icon" type="image/png" sizes="48x48" href="https://x02.me/i/q9rmdtM.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="https://x02.me/i/q9rmdtM.png" />
+    <link rel="shortcut icon" href="https://x02.me/i/q9rmdtM.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="https://x02.me/i/q9rmdtM.png" />
+    <link rel="apple-touch-icon-precomposed" sizes="180x180" href="https://x02.me/i/q9rmdtM.png" />
 
-    <!-- Instant Platform Logo Sync on Any Browser Boot (clears any legacy blue logo and keeps crisp golden icons) -->
+    <!-- Instant Platform Logo Sync on Any Browser Boot -->
     <script>
       (function() {
         try {
+          var DEFAULT_LOGO = 'https://x02.me/i/q9rmdtM.png';
+          var isLegacyLogo = function(u) {
+            return !u || u.indexOf('7lrqlq') !== -1 || u.indexOf('/icon-512.png') !== -1 || u.indexOf('/icon-192.png') !== -1 || u.indexOf('favicon.svg') !== -1;
+          };
           var savedLogo = localStorage.getItem('raad_platform_logo_url') || '';
-          if (savedLogo.indexOf('7lrqlq') !== -1) {
-            localStorage.removeItem('raad_platform_logo_url');
-            savedLogo = '';
+          if (savedLogo && isLegacyLogo(savedLogo)) {
+            localStorage.setItem('raad_platform_logo_url', DEFAULT_LOGO);
+            savedLogo = DEFAULT_LOGO;
           }
           var cachedRaw = localStorage.getItem('raad_cached_system_settings');
-          if (cachedRaw && cachedRaw.indexOf('7lrqlq') !== -1) {
+          if (cachedRaw && isLegacyLogo(cachedRaw)) {
             try {
               var cachedObj = JSON.parse(cachedRaw);
-              if (cachedObj && typeof cachedObj === 'object') {
-                cachedObj.logoUrl = '/icon-512.png?v=5';
+              if (cachedObj && typeof cachedObj === 'object' && isLegacyLogo(cachedObj.logoUrl)) {
+                cachedObj.logoUrl = DEFAULT_LOGO;
                 localStorage.setItem('raad_cached_system_settings', JSON.stringify(cachedObj));
               }
             } catch (e2) {}
           }
-          if (savedLogo && savedLogo.indexOf('/icon-512.png') !== 0) {
-            var iconLinks = document.querySelectorAll("link[rel*='icon'], link[rel*='apple-touch-icon']");
-            iconLinks.forEach(function(link) {
-              link.href = savedLogo;
-            });
-          }
+          var iconHref = savedLogo && !isLegacyLogo(savedLogo) ? savedLogo : DEFAULT_LOGO;
+          var iconLinks = document.querySelectorAll("link[rel*='icon'], link[rel*='apple-touch-icon']");
+          iconLinks.forEach(function(link) {
+            link.href = iconHref;
+          });
         } catch (e) {}
       })();
     </script>
 
     <!-- Windows & Edge Shortcuts Tile Image -->
-    <meta name="msapplication-TileImage" content="/icon-512.png?v=5" />
-    <meta name="msapplication-square150x150logo" content="/icon-192.png?v=5" />
-    <meta name="msapplication-square310x310logo" content="/icon-512.png?v=5" />
+    <meta name="msapplication-TileImage" content="https://x02.me/i/q9rmdtM.png" />
+    <meta name="msapplication-square150x150logo" content="https://x02.me/i/q9rmdtM.png" />
+    <meta name="msapplication-square310x310logo" content="https://x02.me/i/q9rmdtM.png" />
     <meta name="msapplication-TileColor" content="#0b1324" />
 
     <!-- Android / PWA Icons & Web App Manifest (Add to Home Screen & Shortcuts) -->
@@ -109,11 +112,11 @@
       "url": "https://qudrat-raad1.vercel.app/",
       "logo": {
         "@type": "ImageObject",
-        "url": "https://qudrat-raad1.vercel.app/icon-512.png?v=5",
+        "url": "https://x02.me/i/q9rmdtM.png",
         "width": 512,
         "height": 512
       },
-      "image": "https://qudrat-raad1.vercel.app/og-image.png?v=5"
+      "image": "https://x02.me/i/q9rmdtM.png"
     }
     </script>
 
@@ -127,8 +130,8 @@
       "applicationCategory": "EducationalApplication",
       "operatingSystem": "All",
       "description": "منصة تعليمية متكاملة تشمل الفيديوهات والاختبارات التفاعلية والسبورة الذكية والإحصائيات ومجلدات الطلاب ولوحة تحكم شاملة.",
-      "image": "https://qudrat-raad1.vercel.app/icon-512.png?v=5",
-      "logo": "https://qudrat-raad1.vercel.app/icon-512.png?v=5",
+      "image": "https://x02.me/i/q9rmdtM.png",
+      "logo": "https://x02.me/i/q9rmdtM.png",
       "inLanguage": "ar"
     }
     </script>
@@ -416,9 +419,10 @@
             }
 
             var rawStoredLogo = localStorage.getItem('raad_platform_logo_url') || (cached && cached.logoUrl) || '';
-            var logoUrl = (rawStoredLogo && rawStoredLogo.indexOf('7lrqlq') === -1)
+            var isLegacy = !rawStoredLogo || rawStoredLogo.indexOf('7lrqlq') !== -1 || rawStoredLogo.indexOf('/icon-512.png') !== -1 || rawStoredLogo.indexOf('/icon-192.png') !== -1 || rawStoredLogo.indexOf('favicon.svg') !== -1;
+            var logoUrl = !isLegacy
               ? rawStoredLogo
-              : '/icon-512.png?v=5';
+              : 'https://x02.me/i/q9rmdtM.png';
 
             if (aura) {
               aura.style.background = 'radial-gradient(circle, ' + primary + ' 0%, transparent 70%)';

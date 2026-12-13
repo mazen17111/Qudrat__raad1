@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Zap } from 'lucide-react';
-import { resolvePlatformLogoUrl } from '../firebase';
+import { DEFAULT_PLATFORM_LOGO_URL, resolvePlatformLogoUrl } from '../firebase';
 import { getImageProxyUrl, normalizeDirectExternalImageUrl } from '../utils/courseCoversCache';
 
 interface BrandLogoProps {
@@ -93,9 +93,9 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
                 return;
               }
             }
-            if (imgEl.dataset.fallbackDefaultTried !== '1' && !normalizedLogoUrl.startsWith('/icon-512.png')) {
+            if (imgEl.dataset.fallbackDefaultTried !== '1' && normalizedLogoUrl !== DEFAULT_PLATFORM_LOGO_URL) {
               imgEl.dataset.fallbackDefaultTried = '1';
-              imgEl.src = '/icon-512.png?v=5';
+              imgEl.src = DEFAULT_PLATFORM_LOGO_URL;
               return;
             }
             setImgFailed(true);

@@ -69,12 +69,14 @@ export interface CatalogAvailabilityStatus {
   quotaBlocked: boolean;
 }
 
+let settingsBootSyncedInMemory = false;
+
 export function isSettingsCacheFresh(maxAgeMs = SETTINGS_CACHE_TTL_MS): boolean {
   if (typeof window === 'undefined') return false;
   try {
     if (!localStorage.getItem('raad_cached_system_settings')) return false;
-    // Allow 1 single 1-doc settings/version check per fresh page load/visit so Vercel deploys & admin edits sync across devices immediately ("نوفر نوفر نوفر")
-    if (sessionStorage.getItem(SETTINGS_BOOT_SYNCED_KEY) !== '1') {
+    // Allow 1 single 1-doc settings/version check per fresh page load/visit (in-memory flag avoids stale Chrome sessionStorage across duplicated tabs/reloads)
+    if (!settingsBootSyncedInMemory) {
       return false;
     }
     const ts = Number(localStorage.getItem(SETTINGS_FETCHED_AT_KEY) || '0');
@@ -86,6 +88,7 @@ export function isSettingsCacheFresh(maxAgeMs = SETTINGS_CACHE_TTL_MS): boolean 
 
 export function markSettingsSynced(): void {
   if (typeof window === 'undefined') return;
+  settingsBootSyncedInMemory = true;
   try {
     localStorage.setItem(SETTINGS_FETCHED_AT_KEY, String(Date.now()));
     sessionStorage.setItem(SETTINGS_BOOT_SYNCED_KEY, '1');
@@ -94,6 +97,7 @@ export function markSettingsSynced(): void {
 
 export function clearSettingsSyncMeta(): void {
   if (typeof window === 'undefined') return;
+  settingsBootSyncedInMemory = false;
   try {
     localStorage.removeItem(SETTINGS_FETCHED_AT_KEY);
     sessionStorage.removeItem(SETTINGS_BOOT_SYNCED_KEY);
@@ -332,6 +336,34 @@ function mergeById<T extends { id: string }>(
     }
   }
   return Array.from(map.values());
+}
+
+function mergeContentItemRecord(prev: ContentItem, next: ContentItem): ContentItem {
+  const parseTs = (v?: string): number => {
+    if (!v) return 0;
+    const ms = Date.parse(v);
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const prevTs = Math.max(parseTs(prev.updatedAt), parseTs(prev.createdAt));
+  const nextTs = Math.max(parseTs(next.updatedAt), parseTs(next.createdAt));
+  if (prevTs > nextTs && nextTs > 0) {
+    return { ...next, ...prev };
+  }
+  const merged = { ...prev, ...next };
+  if (next.type === 'video') {
+    const nextUrl = typeof next.url === 'string' ? next.url.trim() : '';
+    const prevUrl = typeof prev.url === 'string' ? prev.url.trim() : '';
+    if (nextUrl && nextUrl !== prevUrl && !Object.prototype.hasOwnProperty.call(next, 'backupUrl')) {
+      delete merged.backupUrl;
+    }
+    if (next.backupUrl === '') {
+      delete merged.backupUrl;
+    }
+    if (next.fileData === '') {
+      delete merged.fileData;
+    }
+  }
+  return merged;
 }
 
 function mergeCourseRecord(prev: CourseItem, next: CourseItem): CourseItem {
@@ -691,7 +723,7 @@ export function saveCatalogToCache(
     const normalized = normalizeContentItems(partial.contentItems);
     nextContentItems = sortContentItems(
       merge
-        ? mergeById(existingSnapshot.contentItems, normalized, deletedIds.contentItems)
+        ? mergeById(existingSnapshot.contentItems, normalized, deletedIds.contentItems, mergeContentItemRecord)
         : normalized
     );
   }
@@ -786,7 +818,8 @@ export function mergeUpsertCatalog(
         mergeById(
           existingSnapshot.contentItems,
           normalizeContentItems(partial.contentItems),
-          nextDeleted.contentItems
+          nextDeleted.contentItems,
+          mergeContentItemRecord
         )
       )
     : existingSnapshot.contentItems;
@@ -978,7 +1011,7 @@ function overlayPendingLocalCatalogMutations(snapshot: CatalogSnapshot): Catalog
       mergeById(snapshot.resources, pendingResources, Array.from(deletedResources))
     ),
     contentItems: sortContentItems(
-      mergeById(snapshot.contentItems, pendingItems, Array.from(deletedItems))
+      mergeById(snapshot.contentItems, pendingItems, Array.from(deletedItems), mergeContentItemRecord)
     ),
   };
 }
@@ -1315,7 +1348,7 @@ export async function syncCatalogFromFirestore({
         if (list.length > 0) {
           itemsList =
             itemsSnap.metadata?.fromCache || hasNewerLocalState
-              ? sortContentItems(mergeById(existingCachedBeforeSync.contentItems, list, baseDeletedIds.contentItems))
+              ? sortContentItems(mergeById(existingCachedBeforeSync.contentItems, list, baseDeletedIds.contentItems, mergeContentItemRecord))
               : sortContentItems(list);
         }
       }

@@ -95,6 +95,7 @@ import {
   db,
   THEME_PRESETS,
   DEFAULT_SETTINGS,
+  DEFAULT_PLATFORM_LOGO_URL,
   INITIAL_COURSES,
   restoreDefaultCoursesAndContent,
   resolveVideoUrl,
@@ -223,8 +224,7 @@ let adminStudentsSyncedThisSession = false;
 let adminBannedAccountsSyncedThisSession = false;
 const syncedAdminStudentAttemptIds = new Set<string>();
 
-const DEFAULT_COURSE_COVER_FALLBACK =
-  'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=800&auto=format&fit=crop&q=80';
+const DEFAULT_COURSE_COVER_FALLBACK = '';
 
 const AdminCourseCoverPreview: React.FC<{
   courseId?: string;
@@ -502,7 +502,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }, []);
   const [studentFilter, setStudentFilter] = useState<'all' | 'unspecified' | 'active' | 'vip' | 'paused' | 'blocked'>('all');
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
-  const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(500);
+  const [visibleStudentLimit, setVisibleStudentLimit] = useState<number>(5000);
   const [isRefreshingData, setIsRefreshingData] = useState<boolean>(false);
   const [studentsRefreshError, setStudentsRefreshError] = useState<string | null>(null);
   const [studentsQuotaBlockedNotice, setStudentsQuotaBlockedNotice] = useState<boolean>(false);
@@ -1128,8 +1128,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }> => {
     const collected: StudentUser[] = [];
     const seenDocIds = new Set<string>();
-    const PAGE_SIZE = 20;
-    const MAX_PAGES = 60;
+    const PAGE_SIZE = 15;
+    const MAX_PAGES = 100;
     let lastDocSnap: any = null;
     let usedCache = false;
     let isComplete = false;
@@ -1155,7 +1155,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           pageSnap = await Promise.race([
             getDocsFromServer(pageQuery),
             new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 10 ? 11000 : 15000)
+              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 8 ? 12000 : 15000)
             ),
           ]);
         } catch (pageErr) {
@@ -1182,12 +1182,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             };
           }
 
-          // Adaptive smaller batch retry (limit 8 with 15s timeout) if a 20-doc page timed out due to heavy payload
-          if (currentLimit > 8) {
-            currentLimit = 8;
+          // Adaptive smaller batch retry (limit 6 with 15s timeout) if a 15-doc page timed out due to heavy payload
+          if (currentLimit > 6) {
+            currentLimit = 6;
             const smallQuery = lastDocSnap
-              ? query(collection(db, 'users'), orderBy(documentId()), startAfter(lastDocSnap), limit(8))
-              : query(collection(db, 'users'), orderBy(documentId()), limit(8));
+              ? query(collection(db, 'users'), orderBy(documentId()), startAfter(lastDocSnap), limit(6))
+              : query(collection(db, 'users'), orderBy(documentId()), limit(6));
             try {
               pageSnap = await Promise.race([
                 getDocsFromServer(smallQuery),
@@ -1751,30 +1751,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         bypassCooldown: true,
       });
 
+      // Fallback local rescue if directory still appears smaller or empty after remote attempt
+      if (studentsRef.current.length <= 2) {
+        const [idbDir, idbSnap] = await Promise.all([
+          loadAdminStudentsDirectoryIdb().catch(() => [] as StudentUser[]),
+          getDocsFromCache(collection(db, 'users')).catch(() => null),
+        ]);
+        const rescuePool: StudentUser[] = [...idbDir];
+        if (idbSnap && !idbSnap.empty) {
+          idbSnap.forEach((d) => rescuePool.push({ id: d.id, ...d.data() } as StudentUser));
+        }
+        if (rescuePool.length > 0) {
+          const rescued = mergeAuthoritativeRemoteStudents([...studentsRef.current, ...rescuePool]);
+          if (rescued.length > studentsRef.current.length) {
+            studentsRef.current = rescued;
+            setStudents(rescued);
+            persistStudentsCountFloor(rescued.length, rescued.length > 1);
+          }
+        }
+      }
+
       if (studentsRef.current.length > 0) {
-        saveAdminStudentsDirectory(studentsRef.current, { emit: false });
+        saveAdminStudentsDirectory(studentsRef.current, {
+          emit: false,
+          markDirectoryLoaded: true,
+        });
         markAdminStudentsPinned(studentsRef.current.length);
+        setStudentsRefreshError(null);
+        setStudentsQuotaBlockedNotice(false);
       }
 
       const resolvedTotal = Math.max(studentsRef.current.length, syncRes.count, stableStudentCount);
-      if (syncRes.ok) {
+      setStableStudentCount((prev) => Math.max(prev, resolvedTotal));
+
+      if (syncRes.ok || studentsRef.current.length > 0) {
         setStudentsRefreshError(null);
         notifySave(
           syncRes.quotaBlocked
-            ? `تم التحقق والحفاظ على بيانات الطلاب المحفوظة (${resolvedTotal} طالب · ${studentsRef.current.length} ظاهر في الجدول).`
-            : `تم تحديث بيانات الطلاب بنجاح! إجمالي الطلاب: ${resolvedTotal} طالب (${studentsRef.current.length} ظاهر في الجدول).`
-        );
-      } else if (studentsRef.current.length > 0) {
-        setStudentsRefreshError(null);
-        notifySave(
-          `تم الإبقاء على بيانات الطلاب المحفوظة بنجاح (${resolvedTotal} طالب) دون مسح أي بيانات.`
+            ? `تم التحقق والحفاظ على بيانات الطلاب المحفوظة (${resolvedTotal} طالب · ${studentsRef.current.length} حساب ظاهر).`
+            : `تم تحديث بيانات الطلاب بنجاح! إجمالي الطلاب: ${resolvedTotal} طالب (${studentsRef.current.length} حساب ظاهر).`
         );
       } else {
         setStudentsRefreshError(
           syncRes.error ||
-            'تعذر تحديث بيانات الطلاب من الخادم حالياً — يرجى المحاولة مرة أخرى بعد قليل.'
+            'تعذر جلب الطلاب من الخادم حالياً — تأكد من الاتصال ثم أعد المحاولة بعد قليل.'
         );
-        notifySave('تعذر إتمام التحديث من الخادم حالياً — تم الحفاظ على البيانات المحفوظة');
+        notifySave('تعذر إتمام التحديث من الخادم حالياً — يرجى المحاولة مرة أخرى');
       }
     } catch (err: any) {
       const quotaHit = isQuotaExceededError(err) || isQuotaExceededActive();
@@ -3359,7 +3381,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         } else {
           localStorage.removeItem('raad_platform_logo_url');
         }
-        const targetFavicon = cleanedLogo || '/icon-192.png?v=5';
+        const targetFavicon = cleanedLogo || DEFAULT_PLATFORM_LOGO_URL;
         const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
         iconLinks.forEach((link) => {
           link.href = targetFavicon;
@@ -4390,6 +4412,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const mergedCatalog = mergeUpsertCatalog({ resources: [mergedRes] }, { version });
     setResources(mergedCatalog.resources);
     setEditingResource(null);
+    setIsAddingResource(false);
     setNewResourceTitle('');
     setNewResourceDesc('');
     notifySave('تم تعديل بيانات المصدر وترتيبه بنجاح');
@@ -5150,8 +5173,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
+      const isExplicitUrlEdit = Boolean(
+        itemUrl.trim() && editingItem && itemUrl.trim() !== (editingItem.url || '').trim()
+      );
+
       if (itemType === 'video') {
-        let finalUrl = resolveVideoUrl(itemUrl.trim() || itemFileData || (editingItem ? editingItem.url : '') || '');
+        const rawInputUrl = itemUrl.trim();
+        let finalUrl = resolveVideoUrl(
+          rawInputUrl || itemFileData || (editingItem ? editingItem.url : '') || ''
+        );
         if (finalUrl.startsWith('blob:')) {
           finalUrl = editingItem?.url ? resolveVideoUrl(editingItem.url) : '';
         }
@@ -5164,31 +5194,55 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           return;
         }
 
-        // Preserve full original external URL and mirror +faststart on server / Firebase Firestore
+        const isThirdPartyEmbed =
+          /(?:youtu\.be\/|youtube\.com\/|drive\.google\.com\/|vimeo\.com\/)/i.test(finalUrl);
+
+        // Preserve full original external URL and mirror +faststart only when applicable (strict 1800ms timeout)
         if (finalUrl.startsWith('http://') || finalUrl.startsWith('https://')) {
           basePayload.backupUrl = finalUrl;
-          try {
-            const mirrorResp = await fetch('/api/mirror-video', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ url: finalUrl }),
-            });
-            const mirrorData = await mirrorResp.json();
-            if (mirrorData?.success && mirrorData.savedInFirebase && mirrorData.playUrl) {
-              basePayload.backupUrl = finalUrl;
-              finalUrl = mirrorData.playUrl;
-            }
-          } catch {}
-        } else if (itemBackupUrl) {
+          if (!isThirdPartyEmbed) {
+            try {
+              const controller = new AbortController();
+              const timer = window.setTimeout(() => controller.abort(), 1800);
+              const mirrorResp = await fetch('/api/mirror-video', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: finalUrl }),
+                signal: controller.signal,
+              }).finally(() => window.clearTimeout(timer));
+              const contentType = mirrorResp.headers.get('content-type') || '';
+              if (mirrorResp.ok && contentType.includes('application/json')) {
+                const mirrorData = await mirrorResp.json();
+                if (mirrorData?.success && mirrorData.savedInFirebase && mirrorData.playUrl) {
+                  basePayload.backupUrl = finalUrl;
+                  finalUrl = mirrorData.playUrl;
+                }
+              }
+            } catch {}
+          }
+        } else if (itemBackupUrl && !isExplicitUrlEdit) {
           basePayload.backupUrl = resolveVideoUrl(itemBackupUrl);
-        } else if (editingItem?.backupUrl) {
+        } else if (editingItem?.backupUrl && !isExplicitUrlEdit) {
           basePayload.backupUrl = resolveVideoUrl(editingItem.backupUrl);
+        } else {
+          basePayload.backupUrl = '';
         }
 
+        // Explicitly overwrite legacy video fields so { merge: true } NEVER revives old links
         basePayload.url = finalUrl;
-        const finalFileData = itemFileData || (editingItem ? (editingItem.fileData || '') : '');
-        if (finalFileData && !finalFileData.startsWith('blob:') && finalFileData.length < 750000) {
-          basePayload.fileData = finalFileData;
+        basePayload.videoUrl = '';
+        basePayload.mediaId = '';
+        basePayload.fileId = '';
+        const candidateFileData =
+          itemFileData || (!isExplicitUrlEdit && editingItem ? editingItem.fileData || '' : '');
+        if (
+          candidateFileData &&
+          !candidateFileData.startsWith('blob:') &&
+          candidateFileData.length < 750000
+        ) {
+          basePayload.fileData = candidateFileData;
+        } else {
+          basePayload.fileData = '';
         }
         basePayload.fileName = itemFileName || (editingItem ? editingItem.fileName : '') || 'video.mp4';
         basePayload.durationMinutes = Number(itemDurationMinutes) || editingItem?.durationMinutes || 15;
@@ -5204,9 +5258,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           finalUrl = editingItem?.url || '';
         }
         basePayload.url = finalUrl;
-        const finalFileData = itemFileData || (editingItem ? (editingItem.fileData || '') : '');
-        if (finalFileData && !finalFileData.startsWith('blob:') && finalFileData.length < 750000) {
-          basePayload.fileData = finalFileData;
+        const candidateFileData =
+          itemFileData || (!isExplicitUrlEdit && editingItem ? editingItem.fileData || '' : '');
+        if (
+          candidateFileData &&
+          !candidateFileData.startsWith('blob:') &&
+          candidateFileData.length < 750000
+        ) {
+          basePayload.fileData = candidateFileData;
+        } else {
+          basePayload.fileData = '';
         }
         basePayload.fileName = itemFileName || (editingItem ? editingItem.fileName : '') || 'document.pdf';
         basePayload.fileSize = itemFileSize || (editingItem ? editingItem.fileSize : '') || '1.5 MB';
@@ -5346,6 +5407,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setItems(mergedCatalog.contentItems);
       if (createdAutoResource) {
         setResources(mergedCatalog.resources);
+      }
+      if (adminContentSubTab !== 'all' && adminContentSubTab !== itemType) {
+        setAdminContentSubTab('all');
       }
 
       // 3. Persist to Firestore reliably (non-hanging; queues ONLY if direct write did not sync)
@@ -5824,7 +5888,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           } else {
             localStorage.removeItem('raad_platform_logo_url');
           }
-          const targetFavicon = cleanedPlatformLogo || '/icon-192.png?v=5';
+          const targetFavicon = cleanedPlatformLogo || DEFAULT_PLATFORM_LOGO_URL;
           const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
           iconLinks.forEach((link) => {
             link.href = targetFavicon;
@@ -6129,7 +6193,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* Top Admin Header */}
       <header className="px-4 md:px-8 h-16 md:h-[78px] bg-[#0f1623]/95 backdrop-blur-xl border-b border-slate-800/80 flex items-center justify-between gap-4 sticky top-0 z-40">
         <div className="flex items-center gap-3 min-w-0">
-          <BrandLogo customLogoUrl={platformLogoUrl || systemSettings.logoUrl} size="md" primaryColor="#d97706" />
+          <BrandLogo customLogoUrl={platformLogoUrl || systemSettings.logoUrl} size="sm" primaryColor="#d97706" />
           <div className="min-w-0">
             <h1 className="text-base md:text-lg font-bold text-white truncate">
               قسم التحكم الإداري الشامل
@@ -6618,230 +6682,282 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         {/* ================= TAB 1: STUDENTS ================= */}
         {activeTab === 'students' && (() => {
           const { unspecifiedCount, vipCount, pausedCount, activeCount, blockedCount } = studentSummary;
-          const showLoadStudentsPrompt =
-            students.length === 0 ||
-            (!hasLoadedStudentsDir &&
-              !adminStudentsSyncedThisSession &&
-              (students.length <= 1 || (students.length <= 2 && stableStudentCount > 5)));
+          const totalStudentsDisplay = Math.max(students.length, stableStudentCount);
+          const showLoadStudentsPrompt = students.length === 0 && !isRefreshingData;
 
           return (
-            <div className="space-y-5">
-              {/* Top Controls Header */}
-              <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-3xl bg-slate-900/90 border border-slate-800 shadow-xl">
-                <div>
-                  <h2 className="text-xl md:text-2xl font-black text-white flex flex-wrap items-center gap-2.5">
-                    <Users className="w-6 h-6 text-indigo-400 shrink-0" />
-                    <span>إدارة الطلاب والاشتراكات</span>
-                    <span className="text-xs px-3 py-1 rounded-full border font-black tabular-nums inline-flex items-center gap-1.5 bg-indigo-500/20 text-indigo-300 border-indigo-500/35 whitespace-nowrap">
-                      <span>عدد الطلاب:</span>
-                      <span>{Math.max(students.length, stableStudentCount)}</span>
-                      <span>طالب</span>
-                    </span>
+            <div className="space-y-6">
+              {/* ================= SECTION 1: STUDENT COUNT (عدد الطلاب) ================= */}
+              <section
+                aria-label="عدد الطلاب"
+                className="p-5 sm:p-6 rounded-3xl bg-slate-900/95 border border-indigo-500/35 shadow-xl space-y-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="w-10 h-10 rounded-2xl bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center text-indigo-300 shrink-0">
+                        <Users className="w-5 h-5" />
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <h2 className="text-xl md:text-2xl font-black text-white">عدد الطلاب</h2>
+                          <span className="px-3.5 py-1 rounded-2xl bg-indigo-600/20 border border-indigo-400/40 text-indigo-200 font-black text-base sm:text-lg tabular-nums inline-flex items-center gap-1.5">
+                            <span>{totalStudentsDisplay}</span>
+                            <span className="text-xs font-bold text-indigo-300">طالب مسجل</span>
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1">
+                          إحصائية شاملة ومباشرة لإجمالي الطلاب المسجلين وحالات اشتراكاتهم في المنصة
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
                       onClick={handleOpenBannedAccountsModal}
-                      className="text-xs px-3 py-1.5 rounded-full border font-black inline-flex items-center gap-1.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/40 transition cursor-pointer whitespace-nowrap shadow-sm"
+                      className="text-xs px-3.5 py-2.5 rounded-2xl border font-black inline-flex items-center gap-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/40 transition cursor-pointer whitespace-nowrap"
                       title="عرض جميع الحسابات المحظورة واختيار فك الحظر أو إبقائه لكل حساب"
                     >
-                      <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
                       <span>الحسابات المحظورة</span>
-                      <span className="px-1.5 py-0.2 rounded-full bg-rose-950/60 border border-rose-500/40 text-[10px] tabular-nums">
+                      <span className="px-2 py-0.5 rounded-lg bg-rose-950/70 border border-rose-500/40 text-[11px] tabular-nums">
                         {bannedAccountsList.length}
                       </span>
                     </button>
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-1">
-                    تعيين الأيام، تفعيل وضع VIP، قفل العداد واستئنافه، وحالة (غير محدد) للتحكم الدقيق في صلاحيات الطلاب.
-                  </p>
-                </div>
 
-                {/* Students Refresh Button */}
-                <button
-                  type="button"
-                  onClick={handleManualRefreshAllData}
-                  disabled={isRefreshingData}
-                  className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs sm:text-sm shadow-lg shadow-indigo-600/30 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                  title="جلب وحفظ قائمة الطلاب كاملة في التخزين المحلي بشكل دائم"
-                >
-                  <RefreshCw className={`w-4 h-4 ${isRefreshingData ? 'animate-spin' : ''}`} />
-                  <span>{isRefreshingData ? 'جاري تحديث بيانات الطلاب...' : 'تحديث بيانات الطلاب'}</span>
-                </button>
-              </div>
-
-              {studentsRefreshError && (
-                <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm font-bold text-rose-200">
-                  <div className="flex items-center gap-2.5">
-                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                    <span>{studentsRefreshError}</span>
+                    <button
+                      type="button"
+                      onClick={handleManualRefreshAllData}
+                      disabled={isRefreshingData}
+                      className="px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs sm:text-sm shadow-lg shadow-indigo-600/30 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                      title="جلب وتحديث قائمة الطلاب كاملة مع الحفاظ التام على البيانات المحفوظة"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${isRefreshingData ? 'animate-spin' : ''}`} />
+                      <span>{isRefreshingData ? 'جاري تحديث بيانات الطلاب...' : 'تحديث بيانات الطلاب'}</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setStudentsRefreshError(null)}
-                    className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
-                    title="إغلاق التنبيه"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
                 </div>
-              )}
 
-              {showLoadStudentsPrompt && (
-                <div className="rounded-3xl border-2 border-indigo-500/40 bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-950 p-6 sm:p-8 text-center space-y-4 shadow-xl">
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center mx-auto">
-                    <Users className="w-6 h-6" />
+                {/* Breakdown Metric Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[11px] font-bold text-emerald-400">نشط ومحدد</div>
+                    <div className="text-xl font-black text-white tabular-nums mt-1">{activeCount}</div>
                   </div>
-                  <p className="text-base sm:text-lg font-black text-white leading-relaxed">
-                    قم بالضغط على زر تحديث بيانات الطلاب لظهور الطلاب
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleManualRefreshAllData}
-                    disabled={isRefreshingData}
-                    className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-black text-xs sm:text-sm shadow-lg shadow-indigo-600/30 transition inline-flex items-center gap-2 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isRefreshingData ? 'animate-spin' : ''}`} />
-                    <span>{isRefreshingData ? 'جاري تحديث بيانات الطلاب...' : 'تحديث بيانات الطلاب'}</span>
-                  </button>
+                  <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[11px] font-bold text-amber-400">غير محدد</div>
+                    <div className="text-xl font-black text-white tabular-nums mt-1">{unspecifiedCount}</div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[11px] font-bold text-yellow-400">VIP ماسي</div>
+                    <div className="text-xl font-black text-white tabular-nums mt-1">{vipCount}</div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[11px] font-bold text-purple-400">العداد موقوف</div>
+                    <div className="text-xl font-black text-white tabular-nums mt-1">{pausedCount}</div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+                    <div className="text-[11px] font-bold text-rose-400">محظور</div>
+                    <div className="text-xl font-black text-white tabular-nums mt-1">{blockedCount}</div>
+                  </div>
                 </div>
-              )}
 
-              {/* Search Bar + Filter Tabs */}
-              <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-                {/* Search Input */}
-                <div className="relative flex-1 max-w-md">
-                  <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={studentSearchQuery}
-                    onChange={(e) => {
-                      setStudentSearchQuery(e.target.value);
-                      setVisibleStudentLimit(500);
-                    }}
-                    placeholder="ابحث باسم الطالب أو البريد الإلكتروني..."
-                    className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-slate-900 border border-slate-800 text-white placeholder-slate-500 text-xs font-bold focus:outline-none focus:border-indigo-500 transition"
-                  />
-                  {studentSearchQuery && (
+                {studentsRefreshError && students.length === 0 && (
+                  <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm font-bold text-rose-200">
+                    <div className="flex items-center gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>{studentsRefreshError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setStudentsRefreshError(null)}
+                      className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer shrink-0"
+                      title="إغلاق التنبيه"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              {/* ================= SECTION 2: STUDENT ACCOUNTS DIRECTORY (حسابات الطلاب) ================= */}
+              <section
+                aria-label="حسابات الطلاب"
+                className="p-5 sm:p-6 rounded-3xl bg-slate-900/80 border border-slate-800 shadow-xl space-y-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+                  <div>
+                    <h3 className="text-lg md:text-xl font-black text-white flex flex-wrap items-center gap-2">
+                      <span>حسابات الطلاب</span>
+                      <span className="text-xs px-3 py-1 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 font-bold tabular-nums">
+                        {filteredStudents.length} حساب ظاهر من أصل {students.length}
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1">
+                      تعيين الأيام، تفعيل وضع VIP، قفل العداد واستئنافه، وحالة (غير محدد) للتحكم الكامل بجميع الحسابات المسجلة.
+                    </p>
+                  </div>
+                </div>
+
+                {showLoadStudentsPrompt && (
+                  <div className="rounded-3xl border-2 border-indigo-500/40 bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-950 p-6 sm:p-8 text-center space-y-4 shadow-xl">
+                    <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-500/35 text-indigo-300 flex items-center justify-center mx-auto">
+                      <Users className="w-6 h-6" />
+                    </div>
+                    <p className="text-base sm:text-lg font-black text-white leading-relaxed">
+                      قم بالضغط على زر تحديث بيانات الطلاب لظهور الحسابات المسجلة
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleManualRefreshAllData}
+                      disabled={isRefreshingData}
+                      className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-black text-xs sm:text-sm shadow-lg shadow-indigo-600/30 transition inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${isRefreshingData ? 'animate-spin' : ''}`} />
+                      <span>{isRefreshingData ? 'جاري تحديث بيانات الطلاب...' : 'تحديث بيانات الطلاب'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Search Bar + Filter Tabs */}
+                <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+                  {/* Search Input */}
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={studentSearchQuery}
+                      onChange={(e) => {
+                        setStudentSearchQuery(e.target.value);
+                        setVisibleStudentLimit(5000);
+                      }}
+                      placeholder="ابحث باسم الطالب أو البريد الإلكتروني..."
+                      className="w-full pl-4 pr-10 py-2.5 rounded-2xl bg-slate-950/80 border border-slate-800 text-white placeholder-slate-500 text-xs font-bold focus:outline-none focus:border-indigo-500 transition"
+                    />
+                    {studentSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudentSearchQuery('');
+                          setVisibleStudentLimit(5000);
+                        }}
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Filter Tabs */}
+                  <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-950/80 border border-slate-800 rounded-2xl">
                     <button
                       type="button"
                       onClick={() => {
-                        setStudentSearchQuery('');
-                        setVisibleStudentLimit(500);
+                        setStudentFilter('all');
+                        setVisibleStudentLimit(5000);
                       }}
-                      className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
+                        studentFilter === 'all'
+                          ? 'bg-indigo-600 text-white shadow-md'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <span className="tabular-nums">
+                        {`الكل (${Math.max(students.length, stableStudentCount)})`}
+                      </span>
                     </button>
-                  )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentFilter('unspecified');
+                        setVisibleStudentLimit(5000);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                        studentFilter === 'unspecified'
+                          ? 'bg-amber-500 text-slate-950 shadow-md font-black'
+                          : 'text-amber-400/90 hover:text-amber-300'
+                      }`}
+                    >
+                      <span>غير محدد</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-950/40 border border-amber-500/30">
+                        {unspecifiedCount}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentFilter('active');
+                        setVisibleStudentLimit(5000);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                        studentFilter === 'active'
+                          ? 'bg-emerald-600 text-white shadow-md'
+                          : 'text-emerald-400 hover:text-emerald-300'
+                      }`}
+                    >
+                      <span>نشط ومحدد</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-950/40 border border-emerald-500/30">
+                        {activeCount}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentFilter('vip');
+                        setVisibleStudentLimit(5000);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                        studentFilter === 'vip'
+                          ? 'bg-yellow-500 text-slate-950 shadow-md font-black'
+                          : 'text-yellow-400 hover:text-yellow-300'
+                      }`}
+                    >
+                      <Crown className="w-3.5 h-3.5 fill-current" />
+                      <span>VIP ({vipCount})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentFilter('paused');
+                        setVisibleStudentLimit(5000);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                        studentFilter === 'paused'
+                          ? 'bg-purple-600 text-white shadow-md'
+                          : 'text-purple-400 hover:text-purple-300'
+                      }`}
+                    >
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>العداد موقوف ({pausedCount})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentFilter('blocked');
+                        setVisibleStudentLimit(5000);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                        studentFilter === 'blocked'
+                          ? 'bg-rose-600 text-white shadow-md'
+                          : 'text-rose-400 hover:text-rose-300'
+                      }`}
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>محظور ({blockedCount})</span>
+                    </button>
+                  </div>
                 </div>
 
-                {/* Filter Tabs */}
-                <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-900/90 border border-slate-800 rounded-2xl">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudentFilter('all');
-                      setVisibleStudentLimit(500);
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
-                      studentFilter === 'all'
-                        ? 'bg-indigo-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <span className="tabular-nums">
-                      {`الكل (${Math.max(students.length, stableStudentCount)})`}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudentFilter('unspecified');
-                      setVisibleStudentLimit(500);
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                      studentFilter === 'unspecified'
-                        ? 'bg-amber-500 text-slate-950 shadow-md font-black'
-                        : 'text-amber-400/90 hover:text-amber-300'
-                    }`}
-                  >
-                    <span>غير محدد</span>
-                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-950/40 border border-amber-500/30">
-                      {unspecifiedCount}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudentFilter('active');
-                      setVisibleStudentLimit(500);
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                      studentFilter === 'active'
-                        ? 'bg-emerald-600 text-white shadow-md'
-                        : 'text-emerald-400 hover:text-emerald-300'
-                    }`}
-                  >
-                    <span>نشط ومحدد</span>
-                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-950/40 border border-emerald-500/30">
-                      {activeCount}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudentFilter('vip');
-                      setVisibleStudentLimit(500);
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                      studentFilter === 'vip'
-                        ? 'bg-yellow-500 text-slate-950 shadow-md font-black'
-                        : 'text-yellow-400 hover:text-yellow-300'
-                    }`}
-                  >
-                    <Crown className="w-3.5 h-3.5 fill-current" />
-                    <span>VIP ({vipCount})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudentFilter('paused');
-                      setVisibleStudentLimit(500);
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                      studentFilter === 'paused'
-                        ? 'bg-purple-600 text-white shadow-md'
-                        : 'text-purple-400 hover:text-purple-300'
-                    }`}
-                  >
-                    <Pause className="w-3.5 h-3.5" />
-                    <span>العداد موقوف ({pausedCount})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudentFilter('blocked');
-                      setVisibleStudentLimit(500);
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                      studentFilter === 'blocked'
-                        ? 'bg-rose-600 text-white shadow-md'
-                        : 'text-rose-400 hover:text-rose-300'
-                    }`}
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>محظور ({blockedCount})</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Students Table */}
-              <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl">
-                <div className="overflow-x-auto">
+                {/* Students Table */}
+                <div className="bg-slate-950/70 border border-slate-800 rounded-3xl overflow-hidden shadow-inner">
+                  <div className="overflow-x-auto">
                   <table className="w-full text-right text-xs md:text-sm">
                     <thead className="bg-slate-800/80 text-slate-400 font-bold border-b border-slate-700/60">
                       <tr>
@@ -7639,7 +7755,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                 </div>
               )}
-              </div>
+                  </div>
+              </section>
 
               {students.length === 0 &&
                 (studentsQuotaBlockedNotice ||
@@ -8971,7 +9088,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
 
                 {/* ================= CONTENT SECTIONS RENDERER ================= */}
-                <div className="space-y-4 max-h-[620px] overflow-y-auto pr-1">
+                <div className="space-y-4">
                   {courseSections.length === 0 ? (
                     <div className="py-16 px-6 rounded-3xl bg-slate-900 border border-dashed border-purple-500/30 text-center space-y-4 my-auto">
                       <div className="w-16 h-16 rounded-3xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 mx-auto shadow-lg shadow-purple-500/10">
@@ -11511,7 +11628,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     placeholder="https://drive.google.com/... أو https://..."
                     value={itemUrl}
                     onChange={(e) => {
-                      setItemUrl(e.target.value);
+                      const val = e.target.value;
+                      setItemUrl(val);
+                      setItemBackupUrl('');
+                      if (!val.trim().startsWith('/api/media/') && !val.trim().startsWith('data:')) {
+                        setItemFileData('');
+                      }
                       const preserved = itemTitleRef.current || pinnedTitleRef.current || (editingItem ? editingItem.title : '');
                       if (preserved) {
                         setItemTitle((prev) => prev || preserved);
@@ -11522,6 +11644,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       if (pasted) {
                         e.preventDefault();
                         setItemUrl(pasted);
+                        setItemBackupUrl('');
+                        if (!pasted.startsWith('/api/media/') && !pasted.startsWith('data:')) {
+                          setItemFileData('');
+                        }
                       }
                       const preserved = itemTitleRef.current || pinnedTitleRef.current || (editingItem ? editingItem.title : '');
                       if (preserved) {
@@ -12780,7 +12906,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         onClick={() => setCourseFormImage(DEFAULT_COURSE_COVER_FALLBACK)}
                         className="text-indigo-400 hover:text-indigo-300 transition cursor-pointer"
                       >
-                        تعيين الغلاف الافتراضي
+                        مسح الغلاف والعودة للتدرج النظيف
                       </button>
                     )}
                   </div>

@@ -752,7 +752,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
         <div className="flex items-center gap-3 min-w-0">
           <BrandLogo
             customLogoUrl={systemSettings.logoUrl}
-            size="md"
+            size="sm"
             primaryColor={activeTheme?.primary || '#2563eb'}
           />
           <div className="min-w-0">
