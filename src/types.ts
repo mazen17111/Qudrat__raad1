@@ -38,6 +38,7 @@ export interface StudentUser {
   lastLoginAt?: string;
   updatedAt?: string;
   enrolledCourseIds?: string[]; // معرّفات الكورسات المفعلة والمدفوعة لهذا الطالب
+  adminEnrolledUpdatedAt?: string; // تاريخ آخر تعديل إداري للكورسات المفعلة
   customRedMessage?: string; // رسالة مخصصة لكل طالب تظهر له باللون الأحمر
   isRedMessageActive?: boolean; // حالة تفعيل أو إيقاف التنبيه الأحمر (تشغيل / إيقاف)
   certificateIssued?: CertificateData | null; // شهادة الطالب المعتمدة والمصدرة من الإدارة
@@ -338,5 +339,6 @@ export interface SystemSettings {
   logoUrl?: string;
   catalogUpdatedAt?: number;
   cachedStudentsCount?: number;
+  studentsResetAt?: number;
   updatedAt?: string;
 }

@@ -160,7 +160,7 @@ export async function loadAdminStudentsDirectoryIdb(): Promise<StudentUser[]> {
 }
 
 async function writeEnrollmentsToIdb(keys: string[], courseIds: string[]): Promise<void> {
-  if (keys.length === 0 || courseIds.length === 0) return;
+  if (keys.length === 0) return;
   const db = await openPersistentFallbackDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -169,7 +169,11 @@ async function writeEnrollmentsToIdb(keys: string[], courseIds: string[]): Promi
       const store = tx.objectStore(ENROLLMENTS_IDB_STORE);
       const now = Date.now();
       for (const k of keys) {
-        store.put({ courseIds, updatedAt: now }, k);
+        if (courseIds.length === 0) {
+          store.delete(k);
+        } else {
+          store.put({ courseIds, updatedAt: now }, k);
+        }
       }
       tx.oncomplete = () => {
         try { db.close(); } catch {}
@@ -435,23 +439,27 @@ export function saveAccountEnrolledCourses(
   const now = Date.now();
   for (const key of keys) {
     store[key] = { courseIds: normalized, updatedAt: now };
-    if (typeof window !== 'undefined' && normalized.length > 0) {
-      const payload = JSON.stringify(normalized);
-      try {
-        localStorage.setItem(`${STANDALONE_ENROLL_PREFIX}${key}`, payload);
-      } catch {
-        // Reclaim redundant duplicate admin cache if localStorage is saturated so enrollments ALWAYS save
+    if (typeof window !== 'undefined') {
+      if (normalized.length > 0) {
+        const payload = JSON.stringify(normalized);
         try {
-          localStorage.removeItem(ADMIN_STUDENTS_CACHE_KEY);
           localStorage.setItem(`${STANDALONE_ENROLL_PREFIX}${key}`, payload);
+        } catch {
+          // Reclaim redundant duplicate admin cache if localStorage is saturated so enrollments ALWAYS save
+          try {
+            localStorage.removeItem(ADMIN_STUDENTS_CACHE_KEY);
+            localStorage.setItem(`${STANDALONE_ENROLL_PREFIX}${key}`, payload);
+          } catch {}
+        }
+      } else {
+        try {
+          localStorage.removeItem(`${STANDALONE_ENROLL_PREFIX}${key}`);
         } catch {}
       }
     }
   }
   writeJsonRecord(PERSISTENT_ENROLLMENTS_KEY, store);
-  if (normalized.length > 0) {
-    void writeEnrollmentsToIdb(keys, normalized);
-  }
+  void writeEnrollmentsToIdb(keys, normalized);
 
   // Also keep the persistent profile backup synchronized for this exact account
   const accounts = readJsonRecord<StudentUser>(PERSISTENT_ACCOUNTS_KEY);
@@ -544,9 +552,25 @@ export function getAccountEnrolledCourses(identity: StudentIdentityKeysInput): s
 export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
   const localIds = getAccountEnrolledCourses(user);
   const remoteIds = normalizeCourseIds(user.enrolledCourseIds);
-  const combinedCourses = normalizeCourseIds([...remoteIds, ...localIds]);
 
-  if (combinedCourses.length > 0) {
+  // Respect explicit admin enrollment edits (including course removals) when newer than local enrollment cache
+  const adminEnrolledMs = parseTimestampMs(user.adminEnrolledUpdatedAt);
+  let maxLocalEnrollMs = 0;
+  if (adminEnrolledMs > 0) {
+    const store = readJsonRecord<EnrollmentRecord>(PERSISTENT_ENROLLMENTS_KEY);
+    for (const k of buildIdentityKeys(user)) {
+      const rec = store[k];
+      if (rec && typeof rec.updatedAt === 'number' && rec.updatedAt > maxLocalEnrollMs) {
+        maxLocalEnrollMs = rec.updatedAt;
+      }
+    }
+  }
+  const adminOverrideEnrollments = adminEnrolledMs > 0 && adminEnrolledMs >= maxLocalEnrollMs;
+  const combinedCourses = adminOverrideEnrollments
+    ? remoteIds
+    : normalizeCourseIds([...remoteIds, ...localIds]);
+
+  if (adminOverrideEnrollments || combinedCourses.length > 0) {
     saveAccountEnrolledCourses(user, combinedCourses);
   }
 
@@ -1259,6 +1283,81 @@ export function purgePersistentAccountData(identity: StudentIdentityKeysInput): 
   }
 
   removeStudentFromLocalDirectory(identity);
+}
+
+/**
+ * Completely wipes ALL admin & student fallback caches (localStorage + IndexedDB) when resetting all student accounts to 0.
+ */
+export async function wipeAllAdminStudentsCachesCompletely(): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      const exactKeys = [
+        ADMIN_STUDENTS_CACHE_KEY,
+        PERSISTENT_ADMIN_STUDENTS_KEY,
+        PERSISTENT_ACCOUNTS_KEY,
+        PERSISTENT_ENROLLMENTS_KEY,
+        PERSISTENT_STUDENTS_COUNT_KEY,
+        ADMIN_STUDENTS_PINNED_KEY,
+        ADMIN_STUDENTS_DIRECTORY_LOADED_KEY,
+        'raad_cached_admin_students_at',
+        'raad_last_firestore_users_count_v1',
+        'raad_cached_admin_users_count_checked_at_v1',
+        'raad_cached_tg_profiles',
+        'raad_telegram_user_cache',
+        'raad_telegram_pending_sync',
+        'raad_student_auth_session',
+        'raad_student_session',
+      ];
+      exactKeys.forEach((k) => {
+        try {
+          localStorage.removeItem(k);
+        } catch {}
+      });
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (
+          key &&
+          (key.startsWith(STANDALONE_ENROLL_PREFIX) ||
+            key.startsWith(PERSISTENT_STORAGE_PREFIX) ||
+            key.startsWith('raad_user_profile_fetched_at_'))
+        ) {
+          localStorage.removeItem(key);
+        }
+      }
+    } catch {}
+  }
+
+  const idb = await openPersistentFallbackDb();
+  if (idb) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = idb.transaction([ADMIN_DIR_IDB_STORE, ENROLLMENTS_IDB_STORE], 'readwrite');
+        tx.objectStore(ADMIN_DIR_IDB_STORE).clear();
+        tx.objectStore(ENROLLMENTS_IDB_STORE).clear();
+        tx.oncomplete = () => {
+          try { idb.close(); } catch {}
+          resolve();
+        };
+        tx.onerror = () => {
+          try { idb.close(); } catch {}
+          resolve();
+        };
+      } catch {
+        try { idb.close(); } catch {}
+        resolve();
+      }
+    });
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent(STUDENTS_DIRECTORY_UPDATED_EVENT, {
+          detail: { students: [], count: 0, action: 'remove' },
+        })
+      );
+    } catch {}
+  }
 }
 
 let expressStudentsDirUnavailable = false;

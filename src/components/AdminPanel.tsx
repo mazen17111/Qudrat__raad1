@@ -140,6 +140,7 @@ import {
   queuePendingCatalogDelete,
   queuePendingCatalogDoc,
   queuePendingNotificationsSync,
+  queuePendingUserPatch,
 } from '../utils/firestoreSyncQueue';
 import {
   loadCachedNotifications,
@@ -155,6 +156,7 @@ import {
   BannedAccountMetaEntry,
   CACHED_BANNED_ACCOUNTS_SYNCED_AT_KEY,
   checkLocalStudentLifecycle,
+  clearAllLifecycleRegistriesLocal,
   confirmKeepBanInLocalCaches,
   ensureLegacyBansResetOnce,
   isBanDocEffectiveAfterReset,
@@ -186,6 +188,7 @@ import {
   saveAdminStudentsDirectory,
   savePersistentStudentProfile,
   subscribeStudentsDirectory,
+  wipeAllAdminStudentsCachesCompletely,
 } from '../utils/studentPersistenceFallback';
 import {
   collection,
@@ -404,6 +407,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   });
   const lastPersistedGlobalCountRef = useRef<number>(systemSettings.cachedStudentsCount || 0);
   useEffect(() => {
+    const resetAt = Number(systemSettings.studentsResetAt) || 0;
+    if (resetAt > 0) {
+      let lastApplied = 0;
+      try {
+        lastApplied = Number(localStorage.getItem('raad_applied_students_reset_at_v1') || '0');
+      } catch {}
+      if (resetAt > lastApplied) {
+        try {
+          localStorage.setItem('raad_applied_students_reset_at_v1', String(resetAt));
+        } catch {}
+        studentsRef.current = [];
+        setStudents([]);
+        setStableStudentCount(0);
+        setHasLoadedStudentsDir(false);
+        hasLoadedStudentsDirRef.current = false;
+        setBannedAccountsList([]);
+        setExamAttempts([]);
+        lastPersistedGlobalCountRef.current = 0;
+        void wipeAllAdminStudentsCachesCompletely();
+        clearAllLifecycleRegistriesLocal();
+        persistStudentsCountFloor(0, true);
+        saveSyncedFirestoreCountMeta(0, 0, 0);
+      }
+    }
     const incomingGlobalCount = Number(systemSettings.cachedStudentsCount || 0);
     if (incomingGlobalCount > 0) {
       lastPersistedGlobalCountRef.current = Math.max(
@@ -412,8 +439,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       );
       persistStudentsCountFloor(incomingGlobalCount);
       setStableStudentCount((prev) => Math.max(prev, incomingGlobalCount));
+    } else if (systemSettings.studentsResetAt && incomingGlobalCount === 0) {
+      lastPersistedGlobalCountRef.current = 0;
+      setStableStudentCount(0);
     }
-  }, [systemSettings.cachedStudentsCount]);
+  }, [systemSettings.cachedStudentsCount, systemSettings.studentsResetAt]);
+
+  const [isResettingAllStudents, setIsResettingAllStudents] = useState(false);
 
   const studentsRef = useRef<StudentUser[]>(students);
   const serverDirectoryVersionRef = useRef<number>(0);
@@ -421,6 +453,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Hydrate full uncompacted student list from IndexedDB on mount if richer than localStorage (0 Firestore reads)
   useEffect(() => {
     let cancelled = false;
+    if (systemSettings.studentsResetAt && Number(systemSettings.cachedStudentsCount || 0) === 0) {
+      return;
+    }
     void loadAdminStudentsDirectoryIdb().then((idbList) => {
       if (cancelled || !Array.isArray(idbList) || idbList.length === 0) return;
       const activeIdb = filterActiveStudentsList(idbList);
@@ -442,10 +477,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [systemSettings.studentsResetAt, systemSettings.cachedStudentsCount]);
 
   useEffect(() => {
     studentsRef.current = students;
+    if (systemSettings.studentsResetAt && Number(systemSettings.cachedStudentsCount || 0) === 0 && students.length === 0) {
+      setStableStudentCount(0);
+      return;
+    }
     const savedFsMeta = readSyncedFirestoreCountMeta();
     const expectedFloor = Math.max(
       loadCachedStudentsCount(systemSettings.cachedStudentsCount || 0),
@@ -460,7 +499,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } else if (students.length > 0 || expectedFloor > 0) {
       setStableStudentCount((prev) => Math.max(prev, students.length, expectedFloor));
     }
-  }, [students]);
+  }, [students, systemSettings.studentsResetAt, systemSettings.cachedStudentsCount]);
 
   // Live sync whenever a student logs in, registers, or is deleted locally or in another browser tab
   useEffect(() => {
@@ -888,13 +927,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Helper to filter out deleted/permanently banned students and normalize legacy pre-reset block flags
+  // Helper to filter out deleted/permanently banned/pre-reset students and normalize legacy pre-reset block flags
   const filterActiveStudentsList = (rawList: StudentUser[]): StudentUser[] => {
     ensureLegacyBansResetOnce();
+    const resetCutoffMs = Number(systemSettings.studentsResetAt) || 0;
     const activeList: StudentUser[] = [];
     for (const rawUser of rawList) {
       if (!rawUser || !rawUser.id) continue;
       const u = normalizeStudentPostBanReset(rawUser);
+      if (resetCutoffMs > 0) {
+        const createdMs = parseIsoTimestampMs(u.createdAt);
+        if (createdMs === 0 || createdMs <= resetCutoffMs) {
+          continue;
+        }
+      }
       if (u.isDeleted && isBanDocEffectiveAfterReset({ deletedAt: u.deletedAt, keptBannedAfterReset: u.keptBannedAfterReset })) {
         continue;
       }
@@ -940,18 +986,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     statePatch: Partial<StudentUser>,
     firestorePatch: Record<string, any> = statePatch
   ) => {
+    const nowIso = new Date().toISOString();
+    const isEnrollmentEdit = Array.isArray(statePatch.enrolledCourseIds);
+    const enrichedStatePatch: Partial<StudentUser> = {
+      ...statePatch,
+      updatedAt: nowIso,
+      ...(isEnrollmentEdit ? { adminEnrolledUpdatedAt: nowIso } : {}),
+    };
+    const enrichedFirestorePatch: Record<string, any> = {
+      ...firestorePatch,
+      updatedAt: nowIso,
+      ...(isEnrollmentEdit ? { adminEnrolledUpdatedAt: nowIso } : {}),
+    };
+
     let updatedStudentRef: StudentUser | undefined;
     const nextStudents = studentsRef.current.map((s) => {
       if (s.id === studentId) {
-        const nextStudent = { ...s, ...statePatch };
+        const nextStudent = { ...s, ...enrichedStatePatch };
         updatedStudentRef = nextStudent;
-        if (Array.isArray(statePatch.enrolledCourseIds)) {
-          saveAccountEnrolledCourses(nextStudent, statePatch.enrolledCourseIds);
+        if (isEnrollmentEdit) {
+          saveAccountEnrolledCourses(nextStudent, statePatch.enrolledCourseIds!);
         }
         savePersistentStudentProfile(nextStudent);
         pushStudentToServerDirectorySilent(nextStudent, {
           fromAdmin: true,
-          replaceEnrollments: Array.isArray(statePatch.enrolledCourseIds),
+          replaceEnrollments: isEnrollmentEdit,
         });
         if (nextStudent.telegramId) {
           saveCachedTelegramUser(nextStudent);
@@ -961,7 +1020,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             body: JSON.stringify({
               telegramId: nextStudent.telegramId,
               user: nextStudent,
-              replaceEnrollments: Array.isArray(statePatch.enrolledCourseIds),
+              replaceEnrollments: isEnrollmentEdit,
             }),
           }).catch(() => {});
         }
@@ -972,18 +1031,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     updateLocalStudents(() => nextStudents, updatedStudentRef);
 
     const cleanFirestorePatch: Record<string, any> = {};
-    for (const [k, v] of Object.entries(firestorePatch)) {
+    for (const [k, v] of Object.entries(enrichedFirestorePatch)) {
       if (v !== undefined) {
         cleanFirestorePatch[k] = v;
       }
     }
 
     if (!studentId.startsWith('tg_')) {
-      await runResilientFirestoreWrite(
-        () => updateDoc(doc(db, 'users', studentId), cleanFirestorePatch),
-        OperationType.UPDATE,
-        `users/${studentId}`
+      const cleanFullUser: Record<string, any> = {};
+      if (updatedStudentRef) {
+        for (const [k, v] of Object.entries(updatedStudentRef)) {
+          if (v !== undefined) cleanFullUser[k] = v;
+        }
+      }
+      const mergePayload = { ...cleanFullUser, ...cleanFirestorePatch };
+      const writeRes = await runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'users', studentId), mergePayload, { merge: true }),
+        OperationType.WRITE,
+        `users/${studentId}`,
+        6500
       );
+      if (!writeRes.synced) {
+        queuePendingUserPatch({ userId: studentId, fields: cleanFirestorePatch });
+      }
     } else if (!isQuotaExceededActive()) {
       const tgVal = String(
         updatedStudentRef?.telegramId || studentId.replace(/^tg_/, '')
@@ -996,11 +1066,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ]);
           if (tgSnap && !tgSnap.empty) {
             const targetDocId = tgSnap.docs[0].id;
-            await runResilientFirestoreWrite(
-              () => updateDoc(doc(db, 'users', targetDocId), cleanFirestorePatch),
-              OperationType.UPDATE,
-              `users/${targetDocId}`
+            const tgWriteRes = await runResilientFirestoreWrite(
+              () => setDoc(doc(db, 'users', targetDocId), cleanFirestorePatch, { merge: true }),
+              OperationType.WRITE,
+              `users/${targetDocId}`,
+              6500
             );
+            if (!tgWriteRes.synced) {
+              queuePendingUserPatch({ userId: targetDocId, fields: cleanFirestorePatch });
+            }
           } else if (updatedStudentRef) {
             const cleanFullUser: Record<string, any> = {};
             for (const [k, v] of Object.entries({ ...updatedStudentRef, ...cleanFirestorePatch })) {
@@ -1009,7 +1083,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             await runResilientFirestoreWrite(
               () => setDoc(doc(db, 'users', studentId), cleanFullUser, { merge: true }),
               OperationType.WRITE,
-              `users/${studentId}`
+              `users/${studentId}`,
+              6500
             );
           }
         } catch {}
@@ -1017,21 +1092,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Persist global system settings immediately locally + broadcast to App.tsx + resilient Firestore merge
+  // Persist global system settings immediately locally + broadcast cross-tab/cross-browser + resilient Firestore merge
   const persistGlobalSettingsPatch = async (patch: Record<string, any>): Promise<boolean> => {
+    const nowMs = Date.now();
+    const versionedPatch = {
+      ...patch,
+      updatedAt: patch.updatedAt || new Date(nowMs).toISOString(),
+    };
+    let mergedSettingsPayload: Record<string, any> = { ...systemSettings, ...versionedPatch };
     try {
       const raw = localStorage.getItem('raad_cached_system_settings');
       const existing = raw ? JSON.parse(raw) : {};
-      const merged = { ...systemSettings, ...existing, ...patch };
-      localStorage.setItem('raad_cached_system_settings', JSON.stringify(merged));
+      mergedSettingsPayload = { ...systemSettings, ...existing, ...versionedPatch };
+      localStorage.setItem('raad_cached_system_settings', JSON.stringify(mergedSettingsPayload));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
-          new CustomEvent('raad-system-settings-updated', { detail: merged })
+          new CustomEvent('raad-system-settings-updated', { detail: mergedSettingsPayload })
         );
+        if (typeof BroadcastChannel !== 'undefined') {
+          try {
+            const bc = new BroadcastChannel('raad_platform_settings_sync_v1');
+            bc.postMessage({ settings: mergedSettingsPayload, version: nowMs });
+            bc.close();
+          } catch {}
+        }
+        fetch('/api/platform-sync/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({ settings: mergedSettingsPayload, version: nowMs }),
+        }).catch(() => {});
       }
     } catch {}
     const res = await runResilientFirestoreWrite(
-      () => setDoc(doc(db, 'system_settings', 'global'), patch, { merge: true }),
+      () => setDoc(doc(db, 'system_settings', 'global'), versionedPatch, { merge: true }),
       OperationType.WRITE,
       'system_settings/global'
     );
@@ -1516,6 +1610,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const firestoreCount = Number(countSnap.data()?.count ?? 0);
       // Persist authoritative server count immediately so reloads keep the real count even if full docs fetch fails
       persistStudentsCountFloor(firestoreCount, firestoreCount === 0);
+      if (firestoreCount === 0) {
+        studentsRef.current = [];
+        setStudents([]);
+        setStableStudentCount(0);
+        adminStudentsSyncedThisSession = true;
+        hasLoadedStudentsDirRef.current = true;
+        setHasLoadedStudentsDir(true);
+        markAdminStudentsDirectoryLoaded(true);
+        setStudentsQuotaBlockedNotice(false);
+        setStudentsRefreshError(null);
+        saveAdminStudentsDirectory([], {
+          emit: false,
+          allowEmpty: true,
+          markDirectoryLoaded: true,
+          authoritative: true,
+        });
+        saveSyncedFirestoreCountMeta(0, 0, 0);
+        syncGlobalStudentCountIfChanged(0);
+        try {
+          localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+        } catch {}
+        return { count: 0, ok: true };
+      }
       if (firestoreCount > 0) {
         setStableStudentCount((prev) => Math.max(prev, firestoreCount));
       }
@@ -1751,8 +1868,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         bypassCooldown: true,
       });
 
-      // Fallback local rescue if directory still appears smaller or empty after remote attempt
-      if (studentsRef.current.length <= 2) {
+      // Fallback local rescue if directory still appears smaller or empty after remote attempt (never rescue if server confirmed 0)
+      if (!(syncRes.ok && syncRes.count === 0) && studentsRef.current.length <= 2) {
         const [idbDir, idbSnap] = await Promise.all([
           loadAdminStudentsDirectoryIdb().catch(() => [] as StudentUser[]),
           getDocsFromCache(collection(db, 'users')).catch(() => null),
@@ -1947,6 +2064,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   snap.firestoreCount !== null
                     ? mergeAuthoritativeRemoteStudents(snap.students)
                     : filterActiveStudentsList(getAllLocalFallbackStudents(snap.students));
+                if (payload.reason === 'reset') {
+                  studentsRef.current = [];
+                  setStudents([]);
+                  setStableStudentCount(0);
+                  setBannedAccountsList([]);
+                  void wipeAllAdminStudentsCachesCompletely();
+                  return;
+                }
                 if (nextList.length === 0 && studentsRef.current.length > 0) return;
                 if (
                   payload.reason !== 'purge' &&
@@ -2281,17 +2406,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Toggle VIP directly
   const executeToggleVip = async (student: StudentUser) => {
     const willBeVip = !student.isVip;
-    const patch: Partial<StudentUser> = {
-      isVip: willBeVip,
-      isUnlimited: willBeVip,
-      subscriptionStatus: willBeVip ? 'vip' : 'unspecified',
+    const nowIso = new Date().toISOString();
+    const statePatch: Partial<StudentUser> = willBeVip
+      ? {
+          isVip: true,
+          isUnlimited: true,
+          daysAllowed: 0,
+          subscriptionStatus: 'vip',
+          subscriptionStartDate: nowIso,
+          subscriptionEndDate: '',
+          isCounterPaused: false,
+          pausedRemainingDays: 0,
+          pausedAt: undefined,
+        }
+      : {
+          isVip: false,
+          isUnlimited: false,
+          daysAllowed: 0,
+          subscriptionStatus: 'unspecified',
+          subscriptionStartDate: '',
+          subscriptionEndDate: '',
+          isCounterPaused: false,
+          pausedRemainingDays: 0,
+          pausedAt: undefined,
+        };
+    const firestorePatch: Record<string, any> = {
+      ...statePatch,
+      pausedAt: null,
     };
     notifySave(
       willBeVip
         ? `تمت ترقية الطالب "${student.name}" إلى VIP ماسي 👑!`
         : `تم إلغاء وضع VIP للطالب "${student.name}" بنجاح.`
     );
-    await persistStudentPatch(student.id, patch);
+    await persistStudentPatch(student.id, statePatch, firestorePatch);
   };
 
   const handleToggleVip = (student: StudentUser) => {
@@ -3370,7 +3518,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // 8.1. Save Platform Custom Logo & Favicon
+  // 8.1. Save Platform Custom Logo
   const executeSaveLogo = async () => {
     const cleanedLogo = platformLogoUrl.trim();
     const nowIso = new Date().toISOString();
@@ -3381,11 +3529,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         } else {
           localStorage.removeItem('raad_platform_logo_url');
         }
-        const targetFavicon = cleanedLogo || DEFAULT_PLATFORM_LOGO_URL;
-        const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
-        iconLinks.forEach((link) => {
-          link.href = targetFavicon;
-        });
       } catch (e) {}
     }
 
@@ -5888,11 +6031,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           } else {
             localStorage.removeItem('raad_platform_logo_url');
           }
-          const targetFavicon = cleanedPlatformLogo || DEFAULT_PLATFORM_LOGO_URL;
-          const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
-          iconLinks.forEach((link) => {
-            link.href = targetFavicon;
-          });
         } catch {}
       }
       const resolvedLoginLogoUrl =
@@ -6725,6 +6863,120 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <span className="px-2 py-0.5 rounded-lg bg-rose-950/70 border border-rose-500/40 text-[11px] tabular-nums">
                         {bannedAccountsList.length}
                       </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isResettingAllStudents}
+                      onClick={() => {
+                        requestUnifiedSaveConfirmation({
+                          title: 'تصفير جميع حسابات الطلاب نهائياً',
+                          actionSummary: 'حذف كافة حسابات الطلاب وإرجاع العداد إلى 0 في قاعدة البيانات وكافة الأجهزة، مع إتاحة إعادة التسجيل بالبريد أو تليجرام من الصفر.',
+                          details: [
+                            { label: 'عدد الحسابات الحالية', value: `${totalStudentsDisplay} طالب` },
+                            { label: 'النتيجة بعد التأكيد', value: '0 طالب مسجل' },
+                          ],
+                          confirmButtonLabel: 'حفظ الآن وتصفير الحسابات',
+                          onConfirm: async () => {
+                            if (isResettingAllStudents) return;
+                            setIsResettingAllStudents(true);
+                            const resetTs = Date.now();
+                            const resetIso = new Date(resetTs).toISOString();
+                            try {
+                              studentsRef.current = [];
+                              setStudents([]);
+                              setStableStudentCount(0);
+                              setHasLoadedStudentsDir(false);
+                              hasLoadedStudentsDirRef.current = false;
+                              setBannedAccountsList([]);
+                              setExamAttempts([]);
+                              setExpandedStudentId(null);
+                              setStudentsRefreshError(null);
+                              setStudentsQuotaBlockedNotice(false);
+                              lastPersistedGlobalCountRef.current = 0;
+                              adminStudentsSyncedThisSession = true;
+                              adminBannedAccountsSyncedThisSession = true;
+                              syncedAdminStudentAttemptIds.clear();
+
+                              await wipeAllAdminStudentsCachesCompletely();
+                              clearAllLifecycleRegistriesLocal();
+                              try {
+                                localStorage.removeItem(ADMIN_ATTEMPTS_CACHE_KEY);
+                                localStorage.removeItem('raad_pending_firestore_sync_v1');
+                                for (let i = localStorage.length - 1; i >= 0; i--) {
+                                  const k = localStorage.key(i);
+                                  if (
+                                    k &&
+                                    (k.startsWith('raad_exam_attempts') ||
+                                      k.startsWith('raad_student_folders') ||
+                                      k.startsWith('raad_lesson_progress_') ||
+                                      k.startsWith('raad_student_course_theme_') ||
+                                      k.startsWith('raad_read_notifications_'))
+                                  ) {
+                                    localStorage.removeItem(k);
+                                  }
+                                }
+                              } catch {}
+                              try {
+                                localStorage.setItem('raad_applied_students_reset_at_v1', String(resetTs));
+                              } catch {}
+                              persistStudentsCountFloor(0, true);
+                              saveSyncedFirestoreCountMeta(0, 0, 0);
+
+                              await fetch('/api/students-directory/reset', {
+                                method: 'POST',
+                                keepalive: true,
+                              }).catch(() => {});
+
+                              if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                                for (const colName of [
+                                  'users',
+                                  'banned_emails',
+                                  'exam_attempts',
+                                  'telegram_login_sessions',
+                                  'folders',
+                                  'folder_questions',
+                                ] as const) {
+                                  try {
+                                    const snap = await Promise.race([
+                                      getDocs(collection(db, colName)),
+                                      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 9000)),
+                                    ]);
+                                    if (snap && !snap.empty) {
+                                      const docRefs = snap.docs.map((d) => d.ref);
+                                      for (let idx = 0; idx < docRefs.length; idx += 400) {
+                                        const chunk = docRefs.slice(idx, idx + 400);
+                                        const batch = writeBatch(db);
+                                        chunk.forEach((ref) => batch.delete(ref));
+                                        await runResilientFirestoreWrite(
+                                          () => batch.commit(),
+                                          OperationType.DELETE,
+                                          `${colName}/batch_reset`,
+                                          8000
+                                        );
+                                      }
+                                    }
+                                  } catch {}
+                                }
+                              }
+
+                              await persistGlobalSettingsPatch({
+                                cachedStudentsCount: 0,
+                                studentsResetAt: resetTs,
+                                updatedAt: resetIso,
+                              });
+                              notifySave('تم تصفير جميع حسابات الطلاب نهائياً وعودة العداد إلى 0 بنجاح!');
+                            } finally {
+                              setIsResettingAllStudents(false);
+                            }
+                          },
+                        });
+                      }}
+                      className="text-xs px-3.5 py-2.5 rounded-2xl border font-black inline-flex items-center gap-2 bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border-rose-500/50 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      title="حذف جميع حسابات الطلاب وإرجاع العداد إلى 0 للبدء من جديد"
+                    >
+                      <RotateCcw className={`w-4 h-4 text-rose-400 shrink-0 ${isResettingAllStudents ? 'animate-spin' : ''}`} />
+                      <span>{isResettingAllStudents ? 'جاري التصفير...' : 'تصفير جميع حسابات الطلاب'}</span>
                     </button>
 
                     <button
@@ -7800,7 +8052,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </h3>
                     <p className="text-xs text-slate-400">
                       {lockSettings.isPlatformLocked
-                        ? 'المنصة مغلقة أمام الطلاب (باستثناء الطلاب المحددين في الاستثناءات)'
+                        ? 'المنصة مغلقة فوراً أمام جميع الطلاب والزوار بدون أي استثناء حتى فتحها من لوحة التحكم'
                         : 'المنصة متاحة لجميع الطلاب المشتركين'}
                     </p>
                   </div>
@@ -9644,10 +9896,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <BrandLogo customLogoUrl={platformLogoUrl || systemSettings.logoUrl} size="sm" primaryColor="#059669" />
                   <div>
                     <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
-                      <span>شعار وهوية المنصة (اللوجو والأيقونة لجميع المتصفحات)</span>
+                      <span>شعار وهوية المنصة (الشعار الأساسي داخل المنصة)</span>
                     </h3>
                     <p className="text-xs text-slate-400">
-                      يظهر هذا الشعار لجميع الطلاب عند فتح المنصة من أي متصفح وفي علامة التبويب وعند تشغيل الفيديو كصورة مصغرة
+                      يظهر هذا الشعار الرسمي داخل صفحات المنصة وشاشات القفل والترحيب لجميع الطلاب دون التأثير على أيقونة علامة التبويب في المتصفح
                     </p>
                   </div>
                 </div>

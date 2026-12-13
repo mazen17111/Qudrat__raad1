@@ -3517,6 +3517,40 @@ app.post('/api/students-directory', (req: Request, res: Response) => {
   }
 });
 
+// Admin Full Student Accounts Reset ("تصفير جميع حسابات الطلاب"): wipes server student/telegram/lifecycle caches cleanly
+app.post('/api/students-directory/reset', (_req: Request, res: Response) => {
+  try {
+    studentsDirectoryCache.clear();
+    telegramUsersCache.clear();
+    studentLifecycleRegistry.permanentBans = { emails: {}, telegramIds: {}, userIds: {} };
+    studentLifecycleRegistry.normalDeletes = { emails: {}, telegramIds: {}, userIds: {} };
+    studentLifecycleRegistry.bannedAccountsMeta = {};
+    lastServerFirestoreUsersCount = 0;
+    lastServerFirestoreSyncedCount = 0;
+    lastServerFirestoreCountCheckAt = Date.now();
+    try {
+      const tmpTg = `${telegramUsersCachePath}.tmp`;
+      fs.writeFileSync(tmpTg, JSON.stringify({}), 'utf8');
+      fs.renameSync(tmpTg, telegramUsersCachePath);
+    } catch {}
+    try {
+      const tgSessionsPath = path.join(uploadBaseDir, '.telegram-sessions.json');
+      if (fs.existsSync(tgSessionsPath)) {
+        const tmpSess = `${tgSessionsPath}.tmp`;
+        fs.writeFileSync(tmpSess, JSON.stringify({}), 'utf8');
+        fs.renameSync(tmpSess, tgSessionsPath);
+      }
+    } catch {}
+    saveServerStudentsDirectory();
+    saveStudentLifecycleRegistry();
+    saveServerStudentsSyncMeta();
+    broadcastStudentsDirectoryUpdate('reset');
+    res.json({ ok: true, count: 0, version: studentsDirectoryVersion, firestoreCount: 0 });
+  } catch {
+    res.status(500).json({ ok: false });
+  }
+});
+
 // Shared fallback unified catalog snapshot (helps brand-new devices load real courses/content even during Firestore daily quota exhaustion)
 const catalogSnapshotFilePath = path.join(uploadBaseDir, 'catalog_snapshot.json');
 interface ServerCatalogSnapshot {
@@ -3547,14 +3581,16 @@ let serverCatalogSnapshotCache: ServerCatalogSnapshot | null = (() => {
 })();
 
 const platformSyncSseClients = new Set<Response>();
+let platformSettingsSnapshot: any = null;
 const platformSyncVersions = {
   catalogVersion: Number(serverCatalogSnapshotCache?.version) || 0,
   notificationsVersion: 0,
   coversVersion: 0,
+  settingsVersion: 0,
 };
 
 function broadcastPlatformSyncUpdate(
-  kind: 'catalog' | 'notifications' | 'covers',
+  kind: 'catalog' | 'notifications' | 'covers' | 'settings',
   version: number
 ) {
   const safeVer = Math.max(Number(version) || Date.now(), 1);
@@ -3564,6 +3600,8 @@ function broadcastPlatformSyncUpdate(
     platformSyncVersions.notificationsVersion = Math.max(platformSyncVersions.notificationsVersion, safeVer);
   } else if (kind === 'covers') {
     platformSyncVersions.coversVersion = Math.max(platformSyncVersions.coversVersion, safeVer);
+  } else if (kind === 'settings') {
+    platformSyncVersions.settingsVersion = Math.max(platformSyncVersions.settingsVersion, safeVer);
   }
 
   if (platformSyncSseClients.size === 0) return;
@@ -3571,6 +3609,7 @@ function broadcastPlatformSyncUpdate(
     type: 'sync',
     kind,
     ...platformSyncVersions,
+    ...(kind === 'settings' && platformSettingsSnapshot ? { settingsSnapshot: platformSettingsSnapshot } : {}),
   });
   platformSyncSseClients.forEach((clientRes) => {
     try {
@@ -3581,11 +3620,40 @@ function broadcastPlatformSyncUpdate(
   });
 }
 
+app.get('/api/platform-sync/settings', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    settingsVersion: platformSyncVersions.settingsVersion,
+    settings: platformSettingsSnapshot,
+  });
+});
+
+app.post('/api/platform-sync/settings', (req: Request, res: Response) => {
+  try {
+    const incoming = req.body?.settings && typeof req.body.settings === 'object' ? req.body.settings : req.body;
+    if (!incoming || typeof incoming !== 'object') {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const ver = Number(req.body?.version) || Date.now();
+    platformSettingsSnapshot = {
+      ...(platformSettingsSnapshot || {}),
+      ...incoming,
+    };
+    broadcastPlatformSyncUpdate('settings', ver);
+    res.json({ ok: true, settingsVersion: platformSyncVersions.settingsVersion });
+  } catch {
+    res.status(400).json({ ok: false });
+  }
+});
+
 app.get('/api/platform-sync/meta', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
     ...platformSyncVersions,
+    ...(platformSettingsSnapshot ? { settingsSnapshot: platformSettingsSnapshot } : {}),
   });
 });
 

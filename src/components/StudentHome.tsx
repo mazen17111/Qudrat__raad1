@@ -17,14 +17,12 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ShieldAlert,
   Flame,
   AlertTriangle,
   Lock,
   Layers,
   HelpCircle,
   Download,
-  Wrench,
   MessageCircle,
   Calendar,
   Infinity as InfinityIcon,
@@ -44,6 +42,10 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
+import {
+  PlatformAccessLockScreen,
+  getStudentAccessLockState,
+} from './PlatformAccessLockScreen';
 import { ExamCountdownCard } from './ExamCountdownCard';
 import { LessonStudyTimer } from './LessonStudyTimer';
 import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
@@ -54,7 +56,6 @@ import {
   getBackgroundSurfacePalette,
 } from '../utils/backgroundTheme';
 import { useDialect } from '../utils/dialect';
-import { isStudentBlockedAfterReset } from '../utils/studentAccountLifecycle';
 import {
   StudentUser,
   SystemSettings,
@@ -158,53 +159,6 @@ interface StudentHomeProps {
   onRetryCatalogSync?: () => void;
 }
 
-interface SupervisorContactButtonsProps {
-  settings: SystemSettings;
-  studentName: string;
-  contextText: string;
-}
-
-const SupervisorContactButtons: React.FC<SupervisorContactButtonsProps> = ({
-  settings,
-  studentName,
-  contextText,
-}) => {
-  const rawWhatsapp = settings.whatsappNumber || '966500000000';
-  const cleanWhatsapp = rawWhatsapp.replace(/[^0-9]/g, '') || '966500000000';
-  const rawTelegram = settings.telegramUsername || '@raad_aksam';
-  const cleanTelegram = rawTelegram.replace(/^@/, '').trim() || 'raad_aksam';
-
-  const whatsappMsg = `السلام عليكم، أتواصل معك بخصوص منصة أقسام رعد (${contextText}) - الطالب: ${studentName}`;
-  const whatsappUrl = `https://wa.me/${cleanWhatsapp}?text=${encodeURIComponent(whatsappMsg)}`;
-  const telegramUrl = `https://t.me/${cleanTelegram}`;
-
-  return (
-    <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full max-w-md mx-auto pt-3">
-      {/* WhatsApp Button */}
-      <a
-        href={whatsappUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex-1 w-full flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs md:text-sm shadow-xl shadow-emerald-600/30 transition transform hover:scale-[1.02]"
-      >
-        <MessageCircle className="w-5 h-5 fill-current shrink-0" />
-        <span>تواصل واتساب ({rawWhatsapp})</span>
-      </a>
-
-      {/* Telegram Button */}
-      <a
-        href={telegramUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex-1 w-full flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs md:text-sm shadow-xl shadow-sky-600/30 transition transform hover:scale-[1.02]"
-      >
-        <Send className="w-4 h-4 shrink-0" />
-        <span>تواصل تليجرام ({rawTelegram.startsWith('@') ? rawTelegram : `@${rawTelegram}`})</span>
-      </a>
-    </div>
-  );
-};
-
 const MemoSectionButton = React.memo<{
   sec: SectionItem;
   idx: number;
@@ -265,28 +219,29 @@ const MemoResourceRow = React.memo<{
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
   primaryColor?: string;
+  accentColor?: string;
   onSelect: (id: string) => void;
-}>(({ res, idx, isSelected, isDarkMode, bgSurface, primaryColor = '#2563eb', onSelect }) => (
+}>(({ res, idx, isSelected, isDarkMode, bgSurface, primaryColor = '#2563eb', accentColor = '#38bdf8', onSelect }) => (
   <button
     type="button"
     onClick={() => onSelect(res.id)}
-    title={res.title}
-    className={`raad-list-row w-full text-right px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
+    title={res.description ? `${res.title} — ${res.description}` : res.title}
+    data-active-menu-item={isSelected ? 'true' : undefined}
+    data-preserve-colors={isSelected ? 'true' : undefined}
+    className={`relative px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition flex items-center gap-2 cursor-pointer border shrink-0 whitespace-nowrap ${
       isSelected
-        ? isDarkMode
-          ? 'text-white border-r-4'
-          : 'text-slate-950 bg-blue-50/90 border-blue-500 border-r-4'
+        ? 'text-white shadow-sm'
         : bgSurface
         ? 'hover:opacity-95'
         : isDarkMode
-        ? 'bg-[#0b1120]/80 border-slate-800/80 text-slate-300 hover:border-slate-600 hover:bg-[#101726]'
-        : 'bg-slate-50/80 border-slate-200/80 text-slate-800 hover:bg-white hover:border-slate-300'
+        ? 'bg-[#101726]/90 border-slate-800/80 text-slate-300 hover:text-white hover:border-slate-600'
+        : 'bg-slate-50 text-slate-700 hover:text-slate-950 hover:bg-white border-slate-200'
     }`}
     style={
       isSelected
         ? {
-            backgroundColor: isDarkMode ? `${primaryColor}20` : undefined,
-            borderColor: primaryColor,
+            backgroundColor: primaryColor,
+            borderColor: accentColor,
           }
         : bgSurface
         ? {
@@ -297,37 +252,18 @@ const MemoResourceRow = React.memo<{
         : undefined
     }
   >
-    <div className="flex items-center gap-2.5 truncate min-w-0">
-      <span
-        className={`w-6 h-6 rounded-lg text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 ${
-          isSelected
-            ? 'text-white'
-            : isDarkMode
-            ? 'bg-slate-800 text-slate-300'
-            : 'bg-white text-slate-700 border border-slate-200'
-        }`}
-        style={isSelected ? { backgroundColor: primaryColor } : undefined}
-      >
-        {String(res.order || idx + 1).padStart(2, '0')}
-      </span>
-      <div className="truncate min-w-0">
-        <div className={`truncate font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-          {res.title}
-        </div>
-        {res.description && (
-          <div className={`text-[10px] font-medium mt-0.5 truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-            {res.description}
-          </div>
-        )}
-      </div>
-    </div>
-
-    <ChevronLeft
-      className={`w-4 h-4 shrink-0 transition-transform ${
-        isSelected ? '-translate-x-0.5' : isDarkMode ? 'text-slate-500' : 'text-slate-400'
+    <span
+      className={`text-[10px] font-black tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
+        isSelected
+          ? 'bg-white/20 text-white'
+          : isDarkMode
+          ? 'bg-slate-800 text-slate-400'
+          : 'bg-white text-slate-600 border border-slate-200'
       }`}
-      style={isSelected ? { color: primaryColor } : undefined}
-    />
+    >
+      {String(res.order || idx + 1).padStart(2, '0')}
+    </span>
+    <span className="truncate max-w-[200px] sm:max-w-[240px]">{res.title}</span>
   </button>
 ));
 
@@ -1487,183 +1423,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       });
   }, [contentItems, activeVideoItem?.linkedFileIds]);
 
-  // ================= 1. CHECK PLATFORM LOCK & SELECTIVE ACCESS =================
-  const isWhitelisted = currentUser.isIndividuallyWhitelisted === true;
-  const isBlacklisted = isStudentBlockedAfterReset(currentUser);
-
-  // Case A: Student is individually blocked (always overrides global lock)
-  if (isBlacklisted) {
-    const reason = currentUser.blockedReason || 'supervisor';
-
+  // ================= 1. CHECK STRICT GLOBAL PLATFORM LOCK & INDIVIDUAL ACCESS =================
+  const accessLock = getStudentAccessLockState(currentUser, systemSettings);
+  if (accessLock) {
     return (
-      <div className="min-h-screen bg-[#080c14] flex flex-col items-center justify-between p-6 text-center text-white">
-        <div className="flex-1 flex flex-col items-center justify-center max-w-lg w-full">
-          {reason === 'maintenance' ? (
-            <div className="space-y-6 w-full">
-              <div className="mx-auto w-20 h-20 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                <Wrench className="w-10 h-10" />
-              </div>
-              <h1 className="text-2xl md:text-3xl font-bold">يوجد صيانة حالياً بالمنصة</h1>
-              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm leading-relaxed">
-                {currentUser.blockedCustomMessage || systemSettings.maintenanceMessage || 'يوجد صيانة حالياً في المنصة، سنعود قريباً بإذن الله.'}
-              </div>
-
-              <SupervisorContactButtons
-                settings={systemSettings}
-                studentName={currentUser.name}
-                contextText="صيانة بالمنصة"
-              />
-            </div>
-          ) : reason === 'subscription' ? (
-            <div className="space-y-6 w-full">
-              <div className="mx-auto w-20 h-20 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                <MessageCircle className="w-10 h-10" />
-              </div>
-              <h1 className="text-2xl md:text-3xl font-bold">تم انتهاء اشتراكك</h1>
-              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm leading-relaxed">
-                {currentUser.blockedCustomMessage || 'تم انتهاء اشتراكك تواصل مع المشرف لتجديد الاشتراك اذا رغبت'}
-              </div>
-
-              <SupervisorContactButtons
-                settings={systemSettings}
-                studentName={currentUser.name}
-                contextText="تجديد الاشتراك"
-              />
-            </div>
-          ) : (
-            <div className="space-y-6 w-full">
-              <div className="mx-auto w-20 h-20 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
-                <ShieldAlert className="w-10 h-10" />
-              </div>
-              <h1 className="text-2xl md:text-3xl font-bold text-rose-400">قام المشرف بقفل المنصة عليك</h1>
-              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm leading-relaxed">
-                {currentUser.blockedCustomMessage || 'تم تعليق وصول حسابك للمنصة من قبل الإدارة. يرجى التواصل مع المشرف للاستفسار.'}
-              </div>
-
-              <SupervisorContactButtons
-                settings={systemSettings}
-                studentName={currentUser.name}
-                contextText="استفسار عن قفل المنصة"
-              />
-            </div>
-          )}
-
-          <div className="pt-8">
-            <button
-              onClick={onLogout}
-              className="px-6 py-2.5 rounded-xl bg-[#0f1623] hover:bg-slate-800 text-slate-300 text-xs md:text-sm font-bold border border-slate-800 transition cursor-pointer"
-            >
-              تسجيل الخروج
-            </button>
-          </div>
-        </div>
-
-        <PlatformFooter
-          isDarkMode={true}
-          systemSettings={systemSettings}
-          onSecretTriggerAdmin={onSecretTriggerAdmin}
-        />
-      </div>
-    );
-  }
-
-  // Case B: Platform is Locked globally (unless individually whitelisted)
-  if (systemSettings.isPlatformLocked && !isWhitelisted) {
-    const isMaintenance = systemSettings.lockReason === 'maintenance';
-    const whatsappNum = systemSettings.whatsappNumber || '966500000000';
-    const whatsappUrl = `https://wa.me/${whatsappNum}?text=${encodeURIComponent(`السلام عليكم، أرغب في تفعيل وتجديد اشتراكي في منصة أقسام رعد - الطالب: ${currentUser.name}`)}`;
-
-    return (
-      <div className="min-h-screen bg-[#080c14] flex flex-col items-center justify-between p-6 text-center text-white">
-        <div className="flex-1 flex flex-col items-center justify-center max-w-lg w-full">
-          {isMaintenance ? (
-            <div className="space-y-6 w-full">
-              <div className="mx-auto w-20 h-20 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                <Wrench className="w-10 h-10" />
-              </div>
-              <h1 className="text-2xl md:text-3xl font-bold">يوجد صيانة حالياً بالمنصة</h1>
-              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm md:text-base leading-relaxed">
-                {systemSettings.maintenanceMessage || systemSettings.lockMessage || 'يوجد صيانة حالياً في المنصة لتطوير السيرفرات وتحديث المحتوى، سنعود قريباً بإذن الله.'}
-              </div>
-
-              <SupervisorContactButtons
-                settings={systemSettings}
-                studentName={currentUser.name}
-                contextText="صيانة بالمنصة"
-              />
-            </div>
-          ) : (
-            <div className="space-y-6 w-full">
-              <div className="mx-auto w-20 h-20 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                <MessageCircle className="w-10 h-10" />
-              </div>
-              <h1 className="text-2xl md:text-3xl font-bold">تفعيل وانتهاء الاشتراك</h1>
-              <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-300 text-sm md:text-base leading-relaxed">
-                {systemSettings.subscriptionMessage || systemSettings.lockMessage || 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.'}
-              </div>
-
-              <SupervisorContactButtons
-                settings={systemSettings}
-                studentName={currentUser.name}
-                contextText="تفعيل وانتهاء الاشتراك"
-              />
-            </div>
-          )}
-
-          <div className="pt-8">
-            <button
-              onClick={onLogout}
-              className="px-6 py-2.5 rounded-xl bg-[#0f1623] hover:bg-slate-800 text-slate-300 text-xs md:text-sm font-bold border border-slate-800 transition cursor-pointer"
-            >
-              تسجيل الخروج
-            </button>
-          </div>
-        </div>
-
-        <PlatformFooter
-          isDarkMode={true}
-          systemSettings={systemSettings}
-          onSecretTriggerAdmin={onSecretTriggerAdmin}
-        />
-      </div>
-    );
-  }
-
-  // ================= 2. CHECK SUBSCRIPTION EXPIRATION =================
-  if (isSubscriptionExpired && totalDays > 0 && !currentUser.isUnlimited && !isVipActive && !isCounterPaused) {
-    return (
-      <div className="min-h-screen bg-[#080c14] flex flex-col items-center justify-between p-6 text-center text-white">
-        <div className="flex-1 flex flex-col items-center justify-center max-w-lg w-full space-y-6">
-          <div className="w-20 h-20 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center">
-            <Clock className="w-10 h-10" />
-          </div>
-          <h1 className="text-2xl md:text-3xl font-bold">انتهاء مدة الاشتراك</h1>
-          <div className="p-6 rounded-2xl bg-[#0f1623] border border-slate-800 text-slate-200 text-base font-bold leading-relaxed">
-            تم انتهاء اشتراكك تواصل مع المشرف لتجديد الاشتراك اذا رغبت
-          </div>
-
-          <SupervisorContactButtons
-            settings={systemSettings}
-            studentName={currentUser.name}
-            contextText="انتهاء مدة الاشتراك"
-          />
-
-          <div>
-            <button
-              onClick={onLogout}
-              className="px-8 py-3 rounded-xl bg-[#0f1623] hover:bg-slate-800 border border-slate-800 text-slate-300 text-xs md:text-sm font-bold transition cursor-pointer"
-            >
-              تسجيل الخروج
-            </button>
-          </div>
-        </div>
-
-        <PlatformFooter
-          isDarkMode={true}
-          systemSettings={systemSettings}
-          onSecretTriggerAdmin={onSecretTriggerAdmin}
-        />
-      </div>
+      <PlatformAccessLockScreen
+        lockState={accessLock}
+        currentUser={currentUser}
+        systemSettings={systemSettings}
+        isDarkMode={isDarkMode}
+        onLogout={onLogout}
+        onSecretTriggerAdmin={onSecretTriggerAdmin}
+      />
     );
   }
 
@@ -2222,6 +1993,80 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             </div>
           </div>
 
+          {/* ================= TOP-LEVEL RESOURCE ("المصدر") SWITCHER RAIL ================= */}
+          <div
+            data-bg-surface={bgSurface?.tone}
+            style={
+              bgSurface
+                ? {
+                    backgroundColor: bgSurface.menuBg,
+                    borderColor: bgSurface.menuBorder,
+                    color: bgSurface.textPrimary,
+                    backdropFilter: 'blur(14px)',
+                  }
+                : undefined
+            }
+            className={`relative z-20 border-b px-4 sm:px-6 lg:px-10 py-2.5 ${
+              bgSurface
+                ? ''
+                : isDarkMode
+                ? 'border-slate-800/80 bg-[#0b1120]/70'
+                : 'border-slate-200 bg-slate-50/85'
+            }`}
+          >
+            <div className="max-w-[1700px] mx-auto flex flex-col gap-2">
+              <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
+                <span className={`text-xs font-extrabold flex items-center gap-1.5 shrink-0 ml-1 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                  <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: activeTheme?.primary || '#2563eb' }} />
+                  <span className="tabular-nums">{t.resourcesHeader} ({currentSectionResources.length}):</span>
+                </span>
+                {currentSectionResources.length === 0 ? (
+                  <span className={`text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    لا توجد مصادر في هذا القسم بعد
+                  </span>
+                ) : (
+                  currentSectionResources.map((res, rIdx) => (
+                    <MemoResourceRow
+                      key={res.id}
+                      res={res}
+                      idx={rIdx}
+                      isSelected={effectiveResourceId === res.id}
+                      isDarkMode={isDarkMode}
+                      bgSurface={bgSurface}
+                      primaryColor={activeTheme?.primary}
+                      accentColor={activeTheme?.accent}
+                      onSelect={handleSelectResource}
+                    />
+                  ))
+                )}
+              </div>
+
+              {selectedResourceObj && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-500/15">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="font-black shrink-0"
+                      style={{ color: activeTheme?.accent || activeTheme?.primary || '#2563eb' }}
+                    >
+                      المصدر الحالي:
+                    </span>
+                    <span className={`font-black truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                      {selectedResourceObj.title}
+                    </span>
+                    {selectedResourceObj.description && (
+                      <span className={`hidden sm:inline truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                        — {selectedResourceObj.description}
+                      </span>
+                    )}
+                  </div>
+                  <span className={`font-bold tabular-nums shrink-0 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                    {resourceVideos.length} فيديو · {resourceExams.length} اختبار · {resourceFiles.length} ملف
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* ================= MAIN ARCHITECTURAL LEARNING WORKSPACE ================= */}
           <main
             data-portal-main="true"
@@ -2297,106 +2142,9 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     </div>
                   )}
 
-                  {/* 2. Section Resources / Sources */}
-                  <div className="p-4">
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <span className={`text-xs font-extrabold flex items-center gap-1.5 tabular-nums ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
-                        <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: activeTheme?.primary || '#2563eb' }} />
-                        <span>{t.resourcesHeader} ({currentSectionResources.length})</span>
-                      </span>
-                      <span className="text-[11px] font-bold truncate max-w-[55%]" style={{ color: activeTheme?.accent || '#2563eb' }}>
-                        {selectedSectionObj?.title}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col gap-1.5">
-                      {currentSectionResources.length === 0 ? (
-                        <div className="py-5 text-center text-xs text-slate-500 font-bold">
-                          لا توجد مصادر في هذا القسم بعد
-                        </div>
-                      ) : (
-                        currentSectionResources.map((res, rIdx) => (
-                          <MemoResourceRow
-                            key={res.id}
-                            res={res}
-                            idx={rIdx}
-                            isSelected={effectiveResourceId === res.id}
-                            isDarkMode={isDarkMode}
-                            bgSurface={bgSurface}
-                            primaryColor={activeTheme?.primary}
-                            onSelect={handleSelectResource}
-                          />
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 3. Resource Content Tabs & Items */}
+                  {/* 2. Resource Content Tabs & Items */}
                   {effectiveResourceId && (
                     <div className="p-4 space-y-3.5">
-                      {/* Active Resource Highlight Banner («المصدر الحالي») */}
-                      {selectedResourceObj && (
-                        <div
-                          style={
-                            bgSurface
-                              ? {
-                                  backgroundColor: bgSurface.menuItemBg,
-                                  borderColor: bgSurface.menuBorder,
-                                  color: bgSurface.textPrimary,
-                                }
-                              : isDarkMode
-                              ? {
-                                  borderColor: `${activeTheme?.primary || '#2563eb'}55`,
-                                  backgroundColor: `${activeTheme?.primary || '#2563eb'}14`,
-                                }
-                              : {
-                                  borderColor: `${activeTheme?.primary || '#2563eb'}45`,
-                                  backgroundColor: `${activeTheme?.primary || '#2563eb'}0d`,
-                                }
-                          }
-                          className="p-3 rounded-2xl border flex items-start gap-2.5 transition-colors"
-                        >
-                          <div
-                            className="w-8 h-8 rounded-xl flex items-center justify-center text-white shrink-0 mt-0.5"
-                            style={{ backgroundColor: activeTheme?.primary || '#2563eb' }}
-                          >
-                            <Folder className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span
-                                className="text-[10px] font-black tracking-wide"
-                                style={{ color: activeTheme?.accent || activeTheme?.primary || '#2563eb' }}
-                              >
-                                المصدر الحالي
-                              </span>
-                              <span
-                                className={`text-[10px] font-bold tabular-nums shrink-0 ${
-                                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
-                                }`}
-                              >
-                                {resourceVideos.length} فيديو · {resourceExams.length} اختبار · {resourceFiles.length} ملف
-                              </span>
-                            </div>
-                            <h4
-                              className={`text-sm font-black truncate mt-0.5 ${
-                                isDarkMode ? 'text-white' : 'text-slate-950'
-                              }`}
-                            >
-                              {selectedResourceObj.title}
-                            </h4>
-                            {selectedResourceObj.description && (
-                              <p
-                                className={`text-[11px] mt-0.5 line-clamp-2 ${
-                                  isDarkMode ? 'text-slate-300' : 'text-slate-600'
-                                }`}
-                              >
-                                {selectedResourceObj.description}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      )}
 
                       <div className="grid grid-cols-3 gap-2 sm:gap-2.5" role="tablist" aria-label="أقسام المحتوى">
                         {/* Videos Rectangular Card */}

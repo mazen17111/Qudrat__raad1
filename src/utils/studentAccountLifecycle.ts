@@ -976,3 +976,16 @@ export async function wipeAllClientDataForDeletedStudent(target: {
     } catch {}
   }
 }
+
+/**
+ * Clears all local lifecycle ban/delete records and cached banned accounts (used by full student accounts reset).
+ */
+export function clearAllLifecycleRegistriesLocal(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(LOCAL_LIFECYCLE_STORAGE_KEY);
+    localStorage.setItem(CACHED_BANNED_ACCOUNTS_KEY, JSON.stringify([]));
+    localStorage.removeItem(CACHED_BANNED_ACCOUNTS_SYNCED_AT_KEY);
+    window.dispatchEvent(new CustomEvent(STUDENT_LIFECYCLE_UPDATED_EVENT));
+  } catch {}
+}

@@ -88,6 +88,7 @@ import {
   normalizeStudentPostBanReset,
   parseIsoTimestampMs,
   STUDENT_LIFECYCLE_UPDATED_EVENT,
+  clearAllLifecycleRegistriesLocal,
   wipeAllClientDataForDeletedStudent,
 } from './utils/studentAccountLifecycle';
 import {
@@ -95,9 +96,11 @@ import {
   addAccountEnrolledCourse,
   loadAccountEnrolledCoursesFromIdb,
   mergeUserWithPersistentProfile,
+  persistStudentsCountFloor,
   pushStudentToServerDirectorySilent,
   saveAccountEnrolledCourses,
   savePersistentStudentProfile,
+  wipeAllAdminStudentsCachesCompletely,
 } from './utils/studentPersistenceFallback';
 import {
   STUDENT_SESSION_KEY,
@@ -969,6 +972,7 @@ export default function App() {
     catalogVersion: 0,
     notificationsVersion: 0,
     coversVersion: 0,
+    settingsVersion: 0,
   });
 
   useEffect(() => {
@@ -1002,6 +1006,23 @@ export default function App() {
       const nextCatalogVer = Number(payload.catalogVersion) || 0;
       const nextNotifVer = Number(payload.notificationsVersion) || 0;
       const nextCoversVer = Number(payload.coversVersion) || 0;
+      const nextSettingsVer = Number(payload.settingsVersion) || 0;
+
+      if (nextSettingsVer > platformSyncVersionsRef.current.settingsVersion) {
+        platformSyncVersionsRef.current.settingsVersion = nextSettingsVer;
+        if (payload.settingsSnapshot && typeof payload.settingsSnapshot === 'object') {
+          applyFreshSystemSettings(payload.settingsSnapshot, { isAuthoritativeRemote: true });
+        } else {
+          fetch('/api/platform-sync/settings', { method: 'GET', cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (!cancelled && d?.ok && d.settings) {
+                applyFreshSystemSettings(d.settings, { isAuthoritativeRemote: true });
+              }
+            })
+            .catch(() => {});
+        }
+      }
 
       if (nextNotifVer > platformSyncVersionsRef.current.notificationsVersion) {
         platformSyncVersionsRef.current.notificationsVersion = nextNotifVer;
@@ -1115,7 +1136,7 @@ export default function App() {
   // Connect to Firestore system_settings ONLY after login/Admin using TTL-cached one-time getDoc (eliminates constant onSnapshot & duplicate testConnection read)
   useEffect(() => {
     if (!currentUser?.id && !isAdminOpen) return;
-    void fetchLatestGlobalSettingsFromServer(2400, false);
+    void fetchLatestGlobalSettingsFromServer(2400, isAdminOpen);
   }, [currentUser?.id, isAdminOpen]);
 
   // Smart cached sync for courses, sections, resources & content_items:
@@ -1200,17 +1221,11 @@ export default function App() {
       catalogStatus.quotaBlocked
   );
 
-  // Sync platform logo to browser favicon and shortcuts across all browsers
+  // Persist active platform brand logo locally (browser tab favicon stays dedicated via index.html)
   useEffect(() => {
     const rawLogo = resolvePlatformLogoUrl(systemSettings.logoUrl);
     try {
       localStorage.setItem('raad_platform_logo_url', rawLogo);
-      const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel*='apple-touch-icon']");
-      iconLinks.forEach((link) => {
-        if (link.href !== rawLogo) {
-          link.href = rawLogo;
-        }
-      });
     } catch (e) {}
   }, [systemSettings.logoUrl]);
 
@@ -1532,14 +1547,14 @@ export default function App() {
       void fetchAndApplyStudentProfile(uid, false);
     }
 
-    // Lightweight 60s-throttled sync on tab focus/return so admin actions (lock, whitelist, red alert, courses) reflect cross-device without polling or onSnapshot
+    // Lightweight 15s-throttled sync on tab focus/return so global lock & admin actions reflect immediately across tabs & browsers without onSnapshot or setInterval
     const handleStudentTabFocusSync = () => {
       if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
       if (document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isQuotaExceededActive()) return;
       const now = Date.now();
-      if (now - lastStudentFocusSyncAtRef.current < 60_000) return;
+      if (now - lastStudentFocusSyncAtRef.current < 15_000) return;
       lastStudentFocusSyncAtRef.current = now;
       void fetchLatestGlobalSettingsFromServer(2200, true);
       void fetchAndApplyStudentProfile(uid, true);
@@ -1557,33 +1572,118 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
-  // Listen to immediate local Admin settings updates and ensure unauthenticated tabs/Chrome also sync lock state on focus (60s throttle)
+  // Enforce global student accounts reset ("تصفير جميع حسابات الطلاب") across ANY browser/tab (students, guests, & admin caches)
+  useEffect(() => {
+    const resetAt = Number(systemSettings.studentsResetAt) || 0;
+    if (!resetAt) return;
+
+    try {
+      const lastApplied = Number(localStorage.getItem('raad_applied_students_reset_at_v1') || '0');
+      if (resetAt > lastApplied) {
+        localStorage.setItem('raad_applied_students_reset_at_v1', String(resetAt));
+        void wipeAllAdminStudentsCachesCompletely();
+        clearAllLifecycleRegistriesLocal();
+        persistStudentsCountFloor(0, true);
+        const exactKeys = [
+          'raad_cached_admin_exam_attempts',
+          'raad_pending_firestore_sync_v1',
+          'raad_students_firestore_sync_meta_v1',
+        ];
+        exactKeys.forEach((k) => {
+          try {
+            localStorage.removeItem(k);
+          } catch {}
+        });
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const k = localStorage.key(i);
+          if (
+            k &&
+            (k.startsWith('raad_exam_attempts') ||
+              k.startsWith('raad_student_folders') ||
+              k.startsWith('raad_lesson_progress_') ||
+              k.startsWith('raad_student_course_theme_') ||
+              k.startsWith('raad_read_notifications_'))
+          ) {
+            localStorage.removeItem(k);
+          }
+        }
+      }
+    } catch {}
+
+    if (!currentUser?.id) return;
+    const createdMs = parseIsoTimestampMs(currentUser.createdAt);
+    if (createdMs === 0 || createdMs <= resetAt) {
+      void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+        performFullBrowserLogoutCleanup()
+      );
+    }
+  }, [currentUser?.id, currentUser?.createdAt, systemSettings.studentsResetAt]);
+
+  // Instant cross-tab & cross-browser settings sync (localStorage storage + BroadcastChannel + 15s focus/route check)
   useEffect(() => {
     const handleLocalSettingsUpdate = (ev: Event) => {
       const customEv = ev as CustomEvent<Partial<SystemSettings>>;
       if (customEv.detail) {
-        applyFreshSystemSettings(customEv.detail);
+        applyFreshSystemSettings(customEv.detail, { isAuthoritativeRemote: true });
       }
     };
+    const handleStorageSettingsUpdate = (ev: StorageEvent) => {
+      if (ev.key === CACHED_SETTINGS_KEY && ev.newValue) {
+        try {
+          const parsed = JSON.parse(ev.newValue);
+          if (parsed && typeof parsed === 'object') {
+            applyFreshSystemSettings(parsed, { isAuthoritativeRemote: true });
+          }
+        } catch {}
+      }
+    };
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('raad_platform_settings_sync_v1');
+        bc.onmessage = (msgEv) => {
+          const incomingSettings = msgEv?.data?.settings;
+          if (incomingSettings && typeof incomingSettings === 'object') {
+            applyFreshSystemSettings(incomingSettings, { isAuthoritativeRemote: true });
+          }
+        };
+      }
+    } catch {}
     const handleGuestFocusSettingsSync = () => {
       if (currentUser?.id || isAdminOpen) return;
       if (document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isQuotaExceededActive()) return;
       const now = Date.now();
-      if (now - lastStudentFocusSyncAtRef.current < 60_000) return;
+      if (now - lastStudentFocusSyncAtRef.current < 15_000) return;
       lastStudentFocusSyncAtRef.current = now;
       void fetchLatestGlobalSettingsFromServer(2200, true);
     };
     window.addEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+    window.addEventListener('storage', handleStorageSettingsUpdate);
     window.addEventListener('focus', handleGuestFocusSettingsSync);
     document.addEventListener('visibilitychange', handleGuestFocusSettingsSync);
     return () => {
       window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
+      window.removeEventListener('storage', handleStorageSettingsUpdate);
       window.removeEventListener('focus', handleGuestFocusSettingsSync);
       document.removeEventListener('visibilitychange', handleGuestFocusSettingsSync);
+      if (bc) {
+        try { bc.close(); } catch {}
+      }
     };
   }, [currentUser?.id, isAdminOpen]);
+
+  // Verify fresh lock/settings when navigating routes (throttled 15s, 0 background loops)
+  useEffect(() => {
+    if (isAdminOpen) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isQuotaExceededActive()) return;
+    const now = Date.now();
+    if (now - lastStudentFocusSyncAtRef.current < 15_000) return;
+    lastStudentFocusSyncAtRef.current = now;
+    void fetchLatestGlobalSettingsFromServer(2000, false);
+  }, [route.pathname, isAdminOpen]);
 
   // Border Radius Preference (100% localStorage + CSS classes, scoped per user)
   const [borderRadiusStyle, setBorderRadiusStyle] = useState<BorderRadiusStyle>(() => {
@@ -2657,6 +2757,14 @@ export default function App() {
           isDarkMode={isDarkMode}
           isFadingOut={false}
           progress={80}
+        />
+      ) : systemSettings.isPlatformLocked && getStudentAccessLockState(null, systemSettings) ? (
+        <PlatformAccessLockScreen
+          lockState={getStudentAccessLockState(null, systemSettings)!}
+          currentUser={null}
+          systemSettings={systemSettings}
+          isDarkMode={isDarkMode}
+          onSecretTriggerAdmin={handleSecretTriggerAdmin}
         />
       ) : (
         /* If not logged in: Login and Sign Up View */

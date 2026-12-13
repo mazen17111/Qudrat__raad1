@@ -63,6 +63,7 @@ import {
 import { createLocalFolder } from '../utils/studentFoldersStore';
 import {
   findPersistentStudentProfile,
+  getAllLocalFallbackStudents,
   loadAdminStudentsDirectoryIdb,
   mergeUserWithPersistentProfile,
   saveAccountEnrolledCourses,
@@ -199,6 +200,18 @@ async function lookupStudentInLocalAndIdbFallbacks(cleanEmail: string): Promise<
     if (directLocal && !directLocal.isDeleted) {
       return directLocal;
     }
+  } catch {}
+
+  try {
+    const allLocalFallback = getAllLocalFallbackStudents();
+    const localDirMatch = allLocalFallback.find(
+      (st) =>
+        st &&
+        !st.isDeleted &&
+        typeof st.email === 'string' &&
+        st.email.trim().toLowerCase() === cleanEmail
+    );
+    if (localDirMatch) return localDirMatch;
   } catch {}
 
   try {
@@ -940,7 +953,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
           return;
         }
 
-        const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
+        const resetCutoffMs = Number(systemSettings.studentsResetAt) || 0;
+        const deletedAt = Math.max(
+          lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0,
+          resetCutoffMs
+        );
         let hasActiveExisting = false;
         let hasBannedDoc = false;
         userResult.snap.docs.forEach((d: any) => {
@@ -950,7 +967,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
             isBanDocEffectiveAfterReset({
               deletedAt: u.deletedAt,
               keptBannedAfterReset: u.keptBannedAfterReset,
-            })
+            }) &&
+            parseIsoTimestampMs(u.deletedAt) > resetCutoffMs
           ) {
             hasBannedDoc = true;
             return;
@@ -1091,13 +1109,21 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         if (attemptId !== authSubmitAttemptRef.current) return;
 
+        const userSnapListResetCutoff = Number(systemSettings.studentsResetAt) || 0;
         let userSnap = userResult.snap;
-        const deletedAt = lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0;
+        const deletedAt = Math.max(
+          lifecycle.status === 'normal_deleted' ? lifecycle.deletedAt || 0 : 0,
+          userSnapListResetCutoff
+        );
 
         // If indexed exact match is still empty, check local/IDB/server fallback first, then bounded case-insensitive Firestore scan
         if (userSnap.empty) {
           const fallbackAccountEarly = await lookupStudentInLocalAndIdbFallbacks(cleanEmail);
-          if (fallbackAccountEarly && !fallbackAccountEarly.isDeleted) {
+          const fallbackIsResetStale =
+            Boolean(fallbackAccountEarly) &&
+            deletedAt > 0 &&
+            parseIsoTimestampMs(fallbackAccountEarly?.createdAt) <= deletedAt;
+          if (fallbackAccountEarly && !fallbackAccountEarly.isDeleted && !fallbackIsResetStale) {
             const matchesPwd = matchesAnyStudentPassword(fallbackAccountEarly as any, password);
             if (!matchesPwd) {
               setError('كلمة المرور غير مطابقة للتي قمت بإنشائها');
@@ -1139,6 +1165,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 1500
               );
             }
+            setLoading(false);
             onSuccessAuth(safeNormalized);
             return;
           }
@@ -1146,8 +1173,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
           if (!isQuotaExceededActive() && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
             try {
               const boundedSnap = await withTimeout(
-                getDocs(query(collection(db, 'users'), limit(160))),
-                3800,
+                getDocs(query(collection(db, 'users'), limit(250))),
+                4200,
                 'signin-user-case-insensitive-fallback'
               );
               const matchedDocs = boundedSnap.docs.filter((d) => {
@@ -1182,7 +1209,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
             } catch {}
           }
 
-          if (deletedAt > 0) {
+          if (deletedAt > 0 && lifecycle.status === 'normal_deleted') {
             await wipeAllClientDataForDeletedStudent({ email: cleanEmail });
             setError('تم حذف هذا الحساب مسبقاً، يرجى إنشاء حساب جديد للبدء من جديد.');
             return;
@@ -1193,7 +1220,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           } else if (userResult.timedOut) {
             setError('استغرقت استجابة الخادم وقتاً طويلاً، يرجى التأكد من اتصالك بالإنترنت والمحاولة مرة أخرى.');
           } else if (queryError) {
-            setError(formatArabicAuthError(queryError, false));
+            setError('تعذر العثور على الحساب أو الاتصال بالخادم حالياً — يرجى التأكد من البريد الإلكتروني وكلمة المرور أو إنشاء حساب جديد.');
           } else {
             setError('البريد الإلكتروني أو كلمة المرور غير صحيحة، أو لم يتم العثور على حساب مسجل بهذا البريد.');
           }
@@ -1213,7 +1240,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
             isBanDocEffectiveAfterReset({
               deletedAt: u.deletedAt,
               keptBannedAfterReset: u.keptBannedAfterReset,
-            })
+            }) &&
+            parseIsoTimestampMs(u.deletedAt) > userSnapListResetCutoff
           ) {
             foundDeleted = true;
             return;
@@ -1268,7 +1296,16 @@ export const AuthView: React.FC<AuthViewProps> = ({
         // Check local/IndexedDB fallback stores if active doc wasn't matched cleanly
         if (!foundUser) {
           const fallbackAccount = await lookupStudentInLocalAndIdbFallbacks(cleanEmail);
-          if (fallbackAccount && !fallbackAccount.isDeleted && matchesAnyStudentPassword(fallbackAccount as any, password)) {
+          const fallbackResetStale =
+            Boolean(fallbackAccount) &&
+            deletedAt > 0 &&
+            parseIsoTimestampMs(fallbackAccount?.createdAt) <= deletedAt;
+          if (
+            fallbackAccount &&
+            !fallbackAccount.isDeleted &&
+            !fallbackResetStale &&
+            matchesAnyStudentPassword(fallbackAccount as any, password)
+          ) {
             try {
               foundUser = normalizeStudentPostBanReset({
                 ...(firstActiveDocUser || fallbackAccount),
@@ -1353,7 +1390,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
           });
         }
 
-        onSuccessAuth(authenticatedUser);
+        setLoading(false);
+        try {
+          onSuccessAuth(authenticatedUser);
+        } catch (transitionErr) {
+          console.warn('Post-auth transition notice:', transitionErr);
+        }
       }
     } catch (err: any) {
       if (attemptId !== authSubmitAttemptRef.current || !isMountedRef.current) return;
@@ -1363,11 +1405,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
       if (!isSignUp) {
         const emergencyAccount = await lookupStudentInLocalAndIdbFallbacks(email.trim().toLowerCase());
-        if (emergencyAccount && !emergencyAccount.isDeleted) {
+        const resetCutoffMs = Number(systemSettings.studentsResetAt) || 0;
+        const emergencyStale =
+          Boolean(emergencyAccount) &&
+          resetCutoffMs > 0 &&
+          parseIsoTimestampMs(emergencyAccount?.createdAt) <= resetCutoffMs;
+        if (emergencyAccount && !emergencyAccount.isDeleted && !emergencyStale) {
           if (matchesAnyStudentPassword(emergencyAccount as any, password)) {
             try {
               saveStudentSessionDurable(emergencyAccount);
             } catch {}
+            setLoading(false);
             onSuccessAuth({ ...emergencyAccount, authProvider: 'email', lastLoginAt: new Date().toISOString() });
             return;
           }
