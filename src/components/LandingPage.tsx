@@ -14,6 +14,8 @@ import { SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
+import { resolveLandingHeroImageUrl } from '../firebase';
+import { getImageProxyUrl } from '../utils/courseCoversCache';
 import heroWorkspaceImg from '../assets/images/hero_learning_workspace_1796390023195.jpg';
 
 interface LandingPageProps {
@@ -280,7 +282,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const { t } = useDialect();
   const activeTheme = systemSettings.activeTheme;
-  const heroImageSrc = systemSettings.authImages?.landingHeroImageUrl?.trim() || heroWorkspaceImg;
+  const heroImageSrc = resolveLandingHeroImageUrl(systemSettings.authImages?.landingHeroImageUrl);
   const effectiveLogoUrl = systemSettings.authImages?.loginLogoUrl?.trim() || systemSettings.logoUrl;
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
@@ -791,7 +793,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         src={heroImageSrc}
                         alt="بيئة التعلم والمذاكرة في منصة أقسام رعد"
                         referrerPolicy="no-referrer"
-                        onError={() => setHeroImgFailed(true)}
+                        onError={(ev) => {
+                          const imgEl = ev.currentTarget;
+                          if (imgEl.dataset.proxyTried !== '1' && !heroImageSrc.startsWith('data:')) {
+                            const proxyUrl = getImageProxyUrl(heroImageSrc);
+                            if (proxyUrl) {
+                              imgEl.dataset.proxyTried = '1';
+                              imgEl.src = proxyUrl;
+                              return;
+                            }
+                          }
+                          if (imgEl.dataset.localTried !== '1' && heroWorkspaceImg) {
+                            imgEl.dataset.localTried = '1';
+                            imgEl.src = heroWorkspaceImg;
+                            return;
+                          }
+                          setHeroImgFailed(true);
+                        }}
                         className="w-full h-full object-cover"
                       />
                     ) : (

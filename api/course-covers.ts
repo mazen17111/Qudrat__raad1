@@ -59,8 +59,13 @@ async function handleCoverImageGet(req: any, res: any, courseId: string) {
   }
 
   const reqVersion = typeof req.query?.v === 'string' ? req.query.v.trim() : '';
+  const reqVersionNum = Number(reqVersion) || 0;
   const cached = vercelCourseCoversCache.get(courseId);
-  if (cached?.buffer && cached.buffer.length > 0) {
+  if (
+    cached?.buffer &&
+    cached.buffer.length > 0 &&
+    (!reqVersionNum || reqVersionNum <= cached.updatedAt)
+  ) {
     res.setHeader('Content-Type', cached.mimeType || 'image/jpeg');
     res.setHeader(
       'Cache-Control',
@@ -117,6 +122,25 @@ async function handleCoverImageGet(req: any, res: any, courseId: string) {
           res.setHeader('Cache-Control', 'public, s-maxage=3600, max-age=300');
           return res.status(200).send(fetched.buffer);
         }
+      }
+    }
+
+    if (courseId === 'course_default_1') {
+      const pinnedUrl = 'https://x02.me/i/A1MkePd.png';
+      const fetched = await fetchExternalImageBuffer(pinnedUrl);
+      if (fetched && fetched.buffer.length > 0) {
+        const updatedAt = 1796835461497;
+        vercelCourseCoversCache.set(courseId, {
+          courseId,
+          imageUrl: pinnedUrl,
+          mimeType: fetched.mimeType,
+          buffer: fetched.buffer,
+          serverImageUrl: `/api/course-covers/${encodeURIComponent(courseId)}/image?v=${updatedAt}`,
+          updatedAt,
+        });
+        res.setHeader('Content-Type', fetched.mimeType);
+        res.setHeader('Cache-Control', 'public, s-maxage=3600, max-age=300');
+        return res.status(200).send(fetched.buffer);
       }
     }
   } catch {}

@@ -727,21 +727,25 @@ function dedupeAndSortStudents(list: StudentUser[]): StudentUser[] {
   const byId = new Map<string, StudentUser>();
   for (const st of list) {
     if (!st || !st.id || st.isDeleted) continue;
-    const prev = byId.get(st.id);
+    const cleanId = String(st.id).trim();
+    if (!cleanId) continue;
+    const normalized = cleanId === st.id ? st : { ...st, id: cleanId };
+    const prev = byId.get(cleanId);
     if (!prev) {
-      byId.set(st.id, st);
+      byId.set(cleanId, normalized);
     } else {
       const mergedCourses = normalizeCourseIds([
         ...normalizeCourseIds(prev.enrolledCourseIds),
-        ...normalizeCourseIds(st.enrolledCourseIds),
+        ...normalizeCourseIds(normalized.enrolledCourseIds),
       ]);
       const mergedReadNotifications = normalizeStringIds([
         ...normalizeStringIds(prev.readNotificationIds),
-        ...normalizeStringIds(st.readNotificationIds),
+        ...normalizeStringIds(normalized.readNotificationIds),
       ]).slice(-200);
-      byId.set(st.id, {
+      byId.set(cleanId, {
         ...prev,
-        ...st,
+        ...normalized,
+        id: cleanId,
         enrolledCourseIds: mergedCourses,
         ...(mergedReadNotifications.length > 0 ? { readNotificationIds: mergedReadNotifications } : {}),
       });

@@ -614,6 +614,33 @@ export const THEME_PRESETS: ThemeConfig[] = [
 ];
 
 export const DEFAULT_PLATFORM_LOGO_URL = 'https://x02.me/i/q9rmdtM.png';
+export const PINNED_LANDING_HERO_IMAGE_URL = 'https://x02.me/i/AGk5Y8d.jpeg';
+export const PINNED_LOGIN_STUDIO_IMAGE_URL = 'https://x02.me/i/S6tTUC3.jpeg';
+export const PINNED_DEFAULT_COURSE_COVER_URL = 'https://x02.me/i/A1MkePd.png';
+export const PINNED_DEFAULT_COURSE_COVER_VERSION = 1796835461497;
+
+function isBrokenOrLegacyAuthImageUrl(cleanUrl: string): boolean {
+  if (!cleanUrl || cleanUrl === 'default') return true;
+  if (/\.(html?|php|aspx?|jsp)(\?.*|#.*)?$/i.test(cleanUrl)) return true;
+  if (
+    cleanUrl.includes('uploadkb.com/image') ||
+    cleanUrl.includes('hero_learning_workspace') ||
+    cleanUrl.includes('auth_study_studio')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveLandingHeroImageUrl(rawUrl?: string | null): string {
+  const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  return isBrokenOrLegacyAuthImageUrl(clean) ? PINNED_LANDING_HERO_IMAGE_URL : clean;
+}
+
+export function resolveLoginStudioImageUrl(rawUrl?: string | null): string {
+  const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  return isBrokenOrLegacyAuthImageUrl(clean) ? PINNED_LOGIN_STUDIO_IMAGE_URL : clean;
+}
 
 export function resolvePlatformLogoUrl(rawUrl?: string | null): string {
   const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
@@ -651,14 +678,14 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   liveStream: {
     isActive: false,
     title: 'مراجعة ليلة الامتحان الشاملة - بث مباشر للقدرات',
-    streamUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    streamUrl: '',
     hostName: 'أ. رعد & فريق منصة أقسام رعد'
   },
   activeTheme: THEME_PRESETS[0],
   introLesson: {
     isActive: true,
     title: 'الحصة التعريفية لشرح المنصة وطريقة الاستفادة منها',
-    videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+    videoUrl: '',
     description: 'شاهد هذا الفيديو للتعرف على طريقة التدرب واستخدام السبورة الذكية ومجلدات الأخطاء لتحقيق نسبة 100% بإذن الله'
   },
   features: {
@@ -668,6 +695,13 @@ export const DEFAULT_SETTINGS: SystemSettings = {
     telegramDiscussionGroupTitle: 'جروب مناقشات واستفسارات الطلاب',
     isDiagnosticEnabled: true,
     isFriendsChallengeEnabled: true
+  },
+  authImages: {
+    landingHeroImageUrl: PINNED_LANDING_HERO_IMAGE_URL,
+    loginStudioImageUrl: PINNED_LOGIN_STUDIO_IMAGE_URL,
+    loginCardBannerUrl: '',
+    loginBackgroundImageUrl: '',
+    loginLogoUrl: '',
   }
 };
 
@@ -677,7 +711,8 @@ export const INITIAL_COURSES: CourseItem[] = [
     id: 'course_default_1',
     title: 'دورة أقسام رعد المجانية',
     description: 'الدورة الأساسية لمنصة أقسام رعد: شروحات شاملة، حل التجميعات الحديثة، واختبارات محاكية.',
-    imageUrl: '',
+    imageUrl: PINNED_DEFAULT_COURSE_COVER_URL,
+    imageVersion: PINNED_DEFAULT_COURSE_COVER_VERSION,
     isLocked: false,
     order: 1,
     createdAt: new Date().toISOString()
@@ -1002,9 +1037,10 @@ export async function restoreDefaultCoursesAndContent(): Promise<{ restored: boo
     if (!c1Snap.exists()) {
       await setDoc(c1Ref, {
         id: 'course_default_1',
-        title: 'كورس القدرات العامة الشامل (تأسيس وتدريب ومحاكيات)',
-        description: 'الكورس الشامل الأساسي: دورة متكاملة في التأسيس اللفظي والكمي، حل التجميعات الحديثة، واختبارات محاكية بنظام نمر ونظام المنصة.',
-        imageUrl: '',
+        title: 'دورة أقسام رعد المجانية',
+        description: 'الدورة الأساسية لمنصة أقسام رعد: شروحات شاملة، حل التجميعات الحديثة، واختبارات محاكية.',
+        imageUrl: PINNED_DEFAULT_COURSE_COVER_URL,
+        imageVersion: PINNED_DEFAULT_COURSE_COVER_VERSION,
         isLocked: false,
         price: 'مجاني / متاح',
         bankAccountImage1: '',

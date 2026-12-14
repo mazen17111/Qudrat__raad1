@@ -1,8 +1,7 @@
 const RELOADED_VERSION_KEY = 'raad_reloaded_for_version';
 const LAST_RELOAD_AT_KEY = 'raad_last_version_reload_at';
 const MIN_RELOAD_INTERVAL_MS = 15_000;
-const VISIBILITY_CHECK_THROTTLE_MS = 45_000;
-const PERIODIC_CHECK_INTERVAL_MS = 3 * 60 * 1000;
+const VISIBILITY_CHECK_THROTTLE_MS = 20_000;
 
 let initialized = false;
 let lastCheckAt = 0;
@@ -104,6 +103,11 @@ export async function checkForAppUpdateAndReload(force = false): Promise<boolean
   return false;
 }
 
+export function triggerThrottledAppVersionCheck(): void {
+  if (typeof window === 'undefined' || !import.meta.env.PROD) return;
+  void checkForAppUpdateAndReload(false);
+}
+
 export function setupInstantPlatformUpdateSync(): void {
   if (typeof window === 'undefined' || initialized) return;
   initialized = true;
@@ -119,26 +123,21 @@ export function setupInstantPlatformUpdateSync(): void {
 
   if (!import.meta.env.PROD) return;
 
-  // Check immediately on boot (non-blocking)
+  // Check immediately on boot (non-blocking, 0 Firestore reads)
   void checkForAppUpdateAndReload(true);
 
-  // Check whenever the student returns to the tab or restores from bfcache
-  document.addEventListener('visibilitychange', () => {
+  const handleReturnToApp = () => {
     if (document.visibilityState === 'visible') {
       void checkForAppUpdateAndReload(false);
     }
-  });
+  };
 
+  // Check whenever the student returns to the tab/focus or restores from bfcache
+  document.addEventListener('visibilitychange', handleReturnToApp);
+  window.addEventListener('focus', handleReturnToApp);
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) {
       void checkForAppUpdateAndReload(true);
     }
   });
-
-  // Periodic light static JSON check while tab stays open
-  window.setInterval(() => {
-    if (document.visibilityState === 'visible') {
-      void checkForAppUpdateAndReload(false);
-    }
-  }, PERIODIC_CHECK_INTERVAL_MS);
 }

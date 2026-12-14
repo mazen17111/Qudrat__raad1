@@ -313,3 +313,17 @@ export function clearStudentActiveSessionOnly(): void {
   }
   void clearSessionFromIdb();
 }
+
+export async function clearStudentActiveSessionOnlyAsync(): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(EXPLICIT_LOGOUT_FLAG_KEY, '1');
+      localStorage.removeItem(SESSION_EXPECTED_FLAG_KEY);
+      localStorage.removeItem(STUDENT_SESSION_KEY);
+      localStorage.removeItem(LEGACY_STUDENT_SESSION_KEY);
+      localStorage.removeItem(STUDENT_SESSION_MIN_KEY);
+      localStorage.removeItem('raad_saved_telegram_accounts');
+    } catch {}
+  }
+  await clearSessionFromIdb();
+}

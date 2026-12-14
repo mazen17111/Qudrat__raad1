@@ -19,6 +19,7 @@ import {
   getPendingCatalogState,
   getPendingSyncCount,
   queueCatalogVersionBump,
+  queuePendingCatalogDoc,
 } from './firestoreSyncQueue';
 import {
   cacheCourseCoverAssets,
@@ -33,6 +34,7 @@ export const CACHED_SECTIONS_KEY = 'raad_cached_sections';
 export const CACHED_RESOURCES_KEY = 'raad_cached_resources';
 export const CACHED_CONTENT_ITEMS_KEY = 'raad_cached_content_items';
 export const UNIFIED_CATALOG_KEY = 'raad_unified_catalog_v1';
+const PINNED_RESOURCES_KEY = 'raad_pinned_resources_v1';
 const CATALOG_META_KEY = 'raad_catalog_cache_meta';
 
 // When systemSettings.catalogUpdatedAt matches our cached version, cache stays valid indefinitely (0 reads until real admin update).
@@ -45,6 +47,52 @@ const SETTINGS_BOOT_SYNCED_KEY = 'raad_settings_boot_synced_v1';
 const getUserProfileFetchedAtKey = (userId: string) => `raad_user_profile_fetched_at_${userId}`;
 const getUserProfileTabSyncedKey = (userId: string) => `raad_user_profile_tab_synced_${userId}`;
 const CATALOG_UPDATED_EVENT = 'raad-catalog-updated';
+
+function readPinnedResources(): ResourceItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PINNED_RESOURCES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((r) => Boolean(r && typeof r.id === 'string' && r.id.trim()));
+  } catch {
+    return [];
+  }
+}
+
+function writePinnedResources(list: ResourceItem[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const deduped = new Map<string, ResourceItem>();
+    for (const r of list) {
+      if (r && typeof r.id === 'string' && r.id.trim()) {
+        deduped.set(r.id, r);
+      }
+    }
+    localStorage.setItem(PINNED_RESOURCES_KEY, JSON.stringify(Array.from(deduped.values())));
+  } catch {}
+}
+
+function upsertPinnedResources(incoming: ResourceItem[], deletedIds: string[] = []): void {
+  if (!Array.isArray(incoming) || incoming.length === 0) return;
+  const deletedSet = new Set(deletedIds);
+  const current = readPinnedResources().filter((r) => !deletedSet.has(r.id));
+  const merged = mergeById(
+    current,
+    incoming.filter((r) => Boolean(r && r.id && !deletedSet.has(r.id))),
+    deletedIds
+  );
+  writePinnedResources(merged);
+}
+
+function removePinnedResources(ids: string[]): void {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  const removeSet = new Set(ids);
+  const current = readPinnedResources();
+  const filtered = current.filter((r) => !removeSet.has(r.id));
+  writePinnedResources(filtered);
+}
 
 export interface CatalogDeletedIds {
   courses: string[];
@@ -713,10 +761,12 @@ export function saveCatalogToCache(
     );
   }
   if (partial.resources) {
+    const pinnedResources = readPinnedResources().filter((r) => !deletedIds.resources.includes(r.id));
+    const baseResources = mergeById(pinnedResources, partial.resources, deletedIds.resources);
     nextResources = sortResources(
       merge
-        ? mergeById(existingSnapshot.resources, partial.resources, deletedIds.resources)
-        : partial.resources
+        ? mergeById(existingSnapshot.resources, baseResources, deletedIds.resources)
+        : baseResources
     );
   }
   if (partial.contentItems) {
@@ -836,6 +886,9 @@ export function mergeUpsertCatalog(
   };
 
   persistUnifiedAndLegacyKeys(unified);
+  if (partial.resources && partial.resources.length > 0) {
+    upsertPinnedResources(partial.resources, nextDeleted.resources);
+  }
 
   if (markSynced) {
     const now = Date.now();
@@ -918,6 +971,9 @@ export function removeCatalogEntitiesFromCache(
   };
 
   persistUnifiedAndLegacyKeys(unified);
+  if (targets.resourceIds && targets.resourceIds.length > 0) {
+    removePinnedResources(targets.resourceIds);
+  }
   catalogSyncedThisSession = true;
   writeMeta({ version, coursesFetchedAt: Date.now(), contentFetchedAt: Date.now() });
 
@@ -1158,7 +1214,13 @@ export async function checkAndSyncNewerServerCatalog(forceCheck = false): Promis
       ]);
       if (!serverSnap) return null;
 
-      const overlaidServerSnap = overlayPendingLocalCatalogMutations(serverSnap);
+      const existingUnifiedBeforeServer = readUnifiedCatalogFromStorage();
+      const deletedResIds = existingUnifiedBeforeServer?.deletedIds?.resources || [];
+      const pinnedNonDeleted = readPinnedResources().filter((r) => !deletedResIds.includes(r.id));
+      const overlaidServerSnap = overlayPendingLocalCatalogMutations({
+        ...serverSnap,
+        resources: sortResources(mergeById(pinnedNonDeleted, serverSnap.resources, deletedResIds)),
+      });
       const resolvedSnapVersion = Math.max(serverVersion, serverUpdatedAt, Date.now());
       const mergedSnap = saveCatalogToCache(overlaidServerSnap, {
         version: resolvedSnapVersion,
@@ -1294,7 +1356,10 @@ export async function syncCatalogFromFirestore({
       const existingCachedBeforeSync = getCachedCatalogSnapshot();
       const existingUnifiedBeforeSync = readUnifiedCatalogFromStorage();
       const baseDeletedIds = existingUnifiedBeforeSync?.deletedIds || emptyDeletedIds();
-      const RECENT_LOCAL_ENTITY_GRACE_MS = 10 * 60 * 1000;
+      const pinnedNonDeletedResources = readPinnedResources().filter(
+        (r) => !baseDeletedIds.resources.includes(r.id)
+      );
+      const RECENT_LOCAL_ENTITY_GRACE_MS = 24 * 60 * 60 * 1000;
       const nowSyncMs = Date.now();
       const isRecentLocalEntity = (ent?: { createdAt?: string; updatedAt?: string }): boolean => {
         if (!ent) return false;
@@ -1303,10 +1368,18 @@ export async function syncCatalogFromFirestore({
         const latest = Math.max(Number.isFinite(cMs) ? cMs : 0, Number.isFinite(uMs) ? uMs : 0);
         return latest > 0 && nowSyncMs - latest < RECENT_LOCAL_ENTITY_GRACE_MS;
       };
-      const hasRecentCourses = existingCachedBeforeSync.courses.some(isRecentLocalEntity);
-      const hasRecentSections = existingCachedBeforeSync.sections.some(isRecentLocalEntity);
-      const hasRecentResources = existingCachedBeforeSync.resources.some(isRecentLocalEntity);
-      const hasRecentItems = existingCachedBeforeSync.contentItems.some(isRecentLocalEntity);
+      const isAuthoritativeNewerRemote =
+        !hasNewerLocalState &&
+        Boolean(remoteVersion && remoteVersion > 0 && localMetaBefore.version < remoteVersion);
+      const hasRecentCourses =
+        !isAuthoritativeNewerRemote && existingCachedBeforeSync.courses.some(isRecentLocalEntity);
+      const hasRecentSections =
+        !isAuthoritativeNewerRemote && existingCachedBeforeSync.sections.some(isRecentLocalEntity);
+      const hasRecentResources =
+        !isAuthoritativeNewerRemote &&
+        (pinnedNonDeletedResources.length > 0 || existingCachedBeforeSync.resources.some(isRecentLocalEntity));
+      const hasRecentItems =
+        !isAuthoritativeNewerRemote && existingCachedBeforeSync.contentItems.some(isRecentLocalEntity);
 
       const coursesList: CourseItem[] = [];
       coursesSnap.forEach((d) => coursesList.push({ id: d.id, ...d.data() } as CourseItem));
@@ -1322,13 +1395,15 @@ export async function syncCatalogFromFirestore({
           : existingCachedBeforeSync.courses;
 
       let sectionsList = existingCachedBeforeSync.sections;
-      let resourcesList = existingCachedBeforeSync.resources;
+      let resourcesList = sortResources(
+        mergeById(pinnedNonDeletedResources, existingCachedBeforeSync.resources, baseDeletedIds.resources)
+      );
       let itemsList = existingCachedBeforeSync.contentItems;
 
       if (sectionsSnap) {
         const list: SectionItem[] = [];
         sectionsSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as SectionItem));
-        if (list.length > 0) {
+        if (list.length > 0 || (isAuthoritativeNewerRemote && sectionsSnap.metadata?.fromCache === false)) {
           sectionsList =
             sectionsSnap.metadata?.fromCache || hasNewerLocalState || hasRecentSections
               ? sortSections(mergeById(existingCachedBeforeSync.sections, list, baseDeletedIds.sections))
@@ -1339,11 +1414,33 @@ export async function syncCatalogFromFirestore({
       if (resourcesSnap) {
         const list: ResourceItem[] = [];
         resourcesSnap.forEach((d) => list.push({ id: d.id, ...d.data() } as ResourceItem));
-        if (list.length > 0) {
+        if (resourcesSnap.metadata?.fromCache === false && pinnedNonDeletedResources.length > 0) {
+          const remoteResIds = new Set(list.map((r) => r.id));
+          let queuedMissingRes = false;
+          pinnedNonDeletedResources.forEach((pinnedRes) => {
+            if (!remoteResIds.has(pinnedRes.id)) {
+              const cleanPayload: Record<string, any> = {};
+              Object.entries(pinnedRes).forEach(([k, v]) => {
+                if (v !== undefined) cleanPayload[k] = v;
+              });
+              queuePendingCatalogDoc('resources', pinnedRes.id, cleanPayload, true);
+              queuedMissingRes = true;
+            }
+          });
+          if (queuedMissingRes && !isQuotaExceededActive()) {
+            void flushPendingFirestoreSync();
+          }
+        }
+        if (
+          list.length > 0 ||
+          pinnedNonDeletedResources.length > 0 ||
+          (isAuthoritativeNewerRemote && resourcesSnap.metadata?.fromCache === false)
+        ) {
+          const withPinned = mergeById(pinnedNonDeletedResources, list, baseDeletedIds.resources);
           resourcesList =
             resourcesSnap.metadata?.fromCache || hasNewerLocalState || hasRecentResources
-              ? sortResources(mergeById(existingCachedBeforeSync.resources, list, baseDeletedIds.resources))
-              : sortResources(list);
+              ? sortResources(mergeById(existingCachedBeforeSync.resources, withPinned, baseDeletedIds.resources))
+              : sortResources(withPinned);
         }
       }
 
@@ -1359,7 +1456,7 @@ export async function syncCatalogFromFirestore({
           }
           list.push(raw);
         });
-        if (list.length > 0) {
+        if (list.length > 0 || (isAuthoritativeNewerRemote && itemsSnap.metadata?.fromCache === false)) {
           itemsList =
             itemsSnap.metadata?.fromCache || hasNewerLocalState || hasRecentItems
               ? sortContentItems(mergeById(existingCachedBeforeSync.contentItems, list, baseDeletedIds.contentItems, mergeContentItemRecord))

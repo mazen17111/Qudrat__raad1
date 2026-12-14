@@ -16,6 +16,8 @@ import {
   seedInitialPlatformData,
   DEFAULT_SETTINGS,
   DEFAULT_PLATFORM_LOGO_URL,
+  resolveLandingHeroImageUrl,
+  resolveLoginStudioImageUrl,
   resolvePlatformLogoUrl,
   OperationType,
   reportFirestoreListenerError,
@@ -105,6 +107,7 @@ import {
 import {
   STUDENT_SESSION_KEY,
   clearStudentActiveSessionOnly,
+  clearStudentActiveSessionOnlyAsync,
   hasExpectedActiveSession,
   readStudentSessionSync,
   restoreStudentSessionFromIdb,
@@ -130,6 +133,7 @@ import {
   getStudentAccessLockState,
 } from './components/PlatformAccessLockScreen';
 import { applyPerformanceModeClass, isLowEndDevice } from './utils/performanceMode';
+import { triggerThrottledAppVersionCheck } from './utils/appVersionSync';
 
 import { CoursesPortal } from './components/CoursesPortal';
 import { StudentHome } from './components/StudentHome';
@@ -298,9 +302,28 @@ function extractPendingTelegramRedirectPayload(): TelegramRedirectPayload | null
   return null;
 }
 
+function getCachedStudentsResetAt(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(CACHED_SETTINGS_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    return Number(parsed?.studentsResetAt) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 function isSessionStaleOrBanned(user: Partial<StudentUser> | null): boolean {
   ensureLegacyBansResetOnce();
   if (!user || typeof user !== 'object' || !user.id) return true;
+  const resetAt = getCachedStudentsResetAt();
+  if (resetAt > 0) {
+    const createdMs = parseIsoTimestampMs(user.createdAt);
+    if (createdMs === 0 || createdMs <= resetAt) {
+      return true;
+    }
+  }
   if (
     user.isDeleted &&
     isBanDocEffectiveAfterReset({
@@ -381,7 +404,10 @@ export default function App() {
       .then((restored) => {
         if (cancelled || !restored || isLoggingOutRef.current) return;
         if (isSessionStaleOrBanned(restored)) {
-          clearStudentActiveSessionOnly();
+          void clearStudentActiveSessionOnlyAsync();
+          if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/admin')) {
+            navigateTo('/login', { replace: true });
+          }
           return;
         }
         const hydrated = mergeUserWithPersistentProfile(restored);
@@ -684,8 +710,8 @@ export default function App() {
       features: mergedFeatures,
       introLesson: mergedIntroLesson,
       authImages: {
-        landingHeroImageUrl: chosenAuthImages?.landingHeroImageUrl || '',
-        loginStudioImageUrl: chosenAuthImages?.loginStudioImageUrl || '',
+        landingHeroImageUrl: resolveLandingHeroImageUrl(chosenAuthImages?.landingHeroImageUrl),
+        loginStudioImageUrl: resolveLoginStudioImageUrl(chosenAuthImages?.loginStudioImageUrl),
         loginCardBannerUrl: chosenAuthImages?.loginCardBannerUrl || '',
         loginBackgroundImageUrl: chosenAuthImages?.loginBackgroundImageUrl || '',
         loginLogoUrl: cleanLoginLogo,
@@ -1447,7 +1473,19 @@ export default function App() {
                 parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0))
             ) {
               void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
-                performFullBrowserLogoutCleanup()
+                performFullBrowserLogoutCleanup({ redirectTo: '/login' })
+              );
+              return;
+            }
+            const latestSettings = await fetchLatestGlobalSettingsFromServer(2200, true).catch(() => null);
+            const activeResetAt = Math.max(
+              Number(latestSettings?.studentsResetAt) || 0,
+              Number(systemSettings.studentsResetAt) || 0
+            );
+            const currentCreatedMs = parseIsoTimestampMs(currentUser.createdAt);
+            if (activeResetAt > 0 && (currentCreatedMs === 0 || currentCreatedMs <= activeResetAt)) {
+              void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+                performFullBrowserLogoutCleanup({ redirectTo: '/login' })
               );
               return;
             }
@@ -1577,9 +1615,16 @@ export default function App() {
     const resetAt = Number(systemSettings.studentsResetAt) || 0;
     if (!resetAt) return;
 
+    let didJustApplyReset = false;
+    const hadStoredSessionBeforeReset =
+      Boolean(currentUser?.id) ||
+      Boolean(readStudentSessionSync()?.id) ||
+      hasExpectedActiveSession();
+
     try {
       const lastApplied = Number(localStorage.getItem('raad_applied_students_reset_at_v1') || '0');
       if (resetAt > lastApplied) {
+        didJustApplyReset = true;
         localStorage.setItem('raad_applied_students_reset_at_v1', String(resetAt));
         void wipeAllAdminStudentsCachesCompletely();
         clearAllLifecycleRegistriesLocal();
@@ -1610,14 +1655,30 @@ export default function App() {
       }
     } catch {}
 
-    if (!currentUser?.id) return;
-    const createdMs = parseIsoTimestampMs(currentUser.createdAt);
-    if (createdMs === 0 || createdMs <= resetAt) {
-      void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
-        performFullBrowserLogoutCleanup()
-      );
+    if (currentUser?.id) {
+      const createdMs = parseIsoTimestampMs(currentUser.createdAt);
+      if (createdMs === 0 || createdMs <= resetAt) {
+        void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
+          performFullBrowserLogoutCleanup({ redirectTo: '/login' })
+        );
+      }
+      return;
     }
-  }, [currentUser?.id, currentUser?.createdAt, systemSettings.studentsResetAt]);
+
+    const isProtectedStudentRoute =
+      route.kind === 'courses' ||
+      route.kind === 'course' ||
+      route.kind === 'results' ||
+      route.kind === 'stats' ||
+      route.kind === 'folders' ||
+      route.kind === 'exam' ||
+      route.kind === 'certificate' ||
+      route.kind === 'features';
+
+    if (didJustApplyReset && !isAdminOpen && (hadStoredSessionBeforeReset || isProtectedStudentRoute)) {
+      void performFullBrowserLogoutCleanup({ redirectTo: '/login' });
+    }
+  }, [currentUser?.id, currentUser?.createdAt, systemSettings.studentsResetAt, isAdminOpen, route.kind]);
 
   // Instant cross-tab & cross-browser settings sync (localStorage storage + BroadcastChannel + 15s focus/route check)
   useEffect(() => {
@@ -1674,15 +1735,16 @@ export default function App() {
     };
   }, [currentUser?.id, isAdminOpen]);
 
-  // Verify fresh lock/settings when navigating routes (throttled 15s, 0 background loops)
+  // Verify fresh lock/settings/catalog/code updates when navigating routes (throttled 20s, 0 background loops)
   useEffect(() => {
     if (isAdminOpen) return;
+    triggerThrottledAppVersionCheck();
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (isQuotaExceededActive()) return;
     const now = Date.now();
-    if (now - lastStudentFocusSyncAtRef.current < 15_000) return;
+    if (now - lastStudentFocusSyncAtRef.current < 20_000) return;
     lastStudentFocusSyncAtRef.current = now;
-    void fetchLatestGlobalSettingsFromServer(2000, false);
+    void fetchLatestGlobalSettingsFromServer(2000, true);
   }, [route.pathname, isAdminOpen]);
 
   // Border Radius Preference (100% localStorage + CSS classes, scoped per user)
@@ -1829,7 +1891,8 @@ export default function App() {
   };
 
   // Logout cleanup (0 Firestore reads/writes; clears ONLY active auth session so ALL folders, notes, pen annotations, exam results, progress, and profile settings stay intact for re-login)
-  const performFullBrowserLogoutCleanup = async () => {
+  const performFullBrowserLogoutCleanup = async (options: { redirectTo?: '/' | '/login' } = {}) => {
+    const { redirectTo = '/' } = options;
     authEpochRef.current += 1;
     isLoggingOutRef.current = true;
 
@@ -1852,7 +1915,7 @@ export default function App() {
     setCurrentUser(null);
 
     // 2. Selectively clear ONLY active session & unscoped global UI keys, preserving ALL per-user student content & preferences
-    clearStudentActiveSessionOnly();
+    await clearStudentActiveSessionOnlyAsync();
     try {
       const ephemeralExactKeys = [
         'raad_active_exam_session_v1',
@@ -1882,7 +1945,7 @@ export default function App() {
 
     try {
       if (typeof window !== 'undefined') {
-        navigateTo('/', { replace: true });
+        navigateTo(redirectTo, { replace: true });
         resetHistoryBoundary();
         window.scrollTo({ top: 0 });
       }
@@ -1930,6 +1993,18 @@ export default function App() {
 
   // Student login success: enter Courses Portal immediately while syncing fresh catalog/settings/folders in background
   const handleStudentLoginSuccess = (user: StudentUser) => {
+    const resetAt = Math.max(
+      Number(systemSettings.studentsResetAt) || 0,
+      getCachedStudentsResetAt()
+    );
+    const userCreatedMs = parseIsoTimestampMs(user.createdAt);
+    if (resetAt > 0 && (userCreatedMs === 0 || userCreatedMs <= resetAt)) {
+      void wipeAllClientDataForDeletedStudent(user).then(() =>
+        performFullBrowserLogoutCleanup({ redirectTo: '/login' })
+      );
+      return;
+    }
+
     isLoggingOutRef.current = false;
     authEpochRef.current += 1;
     lastStudentFocusSyncAtRef.current = Date.now();
@@ -2008,6 +2083,7 @@ export default function App() {
     };
     try {
       saveStudentSessionDurable(syncedUser);
+      savePersistentStudentProfile(syncedUser);
     } catch {}
     pushStudentToServerDirectorySilent(syncedUser);
 

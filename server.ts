@@ -2169,6 +2169,13 @@ function upsertStudentInServerDirectory(
       };
 
   studentsDirectoryCache.set(targetId, mergedStudent);
+  if (!existing && typeof lastServerFirestoreUsersCount === 'number' && !deferDiskSave) {
+    lastServerFirestoreUsersCount = Math.max(
+      lastServerFirestoreUsersCount + 1,
+      getCombinedActiveStudentsDirectory().length
+    );
+    saveServerStudentsSyncMeta();
+  }
   if (!deferDiskSave) {
     saveServerStudentsDirectory();
     broadcastStudentsDirectoryUpdate('upsert');
@@ -2337,13 +2344,13 @@ async function syncServerStudentsFromFirestoreByCount(forceFull = false): Promis
 
       const allRemoteDocs: Array<{ id: string; data: any }> = [];
       const seenPageIds = new Set<string>();
-      const PAGE_SIZE = 35;
+      const PAGE_SIZE = 100;
       let lastDoc: any = null;
       for (let page = 0; page < 40; page++) {
         const pageQ = lastDoc
           ? query(collection(telegramDb, 'users'), orderBy(documentId()), startAfter(lastDoc), limit(PAGE_SIZE))
           : query(collection(telegramDb, 'users'), orderBy(documentId()), limit(PAGE_SIZE));
-        const pageSnap = await serverWithTimeout(getDocs(pageQ), 7500);
+        const pageSnap = await serverWithTimeout(getDocs(pageQ), 6000);
         if (!pageSnap || pageSnap.empty) break;
         pageSnap.forEach((d: any) => {
           if (!seenPageIds.has(d.id)) {
@@ -4489,6 +4496,14 @@ app.get('/api/course-covers/:courseId/image', async (req: Request, res: Response
           foundCourse.imageVersion || serverCatalogSnapshotCache.version
         )) || undefined;
     }
+  }
+  if (!entry && courseId === 'course_default_1') {
+    entry =
+      (await cacheServerCourseCover(
+        'course_default_1',
+        'https://x02.me/i/A1MkePd.png',
+        1796835461497
+      )) || undefined;
   }
 
   const reqVersion = typeof req.query.v === 'string' ? req.query.v.trim() : '';

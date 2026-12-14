@@ -96,6 +96,12 @@ import {
   THEME_PRESETS,
   DEFAULT_SETTINGS,
   DEFAULT_PLATFORM_LOGO_URL,
+  PINNED_LANDING_HERO_IMAGE_URL,
+  PINNED_LOGIN_STUDIO_IMAGE_URL,
+  PINNED_DEFAULT_COURSE_COVER_URL,
+  PINNED_DEFAULT_COURSE_COVER_VERSION,
+  resolveLandingHeroImageUrl,
+  resolveLoginStudioImageUrl,
   INITIAL_COURSES,
   restoreDefaultCoursesAndContent,
   resolveVideoUrl,
@@ -114,6 +120,7 @@ import {
   loadCachedContentItems,
   mergeUpsertCatalog,
   removeCatalogEntitiesFromCache,
+  subscribeCatalogUpdated,
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
 import {
@@ -227,7 +234,7 @@ let adminStudentsSyncedThisSession = false;
 let adminBannedAccountsSyncedThisSession = false;
 const syncedAdminStudentAttemptIds = new Set<string>();
 
-const DEFAULT_COURSE_COVER_FALLBACK = '';
+const DEFAULT_COURSE_COVER_FALLBACK = PINNED_DEFAULT_COURSE_COVER_URL;
 
 const AdminCourseCoverPreview: React.FC<{
   courseId?: string;
@@ -363,7 +370,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const cached = loadCachedCourses();
     return cached.length > 0 ? cached : INITIAL_COURSES;
   });
-  const [selectedCourseId, setSelectedCourseId] = useState<string>('course_default_1');
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
+    const cached = loadCachedCourses();
+    return cached[0]?.id || 'course_default_1';
+  });
 
   // Course Add/Edit Modal
   const [isAddingCourse, setIsAddingCourse] = useState(false);
@@ -706,8 +716,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Auth & Login Page Images State ("صور التسجيل")
   const [authImagesState, setAuthImagesState] = useState<AuthImagesConfig>(() => ({
-    landingHeroImageUrl: systemSettings.authImages?.landingHeroImageUrl || '',
-    loginStudioImageUrl: systemSettings.authImages?.loginStudioImageUrl || '',
+    landingHeroImageUrl: resolveLandingHeroImageUrl(systemSettings.authImages?.landingHeroImageUrl),
+    loginStudioImageUrl: resolveLoginStudioImageUrl(systemSettings.authImages?.loginStudioImageUrl),
     loginCardBannerUrl: systemSettings.authImages?.loginCardBannerUrl || '',
     loginBackgroundImageUrl: systemSettings.authImages?.loginBackgroundImageUrl || '',
     loginLogoUrl: systemSettings.authImages?.loginLogoUrl || '',
@@ -789,12 +799,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newSectionDesc, setNewSectionDesc] = useState('');
   const [newSectionOrder, setNewSectionOrder] = useState<number>(1);
 
-  // Resource Add & Edit Modals
+  // Resource Add & Edit Modals + Standalone Resources Tab Filters
   const [isAddingResource, setIsAddingResource] = useState(false);
   const [editingResource, setEditingResource] = useState<ResourceItem | null>(null);
   const [newResourceTitle, setNewResourceTitle] = useState('');
   const [newResourceDesc, setNewResourceDesc] = useState('');
   const [newResourceOrder, setNewResourceOrder] = useState<number>(1);
+  const [newResourceSectionId, setNewResourceSectionId] = useState<string>('');
+  const [resourcesTabSearch, setResourcesTabSearch] = useState('');
+  const [resourcesTabCourseFilter, setResourcesTabCourseFilter] = useState<string>('all');
+  const [resourcesTabSectionFilter, setResourcesTabSectionFilter] = useState<string>('all');
 
   // Linked items for Video
   const [linkedExamIds, setLinkedExamIds] = useState<string[]>([]);
@@ -927,14 +941,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Helper to filter out deleted/permanently banned/pre-reset students and normalize legacy pre-reset block flags
+  // Helper to filter out deleted/permanently banned/pre-reset students, normalize legacy flags, and strictly deduplicate by id
   const filterActiveStudentsList = (rawList: StudentUser[]): StudentUser[] => {
     ensureLegacyBansResetOnce();
     const resetCutoffMs = Number(systemSettings.studentsResetAt) || 0;
-    const activeList: StudentUser[] = [];
+    const byId = new Map<string, StudentUser>();
     for (const rawUser of rawList) {
       if (!rawUser || !rawUser.id) continue;
-      const u = normalizeStudentPostBanReset(rawUser);
+      const cleanId = String(rawUser.id).trim();
+      if (!cleanId) continue;
+      const u = normalizeStudentPostBanReset({ ...rawUser, id: cleanId });
       if (resetCutoffMs > 0) {
         const createdMs = parseIsoTimestampMs(u.createdAt);
         if (createdMs === 0 || createdMs <= resetCutoffMs) {
@@ -956,9 +972,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ) {
         continue;
       }
-      activeList.push(u);
+      const prev = byId.get(cleanId);
+      if (!prev) {
+        byId.set(cleanId, u);
+      } else {
+        const mergedCourses = Array.from(
+          new Set([...(prev.enrolledCourseIds || []), ...(u.enrolledCourseIds || [])].filter(Boolean))
+        );
+        byId.set(cleanId, {
+          ...prev,
+          ...u,
+          id: cleanId,
+          enrolledCourseIds: mergedCourses,
+        });
+      }
     }
-    return activeList;
+    return Array.from(byId.values());
   };
 
   // Helper to update students in React state, persistent directory cache, and notify App.tsx + other tabs cleanly
@@ -1210,7 +1239,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     return combined;
   };
 
-  // Paginated chunked reader: fetches 25 documents per page to prevent 6s timeout on collections with 76+ heavy docs
+  // Fast user collection reader: 1 single live query when <= 120 students, fast large-page pagination above 120
   const fetchAllFirestoreUsersPaginated = async (
     expectedCount = 0
   ): Promise<{
@@ -1222,8 +1251,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }> => {
     const collected: StudentUser[] = [];
     const seenDocIds = new Set<string>();
-    const PAGE_SIZE = 15;
-    const MAX_PAGES = 100;
+    const PAGE_SIZE = 100;
+    const MAX_PAGES = 40;
     let lastDocSnap: any = null;
     let usedCache = false;
     let isComplete = false;
@@ -1238,6 +1267,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     };
 
     try {
+      // Fast single-shot path for typical active directories (<= 120 accounts): cuts 8+ sequential queries to 1 fast read
+      if (expectedCount > 0 && expectedCount <= 120) {
+        try {
+          const singleShotSnap = await Promise.race([
+            getDocsFromServer(collection(db, 'users')),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error('single_shot_timeout')), 5000)
+            ),
+          ]);
+          if (singleShotSnap) {
+            collectPageDocs(singleShotSnap);
+            return {
+              users: collected,
+              fromCache: false,
+              isComplete: true,
+              quotaBlocked: false,
+              timedOut: false,
+            };
+          }
+        } catch (singleErr) {
+          if (isQuotaExceededError(singleErr)) {
+            const cachedSnap = await getDocsFromCache(collection(db, 'users')).catch(() => null);
+            if (cachedSnap && !cachedSnap.empty) {
+              collectPageDocs(cachedSnap);
+            }
+            return {
+              users: collected,
+              fromCache: true,
+              isComplete: false,
+              quotaBlocked: true,
+              timedOut: false,
+            };
+          }
+        }
+      }
+
       let currentLimit = PAGE_SIZE;
       for (let pageIdx = 0; pageIdx < MAX_PAGES; pageIdx++) {
         const pageQuery = lastDocSnap
@@ -1249,7 +1314,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           pageSnap = await Promise.race([
             getDocsFromServer(pageQuery),
             new Promise<never>((_, reject) =>
-              window.setTimeout(() => reject(new Error('page_timeout')), currentLimit > 8 ? 12000 : 15000)
+              window.setTimeout(() => reject(new Error('page_timeout')), 6000)
             ),
           ]);
         } catch (pageErr) {
@@ -1276,17 +1341,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             };
           }
 
-          // Adaptive smaller batch retry (limit 6 with 15s timeout) if a 15-doc page timed out due to heavy payload
-          if (currentLimit > 6) {
-            currentLimit = 6;
+          // Adaptive smaller batch retry (limit 25 with 6s timeout) if a 100-doc page timed out
+          if (currentLimit > 25) {
+            currentLimit = 25;
             const smallQuery = lastDocSnap
-              ? query(collection(db, 'users'), orderBy(documentId()), startAfter(lastDocSnap), limit(6))
-              : query(collection(db, 'users'), orderBy(documentId()), limit(6));
+              ? query(collection(db, 'users'), orderBy(documentId()), startAfter(lastDocSnap), limit(25))
+              : query(collection(db, 'users'), orderBy(documentId()), limit(25));
             try {
               pageSnap = await Promise.race([
                 getDocsFromServer(smallQuery),
                 new Promise<never>((_, reject) =>
-                  window.setTimeout(() => reject(new Error('small_page_timeout')), 15000)
+                  window.setTimeout(() => reject(new Error('small_page_timeout')), 6000)
                 ),
               ]);
             } catch (smallErr) {
@@ -1306,7 +1371,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           if (!pageSnap) {
             const liveFallback = await Promise.race([
               getDocs(pageQuery).catch(() => null),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 9000)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
             ]);
             if (liveFallback) {
               pageSnap = liveFallback;
@@ -1351,7 +1416,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (collected.length === 0 && expectedCount > 0 && !usedCache) {
         const directSnap = await Promise.race([
           getDocsFromServer(collection(db, 'users')).catch(() => null),
-          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 12000)),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
         ]);
         if (directSnap && !directSnap.empty) {
           collectPageDocs(directSnap);
@@ -1403,10 +1468,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   ): Promise<{ count: number; ok: boolean; error?: string; quotaBlocked?: boolean }> => {
     const { forceFull = false, bypassCooldown = false, isCancelled } = options;
 
-    // Step 1: Always load shared Express server directory immediately first if available (0 Firestore reads)
-    const serverSnap = await fetchServerStudentsDirectorySnapshot({
-      sync: forceFull,
-    });
+    let lastCheckedAt = 0;
+    try {
+      lastCheckedAt = Number(localStorage.getItem(ADMIN_COUNT_CHECKED_AT_KEY) || '0');
+    } catch {}
+
+    const savedMetaPre = readSyncedFirestoreCountMeta();
+    const expectedFloorPre = Math.max(
+      savedMetaPre?.activeCount || 0,
+      savedMetaPre?.firestoreCount ? Math.floor(savedMetaPre.firestoreCount * 0.5) : 0,
+      stableStudentCount > 2 ? Math.floor(stableStudentCount * 0.5) : 0
+    );
+    const looksTruncatedLocally =
+      expectedFloorPre > 2 && studentsRef.current.length < expectedFloorPre;
+
+    // Fast cooldown exit on passive re-renders (0 server/Firestore calls)
+    const canUseCooldown =
+      !forceFull &&
+      !bypassCooldown &&
+      !looksTruncatedLocally &&
+      hasLoadedStudentsDirRef.current &&
+      Date.now() - lastCheckedAt < COUNT_CHECK_COOLDOWN_MS &&
+      studentsRef.current.length > 0;
+    if (canUseCooldown && !isQuotaExceededActive()) {
+      setStudentsQuotaBlockedNotice(false);
+      return {
+        count: Math.max(studentsRef.current.length, stableStudentCount),
+        ok: true,
+      };
+    }
+
+    if (forceFull) {
+      await prepareFirestoreRetryProbe();
+    } else if (isQuotaExceededActive() && studentsRef.current.length <= 1) {
+      try {
+        const lastRetryAt = Number(localStorage.getItem('raad_admin_quota_retry_at_v1') || '0');
+        if (Date.now() - lastRetryAt >= 10 * 60 * 1000) {
+          localStorage.setItem('raad_admin_quota_retry_at_v1', String(Date.now()));
+          await prepareFirestoreRetryProbe();
+        }
+      } catch {}
+    }
+
+    const canHitFirestore =
+      !isQuotaExceededActive() &&
+      !(typeof navigator !== 'undefined' && navigator.onLine === false);
+
+    // Run Express directory snapshot (fast memory check) + 1-read Firestore getCountFromServer IN PARALLEL (eliminates 7s+10.5s waterfall!)
+    const serverPromise = Promise.race([
+      fetchServerStudentsDirectorySnapshot({ sync: false }),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1500)),
+    ]);
+
+    let preStartedCountPromise: Promise<any> | null = null;
+    if (canHitFirestore) {
+      try {
+        localStorage.setItem(ADMIN_COUNT_CHECKED_AT_KEY, String(Date.now()));
+      } catch {}
+      preStartedCountPromise = Promise.race([
+        getCountFromServer(collection(db, 'users')),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4800)),
+      ]).catch((err) => {
+        if (isQuotaExceededError(err)) {
+          reportFirestoreListenerError(err, OperationType.LIST, 'users');
+        }
+        return null;
+      });
+    }
+
+    const serverSnap = await serverPromise;
     if (isCancelled?.()) {
       return { count: Math.max(studentsRef.current.length, stableStudentCount), ok: true };
     }
@@ -1449,42 +1579,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }
           persistStudentsCountFloor(expectedCount, isFullServerList);
           setStudentsRefreshError(null);
-          if (serverSnap.firestoreCount !== null) {
+          if (
+            !forceFull &&
+            serverSnap.firestoreCount !== null &&
+            mergedServer.length >= serverSnap.firestoreCount &&
+            !serverSnap.firestoreQuotaBlocked
+          ) {
             saveSyncedFirestoreCountMeta(serverSnap.firestoreCount, mergedServer.length, serverSnap.firestoreCount);
-            if (mergedServer.length >= serverSnap.firestoreCount) {
-              adminStudentsSyncedThisSession = true;
-              setStudentsQuotaBlockedNotice(false);
-              // Preview Express already completed a full authoritative Firestore sync — skip duplicate client-side list read ("نوفر نوفر نوفر")
-              if (!serverSnap.firestoreQuotaBlocked) {
-                syncGlobalStudentCountIfChanged(expectedCount);
-                try {
-                  localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
-                } catch {}
-                return { count: expectedCount, ok: true };
-              }
-            }
+            adminStudentsSyncedThisSession = true;
+            setStudentsQuotaBlockedNotice(false);
+            syncGlobalStudentCountIfChanged(expectedCount);
+            try {
+              localStorage.setItem(ADMIN_STUDENTS_SYNCED_AT_KEY, String(Date.now()));
+            } catch {}
+            return { count: expectedCount, ok: true };
           }
         }
       } else if (studentsRef.current.length > 0) {
-        // Never wipe locally saved students if server memory is cold/empty; re-seed server quietly
         pushStudentsListToServerDirectorySilent(studentsRef.current);
       }
     }
 
-    // Step 2: Quota-saving count verification via getCountFromServer (costs ONLY 1 read unit)
-    if (forceFull) {
-      await prepareFirestoreRetryProbe();
-    } else if (isQuotaExceededActive() && studentsRef.current.length <= 1) {
-      try {
-        const lastRetryAt = Number(localStorage.getItem('raad_admin_quota_retry_at_v1') || '0');
-        if (Date.now() - lastRetryAt >= 10 * 60 * 1000) {
-          localStorage.setItem('raad_admin_quota_retry_at_v1', String(Date.now()));
-          await prepareFirestoreRetryProbe();
-        }
-      } catch {}
-    }
-    if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      // Zero-read rescue from IndexedDB persistent directory + Firestore IDB cache if directory isn't populated yet
+    if (!canHitFirestore || isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       if (studentsRef.current.length <= 2) {
         const [idbDir, idbSnap] = await Promise.all([
           loadAdminStudentsDirectoryIdb(),
@@ -1514,60 +1630,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         loadCachedStudentsCount(systemSettings.cachedStudentsCount || 0)
       );
       setStableStudentCount((prev) => Math.max(prev, preservedCount));
-      if (quotaActive && studentsRef.current.length === 0) {
-        setStudentsQuotaBlockedNotice(true);
-      } else {
-        setStudentsQuotaBlockedNotice(false);
-      }
+      setStudentsQuotaBlockedNotice(quotaActive && studentsRef.current.length === 0);
       return {
         count: preservedCount,
-        ok: Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0 || preservedCount > 0,
-        quotaBlocked: quotaActive,
-        error:
-          typeof navigator !== 'undefined' && navigator.onLine === false
-            ? 'لا يوجد اتصال بالإنترنت حالياً — تم الإبقاء على بيانات الطلاب المحفوظة مسبقاً دون مسحها.'
-            : undefined,
-      };
-    }
-
-    let lastCheckedAt = 0;
-    try {
-      lastCheckedAt = Number(localStorage.getItem(ADMIN_COUNT_CHECKED_AT_KEY) || '0');
-    } catch {}
-
-    const savedMetaPre = readSyncedFirestoreCountMeta();
-    const expectedFloorPre = Math.max(
-      savedMetaPre?.activeCount || 0,
-      savedMetaPre?.firestoreCount ? Math.floor(savedMetaPre.firestoreCount * 0.5) : 0,
-      stableStudentCount > 2 ? Math.floor(stableStudentCount * 0.5) : 0
-    );
-    const looksTruncatedLocally =
-      expectedFloorPre > 2 && studentsRef.current.length < expectedFloorPre;
-
-    const canUseCooldown =
-      !forceFull &&
-      !bypassCooldown &&
-      !looksTruncatedLocally &&
-      hasLoadedStudentsDirRef.current &&
-      Date.now() - lastCheckedAt < COUNT_CHECK_COOLDOWN_MS &&
-      studentsRef.current.length > 1;
-    if (canUseCooldown) {
-      setStudentsQuotaBlockedNotice(false);
-      return {
-        count: Math.max(studentsRef.current.length, stableStudentCount),
         ok: true,
+        quotaBlocked: quotaActive,
       };
     }
 
     try {
-      localStorage.setItem(ADMIN_COUNT_CHECKED_AT_KEY, String(Date.now()));
-    } catch {}
-
-    try {
-      const countSnap = await Promise.race([
-        getCountFromServer(collection(db, 'users')),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 10500)),
-      ]);
+      const countSnap = await (preStartedCountPromise ||
+        Promise.race([
+          getCountFromServer(collection(db, 'users')),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4800)),
+        ]));
       if (isCancelled?.() || !countSnap) {
         if (studentsRef.current.length <= 2) {
           const [idbDir, idbSnap] = await Promise.all([
@@ -1599,10 +1675,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const hasPreservedList = Boolean(serverSnap && serverSnap.students.length > 0) || studentsRef.current.length > 0;
         return {
           count: preservedCount,
-          ok: hasPreservedList,
+          ok: hasPreservedList || Boolean(isCancelled?.()),
           error:
             !countSnap && !hasPreservedList
-              ? 'انتهت مهلة الاتصال بالخادم أثناء تحديث بيانات الطلاب — تم الاحتفاظ بالبيانات المحفوظة مسبقاً.'
+              ? 'الشبكة بطيئة مؤقتاً — تم الإبقاء على البيانات المحفوظة، أعد المحاولة بعد لحظات.'
               : undefined,
         };
       }
@@ -1898,8 +1974,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setStudentsQuotaBlockedNotice(false);
       }
 
-      const resolvedTotal = Math.max(studentsRef.current.length, syncRes.count, stableStudentCount);
-      setStableStudentCount((prev) => Math.max(prev, resolvedTotal));
+      const resolvedTotal =
+        syncRes.ok && !syncRes.quotaBlocked
+          ? Math.max(studentsRef.current.length, syncRes.count)
+          : Math.max(studentsRef.current.length, syncRes.count, stableStudentCount);
+      setStableStudentCount((prev) =>
+        syncRes.ok && !syncRes.quotaBlocked ? resolvedTotal : Math.max(prev, resolvedTotal)
+      );
 
       if (syncRes.ok || studentsRef.current.length > 0) {
         setStudentsRefreshError(null);
@@ -1950,6 +2031,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setCourses((prev) => hydrateCoursesWithPersistedCovers(prev));
       }
     });
+    const unsubCatalog = subscribeCatalogUpdated((snap) => {
+      if (cancelled) return;
+      if (snap.courses.length > 0) {
+        setCourses(hydrateCoursesWithPersistedCovers(snap.courses));
+      }
+      setSections(snap.sections);
+      setResources(snap.resources);
+      setItems(snap.contentItems);
+    });
+
     syncCatalogFromFirestore({
       remoteVersion: systemSettings.catalogUpdatedAt,
       includeContent: true,
@@ -1961,6 +2052,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (snap.courses.length > 0) {
         setCourses(hydrateCoursesWithPersistedCovers(snap.courses));
         pushCourseCoversToServerSilent(snap.courses);
+        if (!snap.courses.some((c) => c.id === selectedCourseId)) {
+          setSelectedCourseId(snap.courses[0].id);
+        }
         const validIntroId = snap.courses.some((c) => c.id === selectedIntroCourseIdRef.current)
           ? selectedIntroCourseIdRef.current
           : snap.courses[0].id;
@@ -1998,16 +2092,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const handleVisibilityOrFocus = () => {
       if (cancelled || document.visibilityState === 'hidden') return;
       const now = Date.now();
-      if (now - lastFocusMetaCheckAt < 30_000) return;
+      if (now - lastFocusMetaCheckAt < 10_000) return;
       lastFocusMetaCheckAt = now;
 
       void fetchServerStudentsDirectoryMeta(false).then((meta) => {
-        if (cancelled || !meta) return;
+        if (cancelled) return;
+        if (!meta) {
+          // On Vercel / serverless (no Express SSE): check lightweight 1-read Firestore count when Admin returns to tab
+          if (!isQuotaExceededActive()) {
+            void getCountFromServer(collection(db, 'users'))
+              .then((cSnap) => {
+                if (cancelled) return;
+                const remoteCount = Number(cSnap?.data()?.count ?? -1);
+                if (remoteCount >= 0 && remoteCount !== studentsRef.current.length) {
+                  void syncAuthoritativeStudentsCountAndDirectory({
+                    forceFull: false,
+                    bypassCooldown: true,
+                    isCancelled: () => cancelled,
+                  });
+                }
+              })
+              .catch(() => {});
+          }
+          return;
+        }
         const hasNewStudentsOnServer =
-          meta.version > serverDirectoryVersionRef.current && meta.count > 0;
+          meta.version > serverDirectoryVersionRef.current && meta.count !== studentsRef.current.length;
         if (hasNewStudentsOnServer) {
           void fetchServerStudentsDirectorySnapshot().then((snap) => {
-            if (cancelled || !snap || snap.students.length === 0) return;
+            if (cancelled || !snap) return;
             serverDirectoryVersionRef.current = Math.max(
               serverDirectoryVersionRef.current,
               snap.version || 0
@@ -2130,6 +2243,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     return () => {
       cancelled = true;
+      unsubCatalog();
       if (eventSource) {
         try {
           eventSource.close();
@@ -2141,6 +2255,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     };
   }, [systemSettings.catalogUpdatedAt]);
+
+  // Fast 1-read count check when switching to the Students tab so brand-new mobile/remote signups show up immediately
+  const lastStudentsTabSyncAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (activeTab !== 'students') return;
+    const now = Date.now();
+    if (now - lastStudentsTabSyncAtRef.current < 6000) return;
+    lastStudentsTabSyncAtRef.current = now;
+    let cancelled = false;
+    void syncAuthoritativeStudentsCountAndDirectory({
+      forceFull: false,
+      bypassCooldown: true,
+      isCancelled: () => cancelled,
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
 
   // Lazy load exam_attempts ONLY for the single student whose dossier the admin expands (0 reads on Admin open!)
   useEffect(() => {
@@ -2259,6 +2391,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } else {
         setFeaturesState(systemSettings.features);
       }
+    }
+    if (!uploadingAuthImageKey) {
+      setAuthImagesState({
+        landingHeroImageUrl: resolveLandingHeroImageUrl(systemSettings.authImages?.landingHeroImageUrl),
+        loginStudioImageUrl: resolveLoginStudioImageUrl(systemSettings.authImages?.loginStudioImageUrl),
+        loginCardBannerUrl: systemSettings.authImages?.loginCardBannerUrl || '',
+        loginBackgroundImageUrl: systemSettings.authImages?.loginBackgroundImageUrl || '',
+        loginLogoUrl: systemSettings.authImages?.loginLogoUrl || '',
+        updatedAt: systemSettings.authImages?.updatedAt,
+      });
     }
   }, [systemSettings]);
 
@@ -3709,13 +3851,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsSavingAuthImages(true);
     try {
       const cleanedAuthImages: AuthImagesConfig = {
-        landingHeroImageUrl: (authImagesState.landingHeroImageUrl || '').trim(),
-        loginStudioImageUrl: (authImagesState.loginStudioImageUrl || '').trim(),
+        landingHeroImageUrl: resolveLandingHeroImageUrl(authImagesState.landingHeroImageUrl),
+        loginStudioImageUrl: resolveLoginStudioImageUrl(authImagesState.loginStudioImageUrl),
         loginCardBannerUrl: (authImagesState.loginCardBannerUrl || '').trim(),
         loginBackgroundImageUrl: (authImagesState.loginBackgroundImageUrl || '').trim(),
         loginLogoUrl: (authImagesState.loginLogoUrl || '').trim(),
         updatedAt: new Date().toISOString(),
       };
+      setAuthImagesState(cleanedAuthImages);
       notifySave('تم حفظ وتحديث كافة صور صفحة تسجيل الدخول والواجهة للجميع!');
       await persistGlobalSettingsPatch({
         authImages: cleanedAuthImages,
@@ -4490,37 +4633,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // 10. Resource CRUD
   const executeCreateResource = async () => {
-    const targetSecId = selectedSectionId || effectiveSectionId;
+    const targetSecId = newResourceSectionId || selectedSectionId || effectiveSectionId || sections[0]?.id || '';
     if (!newResourceTitle.trim() || !targetSecId) return;
     const targetSec = sections.find((s) => s.id === targetSecId);
     const newRef = doc(collection(db, 'resources'));
     const secResources = resources.filter((r) => r.sectionId === targetSecId);
+    const nowIso = new Date().toISOString();
     const newRes: ResourceItem = {
       id: newRef.id,
-      courseId: targetSec?.courseId || selectedCourseId || 'course_default_1',
+      courseId: targetSec?.courseId || selectedCourseId || courses[0]?.id || 'course_default_1',
       sectionId: targetSecId,
       title: newResourceTitle.trim(),
       description: newResourceDesc.trim(),
       order: Number(newResourceOrder) || secResources.length + 1,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
+    const sanitizedRes = sanitizeForFirestoreDeep(newRes);
     const version = Date.now();
-    const mergedCatalog = mergeUpsertCatalog({ resources: [newRes] }, { version });
+    const mergedCatalog = mergeUpsertCatalog({ resources: [sanitizedRes] }, { version });
     setResources(mergedCatalog.resources);
     setNewResourceTitle('');
     setNewResourceDesc('');
     setNewResourceOrder(secResources.length + 2);
+    setNewResourceSectionId('');
     setIsAddingResource(false);
+    setSelectedSectionId(targetSecId);
     setSelectedResourceId(newRef.id);
-    notifySave(`تم إضافة المصدر "${newRes.title}" بنجاح دون المساس بأي محتوى سابق 📚`);
+    notifySave(`تم إضافة المصدر "${sanitizedRes.title}" وتثبيته نهائياً في قائمة المصادر ومحتوى الكورس 📚`);
     const resCreateRes = await runResilientFirestoreWrite(
-      () => setDoc(newRef, newRes),
+      () => setDoc(newRef, sanitizedRes, { merge: true }),
       OperationType.CREATE,
       `resources/${newRef.id}`,
       9000
     );
     if (!resCreateRes.synced) {
-      queuePendingCatalogDoc('resources', newRef.id, newRes, false);
+      queuePendingCatalogDoc('resources', newRef.id, sanitizedRes, false);
       if (!isQuotaExceededActive()) void flushPendingFirestoreSync();
     }
     await bumpCatalogVersion(undefined, { version });
@@ -4528,8 +4676,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleCreateResource = (e: React.FormEvent) => {
     e.preventDefault();
-    const targetSecId = selectedSectionId || effectiveSectionId;
-    if (!newResourceTitle.trim() || !targetSecId) return;
+    const targetSecId = newResourceSectionId || selectedSectionId || effectiveSectionId || sections[0]?.id || '';
+    if (!newResourceTitle.trim() || !targetSecId) {
+      notifySave('يرجى كتابة اسم المصدر وتحديد القسم المستهدف');
+      return;
+    }
     const targetSec = sections.find((s) => s.id === targetSecId);
     requestUnifiedSaveConfirmation({
       title: 'حفظ وإضافة مصدر تعليمي جديد',
@@ -4545,12 +4696,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const executeUpdateResource = async () => {
     if (!editingResource || !newResourceTitle.trim()) return;
     const targetId = editingResource.id;
+    const nextSectionId = newResourceSectionId || editingResource.sectionId;
+    const nextSec = sections.find((s) => s.id === nextSectionId);
+    const nowIso = new Date().toISOString();
     const patch = {
       title: newResourceTitle.trim(),
       description: newResourceDesc.trim(),
       order: Number(newResourceOrder) || editingResource.order || 1,
+      sectionId: nextSectionId,
+      courseId: nextSec?.courseId || editingResource.courseId || courses[0]?.id || 'course_default_1',
+      updatedAt: nowIso,
     };
-    const mergedRes = { ...editingResource, ...patch };
+    const mergedRes = sanitizeForFirestoreDeep({ ...editingResource, ...patch });
     const version = Date.now();
     const mergedCatalog = mergeUpsertCatalog({ resources: [mergedRes] }, { version });
     setResources(mergedCatalog.resources);
@@ -4558,9 +4715,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsAddingResource(false);
     setNewResourceTitle('');
     setNewResourceDesc('');
+    setNewResourceSectionId('');
     notifySave('تم تعديل بيانات المصدر وترتيبه بنجاح');
     const resUpdRes = await runResilientFirestoreWrite(
-      () => updateDoc(doc(db, 'resources', targetId), patch),
+      () => setDoc(doc(db, 'resources', targetId), mergedRes, { merge: true }),
       OperationType.UPDATE,
       `resources/${targetId}`,
       9000
@@ -4689,15 +4847,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const targetSec = sections.find((s) => s.id === targetSecId);
       const newRef = doc(collection(db, 'resources'));
       const secResources = resources.filter((r) => r.sectionId === targetSecId);
-      const newRes: ResourceItem = {
+      const nowIso = new Date().toISOString();
+      const newRes: ResourceItem = sanitizeForFirestoreDeep({
         id: newRef.id,
-        courseId: targetSec?.courseId || sourceRes?.courseId || selectedCourseId || 'course_default_1',
+        courseId: targetSec?.courseId || sourceRes?.courseId || selectedCourseId || courses[0]?.id || 'course_default_1',
         sectionId: targetSecId,
         title,
         description: '',
         order: secResources.length + 1,
-        createdAt: new Date().toISOString(),
-      };
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
       const version = Date.now();
       const mergedCatalog = mergeUpsertCatalog({ resources: [newRes] }, { version });
       setResources(mergedCatalog.resources);
@@ -4705,7 +4865,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setTransferQuickResTitle('');
       notifySave(`تم إنشاء المصدر "${title}" وتحديده كوجهة للعملية 📚`);
       const resCreateRes = await runResilientFirestoreWrite(
-        () => setDoc(newRef, newRes),
+        () => setDoc(newRef, newRes, { merge: true }),
         OperationType.CREATE,
         `resources/${newRef.id}`,
         9000
@@ -5266,17 +5426,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         } else {
           const secObj = sections.find((s) => s.id === secId);
           const newResRef = doc(collection(db, 'resources'));
-          createdAutoResource = {
+          const nowResIso = new Date().toISOString();
+          createdAutoResource = sanitizeForFirestoreDeep({
             id: newResRef.id,
-            courseId: selectedCourseId || 'course_default_1',
+            courseId: secObj?.courseId || selectedCourseId || courses[0]?.id || 'course_default_1',
             sectionId: secId,
             title: `المحتوى العام (${secObj?.title || 'قسم جديد'})`,
             description: 'تم إنشاؤه تلقائياً لتضمين المحتوى المنفصل لهذا الكورس',
             order: 1,
-            createdAt: new Date().toISOString(),
-          };
+            createdAt: nowResIso,
+            updatedAt: nowResIso,
+          });
+          mergeUpsertCatalog({ resources: [createdAutoResource] }, { version: Date.now(), syncServer: false });
           const autoResWriteRes = await runResilientFirestoreWrite(
-            () => setDoc(newResRef, createdAutoResource!),
+            () => setDoc(newResRef, createdAutoResource!, { merge: true }),
             OperationType.CREATE,
             `resources/${newResRef.id}`,
             9000
@@ -6069,8 +6232,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           updatedAt: nowIso,
         },
         authImages: {
-          landingHeroImageUrl: (authImagesState.landingHeroImageUrl || '').trim(),
-          loginStudioImageUrl: (authImagesState.loginStudioImageUrl || '').trim(),
+          landingHeroImageUrl: resolveLandingHeroImageUrl(authImagesState.landingHeroImageUrl),
+          loginStudioImageUrl: resolveLoginStudioImageUrl(authImagesState.loginStudioImageUrl),
           loginCardBannerUrl: (authImagesState.loginCardBannerUrl || '').trim(),
           loginBackgroundImageUrl: (authImagesState.loginBackgroundImageUrl || '').trim(),
           loginLogoUrl: resolvedLoginLogoUrl,
@@ -6304,11 +6467,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const filteredStudents = useMemo(() => {
     const q = studentSearchQuery.toLowerCase().trim();
+    const seenIds = new Set<string>();
     return students.filter((st) => {
+      const cleanId = st?.id ? String(st.id).trim() : '';
+      if (!cleanId || seenIds.has(cleanId)) return false;
+      seenIds.add(cleanId);
       if (q) {
         const matchName = st.name?.toLowerCase().includes(q);
         const matchEmail = st.email?.toLowerCase().includes(q);
-        const matchId = st.id?.toLowerCase().includes(q);
+        const matchId = cleanId.toLowerCase().includes(q);
         if (!matchName && !matchEmail && !matchId) return false;
       }
       const isBlocked = isStudentBlockedAfterReset(st);
@@ -6505,6 +6672,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <FolderTree className="w-4 h-4" />
             <span>إدارة المحتوى</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('resources')}
+            data-preserve-colors={activeTab === 'resources' ? 'true' : undefined}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              activeTab === 'resources'
+                ? 'bg-teal-600 border-teal-500 text-white'
+                : 'bg-[#101726] border-slate-800 text-teal-300 hover:border-teal-500/40 hover:text-white'
+            }`}
+          >
+            <Layers className="w-4 h-4 shrink-0" />
+            <span className="tabular-nums whitespace-nowrap">المصادر ({resources.length})</span>
           </button>
 
           <button
@@ -7392,7 +7572,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <td className="p-4">
                                 <div className="flex flex-wrap gap-1 max-w-[180px]">
                                   {st.enrolledCourseIds && st.enrolledCourseIds.length > 0 ? (
-                                    st.enrolledCourseIds.map((cId) => {
+                                    Array.from(new Set(st.enrolledCourseIds.filter(Boolean))).map((cId) => {
                                       const cObj = courses.find((c) => c.id === cId);
                                       return (
                                         <span
@@ -9864,6 +10044,296 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
+        {/* ================= TAB 5B: STANDALONE RESOURCES ("المصادر") ================= */}
+        {activeTab === 'resources' && (() => {
+          const courseSectionsForFilter =
+            resourcesTabCourseFilter === 'all'
+              ? sections
+              : sections.filter((s) => {
+                  const defaultId = courses[0]?.id || 'course_default_1';
+                  const secCourseId = s.courseId || defaultId;
+                  return secCourseId === resourcesTabCourseFilter;
+                });
+
+          const qSearch = resourcesTabSearch.trim().toLowerCase();
+          const filteredExistingResources = [...resources]
+            .filter((res) => {
+              const parentSec = sections.find((s) => s.id === res.sectionId);
+              const resolvedCourseId =
+                res.courseId || parentSec?.courseId || courses[0]?.id || 'course_default_1';
+              if (resourcesTabCourseFilter !== 'all' && resolvedCourseId !== resourcesTabCourseFilter) {
+                return false;
+              }
+              if (resourcesTabSectionFilter !== 'all' && res.sectionId !== resourcesTabSectionFilter) {
+                return false;
+              }
+              if (qSearch) {
+                const hay = `${res.title || ''} ${res.description || ''} ${parentSec?.title || ''}`.toLowerCase();
+                if (!hay.includes(qSearch)) return false;
+              }
+              return true;
+            })
+            .sort((a, b) => (a.order || 0) - (b.order || 0));
+
+          const openAddResourceFromResourcesTab = () => {
+            const preferredSection =
+              (resourcesTabSectionFilter !== 'all' && sections.find((s) => s.id === resourcesTabSectionFilter)) ||
+              courseSectionsForFilter[0] ||
+              sections[0] ||
+              null;
+            const targetSecId = preferredSection?.id || '';
+            setEditingResource(null);
+            setNewResourceTitle('');
+            setNewResourceDesc('');
+            setNewResourceSectionId(targetSecId);
+            setNewResourceOrder(resources.filter((r) => r.sectionId === targetSecId).length + 1);
+            setIsAddingResource(true);
+          };
+
+          return (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xl md:text-2xl font-black text-white flex items-center gap-2">
+                    <Layers className="w-6 h-6 text-teal-400" />
+                    <span>المصادر التعليمية الموجودة ({filteredExistingResources.length})</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    يعرض هذا القسم كافة المصادر الموجودة والمسجلة حالياً في المنصة بشكل مستقل ومثبت دون اختفاء
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('content')}
+                    className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition cursor-pointer"
+                  >
+                    <FolderTree className="w-4 h-4 text-emerald-400" />
+                    <span>فتح شجرة المحتوى</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={openAddResourceFromResourcesTab}
+                    disabled={sections.length === 0}
+                    className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black transition shadow-lg shadow-emerald-600/25 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>إضافة مصدر جديد</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Filter Bar */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-3xl bg-slate-900 border border-slate-800">
+                <div className="md:col-span-5 relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={resourcesTabSearch}
+                    onChange={(e) => setResourcesTabSearch(e.target.value)}
+                    placeholder="ابحث باسم المصدر أو الوصف أو القسم..."
+                    className="w-full pr-10 pl-3 py-2.5 text-xs rounded-2xl bg-slate-950 border border-slate-800 text-white focus:outline-none focus:border-teal-500"
+                  />
+                </div>
+
+                <div className="md:col-span-3">
+                  <select
+                    value={resourcesTabCourseFilter}
+                    onChange={(e) => {
+                      setResourcesTabCourseFilter(e.target.value);
+                      setResourcesTabSectionFilter('all');
+                    }}
+                    className="w-full px-3 py-2.5 text-xs rounded-2xl bg-slate-950 border border-slate-800 text-slate-200 font-bold focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    <option value="all">جميع الكورسات ({courses.length})</option>
+                    {courses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <select
+                    value={resourcesTabSectionFilter}
+                    onChange={(e) => setResourcesTabSectionFilter(e.target.value)}
+                    className="w-full px-3 py-2.5 text-xs rounded-2xl bg-slate-950 border border-slate-800 text-slate-200 font-bold focus:outline-none focus:border-teal-500 cursor-pointer"
+                  >
+                    <option value="all">جميع الأقسام ({courseSectionsForFilter.length})</option>
+                    {courseSectionsForFilter.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-1 flex items-center justify-end">
+                  {(resourcesTabSearch || resourcesTabCourseFilter !== 'all' || resourcesTabSectionFilter !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResourcesTabSearch('');
+                        setResourcesTabCourseFilter('all');
+                        setResourcesTabSectionFilter('all');
+                      }}
+                      className="w-full py-2.5 px-2 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold transition cursor-pointer"
+                      title="مسح الفلاتر"
+                    >
+                      الكل
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Existing Resources Cards */}
+              {filteredExistingResources.length === 0 ? (
+                <div className="p-10 rounded-3xl bg-slate-900/80 border border-dashed border-slate-700 text-center space-y-3">
+                  <Layers className="w-10 h-10 text-teal-400 mx-auto opacity-80" />
+                  <h3 className="text-base font-black text-white">
+                    {resources.length === 0 ? 'لا توجد مصادر مسجلة حالياً' : 'لا توجد مصادر مطابقة للبحث'}
+                  </h3>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    {resources.length === 0
+                      ? 'يمكنك إضافة أول مصدر مباشر من هنا ليظهر فوراً في هذه الصفحة وفي صفحة المحتوى وعند الطلاب.'
+                      : 'جرّب تغيير الكورس أو القسم أو مسح نص البحث لعرض بقية المصادر الموجودة.'}
+                  </p>
+                  {sections.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={openAddResourceFromResourcesTab}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>إضافة مصدر جديد الآن</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredExistingResources.map((res, rIdx) => {
+                    const parentSec = sections.find((s) => s.id === res.sectionId);
+                    const resolvedCourseId =
+                      res.courseId || parentSec?.courseId || courses[0]?.id || 'course_default_1';
+                    const parentCourse = courses.find((c) => c.id === resolvedCourseId);
+                    const resItems = items.filter((i) => i.resourceId === res.id);
+                    const videosCount = resItems.filter((i) => i.type === 'video').length;
+                    const examsCount = resItems.filter((i) => i.type === 'exam').length;
+                    const filesCount = resItems.filter((i) => i.type === 'file').length;
+                    const sameSecResources = resources.filter((r) => r.sectionId === res.sectionId);
+
+                    return (
+                      <div
+                        key={res.id}
+                        className="p-4 rounded-3xl bg-slate-900 border border-slate-800 hover:border-teal-500/45 transition flex flex-col justify-between gap-4 shadow-lg"
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                              <span className="text-[10px] px-2 py-0.5 rounded-lg bg-teal-500/15 text-teal-300 border border-teal-500/30 font-black font-mono shrink-0">
+                                #{res.order || rIdx + 1}
+                              </span>
+                              {parentCourse && (
+                                <span className="text-[10px] px-2 py-0.5 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/25 font-bold truncate max-w-[140px]">
+                                  {parentCourse.title}
+                                </span>
+                              )}
+                              {parentSec && (
+                                <span className="text-[10px] px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-300 border border-blue-500/25 font-bold truncate max-w-[140px]">
+                                  {parentSec.title}
+                                </span>
+                              )}
+                            </div>
+
+                            {sameSecResources.length > 1 && (
+                              <select
+                                value={res.order || 1}
+                                onChange={(e) => handleReorderResource(res.id, Number(e.target.value))}
+                                className="bg-slate-800 border border-slate-700 text-emerald-300 font-mono font-black text-[11px] rounded-lg px-1.5 py-0.5 focus:outline-none cursor-pointer shrink-0"
+                                title="تغيير ترتيب المصدر داخل القسم"
+                              >
+                                {sameSecResources.map((_, idx) => (
+                                  <option key={idx + 1} value={idx + 1}>
+                                    {idx + 1}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+
+                          <div>
+                            <h3 className="text-sm font-black text-white leading-snug">{res.title}</h3>
+                            {res.description && (
+                              <p className="text-xs text-slate-400 mt-1 line-clamp-2">{res.description}</p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                            <span className="px-2 py-1 rounded-xl bg-blue-500/10 text-blue-300 border border-blue-500/20 tabular-nums">
+                              🎥 {videosCount} فيديو
+                            </span>
+                            <span className="px-2 py-1 rounded-xl bg-amber-500/10 text-amber-300 border border-amber-500/20 tabular-nums">
+                              📝 {examsCount} اختبار
+                            </span>
+                            <span className="px-2 py-1 rounded-xl bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 tabular-nums">
+                              📁 {filesCount} ملف
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-800/80">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCourseId(resolvedCourseId);
+                              if (res.sectionId) setSelectedSectionId(res.sectionId);
+                              setSelectedResourceId(res.id);
+                              setShowAllPlatformContent(false);
+                              setActiveTab('content');
+                            }}
+                            className="flex-1 py-2 px-3 rounded-xl bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/35 text-teal-200 text-xs font-black transition flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <FolderTree className="w-3.5 h-3.5" />
+                            <span>إدارة عناصر المصدر</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingResource(res);
+                              setNewResourceTitle(res.title);
+                              setNewResourceDesc(res.description || '');
+                              setNewResourceOrder(res.order || 1);
+                              setNewResourceSectionId(res.sectionId || '');
+                              setIsAddingResource(true);
+                            }}
+                            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-emerald-300 border border-slate-700 transition cursor-pointer"
+                            title="تعديل بيانات المصدر"
+                          >
+                            <Edit className="w-4 h-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteResource(res.id, res.title)}
+                            className="p-2 rounded-xl bg-slate-800 hover:bg-rose-500/15 text-slate-300 hover:text-rose-400 border border-slate-700 hover:border-rose-500/30 transition cursor-pointer"
+                            title="حذف هذا المصدر"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* ================= TAB 6: "تصاميمي" (MY DESIGNS) ================= */}
         {activeTab === 'designs' && (
           <div className="space-y-6">
@@ -10132,23 +10602,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     key: 'loginStudioImageUrl',
                     title: 'الصورة الجانبية في صفحة تسجيل الدخول',
                     desc: 'تظهر في العمود الجانبي لصفحة تسجيل الدخول وإنشاء الحساب.',
-                    defaultPreview: authStudioDefaultImg,
-                    placeholder: 'https://example.com/login-studio.jpg',
-                    optionalEmptyLabel: 'افتراضية مدمجة',
+                    defaultPreview: PINNED_LOGIN_STUDIO_IMAGE_URL,
+                    pinnedDefaultUrl: PINNED_LOGIN_STUDIO_IMAGE_URL,
+                    placeholder: PINNED_LOGIN_STUDIO_IMAGE_URL,
+                    optionalEmptyLabel: 'مثبتة افتراضياً',
                   },
                   {
                     key: 'landingHeroImageUrl',
                     title: 'صورة الواجهة الرئيسية قبل الدخول',
                     desc: 'تظهر في أعلى الصفحة الرئيسية التعريفية قبل انتقال الطالب للدخول.',
-                    defaultPreview: heroWorkspaceDefaultImg,
-                    placeholder: 'https://example.com/hero-workspace.jpg',
-                    optionalEmptyLabel: 'افتراضية مدمجة',
+                    defaultPreview: PINNED_LANDING_HERO_IMAGE_URL,
+                    pinnedDefaultUrl: PINNED_LANDING_HERO_IMAGE_URL,
+                    placeholder: PINNED_LANDING_HERO_IMAGE_URL,
+                    optionalEmptyLabel: 'مثبتة افتراضياً',
                   },
                   {
                     key: 'loginLogoUrl',
                     title: 'شعار صفحة تسجيل الدخول (اللوجو الخاص)',
                     desc: 'يظهر في أعلى صفحة تسجيل الدخول وبطاقة البريد (اتركه فارغاً لاستخدام شعار المنصة العام).',
                     defaultPreview: systemSettings.logoUrl || '',
+                    pinnedDefaultUrl: '',
                     placeholder: 'https://example.com/auth-logo.png',
                     optionalEmptyLabel: 'يستخدم الشعار العام للمنصة',
                   },
@@ -10157,6 +10630,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     title: 'صورة بنر أعلى بطاقة تسجيل الدخول (اختياري)',
                     desc: 'تظهر كصورة ترحيبية أعلى نموذج تسجيل الدخول مباشرة عند إضافتها.',
                     defaultPreview: '',
+                    pinnedDefaultUrl: '',
                     placeholder: 'https://example.com/login-banner.jpg',
                     optionalEmptyLabel: 'غير مفعلة حالياً (اختيارية)',
                   },
@@ -10165,12 +10639,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     title: 'صورة خلفية صفحة تسجيل الدخول (اختياري)',
                     desc: 'تظهر كخلفية كاملة لصفحة تسجيل الدخول مع تظليل يحافظ على وضوح النصوص.',
                     defaultPreview: '',
+                    pinnedDefaultUrl: '',
                     placeholder: 'https://example.com/login-bg.jpg',
                     optionalEmptyLabel: 'خلفية صافية افتراضية',
                   },
                 ] as const
               ).map((slot) => {
-                const currentVal = authImagesState[slot.key] || '';
+                const currentVal =
+                  slot.key === 'landingHeroImageUrl'
+                    ? resolveLandingHeroImageUrl(authImagesState[slot.key])
+                    : slot.key === 'loginStudioImageUrl'
+                    ? resolveLoginStudioImageUrl(authImagesState[slot.key])
+                    : authImagesState[slot.key] || '';
                 const previewSrc = currentVal.trim() || slot.defaultPreview;
                 const isUploading = uploadingAuthImageKey === slot.key;
 
@@ -10185,17 +10665,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <h3 className="text-sm sm:text-base font-bold text-white">{slot.title}</h3>
                           <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">{slot.desc}</p>
                         </div>
-                        {currentVal.trim() && (
+                        {currentVal.trim() && currentVal.trim() !== slot.pinnedDefaultUrl && (
                           <button
                             type="button"
                             onClick={() =>
                               setAuthImagesState((prev) => ({
                                 ...prev,
-                                [slot.key]: '',
+                                [slot.key]: slot.pinnedDefaultUrl,
                               }))
                             }
                             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/50 text-slate-300 hover:text-rose-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
-                            title="استعادة الوضع الافتراضي"
+                            title={
+                              slot.pinnedDefaultUrl
+                                ? 'استعادة الرابط المثبت الافتراضي'
+                                : 'استعادة الوضع الافتراضي'
+                            }
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>استعادة</span>
@@ -10210,6 +10694,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             src={previewSrc}
                             alt={slot.title}
                             referrerPolicy="no-referrer"
+                            onError={(ev) => {
+                              const imgEl = ev.currentTarget;
+                              if (
+                                imgEl.dataset.proxyTried !== '1' &&
+                                !previewSrc.startsWith('data:')
+                              ) {
+                                const proxyUrl = getImageProxyUrl(previewSrc);
+                                if (proxyUrl) {
+                                  imgEl.dataset.proxyTried = '1';
+                                  imgEl.src = proxyUrl;
+                                  return;
+                                }
+                              }
+                              const localFallback =
+                                slot.key === 'landingHeroImageUrl'
+                                  ? heroWorkspaceDefaultImg
+                                  : slot.key === 'loginStudioImageUrl'
+                                  ? authStudioDefaultImg
+                                  : '';
+                              if (localFallback && imgEl.dataset.localTried !== '1') {
+                                imgEl.dataset.localTried = '1';
+                                imgEl.src = localFallback;
+                              }
+                            }}
                             className={`w-full h-full ${
                               slot.key === 'loginLogoUrl' ? 'object-contain p-4' : 'object-cover'
                             }`}
@@ -11445,69 +11953,101 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {/* ================= MODAL: ADD / EDIT RESOURCE ================= */}
-      {isAddingResource && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
-          <form
-            onSubmit={editingResource ? handleUpdateResource : handleCreateResource}
-            className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4"
-          >
-            <h3 className="text-lg font-bold text-white">
-              {editingResource ? 'تعديل المصدر' : 'إضافة مصدر جديد للقسم'}
-            </h3>
-            <div>
-              <label className="text-xs font-bold text-slate-400 block mb-1">عنوان المصدر:</label>
-              <input
-                type="text"
-                required
-                placeholder="مثال: بنك أسئلة الهندسة والزوايا..."
-                value={newResourceTitle}
-                onChange={(e) => setNewResourceTitle(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
-                autoFocus
-              />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-400 block mb-1">الوصف:</label>
-              <textarea
-                placeholder="وصف للمصدر..."
-                value={newResourceDesc}
-                onChange={(e) => setNewResourceDesc(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-400 block mb-1">
-                رقم ترتيب المصدر داخل القسم (1، 2، 3...):
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={newResourceOrder}
-                onChange={(e) => setNewResourceOrder(Number(e.target.value) || 1)}
-                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-emerald-300 font-bold focus:outline-none focus:border-emerald-500 font-mono"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsAddingResource(false);
-                  setEditingResource(null);
-                }}
-                className="px-3 py-2 text-xs text-slate-400 hover:text-white"
-              >
-                إلغاء
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl"
-              >
-                {editingResource ? 'حفظ الآن' : 'حفظ الآن (إضافة المصدر)'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {isAddingResource && (() => {
+        const resolvedModalSecId =
+          newResourceSectionId ||
+          editingResource?.sectionId ||
+          selectedSectionId ||
+          effectiveSectionId ||
+          sections[0]?.id ||
+          '';
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
+            <form
+              onSubmit={editingResource ? handleUpdateResource : handleCreateResource}
+              className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4"
+            >
+              <h3 className="text-lg font-bold text-white">
+                {editingResource ? 'تعديل المصدر' : 'إضافة مصدر جديد للقسم'}
+              </h3>
+
+              {sections.length > 0 && (
+                <div>
+                  <label className="text-xs font-bold text-slate-400 block mb-1">الكورس والقسم التابع له المصدر:</label>
+                  <select
+                    value={resolvedModalSecId}
+                    onChange={(e) => setNewResourceSectionId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white font-bold focus:outline-none focus:border-emerald-500 cursor-pointer"
+                  >
+                    {sections.map((sec) => {
+                      const crs = courses.find((c) => c.id === (sec.courseId || courses[0]?.id || 'course_default_1'));
+                      return (
+                        <option key={sec.id} value={sec.id}>
+                          {crs ? `${crs.title} — ${sec.title}` : sec.title}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="text-xs font-bold text-slate-400 block mb-1">عنوان المصدر:</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="مثال: بنك أسئلة الهندسة والزوايا..."
+                  value={newResourceTitle}
+                  onChange={(e) => setNewResourceTitle(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
+                  autoFocus
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-400 block mb-1">الوصف:</label>
+                <textarea
+                  placeholder="وصف للمصدر..."
+                  value={newResourceDesc}
+                  onChange={(e) => setNewResourceDesc(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-400 block mb-1">
+                  رقم ترتيب المصدر داخل القسم (1، 2، 3...):
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={newResourceOrder}
+                  onChange={(e) => setNewResourceOrder(Number(e.target.value) || 1)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-emerald-300 font-bold focus:outline-none focus:border-emerald-500 font-mono"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingResource(false);
+                    setEditingResource(null);
+                    setNewResourceSectionId('');
+                  }}
+                  className="px-3 py-2 text-xs text-slate-400 hover:text-white"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl"
+                >
+                  {editingResource ? 'حفظ الآن' : 'حفظ الآن (إضافة المصدر)'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* ================= MODAL: ADD / EDIT CONTENT ITEM ================= */}
       {isAddingItem && (

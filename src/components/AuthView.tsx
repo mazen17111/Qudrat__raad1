@@ -25,6 +25,7 @@ import { LandingPage } from './LandingPage';
 import { getImageProxyUrl } from '../utils/courseCoversCache';
 import {
   db,
+  resolveLoginStudioImageUrl,
   OperationType,
   isQuotaExceededError,
   isQuotaExceededActive,
@@ -41,7 +42,9 @@ import {
   getDocsFromCache,
   doc,
   setDoc,
+  updateDoc,
   deleteDoc,
+  increment,
 } from 'firebase/firestore';
 import {
   getCachedTelegramUser,
@@ -66,7 +69,10 @@ import {
   getAllLocalFallbackStudents,
   loadAdminStudentsDirectoryIdb,
   mergeUserWithPersistentProfile,
+  purgePersistentAccountData,
+  pushStudentToServerDirectorySilent,
   saveAccountEnrolledCourses,
+  savePersistentStudentProfile,
 } from '../utils/studentPersistenceFallback';
 import { saveStudentSessionDurable } from '../utils/studentSessionStore';
 import { queuePendingUserPatch } from '../utils/firestoreSyncQueue';
@@ -515,6 +521,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   ) => {
     const hydratedUser = mergeUserWithPersistentProfile(authenticatedUser);
     saveStudentSessionDurable(hydratedUser);
+    savePersistentStudentProfile(hydratedUser);
     saveCachedTelegramUser(hydratedUser);
 
     const gainedLocalEnrollments =
@@ -559,7 +566,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
         setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
         return;
       }
-      let deletedAt = localLifecycle.status === 'normal_deleted' ? localLifecycle.deletedAt || 0 : 0;
+      const resetCutoffMs = Number(systemSettings.studentsResetAt) || 0;
+      let deletedAt = Math.max(
+        localLifecycle.status === 'normal_deleted' ? localLifecycle.deletedAt || 0 : 0,
+        resetCutoffMs
+      );
       if (deletedAt > 0) {
         await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
       }
@@ -583,12 +594,18 @@ export const AuthView: React.FC<AuthViewProps> = ({
           const data = await resp.json().catch(() => ({}));
 
           if (resp.ok && data?.ok && data?.verified && data?.user) {
-            clearTelegramUserPendingSync(tgIdStr);
-            finalizeTelegramLogin(data.user as StudentUser, { skipServerSync: true });
-            return;
+            const srvUser = data.user as StudentUser;
+            const isStalePostReset =
+              resetCutoffMs > 0 && parseIsoTimestampMs(srvUser.createdAt) <= resetCutoffMs;
+            if (!isStalePostReset) {
+              clearTelegramUserPendingSync(tgIdStr);
+              finalizeTelegramLogin(srvUser, { skipServerSync: true });
+              return;
+            }
+            await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
           }
 
-          if (resp.status === 403 || resp.status === 401 && data?.blocked) {
+          if (resp.status === 403 || (resp.status === 401 && data?.blocked)) {
             removeCachedTelegramUser(tgIdStr);
             setError(data?.error || 'هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
             return;
@@ -620,15 +637,17 @@ export const AuthView: React.FC<AuthViewProps> = ({
         await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
       }
 
-      // Check 0ms local cached profile immediately before waiting on network Firestore
-      if (deletedAt === 0) {
-        const localCached = getCachedTelegramUser(tgIdStr);
-        if (localCached) {
-          if (localCached.isDeleted) {
-            removeCachedTelegramUser(tgIdStr);
-            setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
-            return;
-          }
+      // Check 0ms local cached profile immediately (respecting deletedAt / resetCutoffMs)
+      const localCached = getCachedTelegramUser(tgIdStr);
+      if (localCached) {
+        if (localCached.isDeleted) {
+          removeCachedTelegramUser(tgIdStr);
+          setError('هذا الحساب تم حظره نهائياً من قبل الإدارة ولا يمكن تسجيل الدخول به مرة أخرى.');
+          return;
+        }
+        const localIsPostReset =
+          deletedAt === 0 || parseIsoTimestampMs(localCached.createdAt) > deletedAt;
+        if (localIsPostReset) {
           const updatedLocal = buildFallbackTelegramUser({
             telegramId: tgIdStr,
             name: fullName,
@@ -639,6 +658,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           finalizeTelegramLogin(updatedLocal);
           return;
         }
+        removeCachedTelegramUser(tgIdStr);
       }
 
       let firestoreResolvedUser: StudentUser | null = null;
@@ -729,7 +749,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 firestoreResolvedUser = mergedUser;
               } else if (!userRes.timedOut) {
                 const newDocRef = doc(collection(db, 'users'));
-                const newUser: StudentUser = {
+                const newUser: StudentUser & { updatedAt?: string } = {
                   id: newDocRef.id,
                   authProvider: 'telegram',
                   name: fullName,
@@ -755,27 +775,42 @@ export const AuthView: React.FC<AuthViewProps> = ({
                   photoUrl,
                   createdAt: nowIso,
                   lastLoginAt: nowIso,
+                  updatedAt: nowIso,
                 };
-                // Fire Firestore creation in background so login opens immediately
-                void runResilientFirestoreWrite(
-                  () => setDoc(newDocRef, newUser),
+                try {
+                  saveAccountEnrolledCourses(newUser, []);
+                  savePersistentStudentProfile(newUser);
+                } catch {}
+                try {
+                  createLocalFolder(newDocRef.id, {
+                    courseId: 'course_default_1',
+                    title: 'مجلد الأخطاء',
+                    isDefaultMistakesFolder: true,
+                  });
+                } catch {}
+                const tgCreateRes = await runResilientFirestoreWrite(
+                  () => setDoc(newDocRef, stripUndefinedFields(newUser)),
                   OperationType.CREATE,
                   `users/${newDocRef.id}`,
                   AUTH_WRITE_FAST_WAIT_MS
-                ).then((res) => {
-                  if (!res.synced) {
-                    queuePendingUserPatch({
-                      userId: newDocRef.id,
-                      fields: newUser as unknown as Record<string, unknown>,
-                    });
-                  }
-                });
-                saveAccountEnrolledCourses(newUser, []);
-                createLocalFolder(newDocRef.id, {
-                  courseId: 'course_default_1',
-                  title: 'مجلد الأخطاء',
-                  isDefaultMistakesFolder: true,
-                });
+                ).catch(() => ({ synced: false }));
+                if (!tgCreateRes.synced) {
+                  queuePendingUserPatch({
+                    userId: newDocRef.id,
+                    fields: stripUndefinedFields(newUser),
+                  });
+                } else {
+                  void runResilientFirestoreWrite(
+                    () =>
+                      updateDoc(doc(db, 'system_settings', 'global'), {
+                        cachedStudentsCount: increment(1),
+                      }),
+                    OperationType.UPDATE,
+                    'system_settings/global',
+                    1000
+                  );
+                }
+                pushStudentToServerDirectorySilent(newUser);
                 firestoreResolvedUser = newUser;
               }
             }
@@ -1008,11 +1043,15 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         if (deletedAt > 0) {
           await wipeAllClientDataForDeletedStudent({ email: cleanEmail });
+        } else {
+          try {
+            purgePersistentAccountData({ email: cleanEmail });
+          } catch {}
         }
 
         const newUserRef = doc(collection(db, 'users'));
         const nowIso = new Date().toISOString();
-        const newUser: StudentUser = {
+        const newUser: StudentUser & { updatedAt?: string } = {
           id: newUserRef.id,
           authProvider: 'email',
           name: cleanName,
@@ -1035,6 +1074,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
           preferredThemeColor: 'default',
           createdAt: nowIso,
           lastLoginAt: nowIso,
+          updatedAt: nowIso,
         };
 
         try {
@@ -1049,6 +1089,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         } catch {}
         try {
           saveStudentSessionDurable(newUser);
+          savePersistentStudentProfile(newUser);
         } catch {}
 
         const createRes = await runResilientFirestoreWrite(
@@ -1062,10 +1103,26 @@ export const AuthView: React.FC<AuthViewProps> = ({
             userId: newUser.id,
             fields: stripUndefinedFields(newUser),
           });
+        } else {
+          void runResilientFirestoreWrite(
+            () =>
+              updateDoc(doc(db, 'system_settings', 'global'), {
+                cachedStudentsCount: increment(1),
+              }),
+            OperationType.UPDATE,
+            'system_settings/global',
+            1000
+          );
         }
+        pushStudentToServerDirectorySilent(newUser);
 
         if (attemptId !== authSubmitAttemptRef.current) return;
-        onSuccessAuth(newUser);
+        setLoading(false);
+        try {
+          onSuccessAuth(newUser);
+        } catch (transitionErr) {
+          console.warn('Post-signup transition notice:', transitionErr);
+        }
       } else {
         const userQuery = query(collection(db, 'users'), where('email', '==', cleanEmail));
         let queryError: any = null;
@@ -1437,7 +1494,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   const activeTheme = systemSettings.activeTheme;
   const effectiveAuthLogo = systemSettings.authImages?.loginLogoUrl?.trim() || systemSettings.logoUrl;
-  const effectiveStudioImg = systemSettings.authImages?.loginStudioImageUrl?.trim() || authStudioImg;
+  const effectiveStudioImg = resolveLoginStudioImageUrl(systemSettings.authImages?.loginStudioImageUrl);
   const effectiveCardBannerUrl = systemSettings.authImages?.loginCardBannerUrl?.trim() || '';
   const effectiveAuthBgUrl = systemSettings.authImages?.loginBackgroundImageUrl?.trim() || '';
 
@@ -2137,6 +2194,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                           imgEl.src = proxyUrl;
                           return;
                         }
+                      }
+                      if (imgEl.dataset.localTried !== '1' && authStudioImg) {
+                        imgEl.dataset.localTried = '1';
+                        imgEl.src = authStudioImg;
+                        return;
                       }
                       setStudioImgFailed(true);
                     }}

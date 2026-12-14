@@ -74,6 +74,10 @@ import {
   readCourseCoverBlobFromCacheStorage,
   subscribeCourseCoversUpdated,
 } from '../utils/courseCoversCache';
+import {
+  PINNED_DEFAULT_COURSE_COVER_URL,
+  PINNED_DEFAULT_COURSE_COVER_VERSION,
+} from '../firebase';
 
 interface CoursesPortalProps {
   currentUser: StudentUser;
@@ -111,9 +115,17 @@ const CourseCoverImage: React.FC<{
   title: string;
   variant: 'enrolled' | 'available';
 }> = ({ courseId, imageUrl, imageVersion, priority = false, title, variant }) => {
+  const effectiveImageUrl =
+    courseId === 'course_default_1' && !(imageUrl || '').trim()
+      ? PINNED_DEFAULT_COURSE_COVER_URL
+      : imageUrl;
+  const effectiveImageVersion =
+    courseId === 'course_default_1'
+      ? Math.max(Number(imageVersion) || 0, PINNED_DEFAULT_COURSE_COVER_VERSION)
+      : imageVersion;
   const [cacheBlobUrl, setCacheBlobUrl] = useState<string | null>(null);
   const [coverVersion, setCoverVersion] = useState(0);
-  const sourceKey = `${courseId || ''}|${imageUrl || ''}|${imageVersion ?? ''}|${coverVersion}`;
+  const sourceKey = `${courseId || ''}|${effectiveImageUrl || ''}|${effectiveImageVersion ?? ''}|${coverVersion}`;
   const [errState, setErrState] = useState<{ key: string; idx: number }>({
     key: sourceKey,
     idx: 0,
@@ -122,12 +134,16 @@ const CourseCoverImage: React.FC<{
   const hasLoadedRef = useRef(false);
 
   const candidates = React.useMemo(() => {
-    const base = getFallbackCourseCoverCandidates(courseId, imageUrl, imageVersion);
+    const base = getFallbackCourseCoverCandidates(
+      courseId,
+      effectiveImageUrl,
+      effectiveImageVersion
+    );
     if (cacheBlobUrl && !base.includes(cacheBlobUrl)) {
       return [...base, cacheBlobUrl];
     }
     return base;
-  }, [courseId, imageUrl, imageVersion, cacheBlobUrl, coverVersion]);
+  }, [courseId, effectiveImageUrl, effectiveImageVersion, cacheBlobUrl, coverVersion]);
 
   useEffect(() => {
     hasLoadedRef.current = false;
@@ -165,15 +181,23 @@ const CourseCoverImage: React.FC<{
             hasLoadedRef.current = true;
             if (courseId && activeSrc && !activeSrc.startsWith('blob:')) {
               const sourceToCache =
-                activeSrc.startsWith('/api/image-proxy') && imageUrl ? imageUrl : activeSrc;
-              void cacheCourseCoverAssets(courseId, sourceToCache, { version: imageVersion });
+                activeSrc.startsWith('/api/image-proxy') && effectiveImageUrl
+                  ? effectiveImageUrl
+                  : activeSrc;
+              void cacheCourseCoverAssets(courseId, sourceToCache, {
+                version: effectiveImageVersion,
+              });
             }
           }
         }}
         onError={() => {
           const nextIdx = candidateIdx + 1;
           if (courseId && nextIdx >= candidates.length && !cacheBlobUrl) {
-            void readCourseCoverBlobFromCacheStorage(courseId, imageUrl, imageVersion).then((blobUrl) => {
+            void readCourseCoverBlobFromCacheStorage(
+              courseId,
+              effectiveImageUrl,
+              effectiveImageVersion
+            ).then((blobUrl) => {
               if (blobUrl) {
                 setCacheBlobUrl(blobUrl);
               }

@@ -1,4 +1,8 @@
 import { CourseItem } from '../types';
+import {
+  PINNED_DEFAULT_COURSE_COVER_URL,
+  PINNED_DEFAULT_COURSE_COVER_VERSION,
+} from '../firebase';
 
 export const COURSE_COVERS_STORAGE_KEY = 'raad_course_covers_v1';
 const COURSE_COVERS_CACHE_NAME = 'raad-course-covers-v1';
@@ -387,6 +391,20 @@ export function getFallbackCourseCoverCandidates(
     pushUnique(getVersionedCoverUrl(courseId, normEntry || entry.imageUrl, entry.sourceVersion || versionToUse));
   }
 
+  if (courseId === 'course_default_1') {
+    pushUnique(
+      getVersionedCoverUrl(
+        courseId,
+        PINNED_DEFAULT_COURSE_COVER_URL,
+        PINNED_DEFAULT_COURSE_COVER_VERSION
+      )
+    );
+    pushUnique(PINNED_DEFAULT_COURSE_COVER_URL);
+    pushUnique(
+      getImageProxyUrl(PINNED_DEFAULT_COURSE_COVER_URL, PINNED_DEFAULT_COURSE_COVER_VERSION)
+    );
+  }
+
   return candidates;
 }
 
@@ -477,7 +495,33 @@ export function hydrateCoursesWithPersistedCovers(courses: CourseItem[]): Course
     }
     if (currentUrl && currentUrl.includes('images.unsplash.com')) {
       changed = true;
+      if (course.id === 'course_default_1') {
+        return {
+          ...course,
+          imageUrl: PINNED_DEFAULT_COURSE_COVER_URL,
+          imageVersion: Math.max(courseVersion, PINNED_DEFAULT_COURSE_COVER_VERSION),
+        };
+      }
       return { ...course, imageUrl: '' };
+    }
+    if (course.id === 'course_default_1' && (!currentUrl || currentIsInvalidOrGeneric)) {
+      changed = true;
+      return {
+        ...course,
+        imageUrl: PINNED_DEFAULT_COURSE_COVER_URL,
+        imageVersion: Math.max(courseVersion, PINNED_DEFAULT_COURSE_COVER_VERSION),
+      };
+    }
+    if (
+      course.id === 'course_default_1' &&
+      currentUrl === PINNED_DEFAULT_COURSE_COVER_URL &&
+      courseVersion < PINNED_DEFAULT_COURSE_COVER_VERSION
+    ) {
+      changed = true;
+      return {
+        ...course,
+        imageVersion: PINNED_DEFAULT_COURSE_COVER_VERSION,
+      };
     }
     return course;
   });
