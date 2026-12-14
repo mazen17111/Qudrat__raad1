@@ -152,14 +152,16 @@ export function clearSettingsSyncMeta(): void {
   } catch {}
 }
 
+const userProfileBootSyncedInMemory = new Set<string>();
+
 export function isUserProfileCacheFresh(
   userId?: string | null,
   maxAgeMs = USER_PROFILE_CACHE_TTL_MS
 ): boolean {
   if (!userId || typeof window === 'undefined') return false;
   try {
-    // Allow 1 profile read per fresh browser tab load so admin locks/whitelists/alerts apply immediately without background polling
-    if (sessionStorage.getItem(getUserProfileTabSyncedKey(userId)) !== '1') {
+    // Allow 1 authoritative server profile check per fresh page load/reload so locks/unblocks/deletions reflect immediately on F5
+    if (!userProfileBootSyncedInMemory.has(userId)) {
       return false;
     }
     const ts = Number(localStorage.getItem(getUserProfileFetchedAtKey(userId)) || '0');
@@ -171,6 +173,7 @@ export function isUserProfileCacheFresh(
 
 export function markUserProfileSynced(userId?: string | null): void {
   if (!userId || typeof window === 'undefined') return;
+  userProfileBootSyncedInMemory.add(userId);
   try {
     localStorage.setItem(getUserProfileFetchedAtKey(userId), String(Date.now()));
     sessionStorage.setItem(getUserProfileTabSyncedKey(userId), '1');
@@ -181,6 +184,7 @@ export function clearUserProfileSyncMeta(userId?: string | null): void {
   if (typeof window === 'undefined') return;
   try {
     if (userId) {
+      userProfileBootSyncedInMemory.delete(userId);
       localStorage.removeItem(getUserProfileFetchedAtKey(userId));
       sessionStorage.removeItem(getUserProfileTabSyncedKey(userId));
     }

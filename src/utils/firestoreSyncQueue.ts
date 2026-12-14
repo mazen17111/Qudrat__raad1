@@ -1,4 +1,4 @@
-import { arrayRemove, arrayUnion, doc, setDoc, writeBatch } from 'firebase/firestore';
+import { arrayRemove, arrayUnion, deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
 import {
   db,
   isQuotaExceededActive,
@@ -48,8 +48,14 @@ export interface PendingNotificationsEntry {
   updatedAtIso: string;
 }
 
+interface PendingUserDeleteEntry {
+  userId: string;
+  deletedAt: number;
+}
+
 interface PendingSyncStore {
   userPatches: Record<string, PendingUserPatchEntry>;
+  userDeletes?: Record<string, PendingUserDeleteEntry>;
   examAttempts: Record<string, PendingExamAttemptEntry>;
   catalogDocs: Record<string, PendingCatalogDocEntry>;
   catalogDeletes: Record<string, PendingCatalogDeleteEntry>;
@@ -71,6 +77,7 @@ function readSyncStore(): PendingSyncStore {
     const parsed = JSON.parse(raw) as Partial<PendingSyncStore>;
     return {
       userPatches: parsed?.userPatches && typeof parsed.userPatches === 'object' ? parsed.userPatches : {},
+      userDeletes: parsed?.userDeletes && typeof parsed.userDeletes === 'object' ? parsed.userDeletes : {},
       examAttempts: parsed?.examAttempts && typeof parsed.examAttempts === 'object' ? parsed.examAttempts : {},
       catalogDocs: parsed?.catalogDocs && typeof parsed.catalogDocs === 'object' ? parsed.catalogDocs : {},
       catalogDeletes: parsed?.catalogDeletes && typeof parsed.catalogDeletes === 'object' ? parsed.catalogDeletes : {},
@@ -82,13 +89,14 @@ function readSyncStore(): PendingSyncStore {
         : {}),
     };
   } catch {
-    return { userPatches: {}, examAttempts: {}, catalogDocs: {}, catalogDeletes: {} };
+    return { userPatches: {}, userDeletes: {}, examAttempts: {}, catalogDocs: {}, catalogDeletes: {} };
   }
 }
 
 function countPendingOps(store: PendingSyncStore): number {
   return (
     Object.keys(store.userPatches).length +
+    Object.keys(store.userDeletes || {}).length +
     Object.keys(store.examAttempts).length +
     Object.keys(store.catalogDocs).length +
     Object.keys(store.catalogDeletes).length +
@@ -195,6 +203,20 @@ export function queuePendingUserPatch(params: {
     updatedAt: Date.now(),
   };
 
+  if (store.userDeletes && store.userDeletes[uid]) {
+    delete store.userDeletes[uid];
+  }
+
+  writeSyncStore(store);
+}
+
+export function queuePendingUserDelete(userId: string): void {
+  const uid = String(userId || '').trim();
+  if (!uid || uid.startsWith('tg_') || typeof window === 'undefined') return;
+  const store = readSyncStore();
+  delete store.userPatches[uid];
+  store.userDeletes = store.userDeletes || {};
+  store.userDeletes[uid] = { userId: uid, deletedAt: Date.now() };
   writeSyncStore(store);
 }
 
@@ -338,6 +360,7 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
     const store = readSyncStore();
     const attemptKeys = Object.keys(store.examAttempts);
     const userKeys = Object.keys(store.userPatches);
+    const userDeleteKeys = Object.keys(store.userDeletes || {});
     const catalogDocKeys = Object.keys(store.catalogDocs);
     const catalogDeleteKeys = Object.keys(store.catalogDeletes);
     const pendingCatalogVersion = store.pendingCatalogVersion;
@@ -345,12 +368,28 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
     if (
       attemptKeys.length === 0 &&
       userKeys.length === 0 &&
+      userDeleteKeys.length === 0 &&
       catalogDocKeys.length === 0 &&
       catalogDeleteKeys.length === 0 &&
       !pendingCatalogVersion &&
       !pendingNotifications
     ) {
       return;
+    }
+
+    // 0. Flush queued user deletions first so deleted accounts never linger
+    for (const delUid of userDeleteKeys) {
+      if (isQuotaExceededActive()) break;
+      const res = await runResilientFirestoreWrite(
+        () => deleteDoc(doc(db, 'users', delUid)),
+        OperationType.DELETE,
+        `users/${delUid}`,
+        2500
+      );
+      if (res.synced && store.userDeletes) {
+        delete store.userDeletes[delUid];
+        totalFlushed += 1;
+      }
     }
 
     // 1. Flush queued exam attempts in one batch where possible

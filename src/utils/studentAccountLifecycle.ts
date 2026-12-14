@@ -133,27 +133,7 @@ export function isStudentBlockedAfterReset(
   cutoffMs: number = LEGACY_BAN_RESET_CUTOFF_MS
 ): boolean {
   if (!student || typeof student !== 'object') return false;
-  if (student.keptBannedAfterReset === true) {
-    return Boolean(
-      student.isIndividuallyBlocked ||
-        student.isDeleted ||
-        student.banned === true ||
-        student.blocked === true ||
-        student.suspended === true ||
-        student.locked === true ||
-        isLegacyBanStatusString(student.status) ||
-        isLegacyBanStatusString(student.accountStatus)
-    );
-  }
-  const hasExplicitPostResetBlockTimestamp =
-    parseIsoTimestampMs(student.blockedAt) >= cutoffMs ||
-    parseIsoTimestampMs(student.deletedAt) >= cutoffMs;
-
-  if (!hasExplicitPostResetBlockTimestamp) {
-    return false;
-  }
-
-  return Boolean(
+  const hasBlockedFlag = Boolean(
     student.isIndividuallyBlocked ||
       student.isDeleted ||
       student.banned === true ||
@@ -163,6 +143,23 @@ export function isStudentBlockedAfterReset(
       isLegacyBanStatusString(student.status) ||
       isLegacyBanStatusString(student.accountStatus)
   );
+  if (!hasBlockedFlag) return false;
+
+  if (student.keptBannedAfterReset === true) {
+    return true;
+  }
+
+  const blockedMs = parseIsoTimestampMs(student.blockedAt);
+  const deletedMs = parseIsoTimestampMs(student.deletedAt);
+  // If an explicit pre-reset timestamp exists without keptBannedAfterReset, treat as legacy pre-reset.
+  // Otherwise (including freshly locked students whose blockedAt is >= cutoffMs or absent), strictly enforce the lock.
+  if (blockedMs > 0 && blockedMs < cutoffMs && deletedMs === 0) {
+    return false;
+  }
+  if (deletedMs > 0 && deletedMs < cutoffMs && blockedMs === 0) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -946,21 +943,24 @@ export async function wipeAllClientDataForDeletedStudent(target: {
         } catch {}
       });
 
-      // Also prune from cached admin students list if present locally
-      const adminStudentsRaw = localStorage.getItem('raad_cached_admin_students');
-      if (adminStudentsRaw) {
-        const list = JSON.parse(adminStudentsRaw) as StudentUser[];
-        if (Array.isArray(list)) {
-          const filtered = list.filter((s) => {
-            if (!s) return false;
-            if (uid && s.id === uid) return false;
-            if (cleanEmail && normalizeEmail(s.email) === cleanEmail) return false;
-            if (tgId && s.telegramId && String(s.telegramId).trim() === tgId) return false;
-            return true;
-          });
-          localStorage.setItem('raad_cached_admin_students', JSON.stringify(filtered));
-        }
-      }
+      // Also prune from all cached admin students lists if present locally
+      ['raad_cached_admin_students', 'raad_persist_admin_students_v1'].forEach((dirKey) => {
+        try {
+          const adminStudentsRaw = localStorage.getItem(dirKey);
+          if (!adminStudentsRaw) return;
+          const list = JSON.parse(adminStudentsRaw) as StudentUser[];
+          if (Array.isArray(list)) {
+            const filtered = list.filter((s) => {
+              if (!s) return false;
+              if (uid && s.id === uid) return false;
+              if (cleanEmail && normalizeEmail(s.email) === cleanEmail) return false;
+              if (tgId && s.telegramId && String(s.telegramId).trim() === tgId) return false;
+              return true;
+            });
+            localStorage.setItem(dirKey, JSON.stringify(filtered));
+          }
+        } catch {}
+      });
 
       // Reset global un-scoped fallback keys so a new account never inherits deleted student's colors/preferences
       localStorage.removeItem('raad_student_course_theme_color');

@@ -147,6 +147,7 @@ import {
   queuePendingCatalogDelete,
   queuePendingCatalogDoc,
   queuePendingNotificationsSync,
+  queuePendingUserDelete,
   queuePendingUserPatch,
 } from '../utils/firestoreSyncQueue';
 import {
@@ -228,7 +229,7 @@ const ADMIN_ATTEMPTS_CACHE_KEY = 'raad_cached_admin_exam_attempts';
 const LAST_FIRESTORE_COUNT_KEY = 'raad_last_firestore_users_count_v1';
 const ADMIN_COUNT_CHECKED_AT_KEY = 'raad_cached_admin_users_count_checked_at_v1';
 const ADMIN_STUDENTS_TTL_MS = 30 * 60 * 1000; // 30 minutes
-const COUNT_CHECK_COOLDOWN_MS = 60 * 1000; // 60 seconds throttle for 1-read count verification
+const COUNT_CHECK_COOLDOWN_MS = 10 * 1000; // 10 seconds throttle for 1-read count verification
 const ADMIN_BANNED_ACCOUNTS_TTL_MS = 30 * 60 * 1000; // 30 minutes
 let adminStudentsSyncedThisSession = false;
 let adminBannedAccountsSyncedThisSession = false;
@@ -674,6 +675,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [lockSettings, setLockSettings] = useState({
     isPlatformLocked: systemSettings.isPlatformLocked,
     lockReason: systemSettings.lockReason,
+    maintenanceStyle: (systemSettings.maintenanceStyle === 'not_found' ? 'not_found' : 'normal') as 'normal' | 'not_found',
     lockMessage: systemSettings.lockMessage || 'المنصة مغلقة حالياً، يرجى المحاولة لاحقاً.',
     maintenanceMessage: systemSettings.maintenanceMessage || 'يوجد صيانة حالياً في المنصة لتطوير السيرفرات وتحديث المحتوى، سنعود قريباً بإذن الله.',
     subscriptionMessage: systemSettings.subscriptionMessage || 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.',
@@ -1031,7 +1033,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     let updatedStudentRef: StudentUser | undefined;
     const nextStudents = studentsRef.current.map((s) => {
       if (s.id === studentId) {
-        const nextStudent = { ...s, ...enrichedStatePatch };
+        const nextStudent: StudentUser = { ...s, ...enrichedStatePatch };
+        if (enrichedStatePatch.isIndividuallyBlocked === false) {
+          delete nextStudent.blockedReason;
+          delete nextStudent.blockedAt;
+          nextStudent.blockedCustomMessage = '';
+          nextStudent.keptBannedAfterReset = false;
+        }
         updatedStudentRef = nextStudent;
         if (isEnrollmentEdit) {
           saveAccountEnrolledCourses(nextStudent, statePatch.enrolledCourseIds!);
@@ -1046,9 +1054,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           fetch('/api/telegram/resolve-user', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            keepalive: true,
             body: JSON.stringify({
               telegramId: nextStudent.telegramId,
-              user: nextStudent,
+              user: {
+                ...nextStudent,
+                ...(enrichedFirestorePatch.blockedReason === null ? { blockedReason: null } : {}),
+                ...(enrichedFirestorePatch.blockedAt === null ? { blockedAt: null } : {}),
+              },
+              fromAdmin: true,
               replaceEnrollments: isEnrollmentEdit,
             }),
           }).catch(() => {});
@@ -1094,16 +1108,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
           ]);
           if (tgSnap && !tgSnap.empty) {
-            const targetDocId = tgSnap.docs[0].id;
-            const tgWriteRes = await runResilientFirestoreWrite(
-              () => setDoc(doc(db, 'users', targetDocId), cleanFirestorePatch, { merge: true }),
-              OperationType.WRITE,
-              `users/${targetDocId}`,
-              6500
+            await Promise.all(
+              tgSnap.docs.map(async (d) => {
+                const tgWriteRes = await runResilientFirestoreWrite(
+                  () => setDoc(doc(db, 'users', d.id), cleanFirestorePatch, { merge: true }),
+                  OperationType.WRITE,
+                  `users/${d.id}`,
+                  6500
+                );
+                if (!tgWriteRes.synced) {
+                  queuePendingUserPatch({ userId: d.id, fields: cleanFirestorePatch });
+                }
+              })
             );
-            if (!tgWriteRes.synced) {
-              queuePendingUserPatch({ userId: targetDocId, fields: cleanFirestorePatch });
-            }
           } else if (updatedStudentRef) {
             const cleanFullUser: Record<string, any> = {};
             for (const [k, v] of Object.entries({ ...updatedStudentRef, ...cleanFirestorePatch })) {
@@ -1581,6 +1598,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           setStudentsRefreshError(null);
           if (
             !forceFull &&
+            !preStartedCountPromise &&
             serverSnap.firestoreCount !== null &&
             mergedServer.length >= serverSnap.firestoreCount &&
             !serverSnap.firestoreQuotaBlocked
@@ -2185,7 +2203,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   void wipeAllAdminStudentsCachesCompletely();
                   return;
                 }
-                if (nextList.length === 0 && studentsRef.current.length > 0) return;
+                if (nextList.length === 0 && studentsRef.current.length > 0 && payload.reason !== 'purge') return;
                 if (
                   payload.reason !== 'purge' &&
                   payload.reason !== 'unban' &&
@@ -2194,20 +2212,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   return;
                 }
                 const isFullList =
+                  payload.reason === 'purge' ||
                   nextList.length > 1 ||
                   (snap.firestoreCount !== null && nextList.length >= snap.firestoreCount);
                 studentsRef.current = nextList;
                 setStudents(nextList);
                 const expectedCount =
-                  snap.firestoreCount !== null
+                  payload.reason === 'purge'
+                    ? nextList.length
+                    : snap.firestoreCount !== null
                     ? Math.max(nextList.length, snap.firestoreCount)
                     : nextList.length;
                 setStableStudentCount((prev) =>
-                  snap.firestoreCount !== null ? expectedCount : Math.max(prev, expectedCount)
+                  payload.reason === 'purge' || snap.firestoreCount !== null
+                    ? expectedCount
+                    : Math.max(prev, expectedCount)
                 );
                 saveAdminStudentsDirectory(nextList, {
                   emit: false,
+                  allowEmpty: payload.reason === 'purge',
                   markDirectoryLoaded: isFullList,
+                  authoritative: payload.reason === 'purge',
                 });
                 if (isFullList) {
                   hasLoadedStudentsDirRef.current = true;
@@ -2353,6 +2378,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setLockSettings({
       isPlatformLocked: systemSettings.isPlatformLocked,
       lockReason: systemSettings.lockReason,
+      maintenanceStyle: systemSettings.maintenanceStyle === 'not_found' ? 'not_found' : 'normal',
       lockMessage: systemSettings.lockMessage || 'المنصة مغلقة حالياً، يرجى المحاولة لاحقاً.',
       maintenanceMessage: systemSettings.maintenanceMessage || 'يوجد صيانة حالياً في المنصة لتطوير السيرفرات وتحديث المحتوى، سنعود قريباً بإذن الله.',
       subscriptionMessage: systemSettings.subscriptionMessage || 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.',
@@ -3017,25 +3043,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   ) => {
     setIsSavingStudentActivation(true);
     setStudentForCourseActivation(null);
-    notifySave(`تم تفعيل الكورسات للطالب "${targetStudent.name}" وفتح المنصة له بنجاح ⚡`);
+    notifySave(`تم تفعيل الكورسات للطالب "${targetStudent.name}" بنجاح ⚡`);
     try {
       await persistStudentPatch(
         targetStudent.id,
         {
           enrolledCourseIds: nextCourses,
-          isIndividuallyBlocked: false,
-          blockedReason: undefined,
-          blockedCustomMessage: '',
-          blockedAt: undefined,
-          keptBannedAfterReset: false,
         },
         {
           enrolledCourseIds: nextCourses,
-          isIndividuallyBlocked: false,
-          blockedReason: null,
-          blockedCustomMessage: '',
-          blockedAt: null,
-          keptBannedAfterReset: false,
         }
       );
     } finally {
@@ -3052,7 +3068,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       .join('، ');
     requestUnifiedSaveConfirmation({
       title: 'حفظ تفعيل الكورسات للطالب',
-      actionSummary: 'اعتماد الكورسات المحددة وفتح المنصة للطالب',
+      actionSummary: 'اعتماد الكورسات المحددة للطالب',
       details: [
         { label: 'اسم الطالب', value: targetStudent.name },
         { label: 'الكورسات المفعلة', value: courseNames || 'بدون كورسات مفعلة' },
@@ -3066,34 +3082,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const nextVal = !student.isIndividuallyWhitelisted;
     notifySave(
       nextVal
-        ? `تم استثناء الطالب "${student.name}" من القفل — المنصة مفتوحة له دائماً ✅`
+        ? `تم استثناء الطالب "${student.name}" من القفل العام ✅`
         : `تم إلغاء الاستثناء للطالب "${student.name}"`
     );
-    if (nextVal) {
-      await persistStudentPatch(
-        student.id,
-        {
-          isIndividuallyWhitelisted: true,
-          isIndividuallyBlocked: false,
-          blockedReason: undefined,
-          blockedCustomMessage: '',
-          blockedAt: undefined,
-          keptBannedAfterReset: false,
-          status: 'active',
-        },
-        {
-          isIndividuallyWhitelisted: true,
-          isIndividuallyBlocked: false,
-          blockedReason: null,
-          blockedCustomMessage: '',
-          blockedAt: null,
-          keptBannedAfterReset: false,
-          status: 'active',
-        }
-      );
-    } else {
-      await persistStudentPatch(student.id, { isIndividuallyWhitelisted: false });
-    }
+    await persistStudentPatch(student.id, { isIndividuallyWhitelisted: nextVal });
   };
 
   const handleToggleStudentWhitelist = (student: StudentUser) => {
@@ -3146,79 +3138,166 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       updateLocalStudents((prev) => prev.filter((st) => st.id !== targetStudent.id));
       setStableStudentCount(nextRemainingCount);
       persistStudentsCountFloor(nextRemainingCount, true);
+      saveSyncedFirestoreCountMeta(nextRemainingCount, nextRemainingCount, nextRemainingCount);
       syncGlobalStudentCountIfChanged(nextRemainingCount);
+
+      // 4. Sync permanent ban + user deletion to Firestore AND server caches cleanly (awaited so reload never brings deleted account back)
+      const cleanEmail = (targetStudent.email || '').trim().toLowerCase();
+      const tgIdStr = targetStudent.telegramId ? String(targetStudent.telegramId).trim() : '';
+
+      const banWrites: Promise<any>[] = [];
+      if (isPermanent) {
+        if (cleanEmail) {
+          const cleanEmailId = cleanEmail.replace(/[@.]/g, '_');
+          banWrites.push(
+            runResilientFirestoreWrite(
+              () =>
+                setDoc(doc(db, 'banned_emails', cleanEmailId), {
+                  email: cleanEmail,
+                  name: targetStudent.name || '',
+                  userId: targetStudent.id,
+                  telegramId: tgIdStr,
+                  bannedAt: new Date().toISOString(),
+                  reason: 'حذف دائم وحظر من لوحة الإدارة',
+                  keptBannedAfterReset: true,
+                }),
+              OperationType.CREATE,
+              `banned_emails/${cleanEmailId}`,
+              4500
+            )
+          );
+        }
+        if (tgIdStr) {
+          const tgBanDocId = `tg_${tgIdStr}`;
+          banWrites.push(
+            runResilientFirestoreWrite(
+              () =>
+                setDoc(doc(db, 'banned_emails', tgBanDocId), {
+                  telegramId: tgIdStr,
+                  email: cleanEmail,
+                  name: targetStudent.name || '',
+                  userId: targetStudent.id,
+                  bannedAt: new Date().toISOString(),
+                  reason: 'حذف دائم وحظر من لوحة الإدارة',
+                  keptBannedAfterReset: true,
+                }),
+              OperationType.CREATE,
+              `banned_emails/${tgBanDocId}`,
+              4500
+            )
+          );
+        }
+      }
+
+      const firestoreUserIdsToDelete = new Set<string>();
+      if (!targetStudent.id.startsWith('tg_')) {
+        firestoreUserIdsToDelete.add(targetStudent.id);
+      }
+
+      const isOnlineAndQuotaAvailable =
+        !isQuotaExceededActive() &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+      if (isOnlineAndQuotaAvailable) {
+        const lookupPromises: Promise<any>[] = [];
+        if (cleanEmail && !cleanEmail.endsWith('@telegram.user') && !cleanEmail.endsWith('@raad.platform')) {
+          lookupPromises.push(
+            Promise.race([
+              getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail))).catch(() => null),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
+            ])
+          );
+        }
+        if (tgIdStr) {
+          lookupPromises.push(
+            Promise.race([
+              getDocs(query(collection(db, 'users'), where('telegramId', '==', tgIdStr))).catch(() => null),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
+            ])
+          );
+          if (/^\d+$/.test(tgIdStr)) {
+            lookupPromises.push(
+              Promise.race([
+                getDocs(query(collection(db, 'users'), where('telegramId', '==', Number(tgIdStr)))).catch(() => null),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
+              ])
+            );
+          }
+        }
+        const lookupResults = await Promise.all(lookupPromises);
+        lookupResults.forEach((snap) => {
+          snap?.forEach?.((d: any) => {
+            if (d?.id) firestoreUserIdsToDelete.add(d.id);
+          });
+        });
+      }
+
+      const deletePromises: Promise<any>[] = Array.from(firestoreUserIdsToDelete).map(async (docId) => {
+        const delRes = await runResilientFirestoreWrite(
+          () => deleteDoc(doc(db, 'users', docId)),
+          OperationType.DELETE,
+          `users/${docId}`,
+          4500
+        );
+        if (!delRes.synced) {
+          queuePendingUserDelete(docId);
+        }
+        if (isOnlineAndQuotaAvailable) {
+          try {
+            const [attemptsSnap, foldersSnap, fqSnap] = await Promise.all([
+              Promise.race([
+                getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', docId))).catch(() => null),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+              ]),
+              Promise.race([
+                getDocs(query(collection(db, 'folders'), where('userId', '==', docId))).catch(() => null),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+              ]),
+              Promise.race([
+                getDocs(query(collection(db, 'folder_questions'), where('userId', '==', docId))).catch(() => null),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+              ]),
+            ]);
+            const relatedRefs: any[] = [];
+            attemptsSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'exam_attempts', d.id)));
+            foldersSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folders', d.id)));
+            fqSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folder_questions', d.id)));
+            if (relatedRefs.length > 0) {
+              const batch = writeBatch(db);
+              relatedRefs.slice(0, 400).forEach((ref) => batch.delete(ref));
+              await runResilientFirestoreWrite(
+                () => batch.commit(),
+                OperationType.DELETE,
+                `cleanup/${docId}`,
+                3000
+              );
+            }
+          } catch {}
+        }
+        return delRes;
+      });
+
+      const serverPurgePromise =
+        tgIdStr || targetStudent.id
+          ? fetch('/api/telegram/purge-cached-user', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              keepalive: true,
+              body: JSON.stringify({
+                userId: targetStudent.id,
+                email: cleanEmail,
+                telegramId: tgIdStr,
+              }),
+            }).catch(() => null)
+          : Promise.resolve(null);
+
+      await Promise.all([...banWrites, ...deletePromises, serverPurgePromise]);
 
       notifySave(
         isPermanent
           ? 'تم الحذف النهائي وحظر الحساب نهائياً من الدخول أو التسجيل مجدداً 🚫'
-          : 'تم الحذف العادي وتصفير كامل بيانات الطالب ليبدأ من الصفر عند دخوله مجدداً 🔄'
+          : 'تم الحذف العادي وتصفير كامل بيانات الطالب وحذفه نهائياً من السجلات 🔄'
       );
-
-      // 4. Sync permanent ban + user deletion to Firestore cleanly with resilient bounded timeout
-      if (isPermanent) {
-        const cleanEmail = (targetStudent.email || '').trim().toLowerCase();
-        if (cleanEmail) {
-          const cleanEmailId = cleanEmail.replace(/[@.]/g, '_');
-          void runResilientFirestoreWrite(
-            () =>
-              setDoc(doc(db, 'banned_emails', cleanEmailId), {
-                email: cleanEmail,
-                name: targetStudent.name || '',
-                userId: targetStudent.id,
-                telegramId: targetStudent.telegramId ? String(targetStudent.telegramId) : '',
-                bannedAt: new Date().toISOString(),
-                reason: 'حذف دائم وحظر من لوحة الإدارة',
-                keptBannedAfterReset: true,
-              }),
-            OperationType.CREATE,
-            `banned_emails/${cleanEmailId}`
-          );
-        }
-        if (targetStudent.telegramId) {
-          const tgBanDocId = `tg_${String(targetStudent.telegramId).trim()}`;
-          void runResilientFirestoreWrite(
-            () =>
-              setDoc(doc(db, 'banned_emails', tgBanDocId), {
-                telegramId: String(targetStudent.telegramId).trim(),
-                email: cleanEmail,
-                name: targetStudent.name || '',
-                userId: targetStudent.id,
-                bannedAt: new Date().toISOString(),
-                reason: 'حذف دائم وحظر من لوحة الإدارة',
-                keptBannedAfterReset: true,
-              }),
-            OperationType.CREATE,
-            `banned_emails/${tgBanDocId}`
-          );
-        }
-      }
-
-      if (!targetStudent.id.startsWith('tg_')) {
-        void runResilientFirestoreWrite(
-          () => deleteDoc(doc(db, 'users', targetStudent.id)),
-          OperationType.DELETE,
-          `users/${targetStudent.id}`
-        ).then((delRes) => {
-          if (delRes.synced) {
-            const prevMeta = readSyncedFirestoreCountMeta();
-            if (prevMeta && prevMeta.firestoreCount > 0) {
-              saveSyncedFirestoreCountMeta(prevMeta.firestoreCount - 1, studentsRef.current.length);
-            }
-          }
-        });
-      }
-
-      if (targetStudent.telegramId || targetStudent.id) {
-        fetch('/api/telegram/purge-cached-user', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            userId: targetStudent.id,
-            email: targetStudent.email || '',
-            telegramId: targetStudent.telegramId || '',
-          }),
-        }).catch(() => {});
-      }
     } catch (err) {
       console.error('Error deleting student:', err);
       notifySave('حدث خطأ أثناء حذف الحساب');
@@ -3377,6 +3456,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     await persistGlobalSettingsPatch({
       isPlatformLocked: lockSettings.isPlatformLocked,
       lockReason: lockSettings.lockReason,
+      maintenanceStyle: lockSettings.maintenanceStyle,
       lockMessage: lockSettings.lockMessage,
       maintenanceMessage: lockSettings.maintenanceMessage,
       subscriptionMessage: lockSettings.subscriptionMessage,
@@ -3399,6 +3479,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           label: 'داعي القفل',
           value: lockSettings.lockReason === 'maintenance' ? 'الصيانة والتحديث' : 'تفعيل الاشتراك',
         },
+        ...(lockSettings.lockReason === 'maintenance'
+          ? [
+              {
+                label: 'نمط شاشة الصيانة',
+                value:
+                  lockSettings.maintenanceStyle === 'not_found'
+                    ? 'شاشة 404 Not Found الكلاسيكية'
+                    : 'الشكل العادي المنظم',
+              },
+            ]
+          : []),
         { label: 'الواتساب', value: lockSettings.whatsappNumber || 'غير محدد' },
         { label: 'التليجرام', value: lockSettings.telegramUsername || 'غير محدد' },
       ],
@@ -8283,10 +8374,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               {/* Conditional Content based on lock reason */}
               {lockSettings.lockReason === 'maintenance' ? (
-                <div className="space-y-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30">
+                <div className="space-y-4 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-amber-300">
+                      شكل شاشة الصيانة التي تظهر للطلاب والزوار:
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setLockSettings({ ...lockSettings, maintenanceStyle: 'normal' })}
+                        className={`p-3.5 rounded-xl border text-right transition flex flex-col gap-1 cursor-pointer ${
+                          lockSettings.maintenanceStyle !== 'not_found'
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-100 shadow-md'
+                            : 'bg-slate-900/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs md:text-sm font-black">🛠️ الشكل العادي المنظم</span>
+                          {lockSettings.maintenanceStyle !== 'not_found' && (
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/30 text-amber-200 font-bold">
+                              مفعّل
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-slate-400 leading-relaxed">
+                          الواجهة المنظمة الافتراضية بشعار المنصة وأيقونة الصيانة وأزرار التواصل.
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setLockSettings({ ...lockSettings, maintenanceStyle: 'not_found' })}
+                        className={`p-3.5 rounded-xl border text-right transition flex flex-col gap-1 cursor-pointer ${
+                          lockSettings.maintenanceStyle === 'not_found'
+                            ? 'bg-white text-slate-900 border-amber-400 shadow-md'
+                            : 'bg-slate-900/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs md:text-sm font-black font-mono">404 Not Found</span>
+                          {lockSettings.maintenanceStyle === 'not_found' && (
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-slate-900 text-white font-bold">
+                              مفعّل
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`text-[11px] leading-relaxed ${
+                            lockSettings.maintenanceStyle === 'not_found' ? 'text-slate-600' : 'text-slate-400'
+                          }`}
+                        >
+                          شاشة 404 الكلاسيكية بخلفية بيضاء واضحة وعبارة Not Found وتفاصيل التعذر.
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex items-center gap-2 text-amber-400 font-bold text-xs">
                     <Wrench className="w-4 h-4" />
-                    <span>رسالة الصيانة التي ستظهر للطالب مع صورة المفك والمعدات:</span>
+                    <span>رسالة الصيانة التي ستظهر للطالب في الشاشة المختارة:</span>
                   </div>
                   <textarea
                     rows={3}

@@ -690,7 +690,7 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
       ? backup.preferencesUpdatedAt
       : user.preferencesUpdatedAt || backup.preferencesUpdatedAt;
 
-  return {
+  const mergedResult: StudentUser = {
     ...user,
     enrolledCourseIds: combinedCourses,
     watchedVideoIds: combinedWatched,
@@ -717,6 +717,11 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
     ...(typeof mergedDarkMode === 'boolean' ? { preferredDarkMode: mergedDarkMode } : {}),
     ...(mergedPrefsUpdatedAt ? { preferencesUpdatedAt: mergedPrefsUpdatedAt } : {}),
   };
+  if (mergedResult.isIndividuallyBlocked === false) {
+    delete mergedResult.blockedReason;
+    delete mergedResult.blockedAt;
+  }
+  return mergedResult;
 }
 
 export function mergeUserWithPersistentEnrollments(user: StudentUser): StudentUser {
@@ -926,18 +931,29 @@ export function registerStudentInLocalDirectory(student: StudentUser): StudentUs
   const idx = existing.findIndex((s) => s.id === student.id);
   const next =
     idx >= 0
-      ? existing.map((s, i) =>
-          i === idx
-            ? {
-                ...s,
-                ...student,
-                enrolledCourseIds: normalizeCourseIds([
+      ? existing.map((s, i) => {
+          if (i !== idx) return s;
+          const adminUpdated = parseTimestampMs((student as any).adminEnrolledUpdatedAt);
+          const prevAdminUpdated = parseTimestampMs((s as any).adminEnrolledUpdatedAt);
+          const useIncomingCoursesOnly = adminUpdated > 0 && adminUpdated >= prevAdminUpdated;
+          const merged: StudentUser = {
+            ...s,
+            ...student,
+            enrolledCourseIds: useIncomingCoursesOnly
+              ? normalizeCourseIds(student.enrolledCourseIds)
+              : normalizeCourseIds([
                   ...normalizeCourseIds(s.enrolledCourseIds),
                   ...normalizeCourseIds(student.enrolledCourseIds),
                 ]),
-              }
-            : s
-        )
+          };
+          if (student.isIndividuallyBlocked === false) {
+            delete merged.blockedReason;
+            delete merged.blockedAt;
+            merged.blockedCustomMessage = '';
+            merged.keptBannedAfterReset = false;
+          }
+          return merged;
+        })
       : [student, ...existing];
   return saveAdminStudentsDirectory(next, {
     emit: true,
@@ -1047,11 +1063,16 @@ export function savePersistentStudentProfile(user: StudentUser): void {
 
   const store = readJsonRecord<StudentUser>(PERSISTENT_ACCOUNTS_KEY);
   const existingBackup = findExistingAccountFromStore(store, keys);
-  const mergedEnrollments = normalizeCourseIds([
-    ...normalizeCourseIds(existingBackup?.enrolledCourseIds),
-    ...normalizeCourseIds(user.enrolledCourseIds),
-    ...getAccountEnrolledCourses(user),
-  ]);
+  const adminEnrollTs = parseTimestampMs((user as any).adminEnrolledUpdatedAt);
+  const backupAdminEnrollTs = parseTimestampMs((existingBackup as any)?.adminEnrolledUpdatedAt);
+  const useUserEnrollmentsOnly = adminEnrollTs > 0 && adminEnrollTs >= backupAdminEnrollTs;
+  const mergedEnrollments = useUserEnrollmentsOnly
+    ? normalizeCourseIds(user.enrolledCourseIds)
+    : normalizeCourseIds([
+        ...normalizeCourseIds(existingBackup?.enrolledCourseIds),
+        ...normalizeCourseIds(user.enrolledCourseIds),
+        ...getAccountEnrolledCourses(user),
+      ]);
 
   const snapshot: StudentUser & { updatedAt?: string } = {
     ...(existingBackup || {}),
@@ -1389,6 +1410,7 @@ export function pushStudentToServerDirectorySilent(
     fetch('/api/students-directory', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
       body: JSON.stringify({
         student,
         fromAdmin: Boolean(options.fromAdmin),

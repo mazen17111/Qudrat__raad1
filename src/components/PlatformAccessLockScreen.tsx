@@ -177,6 +177,75 @@ export const PlatformAccessLockScreen: React.FC<PlatformAccessLockScreenProps> =
   const whatsappUrl = `https://wa.me/${cleanWhatsapp}?text=${encodeURIComponent(whatsappMsg)}`;
   const telegramUrl = `https://t.me/${cleanTelegram}`;
 
+  const isMaintenanceLock =
+    lockState === 'global_maintenance' || lockState === 'individual_maintenance';
+  const useNotFoundStyle =
+    isMaintenanceLock && systemSettings.maintenanceStyle === 'not_found';
+
+  if (useNotFoundStyle) {
+    const customMsg =
+      lockState === 'individual_maintenance'
+        ? currentUser?.blockedCustomMessage?.trim()
+        : (systemSettings.maintenanceMessage || systemSettings.lockMessage || '').trim();
+    const fallbackDetail =
+      'الصفحة أو المورد المطلوب غير متاح حالياً بسبب أعمال صيانة وتطوير جارية على الخادم، يرجى المحاولة لاحقاً.';
+
+    return (
+      <div
+        dir="ltr"
+        className="min-h-screen bg-white text-neutral-900 flex flex-col justify-between px-6 sm:px-10 py-10 selection:bg-neutral-200"
+      >
+        <div className="max-w-2xl w-full mx-auto pt-8 sm:pt-14 space-y-5">
+          <div className="border-b border-neutral-300 pb-5 space-y-2">
+            <h1
+              onClick={onSecretTriggerAdmin}
+              className="text-5xl sm:text-6xl font-black tracking-tight text-neutral-950 select-none cursor-default"
+            >
+              404
+            </h1>
+            <h2 className="text-xl sm:text-2xl font-bold text-neutral-800">
+              Not Found
+            </h2>
+          </div>
+
+          <p className="text-sm sm:text-base text-neutral-700 leading-relaxed font-normal">
+            The requested URL was not found on this server. Service is temporarily unavailable during scheduled maintenance.
+          </p>
+
+          <p
+            dir="rtl"
+            className="text-sm sm:text-base text-neutral-800 leading-relaxed font-medium bg-neutral-50 border border-neutral-200 rounded-xl px-4 py-3 text-right"
+          >
+            {customMsg || fallbackDetail}
+          </p>
+
+          <hr className="border-neutral-200 my-4" />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-neutral-500">
+            <span
+              onClick={onSecretTriggerAdmin}
+              className="font-mono select-none cursor-default"
+            >
+              HTTP 404 — Server Maintenance Mode
+            </span>
+            {currentUser && onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                dir="rtl"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 bg-neutral-50 hover:bg-neutral-100 text-neutral-700 font-bold text-xs transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>تسجيل الخروج</span>
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="h-6" />
+      </div>
+    );
+  }
+
   return (
     <div
       className={`min-h-screen flex flex-col items-center justify-between px-4 sm:px-6 py-8 text-center transition-colors relative overflow-hidden ${

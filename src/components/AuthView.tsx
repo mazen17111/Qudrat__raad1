@@ -40,6 +40,7 @@ import {
   limit,
   getDocs,
   getDocsFromCache,
+  getDocsFromServer,
   doc,
   setDoc,
   updateDoc,
@@ -90,10 +91,10 @@ interface AuthViewProps {
 }
 
 const AUTH_QUERY_TIMEOUT_MS = 5500;
-const AUTH_WRITE_FAST_WAIT_MS = 1200;
+const AUTH_WRITE_FAST_WAIT_MS = 2500;
 const AUTH_FETCH_TIMEOUT_MS = 5000;
 const TG_VERIFY_TIMEOUT_MS = 2600;
-const TG_FALLBACK_QUERY_TIMEOUT_MS = 1600;
+const TG_FALLBACK_QUERY_TIMEOUT_MS = 1800;
 const TG_RESOLVE_TIMEOUT_MS = 1800;
 const TG_LIFECYCLE_FAST_TIMEOUT_MS = 600;
 
@@ -139,7 +140,8 @@ async function fetchWithTimeout(
 async function queryWithTimeoutAndCacheFallback(
   q: ReturnType<typeof query>,
   timeoutMs = AUTH_QUERY_TIMEOUT_MS,
-  operation = 'firestore-query'
+  operation = 'firestore-query',
+  preferServer = false
 ): Promise<{
   snap: Awaited<ReturnType<typeof getDocs>>;
   fromCache: boolean;
@@ -153,7 +155,11 @@ async function queryWithTimeoutAndCacheFallback(
   }
 
   try {
-    const snap = await withTimeout(getDocs(q), timeoutMs, operation);
+    const snap = await withTimeout(
+      preferServer ? getDocsFromServer(q).catch(() => getDocs(q)) : getDocs(q),
+      timeoutMs,
+      operation
+    );
     return { snap, fromCache: snap.metadata.fromCache, timedOut: false };
   } catch (err) {
     const timedOut = err instanceof AuthTimeoutError;
@@ -637,7 +643,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         await wipeAllClientDataForDeletedStudent({ telegramId: tgIdStr });
       }
 
-      // Check 0ms local cached profile immediately (respecting deletedAt / resetCutoffMs)
+      // Check 0ms local cached profile ONLY when offline/quota-blocked so live locks/deletions are always respected online
       const localCached = getCachedTelegramUser(tgIdStr);
       if (localCached) {
         if (localCached.isDeleted) {
@@ -647,7 +653,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
         const localIsPostReset =
           deletedAt === 0 || parseIsoTimestampMs(localCached.createdAt) > deletedAt;
-        if (localIsPostReset) {
+        if (!localIsPostReset) {
+          removeCachedTelegramUser(tgIdStr);
+        } else if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
           const updatedLocal = buildFallbackTelegramUser({
             telegramId: tgIdStr,
             name: fullName,
@@ -658,7 +666,6 @@ export const AuthView: React.FC<AuthViewProps> = ({
           finalizeTelegramLogin(updatedLocal);
           return;
         }
-        removeCachedTelegramUser(tgIdStr);
       }
 
       let firestoreResolvedUser: StudentUser | null = null;
@@ -668,12 +675,12 @@ export const AuthView: React.FC<AuthViewProps> = ({
           const bannedQ = query(collection(db, 'banned_emails'), where('telegramId', '==', tgIdStr));
           const userQ = query(collection(db, 'users'), where('telegramId', '==', tgIdStr));
 
-          // Run banned_emails + users queries IN PARALLEL with tight timeout (1.6s instead of 8.5s sequential)
+          // Run banned_emails + users queries IN PARALLEL with tight timeout (server-preferred)
           const [bannedRes, userRes] = await Promise.all([
-            queryWithTimeoutAndCacheFallback(bannedQ, TG_FALLBACK_QUERY_TIMEOUT_MS, 'tg-banned-check').catch(
+            queryWithTimeoutAndCacheFallback(bannedQ, TG_FALLBACK_QUERY_TIMEOUT_MS, 'tg-banned-check', true).catch(
               () => ({ snap: { empty: true, docs: [] } as any, fromCache: true, timedOut: true })
             ),
-            queryWithTimeoutAndCacheFallback(userQ, TG_FALLBACK_QUERY_TIMEOUT_MS, 'tg-user-lookup').catch(
+            queryWithTimeoutAndCacheFallback(userQ, TG_FALLBACK_QUERY_TIMEOUT_MS, 'tg-user-lookup', true).catch(
               () => ({ snap: { empty: true, docs: [] } as any, fromCache: true, timedOut: true })
             ),
           ]);
@@ -970,10 +977,10 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
         let userQueryFailed = false;
         const [bannedResult, userResult] = await Promise.all([
-          queryWithTimeoutAndCacheFallback(bannedQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-banned-check').catch(
+          queryWithTimeoutAndCacheFallback(bannedQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-banned-check', true).catch(
             () => ({ snap: { empty: true, docs: [], forEach: () => {} } as any, fromCache: true, timedOut: false })
           ),
-          queryWithTimeoutAndCacheFallback(userQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-duplicate-check').catch(
+          queryWithTimeoutAndCacheFallback(userQuery, AUTH_QUERY_TIMEOUT_MS, 'signup-duplicate-check', true).catch(
             () => {
               userQueryFailed = true;
               return { snap: { empty: true, docs: [], forEach: () => {} } as any, fromCache: true, timedOut: true };
@@ -1129,7 +1136,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
         let userResult = await queryWithTimeoutAndCacheFallback(
           userQuery,
           AUTH_QUERY_TIMEOUT_MS,
-          'signin-user-lookup'
+          'signin-user-lookup',
+          true
         ).catch((err) => {
           queryError = err;
           return {
@@ -1208,7 +1216,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
             })();
             try {
               saveStudentSessionDurable(safeNormalized);
+              savePersistentStudentProfile(safeNormalized);
             } catch {}
+            pushStudentToServerDirectorySilent(safeNormalized);
             if (safeNormalized.id && !safeNormalized.id.startsWith('tg_') && !isQuotaExceededActive()) {
               void runResilientFirestoreWrite(
                 () =>
@@ -1412,7 +1422,9 @@ export const AuthView: React.FC<AuthViewProps> = ({
         }
         try {
           saveStudentSessionDurable(authenticatedUser);
+          savePersistentStudentProfile(authenticatedUser);
         } catch {}
+        pushStudentToServerDirectorySilent(authenticatedUser);
 
         const hadExtraPersistedCourses =
           (Array.isArray(authenticatedUser.enrolledCourseIds)

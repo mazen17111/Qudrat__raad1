@@ -121,6 +121,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   query,
   setDoc,
   where,
@@ -632,6 +633,9 @@ export default function App() {
       if (fetched.lockReason !== undefined) {
         effectiveSource.lockReason = fetched.lockReason;
       }
+      if (fetched.maintenanceStyle !== undefined) {
+        effectiveSource.maintenanceStyle = fetched.maintenanceStyle;
+      }
       if (fetched.lockMessage !== undefined) {
         effectiveSource.lockMessage = fetched.lockMessage;
       }
@@ -699,6 +703,8 @@ export default function App() {
     return {
       ...DEFAULT_SETTINGS,
       ...effectiveSource,
+      maintenanceStyle:
+        effectiveSource.maintenanceStyle === 'not_found' ? 'not_found' : 'normal',
       logoUrl: resolvePlatformLogoUrl(effectiveSource.logoUrl),
       followUsUrl: effectiveSource.followUsUrl || DEFAULT_SETTINGS.followUsUrl || '',
       topAchieversUrl:
@@ -768,7 +774,7 @@ export default function App() {
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
-    if (!force && inFlightSettingsFetchRef.current) {
+    if (inFlightSettingsFetchRef.current) {
       return inFlightSettingsFetchRef.current;
     }
 
@@ -881,7 +887,7 @@ export default function App() {
     const preloadWork = async () => {
       // Check server for newest settings, notifications & catalog version without blocking cached opens
       const [freshSettings] = await Promise.all([
-        fetchLatestGlobalSettingsFromServer(2000),
+        fetchLatestGlobalSettingsFromServer(2000, true),
         syncNotificationsFromServerFallback({ emit: true }),
         checkAndSyncNewerServerCatalog(false),
       ]);
@@ -1159,10 +1165,10 @@ export default function App() {
     });
   }, []);
 
-  // Connect to Firestore system_settings ONLY after login/Admin using TTL-cached one-time getDoc (eliminates constant onSnapshot & duplicate testConnection read)
+  // Connect to Firestore system_settings ONLY after login/Admin using single forced getDocFromServer check (0 onSnapshot)
   useEffect(() => {
     if (!currentUser?.id && !isAdminOpen) return;
-    void fetchLatestGlobalSettingsFromServer(2400, isAdminOpen);
+    void fetchLatestGlobalSettingsFromServer(2400, true);
   }, [currentUser?.id, isAdminOpen]);
 
   // Smart cached sync for courses, sections, resources & content_items:
@@ -1427,31 +1433,43 @@ export default function App() {
           if (targetUid.startsWith('tg_')) {
             const tgVal = String(currentUser.telegramId || targetUid.replace(/^tg_/, '')).trim();
             if (!tgVal) return;
+            const tgQuery = query(collection(db, 'users'), where('telegramId', '==', tgVal));
             const tgSnap = await Promise.race([
-              getDocs(query(collection(db, 'users'), where('telegramId', '==', tgVal))),
+              (force
+                ? getDocsFromServer(tgQuery).catch(() => getDocs(tgQuery))
+                : getDocs(tgQuery)),
               new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
             ]);
             if (!tgSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
               return;
             }
-            markUserProfileSynced(targetUid);
+            if (!tgSnap.metadata?.fromCache) {
+              markUserProfileSynced(targetUid);
+            }
             fromCache = tgSnap.metadata.fromCache;
             if (!tgSnap.empty) {
               const firstDoc = tgSnap.docs[0];
               resolvedDocId = firstDoc.id;
               rawRemote = firstDoc.data() as Partial<StudentUser>;
               existsRemotely = true;
-              markUserProfileSynced(firstDoc.id);
+              if (!tgSnap.metadata?.fromCache) {
+                markUserProfileSynced(firstDoc.id);
+              }
             }
           } else {
+            const userDocRef = doc(db, 'users', targetUid);
             const docSnap = await Promise.race([
-              getDoc(doc(db, 'users', targetUid)),
+              (force
+                ? getDocFromServer(userDocRef).catch(() => getDoc(userDocRef))
+                : getDoc(userDocRef)),
               new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
             ]);
             if (!docSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
               return;
             }
-            markUserProfileSynced(targetUid);
+            if (!docSnap.metadata?.fromCache) {
+              markUserProfileSynced(targetUid);
+            }
             fromCache = docSnap.metadata.fromCache;
             if (docSnap.exists()) {
               resolvedDocId = docSnap.id;
@@ -1582,7 +1600,7 @@ export default function App() {
     };
 
     if (!isUserProfileCacheFresh(uid)) {
-      void fetchAndApplyStudentProfile(uid, false);
+      void fetchAndApplyStudentProfile(uid, true);
     }
 
     // Lightweight 15s-throttled sync on tab focus/return so global lock & admin actions reflect immediately across tabs & browsers without onSnapshot or setInterval
@@ -2093,8 +2111,10 @@ export default function App() {
       } catch {}
     }
 
-    // Mark profile cache fresh since AuthView just loaded/verified this student document (avoids immediate duplicate getDoc)
-    markUserProfileSynced(syncedUser.id);
+    // Only skip immediate background server profile verification if caller already loaded a fresh server doc
+    if ((user as any).__freshFromServer === true) {
+      markUserProfileSynced(syncedUser.id);
+    }
 
     const incomingEnrollCount = Array.isArray(user.enrolledCourseIds) ? user.enrolledCourseIds.length : 0;
     const syncedEnrollCount = Array.isArray(syncedUser.enrolledCourseIds)
@@ -2163,7 +2183,7 @@ export default function App() {
     void (async () => {
       try {
         const [freshSettings] = await Promise.all([
-          fetchLatestGlobalSettingsFromServer(2400).catch(() => null),
+          fetchLatestGlobalSettingsFromServer(2400, true).catch(() => null),
           syncNotificationsFromServerFallback({ emit: true }).catch(() => null),
         ]);
         if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;

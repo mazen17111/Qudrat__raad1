@@ -322,6 +322,7 @@ export interface AuthImagesConfig {
 export interface SystemSettings {
   isPlatformLocked: boolean;
   lockReason: 'maintenance' | 'subscription' | 'none';
+  maintenanceStyle?: 'normal' | 'not_found';
   lockMessage: string;
   maintenanceMessage?: string;
   subscriptionMessage?: string;

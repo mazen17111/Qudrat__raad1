@@ -661,6 +661,7 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   logoUrl: DEFAULT_PLATFORM_LOGO_URL,
   isPlatformLocked: false,
   lockReason: 'none',
+  maintenanceStyle: 'normal',
   lockMessage: 'المنصة مغلقة مؤقتاً لأعمال الصيانة والتطوير، يرجى المحاولة لاحقاً.',
   maintenanceMessage: 'يوجد صيانة حالياً في المنصة لتطوير السيرفرات وتحديث المحتوى، سنعود قريباً بإذن الله.',
   subscriptionMessage: 'تم قفل المنصة بداعي تفعيل وانتهاء الاشتراك، يرجى التواصل مع المشرف لتجديد وتفعيل الاشتراك.',
