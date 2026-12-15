@@ -1,22 +1,22 @@
 {
   "name": "منصة أقسام رعد",
   "short_name": "أقسام رعد",
-  "description": "منصة تعليمية متكاملة تشمل الفيديوهات والاختبارات التفاعلية والسبورة الذكية والإحصائيات ومجلدات الطلاب.",
+  "description": "طريقك للمئوية — منصة أقسام رعد التعليمية المتكاملة.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#090d16",
   "theme_color": "#0b1324",
   "icons": [
     {
-      "src": "https://x02.me/i/cZN6LhI.jpeg",
+      "src": "https://x02.me/i/q9rmdtM.png",
       "sizes": "192x192",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "https://x02.me/i/cZN6LhI.jpeg",
+      "src": "https://x02.me/i/q9rmdtM.png",
       "sizes": "512x512",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

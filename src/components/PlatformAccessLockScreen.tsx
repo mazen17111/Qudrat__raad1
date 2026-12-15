@@ -183,13 +183,6 @@ export const PlatformAccessLockScreen: React.FC<PlatformAccessLockScreenProps> =
     isMaintenanceLock && systemSettings.maintenanceStyle === 'not_found';
 
   if (useNotFoundStyle) {
-    const customMsg =
-      lockState === 'individual_maintenance'
-        ? currentUser?.blockedCustomMessage?.trim()
-        : (systemSettings.maintenanceMessage || systemSettings.lockMessage || '').trim();
-    const fallbackDetail =
-      'الصفحة أو المورد المطلوب غير متاح حالياً بسبب أعمال صيانة وتطوير جارية على الخادم، يرجى المحاولة لاحقاً.';
-
     return (
       <div
         dir="ltr"
@@ -209,14 +202,14 @@ export const PlatformAccessLockScreen: React.FC<PlatformAccessLockScreenProps> =
           </div>
 
           <p className="text-sm sm:text-base text-neutral-700 leading-relaxed font-normal">
-            The requested URL was not found on this server. Service is temporarily unavailable during scheduled maintenance.
+            The requested URL was not found on this server.
           </p>
 
           <p
             dir="rtl"
             className="text-sm sm:text-base text-neutral-800 leading-relaxed font-medium bg-neutral-50 border border-neutral-200 rounded-xl px-4 py-3 text-right"
           >
-            {customMsg || fallbackDetail}
+            الصفحة أو المسار المطلوب غير موجود على هذا الخادم (404).
           </p>
 
           <hr className="border-neutral-200 my-4" />
@@ -226,7 +219,7 @@ export const PlatformAccessLockScreen: React.FC<PlatformAccessLockScreenProps> =
               onClick={onSecretTriggerAdmin}
               className="font-mono select-none cursor-default"
             >
-              HTTP 404 — Server Maintenance Mode
+              HTTP 404 — Not Found
             </span>
             {currentUser && onLogout && (
               <button

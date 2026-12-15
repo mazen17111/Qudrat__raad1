@@ -135,6 +135,10 @@ export interface ResourceItem {
   title: string;
   description?: string;
   order: number;
+  colorMode?: 'default' | 'solid' | 'gradient';
+  colorPrimary?: string;
+  colorSecondary?: string;
+  imageUrl?: string;
   createdAt?: string;
   updatedAt?: string;
 }

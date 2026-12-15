@@ -114,6 +114,7 @@ import {
 } from '../firebase';
 import {
   bumpCatalogVersion,
+  getCachedCatalogSnapshot,
   loadCachedCourses,
   loadCachedSections,
   loadCachedResources,
@@ -123,6 +124,7 @@ import {
   subscribeCatalogUpdated,
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
+import { getResourceVisualStyle, normalizeResourceHex } from '../utils/resourceVisuals';
 import {
   cacheCourseCoverAssets,
   getFallbackCourseCoverCandidates,
@@ -143,10 +145,12 @@ import {
 } from '../utils/courseCoversCache';
 import {
   clearPendingNotificationsSync,
+  clearPendingSystemSettingsPatch,
   flushPendingFirestoreSync,
   queuePendingCatalogDelete,
   queuePendingCatalogDoc,
   queuePendingNotificationsSync,
+  queuePendingSystemSettingsPatch,
   queuePendingUserDelete,
   queuePendingUserPatch,
 } from '../utils/firestoreSyncQueue';
@@ -672,6 +676,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isDeletingTarget, setIsDeletingTarget] = useState(false);
 
   // Platform Lock State
+  const lockDraftDirtyRef = useRef(false);
+  const [isSavingLockToggle, setIsSavingLockToggle] = useState(false);
   const [lockSettings, setLockSettings] = useState({
     isPlatformLocked: systemSettings.isPlatformLocked,
     lockReason: systemSettings.lockReason,
@@ -808,6 +814,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [newResourceDesc, setNewResourceDesc] = useState('');
   const [newResourceOrder, setNewResourceOrder] = useState<number>(1);
   const [newResourceSectionId, setNewResourceSectionId] = useState<string>('');
+  const [newResourceColorMode, setNewResourceColorMode] = useState<'default' | 'solid' | 'gradient'>('default');
+  const [newResourceColorPrimary, setNewResourceColorPrimary] = useState<string>('#2563eb');
+  const [newResourceColorSecondary, setNewResourceColorSecondary] = useState<string>('#7c3aed');
+  const [newResourceImageUrl, setNewResourceImageUrl] = useState<string>('');
+  const [isUploadingResourceImage, setIsUploadingResourceImage] = useState<boolean>(false);
   const [resourcesTabSearch, setResourcesTabSearch] = useState('');
   const [resourcesTabCourseFilter, setResourcesTabCourseFilter] = useState<string>('all');
   const [resourcesTabSectionFilter, setResourcesTabSectionFilter] = useState<string>('all');
@@ -847,18 +858,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isAddingItem, setIsAddingItem] = useState(false);
   const [editingItem, setEditingItem] = useState<ContentItem | null>(null);
   const [itemType, setItemType] = useState<'video' | 'file' | 'exam'>('video');
-  const [itemTitle, setItemTitle] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('admin_draft_item_title') || '';
-    }
-    return '';
-  });
-  const [itemDesc, setItemDesc] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('admin_draft_item_desc') || '';
-    }
-    return '';
-  });
+  const [itemTitle, setItemTitle] = useState('');
+  const [itemDesc, setItemDesc] = useState('');
   const [itemUrl, setItemUrl] = useState('');
   const [itemBackupUrl, setItemBackupUrl] = useState('');
   const [itemFileData, setItemFileData] = useState('');
@@ -874,14 +875,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [showAsEducationalVideo, setShowAsEducationalVideo] = useState<boolean>(false);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const userClearedTitleRef = useRef<boolean>(false);
-  const itemTitleRef = useRef<string>(
-    typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || sessionStorage.getItem('admin_active_item_title') || '') : ''
-  );
-  const pinnedTitleRef = useRef<string>(
-    typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || sessionStorage.getItem('admin_active_item_title') || '') : ''
-  );
+  const itemTitleRef = useRef<string>('');
+  const pinnedTitleRef = useRef<string>('');
 
-  // Sync draft to localStorage, sessionStorage, and refs so title is permanently protected
+  const clearContentItemModalDraft = () => {
+    try {
+      localStorage.removeItem('admin_draft_item_title');
+      localStorage.removeItem('admin_draft_item_desc');
+      sessionStorage.removeItem('admin_active_item_title');
+    } catch {}
+    userClearedTitleRef.current = false;
+    itemTitleRef.current = '';
+    pinnedTitleRef.current = '';
+    setEditingItem(null);
+    setItemTitle('');
+    setItemDesc('');
+    setItemUrl('');
+    setItemBackupUrl('');
+    setItemFileData('');
+    setItemFileName('');
+    setItemFileSize('');
+    setIsExternalExam(false);
+    setItemDurationMinutes(15);
+    setShowAsEducationalVideo(false);
+    setExamDurationMinutes(15);
+    setExamTargetPercentage(90);
+    setLinkedExamIds([]);
+    setLinkedFileIds([]);
+    setAttachToVideoId('');
+    setExamQuestions([
+      {
+        id: 'q_1',
+        questionText: '',
+        imageUrl: '',
+        options: ['', '', '', ''],
+        correctOptionIndex: 0,
+        explanation: '',
+      },
+    ]);
+  };
+
+  // Sync active modal title to refs/session while the modal is open so file uploads never clear it
   const updateItemTitle = (val: string, isDirectUserInput = true) => {
     // Guard against browser autofill or stray non-focused synthetic clears
     if (
@@ -904,10 +938,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     itemTitleRef.current = val;
     pinnedTitleRef.current = val;
     setItemTitle(val);
-    try {
-      localStorage.setItem('admin_draft_item_title', val);
-      sessionStorage.setItem('admin_active_item_title', val);
-    } catch (e) {}
+    if (isAddingItem) {
+      try {
+        localStorage.setItem('admin_draft_item_title', val);
+        sessionStorage.setItem('admin_active_item_title', val);
+      } catch (e) {}
+    }
   };
 
   // Automatic restoration guard: while the upload modal is open, never allow itemTitle to be lost unless user cleared it
@@ -920,11 +956,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const updateItemDesc = (val: string) => {
     setItemDesc(val);
-    try {
-      if (!editingItem) {
+    if (isAddingItem && !editingItem) {
+      try {
         localStorage.setItem('admin_draft_item_desc', val);
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
   };
 
   // Interactive Question Builder for internal exam
@@ -1149,7 +1185,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const raw = localStorage.getItem('raad_cached_system_settings');
       const existing = raw ? JSON.parse(raw) : {};
-      mergedSettingsPayload = { ...systemSettings, ...existing, ...versionedPatch };
+      mergedSettingsPayload = { ...existing, ...systemSettings, ...versionedPatch };
       localStorage.setItem('raad_cached_system_settings', JSON.stringify(mergedSettingsPayload));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
@@ -1175,6 +1211,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       OperationType.WRITE,
       'system_settings/global'
     );
+    if (res.synced) {
+      clearPendingSystemSettingsPatch();
+    } else {
+      queuePendingSystemSettingsPatch(versionedPatch);
+    }
     return Boolean(res.synced);
   };
 
@@ -2039,11 +2080,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Load catalog + authoritative count-first student list + real-time server SSE sync
+  // Subscribe to local unified catalog + authoritative students directory + SSE once on mount
   useEffect(() => {
     let cancelled = false;
 
-    // 1. Sync persisted course covers + catalog from shared versioned cache (0 Firestore reads if unchanged)
     void syncCourseCoversFromServerFallback().then(() => {
       if (!cancelled) {
         setCourses((prev) => hydrateCoursesWithPersistedCovers(prev));
@@ -2057,43 +2097,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSections(snap.sections);
       setResources(snap.resources);
       setItems(snap.contentItems);
-    });
-
-    syncCatalogFromFirestore({
-      remoteVersion: systemSettings.catalogUpdatedAt,
-      includeContent: true,
-    }).then((snap) => {
-      if (cancelled) return;
-      setSections(snap.sections);
-      setResources(snap.resources);
-      setItems(snap.contentItems);
-      if (snap.courses.length > 0) {
-        setCourses(hydrateCoursesWithPersistedCovers(snap.courses));
-        pushCourseCoversToServerSilent(snap.courses);
-        if (!snap.courses.some((c) => c.id === selectedCourseId)) {
-          setSelectedCourseId(snap.courses[0].id);
-        }
-        const validIntroId = snap.courses.some((c) => c.id === selectedIntroCourseIdRef.current)
-          ? selectedIntroCourseIdRef.current
-          : snap.courses[0].id;
-        setSelectedIntroCourseId(validIntroId);
-        const targetIntroCourse = snap.courses.find((c) => c.id === validIntroId);
-        if (targetIntroCourse?.introLesson) {
-          setIntroLessonState(targetIntroCourse.introLesson);
-        }
-
-        const validFeaturesId = snap.courses.some((c) => c.id === selectedFeaturesCourseIdRef.current)
-          ? selectedFeaturesCourseIdRef.current
-          : snap.courses[0].id;
-        setSelectedFeaturesCourseId(validFeaturesId);
-        const targetFeaturesCourse = snap.courses.find((c) => c.id === validFeaturesId);
-        if (targetFeaturesCourse?.features) {
-          setFeaturesState(targetFeaturesCourse.features);
-        }
-      }
-      if (snap.sections.length > 0 && !selectedSectionId) {
-        setSelectedSectionId(snap.sections[0].id);
-      }
     });
 
     // 2. Count-first synchronization (server snapshot first in ~20ms; respects cooldown to minimize Firestore reads)
@@ -2279,6 +2282,52 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       }
     };
+  }, []);
+
+  // Sync versioned catalog cleanly (0 Firestore reads if unchanged, never resets SSE or students directory)
+  useEffect(() => {
+    let cancelled = false;
+
+    syncCatalogFromFirestore({
+      remoteVersion: systemSettings.catalogUpdatedAt,
+      includeContent: true,
+    }).then((snap) => {
+      if (cancelled) return;
+      setSections(snap.sections);
+      setResources(snap.resources);
+      setItems(snap.contentItems);
+      if (snap.courses.length > 0) {
+        setCourses(hydrateCoursesWithPersistedCovers(snap.courses));
+        pushCourseCoversToServerSilent(snap.courses);
+        setSelectedCourseId((prev) =>
+          snap.courses.some((c) => c.id === prev) ? prev : snap.courses[0].id
+        );
+        const validIntroId = snap.courses.some((c) => c.id === selectedIntroCourseIdRef.current)
+          ? selectedIntroCourseIdRef.current
+          : snap.courses[0].id;
+        setSelectedIntroCourseId(validIntroId);
+        const targetIntroCourse = snap.courses.find((c) => c.id === validIntroId);
+        if (targetIntroCourse?.introLesson) {
+          setIntroLessonState(targetIntroCourse.introLesson);
+        }
+
+        const validFeaturesId = snap.courses.some((c) => c.id === selectedFeaturesCourseIdRef.current)
+          ? selectedFeaturesCourseIdRef.current
+          : snap.courses[0].id;
+        setSelectedFeaturesCourseId(validFeaturesId);
+        const targetFeaturesCourse = snap.courses.find((c) => c.id === validFeaturesId);
+        if (targetFeaturesCourse?.features) {
+          setFeaturesState(targetFeaturesCourse.features);
+        }
+      }
+      if (snap.sections.length > 0) {
+        setSelectedSectionId((prev) => prev || snap.sections[0].id);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [systemSettings.catalogUpdatedAt]);
 
   // Fast 1-read count check when switching to the Students tab so brand-new mobile/remote signups show up immediately
@@ -2373,8 +2422,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     };
   }, [expandedStudentId]);
 
-  // Sync settings when props change
+  // Sync lock settings ONLY when lock-related remote props change & user isn't actively editing draft
   useEffect(() => {
+    if (lockDraftDirtyRef.current) return;
     setLockSettings({
       isPlatformLocked: systemSettings.isPlatformLocked,
       lockReason: systemSettings.lockReason,
@@ -2386,6 +2436,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       telegramUsername: systemSettings.telegramUsername || '@raad_aksam',
       topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
     });
+  }, [
+    systemSettings.isPlatformLocked,
+    systemSettings.lockReason,
+    systemSettings.maintenanceStyle,
+    systemSettings.lockMessage,
+    systemSettings.maintenanceMessage,
+    systemSettings.subscriptionMessage,
+    systemSettings.whatsappNumber,
+    systemSettings.telegramUsername,
+    systemSettings.topAchieversUrl,
+  ]);
+
+  // Sync non-lock settings when props change
+  useEffect(() => {
     setFooterSettings({
       followUsUrl: systemSettings.followUsUrl || '',
       topAchieversUrl: systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '',
@@ -3450,9 +3514,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // 5. Save Platform Lock (Global)
+  // 5. Save Platform Lock (Global) — zero-waste single-write toggle & method switchers
+  const handleTogglePlatformLockInstant = async () => {
+    if (isSavingLockToggle) return;
+    const nextLocked = !lockSettings.isPlatformLocked;
+    const snapshot = { ...lockSettings, isPlatformLocked: nextLocked };
+    setLockSettings(snapshot);
+    lockDraftDirtyRef.current = false;
+    setIsSavingLockToggle(true);
+    try {
+      notifySave(
+        nextLocked
+          ? 'تم قفل المنصة فوراً على الجميع 🔒'
+          : 'تم فتح المنصة فوراً للجميع 🔓'
+      );
+      await persistGlobalSettingsPatch({
+        isPlatformLocked: snapshot.isPlatformLocked,
+        lockReason: snapshot.lockReason,
+        maintenanceStyle: snapshot.maintenanceStyle,
+        lockMessage: snapshot.lockMessage,
+        maintenanceMessage: snapshot.maintenanceMessage,
+        subscriptionMessage: snapshot.subscriptionMessage,
+        whatsappNumber: snapshot.whatsappNumber,
+        telegramUsername: snapshot.telegramUsername,
+        topAchieversUrl: (snapshot.topAchieversUrl || '').trim(),
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      setIsSavingLockToggle(false);
+    }
+  };
+
+  const handleSelectLockMethod = async (
+    nextReason: 'maintenance' | 'subscription',
+    nextStyle?: 'normal' | 'not_found'
+  ) => {
+    const resolvedStyle: 'normal' | 'not_found' =
+      nextStyle ?? (lockSettings.maintenanceStyle === 'not_found' ? 'not_found' : 'normal');
+    const isAlreadySelected =
+      lockSettings.lockReason === nextReason && lockSettings.maintenanceStyle === resolvedStyle;
+    if (isAlreadySelected) return;
+
+    lockDraftDirtyRef.current = true;
+    setLockSettings((prev) => ({
+      ...prev,
+      lockReason: nextReason,
+      maintenanceStyle: resolvedStyle,
+    }));
+
+    // Strictly obey "نوفر نوفر نوفر": when unlocked, keep 0 Firestore writes until lock is activated or saved;
+    // when currently locked live, apply 1 single targeted merge write only if different from saved settings
+    if (lockSettings.isPlatformLocked) {
+      const savedStyle = systemSettings.maintenanceStyle === 'not_found' ? 'not_found' : 'normal';
+      if (systemSettings.lockReason !== nextReason || savedStyle !== resolvedStyle) {
+        lockDraftDirtyRef.current = false;
+        notifySave('تم تحديث طريقة القفل فوراً!');
+        await persistGlobalSettingsPatch({
+          lockReason: nextReason,
+          maintenanceStyle: resolvedStyle,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  };
+
   const executeSaveLock = async () => {
+    lockDraftDirtyRef.current = false;
+    const savedStyle = systemSettings.maintenanceStyle === 'not_found' ? 'not_found' : 'normal';
+    const hasChanges =
+      lockSettings.isPlatformLocked !== systemSettings.isPlatformLocked ||
+      lockSettings.lockReason !== systemSettings.lockReason ||
+      lockSettings.maintenanceStyle !== savedStyle ||
+      lockSettings.lockMessage !== (systemSettings.lockMessage || '') ||
+      lockSettings.maintenanceMessage !== (systemSettings.maintenanceMessage || '') ||
+      lockSettings.subscriptionMessage !== (systemSettings.subscriptionMessage || '') ||
+      lockSettings.whatsappNumber !== (systemSettings.whatsappNumber || '') ||
+      lockSettings.telegramUsername !== (systemSettings.telegramUsername || '') ||
+      (lockSettings.topAchieversUrl || '').trim() !==
+        (systemSettings.topAchieversUrl || systemSettings.features?.topAchieversUrl || '').trim();
+
     notifySave('تم تحديث وحفظ إعدادات قفل المنصة بنجاح!');
+    if (!hasChanges) {
+      return;
+    }
     await persistGlobalSettingsPatch({
       isPlatformLocked: lockSettings.isPlatformLocked,
       lockReason: lockSettings.lockReason,
@@ -4389,7 +4533,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     setIsSavingCourse(true);
     try {
-      const courseId = editingCourse ? editingCourse.id : `course_${Date.now()}`;
+      const latestCachedCourses = getCachedCatalogSnapshot().courses;
+      const courseId = editingCourse
+        ? editingCourse.id
+        : `course_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const courseRef = doc(db, 'courses', courseId);
       const rawImg = courseFormImage.trim();
       let finalImageUrl = rawImg
@@ -4419,7 +4566,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         imageVersion,
         isLocked: Boolean(courseFormIsLocked),
         price: courseFormPrice.trim() || '199 ريال',
-        order: Number(courseFormOrder) || (courses.length + 1),
+        order: Number(courseFormOrder) || (Math.max(courses.length, latestCachedCourses.length) + 1),
         bankAccountImage1: courseFormBank1.trim() || '',
         bankAccountImage2: courseFormBank2.trim() || '',
         paymentMessage: courseFormPaymentMessage.trim() || '',
@@ -4583,13 +4730,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // 9. Section CRUD
   const executeCreateSection = async () => {
     if (!newSectionTitle.trim()) return;
+    const latestCachedSections = getCachedCatalogSnapshot().sections;
+    const targetCourseId = selectedCourseId || 'course_default_1';
+    const existingCourseSectionsCount = Math.max(
+      sections.filter((s) => (s.courseId || 'course_default_1') === targetCourseId).length,
+      latestCachedSections.filter((s) => (s.courseId || 'course_default_1') === targetCourseId).length
+    );
     const newRef = doc(collection(db, 'sections'));
     const newSec: SectionItem = {
       id: newRef.id,
-      courseId: selectedCourseId || 'course_default_1',
+      courseId: targetCourseId,
       title: newSectionTitle.trim(),
       description: newSectionDesc.trim(),
-      order: Number(newSectionOrder) || sections.length + 1,
+      order: Number(newSectionOrder) || existingCourseSectionsCount + 1,
       createdAt: new Date().toISOString(),
     };
     const version = Date.now();
@@ -4597,7 +4750,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSections(mergedCatalog.sections);
     setNewSectionTitle('');
     setNewSectionDesc('');
-    setNewSectionOrder(mergedCatalog.sections.length + 1);
+    setNewSectionOrder(
+      mergedCatalog.sections.filter((s) => (s.courseId || 'course_default_1') === targetCourseId).length + 1
+    );
     setIsAddingSection(false);
     setSelectedSectionId(newRef.id);
     notifySave('تم إضافة القسم وحفظه بنجاح');
@@ -4723,13 +4878,105 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // 10. Resource CRUD
+  const openCreateResourceModal = (opts?: { sectionId?: string; order?: number }) => {
+    setEditingResource(null);
+    setNewResourceTitle('');
+    setNewResourceDesc('');
+    setNewResourceSectionId(opts?.sectionId || '');
+    setNewResourceOrder(opts?.order || 1);
+    setNewResourceColorMode('default');
+    setNewResourceColorPrimary('#2563eb');
+    setNewResourceColorSecondary('#7c3aed');
+    setNewResourceImageUrl('');
+    setIsAddingResource(true);
+  };
+
+  const openEditResourceModal = (res: ResourceItem, fallbackOrder = 1) => {
+    setEditingResource(res);
+    setNewResourceTitle(res.title);
+    setNewResourceDesc(res.description || '');
+    setNewResourceOrder(res.order || fallbackOrder);
+    setNewResourceSectionId(res.sectionId || '');
+    setNewResourceColorMode(res.colorMode === 'solid' || res.colorMode === 'gradient' ? res.colorMode : 'default');
+    setNewResourceColorPrimary(normalizeResourceHex(res.colorPrimary, '#2563eb'));
+    setNewResourceColorSecondary(normalizeResourceHex(res.colorSecondary, '#7c3aed'));
+    setNewResourceImageUrl((res.imageUrl || '').trim());
+    setIsAddingResource(true);
+  };
+
+  const handleResourceImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsUploadingResourceImage(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawData = reader.result as string;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          let width = img.width || 240;
+          let height = img.height || 240;
+          const maxDim = 280;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            setNewResourceImageUrl(rawData);
+            setIsUploadingResourceImage(false);
+            return;
+          }
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          let compressed = canvas.toDataURL('image/webp', 0.84);
+          if (!compressed.startsWith('data:image/webp') || compressed.length > 75_000) {
+            compressed = canvas.toDataURL('image/png');
+            if (compressed.length > 75_000) {
+              compressed = canvas.toDataURL('image/jpeg', 0.78);
+            }
+          }
+          setNewResourceImageUrl(compressed);
+          setIsUploadingResourceImage(false);
+          notifySave(`تم تجهيز صورة المصدر "${file.name}" بنجاح، اضغط على حفظ لتثبيتها`);
+        } catch {
+          setNewResourceImageUrl(rawData);
+          setIsUploadingResourceImage(false);
+        }
+      };
+      img.onerror = () => {
+        setIsUploadingResourceImage(false);
+        notifySave('تعذر معالجة ملف الصورة — يرجى اختيار صورة بصيغة PNG أو JPG صالحة', { variant: 'error' });
+      };
+      img.src = rawData;
+    };
+    reader.onerror = () => {
+      setIsUploadingResourceImage(false);
+      notifySave('حدث خطأ أثناء قراءة ملف الصورة', { variant: 'error' });
+    };
+    reader.readAsDataURL(file);
+  };
+
   const executeCreateResource = async () => {
-    const targetSecId = newResourceSectionId || selectedSectionId || effectiveSectionId || sections[0]?.id || '';
+    const cachedSnap = getCachedCatalogSnapshot();
+    const allSections = sections.length >= cachedSnap.sections.length ? sections : cachedSnap.sections;
+    const allResources = resources.length >= cachedSnap.resources.length ? resources : cachedSnap.resources;
+    const targetSecId = newResourceSectionId || selectedSectionId || effectiveSectionId || allSections[0]?.id || '';
     if (!newResourceTitle.trim() || !targetSecId) return;
-    const targetSec = sections.find((s) => s.id === targetSecId);
+    const targetSec = allSections.find((s) => s.id === targetSecId);
     const newRef = doc(collection(db, 'resources'));
-    const secResources = resources.filter((r) => r.sectionId === targetSecId);
+    const secResources = allResources.filter((r) => r.sectionId === targetSecId);
     const nowIso = new Date().toISOString();
+    const cleanImageUrl = normalizeDirectExternalImageUrl(newResourceImageUrl.trim()) || newResourceImageUrl.trim();
     const newRes: ResourceItem = {
       id: newRef.id,
       courseId: targetSec?.courseId || selectedCourseId || courses[0]?.id || 'course_default_1',
@@ -4737,6 +4984,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       title: newResourceTitle.trim(),
       description: newResourceDesc.trim(),
       order: Number(newResourceOrder) || secResources.length + 1,
+      colorMode: newResourceColorMode,
+      ...(newResourceColorMode !== 'default'
+        ? {
+            colorPrimary: normalizeResourceHex(newResourceColorPrimary, '#2563eb'),
+            ...(newResourceColorMode === 'gradient'
+              ? { colorSecondary: normalizeResourceHex(newResourceColorSecondary, '#7c3aed') }
+              : {}),
+          }
+        : {}),
+      ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -4748,6 +5005,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setNewResourceDesc('');
     setNewResourceOrder(secResources.length + 2);
     setNewResourceSectionId('');
+    setNewResourceColorMode('default');
+    setNewResourceImageUrl('');
     setIsAddingResource(false);
     setSelectedSectionId(targetSecId);
     setSelectedResourceId(newRef.id);
@@ -4790,12 +5049,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const nextSectionId = newResourceSectionId || editingResource.sectionId;
     const nextSec = sections.find((s) => s.id === nextSectionId);
     const nowIso = new Date().toISOString();
-    const patch = {
+    const cleanImageUrl = normalizeDirectExternalImageUrl(newResourceImageUrl.trim()) || newResourceImageUrl.trim();
+    const patch: Partial<ResourceItem> = {
       title: newResourceTitle.trim(),
       description: newResourceDesc.trim(),
       order: Number(newResourceOrder) || editingResource.order || 1,
       sectionId: nextSectionId,
       courseId: nextSec?.courseId || editingResource.courseId || courses[0]?.id || 'course_default_1',
+      colorMode: newResourceColorMode,
+      colorPrimary: newResourceColorMode !== 'default' ? normalizeResourceHex(newResourceColorPrimary, '#2563eb') : '',
+      colorSecondary: newResourceColorMode === 'gradient' ? normalizeResourceHex(newResourceColorSecondary, '#7c3aed') : '',
+      imageUrl: cleanImageUrl || '',
       updatedAt: nowIso,
     };
     const mergedRes = sanitizeForFirestoreDeep({ ...editingResource, ...patch });
@@ -4807,7 +5071,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setNewResourceTitle('');
     setNewResourceDesc('');
     setNewResourceSectionId('');
-    notifySave('تم تعديل بيانات المصدر وترتيبه بنجاح');
+    setNewResourceColorMode('default');
+    setNewResourceImageUrl('');
+    notifySave('تم تعديل بيانات المصدر وترتيبه ومظهره بنجاح');
     const resUpdRes = await runResilientFirestoreWrite(
       () => setDoc(doc(db, 'resources', targetId), mergedRes, { merge: true }),
       OperationType.UPDATE,
@@ -5504,18 +5770,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleSaveContentItem = handleRequestSaveItem;
 
-  // Execute Save: persists to Firestore and updates all state
+  // Execute Save: persists to Firestore and updates all state cumulatively (never replaces sibling items)
   const executeSaveContentItem = async () => {
+    const wasEditingItem = editingItem;
+    const cachedSnapBeforeSave = getCachedCatalogSnapshot();
+    const knownResources = resources.length >= cachedSnapBeforeSave.resources.length ? resources : cachedSnapBeforeSave.resources;
+    const knownSections = sections.length >= cachedSnapBeforeSave.sections.length ? sections : cachedSnapBeforeSave.sections;
+    const knownItems = cachedSnapBeforeSave.contentItems.length > items.length ? cachedSnapBeforeSave.contentItems : items;
+
     let createdAutoResource: ResourceItem | null = null;
-    let targetResId = modalResourceId || (editingItem ? editingItem.resourceId : '') || selectedResourceId || effectiveResourceId;
+    let targetResId = modalResourceId || (wasEditingItem ? wasEditingItem.resourceId : '') || selectedResourceId || effectiveResourceId;
     if (!targetResId) {
       const secId = modalSectionId || selectedSectionId || effectiveSectionId;
       if (secId) {
-        const existingRes = resources.find((r) => r.sectionId === secId);
+        const existingRes = knownResources.find((r) => r.sectionId === secId);
         if (existingRes) {
           targetResId = existingRes.id;
         } else {
-          const secObj = sections.find((s) => s.id === secId);
+          const secObj = knownSections.find((s) => s.id === secId);
           const newResRef = doc(collection(db, 'resources'));
           const nowResIso = new Date().toISOString();
           createdAutoResource = sanitizeForFirestoreDeep({
@@ -5548,7 +5820,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       itemTitle.trim() ||
       itemTitleRef.current.trim() ||
       pinnedTitleRef.current.trim() ||
-      (editingItem ? editingItem.title : '') ||
+      (wasEditingItem ? wasEditingItem.title : '') ||
       (typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || '') : '')
     ).trim();
 
@@ -5559,14 +5831,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     setIsSavingItem(true);
     try {
-      const targetId = editingItem ? editingItem.id : doc(collection(db, 'content_items')).id;
+      const existingItemIdSet = new Set(knownItems.map((it) => it.id));
+      let targetId = wasEditingItem ? wasEditingItem.id : doc(collection(db, 'content_items')).id;
+      if (!wasEditingItem && existingItemIdSet.has(targetId)) {
+        targetId = `${targetId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      }
       const basePayload: any = {
         id: targetId,
         resourceId: targetResId,
         type: itemType,
         title: resolvedTitle,
         description: itemDesc.trim(),
-        createdAt: editingItem ? (editingItem.createdAt || new Date().toISOString()) : new Date().toISOString(),
+        createdAt: wasEditingItem ? (wasEditingItem.createdAt || new Date().toISOString()) : new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
@@ -5731,7 +6007,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       let linkedVideoPatch: { id: string; linkedExamIds: string[]; linkedFileIds: string[]; updatedAt: string } | null = null;
       let linkedVideoWritePromise: Promise<{ synced: boolean }> | null = null;
       if (attachToVideoId && (itemType === 'exam' || itemType === 'file')) {
-        const vid = items.find((i) => i.id === attachToVideoId);
+        const vid = knownItems.find((i) => i.id === attachToVideoId);
         if (vid) {
           const currentExamIds = vid.linkedExamIds || [];
           const currentFileIds = vid.linkedFileIds || [];
@@ -5765,16 +6041,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       // Sanitize all undefined fields deeply so Firestore never rejects the write
       const sanitizedPayload: any = sanitizeForFirestoreDeep(basePayload);
 
-      // 1. Immediately switch active selectedResourceId and section so user views the saved item right away
+      // 1. Immediately switch active selectedResourceId and section so user views all accumulated items right away
       setSelectedResourceId(targetResId);
-      const effectiveResources = createdAutoResource ? [...resources, createdAutoResource] : resources;
+      const effectiveResources = createdAutoResource ? [...knownResources, createdAutoResource] : knownResources;
       if (createdAutoResource) {
         setResources(effectiveResources);
       }
       const parentRes = effectiveResources.find((r) => r.id === targetResId);
       if (parentRes?.sectionId) {
         setSelectedSectionId(parentRes.sectionId);
-        const parentSec = sections.find((s) => s.id === parentRes.sectionId);
+        const parentSec = knownSections.find((s) => s.id === parentRes.sectionId);
         if (parentSec?.courseId) {
           setSelectedCourseId(parentSec.courseId);
         }
@@ -5784,12 +6060,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const itemsToMerge: ContentItem[] = [sanitizedPayload as ContentItem];
       if (linkedVideoPatch) {
         const patch = linkedVideoPatch;
-        const parentVid = items.find((it) => it.id === patch.id);
+        const parentVid = knownItems.find((it) => it.id === patch.id);
         if (parentVid) {
           itemsToMerge.push({
             ...parentVid,
             linkedExamIds: patch.linkedExamIds,
             linkedFileIds: patch.linkedFileIds,
+            updatedAt: patch.updatedAt,
           });
         }
       }
@@ -5808,6 +6085,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (adminContentSubTab !== 'all' && adminContentSubTab !== itemType) {
         setAdminContentSubTab('all');
       }
+
+      // Immediately close modal & clear drafts so subsequent "+ إضافة" starts cleanly with a brand new ID
+      const savedType = itemType;
+      setIsAddingItem(false);
+      clearContentItemModalDraft();
+      const typeAr = savedType === 'video' ? 'الفيديو التعليمي' : savedType === 'exam' ? 'الاختبار التفاعلي' : 'الملف والمستند';
+      notifySave(
+        wasEditingItem
+          ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`
+          : `تمت إضافة وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
+        {
+          subtitle: 'تم تثبيت العنصر مع بقاء كافة العناصر السابقة، وأصبح متاحاً للطلاب فوراً.',
+          variant: 'success',
+          durationMs: 6000,
+        }
+      );
 
       // 3. Persist to Firestore reliably (non-hanging; queues ONLY if direct write did not sync)
       const [itemWriteRes, linkedVideoWriteRes] = await Promise.all([
@@ -5838,52 +6131,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         void flushPendingFirestoreSync();
       }
       await bumpCatalogVersion(undefined, { version: catalogVersion });
-
-      try {
-        localStorage.removeItem('admin_draft_item_title');
-        localStorage.removeItem('admin_draft_item_desc');
-        sessionStorage.removeItem('admin_active_item_title');
-      } catch (e) {}
-
-      userClearedTitleRef.current = false;
-      itemTitleRef.current = '';
-      pinnedTitleRef.current = '';
-      setIsAddingItem(false);
-      setEditingItem(null);
-      setItemTitle('');
-      setItemDesc('');
-      setItemUrl('');
-      setItemBackupUrl('');
-      setItemFileData('');
-      setItemFileName('');
-      setItemDurationMinutes(15);
-      setShowAsEducationalVideo(false);
-      setExamDurationMinutes(15);
-      setExamTargetPercentage(90);
-      setLinkedExamIds([]);
-      setLinkedFileIds([]);
-      setAttachToVideoId('');
-      setExamQuestions([
-        {
-          id: 'q_1',
-          questionText: '',
-          imageUrl: '',
-          options: ['', '', '', ''],
-          correctOptionIndex: 0,
-          explanation: '',
-        },
-      ]);
-      const typeAr = itemType === 'video' ? 'الفيديو التعليمي' : itemType === 'exam' ? 'الاختبار التفاعلي' : 'الملف والمستند';
-      notifySave(
-        editingItem
-          ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`
-          : `تمت إضافة وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
-        {
-          subtitle: 'تم تثبيت العنصر وأصبح متاحاً للطلاب فوراً.',
-          variant: 'success',
-          durationMs: 6000,
-        }
-      );
     } catch (err) {
       console.error('Error saving to Firebase:', err);
       notifySave('حدث خطأ أثناء حفظ المحتوى، يرجى المحاولة مرة أخرى');
@@ -5987,52 +6234,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleOpenAddItem = (type: 'video' | 'exam' | 'file', targetResId?: string) => {
-    setEditingItem(null);
+    clearContentItemModalDraft();
     setItemType(type);
-    userClearedTitleRef.current = false;
     const chosenResId = targetResId || selectedResourceId || effectiveResourceId || '';
     setModalResourceId(chosenResId);
     const chosenRes = resources.find((r) => r.id === chosenResId);
     setModalSectionId(chosenRes?.sectionId || selectedSectionId || effectiveSectionId || '');
-    const savedDraftTitle = (typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || sessionStorage.getItem('admin_active_item_title') || '') : '') || '';
-    const savedDraftDesc = (typeof window !== 'undefined' ? localStorage.getItem('admin_draft_item_desc') : '') || '';
-    if (savedDraftTitle) {
-      itemTitleRef.current = savedDraftTitle;
-      pinnedTitleRef.current = savedDraftTitle;
-      setItemTitle(savedDraftTitle);
-    } else {
-      itemTitleRef.current = '';
-      pinnedTitleRef.current = '';
-      setItemTitle('');
-    }
-    if (savedDraftDesc) {
-      setItemDesc(savedDraftDesc);
-    } else {
-      setItemDesc('');
-    }
-    setItemUrl('');
-    setItemBackupUrl('');
-    setItemFileData('');
-    setItemFileName('');
-    setItemFileSize('');
-    setIsExternalExam(false);
-    setItemDurationMinutes(15);
-    setShowAsEducationalVideo(false);
-    setExamDurationMinutes(15);
-    setExamTargetPercentage(90);
-    setLinkedExamIds([]);
-    setLinkedFileIds([]);
-    setAttachToVideoId('');
-    setExamQuestions([
-      {
-        id: 'q_1',
-        questionText: '',
-        imageUrl: '',
-        options: ['', '', '', ''],
-        correctOptionIndex: 0,
-        explanation: '',
-      },
-    ]);
     setIsAddingItem(true);
   };
 
@@ -6293,9 +6500,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           ? ''
           : (authImagesState.loginLogoUrl || '').trim();
 
+      lockDraftDirtyRef.current = false;
       const synced = await persistGlobalSettingsPatch({
         isPlatformLocked: lockSettings.isPlatformLocked,
         lockReason: lockSettings.lockReason,
+        maintenanceStyle: lockSettings.maintenanceStyle,
         lockMessage: lockSettings.lockMessage,
         maintenanceMessage: lockSettings.maintenanceMessage,
         subscriptionMessage: lockSettings.subscriptionMessage,
@@ -8300,70 +8509,113 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div>
               <h2 className="text-xl md:text-2xl font-black text-white">قفل المنصة العام والصيانة والتواصل</h2>
               <p className="text-xs text-slate-400 mt-1">
-                عند قفل المنصة بداعي الصيانة تظهر صورة المفك 🛠️، وعند قفلها بداعي الاشتراك تظهر علامة الواتساب مع كتابة الرسائل المخصصة
+                يمكنك تفعيل أو إيقاف القفل مباشرة بضغطة واحدة، أو اختيار طريقة القفل وشكل الشاشة مع حفظ فوري موفر للقراءات والكتابات
               </p>
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xl">
-              {/* Lock Toggle */}
-              <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-800/60 border border-slate-700">
+              {/* Lock Toggle (RTL-safe instant switch + status badge) */}
+              <div
+                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl border transition ${
+                  lockSettings.isPlatformLocked
+                    ? 'bg-rose-950/35 border-rose-500/40'
+                    : 'bg-slate-800/60 border-slate-700'
+                }`}
+              >
                 <div className="flex items-center gap-3">
                   {lockSettings.isPlatformLocked ? (
-                    <div className="p-2.5 rounded-xl bg-rose-500/20 text-rose-400">
+                    <div className="p-2.5 rounded-xl bg-rose-500/20 text-rose-400 shrink-0">
                       <Lock className="w-6 h-6" />
                     </div>
                   ) : (
-                    <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400">
+                    <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
                       <Unlock className="w-6 h-6" />
                     </div>
                   )}
                   <div>
-                    <h3 className="text-base font-bold text-white">
-                      حالة المنصة: {lockSettings.isPlatformLocked ? 'مقفلة حالياً' : 'مفتوحة للجميع'}
-                    </h3>
-                    <p className="text-xs text-slate-400">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-base font-bold text-white">
+                        حالة المنصة: {lockSettings.isPlatformLocked ? 'مقفلة حالياً' : 'مفتوحة للجميع'}
+                      </h3>
+                      <span
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-md border ${
+                          lockSettings.isPlatformLocked
+                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/35'
+                            : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
+                        }`}
+                      >
+                        {lockSettings.isPlatformLocked ? 'مقفلة 🔒' : 'مفتوحة 🔓'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
                       {lockSettings.isPlatformLocked
-                        ? 'المنصة مغلقة فوراً أمام جميع الطلاب والزوار بدون أي استثناء حتى فتحها من لوحة التحكم'
-                        : 'المنصة متاحة لجميع الطلاب المشتركين'}
+                        ? 'المنصة مغلقة فوراً أمام جميع الطلاب والزوار بدون أي استثناء حتى فتحها من هنا'
+                        : 'المنصة متاحة لجميع الطلاب المشتركين (الضغط على الزر يطبق القفل فوراً)'}
                     </p>
                   </div>
                 </div>
 
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={lockSettings.isPlatformLocked}
-                    onChange={(e) => setLockSettings({ ...lockSettings, isPlatformLocked: e.target.checked })}
-                    className="sr-only peer"
-                  />
-                  <div className="w-14 h-7 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all peer-checked:bg-rose-600"></div>
-                </label>
-              </div>
-
-              {/* Lock Reason Selection */}
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-300">داعي قفل المنصة:</label>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
                   <button
                     type="button"
-                    onClick={() => setLockSettings({ ...lockSettings, lockReason: 'maintenance' })}
-                    className={`p-4 rounded-2xl border text-xs md:text-sm font-bold text-center transition flex flex-col items-center gap-2 ${
-                      lockSettings.lockReason === 'maintenance'
-                        ? 'bg-amber-500/20 border-amber-500 text-amber-300 shadow-md'
-                        : 'bg-slate-800/40 border-slate-700 text-slate-400 hover:text-white'
-                    }`}
+                    disabled={isSavingLockToggle}
+                    onClick={() => void handleTogglePlatformLockInstant()}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer border ${
+                      lockSettings.isPlatformLocked
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400/40 shadow-md shadow-emerald-600/20'
+                        : 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400/40 shadow-md shadow-rose-600/20'
+                    } ${isSavingLockToggle ? 'opacity-60 cursor-wait' : ''}`}
                   >
-                    <Wrench className="w-6 h-6 text-amber-400" />
-                    <span>🛠️ بداعي الصيانة والتحديث (مع صورة المفك)</span>
+                    {lockSettings.isPlatformLocked ? 'فتح المنصة الآن' : 'قفل المنصة الآن'}
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setLockSettings({ ...lockSettings, lockReason: 'subscription' })}
-                    className={`p-4 rounded-2xl border text-xs md:text-sm font-bold text-center transition flex flex-col items-center gap-2 ${
+                    role="switch"
+                    aria-checked={lockSettings.isPlatformLocked}
+                    aria-label={lockSettings.isPlatformLocked ? 'فتح المنصة' : 'قفل المنصة'}
+                    disabled={isSavingLockToggle}
+                    onClick={() => void handleTogglePlatformLockInstant()}
+                    dir="ltr"
+                    className={`relative inline-flex h-7 w-14 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                      lockSettings.isPlatformLocked
+                        ? 'bg-rose-600 border-rose-400/60'
+                        : 'bg-slate-700 border-slate-600'
+                    } ${isSavingLockToggle ? 'opacity-60 cursor-wait' : ''}`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${
+                        lockSettings.isPlatformLocked ? 'translate-x-8' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Lock Reason & Method Selection */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-300">اختيار طريقة القفل:</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectLockMethod('maintenance', lockSettings.maintenanceStyle)}
+                    className={`p-4 rounded-2xl border text-xs md:text-sm font-bold text-center transition flex flex-col items-center gap-2 cursor-pointer ${
+                      lockSettings.lockReason === 'maintenance'
+                        ? 'bg-amber-500/20 border-amber-500 text-amber-300 shadow-md'
+                        : 'bg-slate-800/40 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'
+                    }`}
+                  >
+                    <Wrench className="w-6 h-6 text-amber-400" />
+                    <span>🛠️ بداعي الصيانة والتحديث (أو شاشة 404)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectLockMethod('subscription')}
+                    className={`p-4 rounded-2xl border text-xs md:text-sm font-bold text-center transition flex flex-col items-center gap-2 cursor-pointer ${
                       lockSettings.lockReason === 'subscription'
                         ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 shadow-md'
-                        : 'bg-slate-800/40 border-slate-700 text-slate-400 hover:text-white'
+                        : 'bg-slate-800/40 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'
                     }`}
                   >
                     <MessageCircle className="w-6 h-6 text-emerald-400" />
@@ -8382,7 +8634,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <button
                         type="button"
-                        onClick={() => setLockSettings({ ...lockSettings, maintenanceStyle: 'normal' })}
+                        onClick={() => void handleSelectLockMethod('maintenance', 'normal')}
                         className={`p-3.5 rounded-xl border text-right transition flex flex-col gap-1 cursor-pointer ${
                           lockSettings.maintenanceStyle !== 'not_found'
                             ? 'bg-amber-500/20 border-amber-400 text-amber-100 shadow-md'
@@ -8404,7 +8656,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setLockSettings({ ...lockSettings, maintenanceStyle: 'not_found' })}
+                        onClick={() => void handleSelectLockMethod('maintenance', 'not_found')}
                         className={`p-3.5 rounded-xl border text-right transition flex flex-col gap-1 cursor-pointer ${
                           lockSettings.maintenanceStyle === 'not_found'
                             ? 'bg-white text-slate-900 border-amber-400 shadow-md'
@@ -8424,23 +8676,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             lockSettings.maintenanceStyle === 'not_found' ? 'text-slate-600' : 'text-slate-400'
                           }`}
                         >
-                          شاشة 404 الكلاسيكية بخلفية بيضاء واضحة وعبارة Not Found وتفاصيل التعذر.
+                          شاشة 404 الكلاسيكية بخلفية بيضاء وعبارة Not Found دون إظهار جملة الصيانة.
                         </span>
                       </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 text-amber-400 font-bold text-xs">
-                    <Wrench className="w-4 h-4" />
-                    <span>رسالة الصيانة التي ستظهر للطالب في الشاشة المختارة:</span>
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={lockSettings.maintenanceMessage}
-                    onChange={(e) => setLockSettings({ ...lockSettings, maintenanceMessage: e.target.value })}
-                    className="w-full p-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-amber-500"
-                    placeholder="اكتب رسالة الصيانة هنا..."
-                  />
+                  {lockSettings.maintenanceStyle !== 'not_found' && (
+                    <>
+                      <div className="flex items-center gap-2 text-amber-400 font-bold text-xs">
+                        <Wrench className="w-4 h-4" />
+                        <span>رسالة الصيانة التي ستظهر للطالب في الشاشة العادية:</span>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={lockSettings.maintenanceMessage}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          lockDraftDirtyRef.current = true;
+                          setLockSettings((prev) => ({ ...prev, maintenanceMessage: val }));
+                        }}
+                        className="w-full p-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-amber-500"
+                        placeholder="اكتب رسالة الصيانة هنا..."
+                      />
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30">
@@ -8451,7 +8711,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <textarea
                     rows={3}
                     value={lockSettings.subscriptionMessage}
-                    onChange={(e) => setLockSettings({ ...lockSettings, subscriptionMessage: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      lockDraftDirtyRef.current = true;
+                      setLockSettings((prev) => ({ ...prev, subscriptionMessage: val }));
+                    }}
                     className="w-full p-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-emerald-500"
                     placeholder="رسالة انتهاء وتفعيل الاشتراك..."
                   />
@@ -8479,7 +8743,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <input
                       type="text"
                       value={lockSettings.whatsappNumber}
-                      onChange={(e) => setLockSettings({ ...lockSettings, whatsappNumber: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        lockDraftDirtyRef.current = true;
+                        setLockSettings((prev) => ({ ...prev, whatsappNumber: val }));
+                      }}
                       placeholder="966500000000"
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-emerald-500"
                     />
@@ -8496,7 +8764,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <input
                       type="text"
                       value={lockSettings.telegramUsername}
-                      onChange={(e) => setLockSettings({ ...lockSettings, telegramUsername: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        lockDraftDirtyRef.current = true;
+                        setLockSettings((prev) => ({ ...prev, telegramUsername: val }));
+                      }}
                       placeholder="@raad_manager"
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-sky-500"
                     />
@@ -8518,7 +8790,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       value={lockSettings.topAchieversUrl || ''}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setLockSettings({ ...lockSettings, topAchieversUrl: val });
+                        lockDraftDirtyRef.current = true;
+                        setLockSettings((prev) => ({ ...prev, topAchieversUrl: val }));
                         setFeaturesState((prev) => ({ ...prev, topAchieversUrl: val }));
                       }}
                       placeholder="https://t.me/raad_top_achievers"
@@ -8545,7 +8818,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="pt-2 flex justify-end">
                 <button
                   onClick={handleSaveLock}
-                  className="flex items-center gap-2 px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs md:text-sm transition shadow-lg shadow-rose-600/25"
+                  className="flex items-center gap-2 px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs md:text-sm transition shadow-lg shadow-rose-600/25 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
                   <span>حفظ الآن (إعدادات القفل)</span>
@@ -9052,6 +9325,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     setEditingSection(null);
                     setNewSectionTitle('');
                     setNewSectionDesc('');
+                    setNewSectionOrder(courseSections.length + 1);
                     setIsAddingSection(true);
                   }}
                   className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-md"
@@ -9319,13 +9593,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {effectiveSectionId && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingResource(null);
-                        setNewResourceTitle('');
-                        setNewResourceDesc('');
-                        setNewResourceOrder(currentResources.length + 1);
-                        setIsAddingResource(true);
-                      }}
+                      onClick={() => openCreateResourceModal({ order: currentResources.length + 1 })}
                       className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold flex items-center gap-1 text-[11px] transition cursor-pointer"
                       title="إضافة مصدر ثانٍ أو أكثر داخل هذا القسم"
                     >
@@ -9346,13 +9614,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {effectiveSectionId && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setEditingResource(null);
-                            setNewResourceTitle('');
-                            setNewResourceDesc('');
-                            setNewResourceOrder(1);
-                            setIsAddingResource(true);
-                          }}
+                          onClick={() => openCreateResourceModal({ order: 1 })}
                           className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
@@ -9367,16 +9629,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       const vCount = resItems.filter((i) => i.type === 'video').length;
                       const eCount = resItems.filter((i) => i.type === 'exam').length;
                       const fCount = resItems.filter((i) => i.type === 'file').length;
+                      const resVisual = getResourceVisualStyle(res, {
+                        isSelected: isResSelected,
+                        isDarkMode: true,
+                      });
                       return (
                         <div
                           key={res.id}
+                          data-preserve-colors={resVisual.hasCustomColor ? 'true' : undefined}
                           className={`w-full p-3 rounded-2xl border text-xs font-bold transition flex items-center justify-between gap-2 group ${
-                            isResSelected
+                            resVisual.hasCustomColor
+                              ? ''
+                              : isResSelected
                               ? 'text-white shadow-md'
                               : 'bg-slate-800/40 border-slate-700/60 text-slate-300 hover:bg-slate-800'
                           }`}
                           style={
-                            isResSelected
+                            resVisual.hasCustomColor
+                              ? resVisual.style
+                              : isResSelected
                               ? {
                                   backgroundColor: `${systemSettings.activeTheme?.primary || '#059669'}25`,
                                   borderColor: systemSettings.activeTheme?.primary || '#059669',
@@ -9387,12 +9658,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         >
                           {/* Order select badge */}
                           <div className="shrink-0 flex items-center gap-1" title="ترتيب هذا المصدر">
-                            <span className="text-[10px] text-slate-500 font-normal">#</span>
+                            <span className="text-[10px] opacity-65 font-normal">#</span>
                             <select
                               value={res.order || rIdx + 1}
                               onChange={(e) => handleReorderResource(res.id, Number(e.target.value))}
                               onClick={(e) => e.stopPropagation()}
-                              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 font-mono font-black text-xs rounded-lg px-1.5 py-0.5 focus:outline-none focus:border-emerald-400 cursor-pointer"
+                              className="bg-slate-900/80 hover:bg-slate-800 border border-white/15 text-emerald-300 font-mono font-black text-xs rounded-lg px-1.5 py-0.5 focus:outline-none focus:border-emerald-400 cursor-pointer"
                             >
                               {currentResources.map((_, i) => (
                                 <option key={i + 1} value={i + 1}>
@@ -9405,35 +9676,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => setSelectedResourceId(res.id)}
-                            className="flex-1 text-right truncate cursor-pointer"
+                            className="flex-1 text-right min-w-0 flex items-center justify-between gap-2 cursor-pointer"
                           >
-                            <div className="flex items-center gap-1.5 truncate">
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0 font-mono">
-                                مصدر {rIdx + 1}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 truncate">
+                                <span
+                                  style={resVisual.hasCustomColor ? resVisual.badgeStyle : undefined}
+                                  className={`text-[9px] px-1.5 py-0.2 rounded border shrink-0 font-mono ${
+                                    resVisual.hasCustomColor
+                                      ? ''
+                                      : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  }`}
+                                >
+                                  مصدر {rIdx + 1}
+                                </span>
+                                <span className="truncate">{res.title}</span>
+                              </div>
+                              {res.description && (
+                                <div className="text-[10px] opacity-75 font-normal mt-0.5 truncate">{res.description}</div>
+                              )}
+                              <span className="text-[9px] opacity-75 mt-1 block font-mono">
+                                🎥 {vCount} | 📝 {eCount} | 📁 {fCount}
                               </span>
-                              <span className="truncate">{res.title}</span>
                             </div>
-                            {res.description && (
-                              <div className="text-[10px] text-slate-400 font-normal mt-0.5 truncate">{res.description}</div>
+
+                            {res.imageUrl && (
+                              <img
+                                src={res.imageUrl}
+                                alt={res.title}
+                                referrerPolicy="no-referrer"
+                                className="w-9 h-9 rounded-xl object-cover shrink-0 border border-white/25 shadow-sm"
+                              />
                             )}
-                            <span className="text-[9px] text-slate-400 mt-1 block font-mono">
-                              🎥 {vCount} | 📝 {eCount} | 📁 {fCount}
-                            </span>
                           </button>
 
                           {/* Edit & Delete Resource Buttons */}
-                          <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 shrink-0">
+                          <div className="flex items-center gap-1 opacity-85 group-hover:opacity-100 shrink-0">
                             <button
                               type="button"
-                              onClick={() => {
-                                setEditingResource(res);
-                                setNewResourceTitle(res.title);
-                                setNewResourceDesc(res.description || '');
-                                setNewResourceOrder(res.order || rIdx + 1);
-                                setIsAddingResource(true);
-                              }}
-                              className="p-1 text-slate-400 hover:text-emerald-400 transition"
-                              title="تعديل المصدر"
+                              onClick={() => openEditResourceModal(res, rIdx + 1)}
+                              className="p-1.5 rounded-lg bg-slate-900/45 hover:bg-slate-900/75 transition"
+                              title="تعديل المصدر والألوان والصورة"
                             >
                               <Edit className="w-3.5 h-3.5" />
                             </button>
@@ -9443,7 +9726,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 e.stopPropagation();
                                 handleDeleteResource(res.id, res.title);
                               }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                              className="p-1.5 rounded-lg bg-slate-900/45 hover:bg-rose-500/30 hover:text-rose-200 transition"
                               title="حذف هذا المصدر"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -9458,13 +9741,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {effectiveSectionId && currentResources.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingResource(null);
-                      setNewResourceTitle('');
-                      setNewResourceDesc('');
-                      setNewResourceOrder(currentResources.length + 1);
-                      setIsAddingResource(true);
-                    }}
+                    onClick={() => openCreateResourceModal({ order: currentResources.length + 1 })}
                     className="w-full py-2.5 px-3 rounded-2xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-dashed border-emerald-500/45 text-emerald-300 text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
@@ -9576,13 +9853,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     })}
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingResource(null);
-                        setNewResourceTitle('');
-                        setNewResourceDesc('');
-                        setNewResourceOrder(currentResources.length + 1);
-                        setIsAddingResource(true);
-                      }}
+                      onClick={() => openCreateResourceModal({ order: currentResources.length + 1 })}
                       className="px-2.5 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-black flex items-center gap-1 transition cursor-pointer mr-auto"
                     >
                       <Plus className="w-3 h-3" />
@@ -9706,13 +9977,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          setEditingResource(null);
-                          setNewResourceTitle('');
-                          setNewResourceDesc('');
-                          setNewResourceOrder(1);
-                          setIsAddingResource(true);
-                        }}
+                        onClick={() => openCreateResourceModal({ order: 1 })}
                         className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
@@ -10228,12 +10493,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               sections[0] ||
               null;
             const targetSecId = preferredSection?.id || '';
-            setEditingResource(null);
-            setNewResourceTitle('');
-            setNewResourceDesc('');
-            setNewResourceSectionId(targetSecId);
-            setNewResourceOrder(resources.filter((r) => r.sectionId === targetSecId).length + 1);
-            setIsAddingResource(true);
+            openCreateResourceModal({
+              sectionId: targetSecId,
+              order: resources.filter((r) => r.sectionId === targetSecId).length + 1,
+            });
           };
 
           return (
@@ -10371,15 +10634,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     const filesCount = resItems.filter((i) => i.type === 'file').length;
                     const sameSecResources = resources.filter((r) => r.sectionId === res.sectionId);
 
+                    const resVisual = getResourceVisualStyle(res, { isSelected: true, isDarkMode: true });
+
                     return (
                       <div
                         key={res.id}
+                        style={
+                          resVisual.hasCustomColor
+                            ? {
+                                borderColor: resVisual.accentColor ? `${resVisual.accentColor}75` : undefined,
+                                boxShadow: resVisual.accentColor ? `0 10px 26px ${resVisual.accentColor}1f` : undefined,
+                              }
+                            : undefined
+                        }
                         className="p-4 rounded-3xl bg-slate-900 border border-slate-800 hover:border-teal-500/45 transition flex flex-col justify-between gap-4 shadow-lg"
                       >
                         <div className="space-y-3">
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2 flex-wrap min-w-0">
-                              <span className="text-[10px] px-2 py-0.5 rounded-lg bg-teal-500/15 text-teal-300 border border-teal-500/30 font-black font-mono shrink-0">
+                              <span
+                                style={resVisual.badgeStyle}
+                                className="text-[10px] px-2 py-0.5 rounded-lg bg-teal-500/15 text-teal-300 border border-teal-500/30 font-black font-mono shrink-0"
+                              >
                                 #{res.order || rIdx + 1}
                               </span>
                               {parentCourse && (
@@ -10410,10 +10686,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             )}
                           </div>
 
-                          <div>
-                            <h3 className="text-sm font-black text-white leading-snug">{res.title}</h3>
-                            {res.description && (
-                              <p className="text-xs text-slate-400 mt-1 line-clamp-2">{res.description}</p>
+                          <div
+                            style={resVisual.hasCustomColor ? resVisual.style : undefined}
+                            data-preserve-colors={resVisual.hasCustomColor ? 'true' : undefined}
+                            className={`flex items-center justify-between gap-3 rounded-2xl transition ${
+                              resVisual.hasCustomColor ? 'p-3 border' : ''
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <h3
+                                className={`text-sm font-black leading-snug ${
+                                  resVisual.isSelectedLightFill ? 'text-slate-950' : 'text-white'
+                                }`}
+                              >
+                                {res.title}
+                              </h3>
+                              {res.description && (
+                                <p
+                                  className={`text-xs mt-1 line-clamp-2 ${
+                                    resVisual.isSelectedLightFill ? 'text-slate-800/90' : 'text-slate-300/90'
+                                  }`}
+                                >
+                                  {res.description}
+                                </p>
+                              )}
+                            </div>
+
+                            {res.imageUrl && (
+                              <img
+                                src={res.imageUrl}
+                                alt={res.title}
+                                referrerPolicy="no-referrer"
+                                className="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/25 bg-black/15 shadow-sm"
+                              />
                             )}
                           </div>
 
@@ -10448,16 +10753,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingResource(res);
-                              setNewResourceTitle(res.title);
-                              setNewResourceDesc(res.description || '');
-                              setNewResourceOrder(res.order || 1);
-                              setNewResourceSectionId(res.sectionId || '');
-                              setIsAddingResource(true);
-                            }}
+                            onClick={() => openEditResourceModal(res, rIdx + 1)}
                             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-emerald-300 border border-slate-700 transition cursor-pointer"
-                            title="تعديل بيانات المصدر"
+                            title="تعديل بيانات وألوان وصورة المصدر"
                           >
                             <Edit className="w-4 h-4" />
                           </button>
@@ -12108,15 +12406,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           sections[0]?.id ||
           '';
 
+        const previewResource: ResourceItem = {
+          id: editingResource?.id || 'preview',
+          sectionId: resolvedModalSecId,
+          title: newResourceTitle.trim() || 'اسم المصدر التعليمي',
+          order: Number(newResourceOrder) || 1,
+          colorMode: newResourceColorMode,
+          colorPrimary: newResourceColorPrimary,
+          colorSecondary: newResourceColorSecondary,
+          imageUrl: newResourceImageUrl.trim(),
+        };
+        const previewVisual = getResourceVisualStyle(previewResource, {
+          isSelected: true,
+          isDarkMode: true,
+        });
+
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 overflow-y-auto">
             <form
               onSubmit={editingResource ? handleUpdateResource : handleCreateResource}
-              className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4"
+              className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 max-w-lg w-full my-auto space-y-4 max-h-[92vh] overflow-y-auto"
             >
-              <h3 className="text-lg font-bold text-white">
-                {editingResource ? 'تعديل المصدر' : 'إضافة مصدر جديد للقسم'}
-              </h3>
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                <h3 className="text-lg font-bold text-white">
+                  {editingResource ? 'تعديل المصدر وتخصيص مظهره' : 'إضافة مصدر جديد للقسم'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingResource(false);
+                    setEditingResource(null);
+                    setNewResourceSectionId('');
+                  }}
+                  className="p-1.5 rounded-xl bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
               {sections.length > 0 && (
                 <div>
@@ -12150,15 +12476,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   autoFocus
                 />
               </div>
+
               <div>
                 <label className="text-xs font-bold text-slate-400 block mb-1">الوصف:</label>
                 <textarea
                   placeholder="وصف للمصدر..."
                   value={newResourceDesc}
                   onChange={(e) => setNewResourceDesc(e.target.value)}
+                  rows={2}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>
+
               <div>
                 <label className="text-xs font-bold text-slate-400 block mb-1">
                   رقم ترتيب المصدر داخل القسم (1، 2، 3...):
@@ -12171,6 +12500,149 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-800 border border-slate-700 text-emerald-300 font-bold focus:outline-none focus:border-emerald-500 font-mono"
                 />
               </div>
+
+              {/* ================= COLOR & GRADIENT PICKER ================= */}
+              <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/80 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-white flex items-center gap-1.5">
+                    <Palette className="w-4 h-4 text-emerald-400" />
+                    <span>تخصيص لون المصدر</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">لون واحد أو لونين ممزوجين</span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'default' as const, label: 'لون المنصة' },
+                    { id: 'solid' as const, label: 'لون واحد' },
+                    { id: 'gradient' as const, label: 'لونين ممزوجين' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNewResourceColorMode(opt.id)}
+                      className={`py-2 px-2 rounded-xl text-[11px] font-black border transition cursor-pointer ${
+                        newResourceColorMode === opt.id
+                          ? 'bg-emerald-600 border-emerald-400 text-white shadow-sm'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {newResourceColorMode !== 'default' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer">
+                      <span className="text-[11px] font-bold text-slate-200">
+                        {newResourceColorMode === 'gradient' ? 'اللون الأول' : 'لون المصدر'}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-mono text-slate-400 uppercase">
+                          {newResourceColorPrimary}
+                        </span>
+                        <input
+                          type="color"
+                          value={newResourceColorPrimary}
+                          onChange={(e) => setNewResourceColorPrimary(e.target.value)}
+                          className="w-7 h-7 rounded-lg bg-transparent border-0 cursor-pointer"
+                        />
+                      </div>
+                    </label>
+
+                    {newResourceColorMode === 'gradient' && (
+                      <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer">
+                        <span className="text-[11px] font-bold text-slate-200">اللون الثاني (الممزوج)</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-mono text-slate-400 uppercase">
+                            {newResourceColorSecondary}
+                          </span>
+                          <input
+                            type="color"
+                            value={newResourceColorSecondary}
+                            onChange={(e) => setNewResourceColorSecondary(e.target.value)}
+                            className="w-7 h-7 rounded-lg bg-transparent border-0 cursor-pointer"
+                          />
+                        </div>
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* ================= RESOURCE LEFT-SIDE IMAGE ================= */}
+              <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/80 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black text-white flex items-center gap-1.5">
+                    <ImageIcon className="w-4 h-4 text-sky-400" />
+                    <span>صورة المصدر (تظهر على جهة اليسار بجانب الاسم)</span>
+                  </span>
+                  {newResourceImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setNewResourceImageUrl('')}
+                      className="text-[10px] font-bold text-rose-400 hover:text-rose-300 cursor-pointer"
+                    >
+                      إزالة الصورة
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="px-3 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-black flex items-center gap-1.5 cursor-pointer transition">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isUploadingResourceImage ? 'جاري التجهيز...' : 'رفع صورة من الجهاز'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleResourceImageFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="أو ضع رابط الصورة مباشرة (https://...)"
+                    value={newResourceImageUrl}
+                    onChange={(e) => setNewResourceImageUrl(e.target.value)}
+                    dir="ltr"
+                    className="flex-1 min-w-[160px] px-3 py-2 text-[11px] rounded-xl bg-slate-900 border border-slate-700 text-white focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              {/* Live Preview */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-slate-400 block">معاينة شكل المصدر لدى الطالب:</span>
+                <div
+                  data-preserve-colors={previewVisual.hasCustomColor ? 'true' : undefined}
+                  style={
+                    previewVisual.hasCustomColor
+                      ? previewVisual.style
+                      : { backgroundColor: systemSettings.activeTheme?.primary || '#2563eb', color: '#ffffff' }
+                  }
+                  className="px-3.5 py-2.5 rounded-xl border border-white/25 flex items-center justify-between gap-2.5 shadow-sm"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      style={previewVisual.badgeStyle}
+                      className="text-[10px] font-black tabular-nums px-1.5 py-0.5 rounded-md bg-white/20 text-white shrink-0"
+                    >
+                      {String(previewResource.order).padStart(2, '0')}
+                    </span>
+                    <span className="text-xs sm:text-sm font-bold truncate">{previewResource.title}</span>
+                  </div>
+                  {newResourceImageUrl.trim() && (
+                    <img
+                      src={newResourceImageUrl.trim()}
+                      alt="معاينة صورة المصدر"
+                      referrerPolicy="no-referrer"
+                      className="w-8 h-8 rounded-lg object-cover shrink-0 border border-white/30 shadow-xs"
+                    />
+                  )}
+                </div>
+              </div>
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -12222,7 +12694,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="button"
                 onClick={() => {
                   setIsAddingItem(false);
-                  setEditingItem(null);
+                  clearContentItemModalDraft();
                 }}
                 className="text-slate-400 hover:text-white text-xs"
               >
@@ -13375,7 +13847,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="button"
                   onClick={() => {
                     setIsAddingItem(false);
-                    setEditingItem(null);
+                    clearContentItemModalDraft();
                   }}
                   className="px-4 py-2 text-xs text-slate-400 hover:text-white"
                 >

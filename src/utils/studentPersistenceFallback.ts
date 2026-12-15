@@ -706,9 +706,24 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
     ...(shouldUseLocalName
       ? { name: backup.name, hasCustomDisplayName: true }
       : {}),
-    ...(user.examCountdownDate || backup.examCountdownDate
-      ? { examCountdownDate: user.examCountdownDate ?? backup.examCountdownDate }
-      : {}),
+    ...(() => {
+      const hasExplicitRemoteClear = user.examCountdownDate === '';
+      const hasExplicitLocalClear = backup.examCountdownDate === '';
+      const remoteDate = typeof user.examCountdownDate === 'string' && user.examCountdownDate.trim() ? user.examCountdownDate.trim() : '';
+      const localDate = typeof backup.examCountdownDate === 'string' && backup.examCountdownDate.trim() ? backup.examCountdownDate.trim() : '';
+      const remoteStart = typeof user.examCountdownStartDate === 'string' && user.examCountdownStartDate.trim() ? user.examCountdownStartDate.trim() : '';
+      const localStart = typeof backup.examCountdownStartDate === 'string' && backup.examCountdownStartDate.trim() ? backup.examCountdownStartDate.trim() : '';
+      const resolvedDate = localPrefsNewer
+        ? (hasExplicitLocalClear ? '' : localDate || (hasExplicitRemoteClear ? '' : remoteDate))
+        : (hasExplicitRemoteClear ? '' : remoteDate || (hasExplicitLocalClear ? '' : localDate));
+      const resolvedStart = resolvedDate
+        ? (localPrefsNewer ? localStart || remoteStart : remoteStart || localStart)
+        : '';
+      return {
+        ...(resolvedDate ? { examCountdownDate: resolvedDate } : hasExplicitRemoteClear || hasExplicitLocalClear ? { examCountdownDate: '' } : {}),
+        ...(resolvedStart ? { examCountdownStartDate: resolvedStart } : resolvedDate === '' && (hasExplicitRemoteClear || hasExplicitLocalClear) ? { examCountdownStartDate: '' } : {}),
+      };
+    })(),
     ...(mergedThemeColor ? { preferredThemeColor: mergedThemeColor } : {}),
     ...(mergedCustomThemeHex ? { preferredCustomThemeHex: mergedCustomThemeHex } : {}),
     ...(mergedBackgroundTheme ? { preferredBackgroundTheme: mergedBackgroundTheme } : {}),
@@ -1095,6 +1110,21 @@ export function savePersistentStudentProfile(user: StudentUser): void {
       ...normalizeStringIds(existingBackup?.readNotificationIds),
       ...normalizeStringIds(user.readNotificationIds),
     ]).slice(-200),
+    ...(user.examCountdownDate !== undefined
+      ? {
+          examCountdownDate: user.examCountdownDate,
+          ...(user.examCountdownStartDate !== undefined
+            ? { examCountdownStartDate: user.examCountdownStartDate }
+            : {}),
+        }
+      : existingBackup?.examCountdownDate
+      ? {
+          examCountdownDate: existingBackup.examCountdownDate,
+          ...(existingBackup.examCountdownStartDate
+            ? { examCountdownStartDate: existingBackup.examCountdownStartDate }
+            : {}),
+        }
+      : {}),
     updatedAt: (user as any).updatedAt || new Date().toISOString(),
   };
 

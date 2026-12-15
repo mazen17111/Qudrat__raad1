@@ -809,6 +809,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             notifications={systemSettings.notifications}
             studentId={currentUser?.id}
             telegramId={currentUser?.telegramId}
+            studentEmail={currentUser?.email}
             initialReadIds={currentUser?.readNotificationIds}
             onMarkNotificationsRead={onMarkNotificationsRead}
             isDarkMode={isDarkMode}

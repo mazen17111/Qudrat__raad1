@@ -66,6 +66,8 @@ function buildMinimalSyncSessionUser(user: StudentUser): StudentUser {
     isRedMessageActive: user.isRedMessageActive,
     certificateIssued: user.certificateIssued,
     hasCustomDisplayName: user.hasCustomDisplayName,
+    ...(user.examCountdownDate ? { examCountdownDate: user.examCountdownDate } : {}),
+    ...(user.examCountdownStartDate ? { examCountdownStartDate: user.examCountdownStartDate } : {}),
     readNotificationIds: Array.isArray(user.readNotificationIds)
       ? user.readNotificationIds.slice(-200)
       : [],

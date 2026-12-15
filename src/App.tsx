@@ -59,6 +59,7 @@ import {
   clearPendingUserEnrollments,
   flushPendingFirestoreSync,
   getPendingSyncCount,
+  getPendingSystemSettingsPatch,
   queuePendingUserPatch,
 } from './utils/firestoreSyncQueue';
 import {
@@ -621,12 +622,19 @@ export default function App() {
       (fetchedTs === 0 || localTs > fetchedTs) &&
       options.isAuthoritativeRemote !== undefined;
 
+    const pendingLocalPatch = getPendingSystemSettingsPatch();
+    const pendingPatchTs = parseTimeMs(pendingLocalPatch?.updatedAt);
+    const hasNewerPendingSettings =
+      Boolean(pendingLocalPatch) && (fetchedTs === 0 || pendingPatchTs >= fetchedTs);
+
     const effectiveSource: Partial<SystemSettings> & { updatedAt?: string } =
-      preferLocalOverStaleRemote && cachedLocal
+      hasNewerPendingSettings
+        ? { ...(cachedLocal || {}), ...fetched, ...(pendingLocalPatch as Partial<SystemSettings>) }
+        : preferLocalOverStaleRemote && cachedLocal
         ? { ...fetched, ...cachedLocal }
         : { ...(cachedLocal || {}), ...fetched };
 
-    if (options.isAuthoritativeRemote === true) {
+    if (options.isAuthoritativeRemote === true && !hasNewerPendingSettings) {
       if (typeof fetched.isPlatformLocked === 'boolean') {
         effectiveSource.isPlatformLocked = fetched.isPlatformLocked;
       }
@@ -1042,14 +1050,30 @@ export default function App() {
 
       if (nextSettingsVer > platformSyncVersionsRef.current.settingsVersion) {
         platformSyncVersionsRef.current.settingsVersion = nextSettingsVer;
+        const applyIfNotOlderThanLocal = (snapObj: any) => {
+          if (!snapObj || typeof snapObj !== 'object') return;
+          const snapUpdatedMs = Date.parse(String(snapObj.updatedAt || '')) || 0;
+          let localUpdatedMs = 0;
+          try {
+            const raw = localStorage.getItem(CACHED_SETTINGS_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              localUpdatedMs = Date.parse(String(parsed?.updatedAt || '')) || 0;
+            }
+          } catch {}
+          if (snapUpdatedMs > 0 && localUpdatedMs > snapUpdatedMs) {
+            return;
+          }
+          applyFreshSystemSettings(snapObj, { isAuthoritativeRemote: true });
+        };
         if (payload.settingsSnapshot && typeof payload.settingsSnapshot === 'object') {
-          applyFreshSystemSettings(payload.settingsSnapshot, { isAuthoritativeRemote: true });
+          applyIfNotOlderThanLocal(payload.settingsSnapshot);
         } else {
           fetch('/api/platform-sync/settings', { method: 'GET', cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .then((d) => {
               if (!cancelled && d?.ok && d.settings) {
-                applyFreshSystemSettings(d.settings, { isAuthoritativeRemote: true });
+                applyIfNotOlderThanLocal(d.settings);
               }
             })
             .catch(() => {});
@@ -1279,8 +1303,12 @@ export default function App() {
         (lifecycle.status === 'normal_deleted' &&
           parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0));
       if (isDeletedHere) {
+        const isNormalDeleted = lifecycle.status === 'normal_deleted';
         await wipeAllClientDataForDeletedStudent(currentUser);
-        await performFullBrowserLogoutCleanup();
+        await performFullBrowserLogoutCleanup({
+          redirectTo: '/',
+          forceLandingOnNextProtectedVisit: isNormalDeleted,
+        });
       }
     };
     void verifyLifecycle();
@@ -1316,21 +1344,67 @@ export default function App() {
       void verifyLifecycle();
     };
     const handleLocalStudentUpdate = (ev: Event) => {
-      const customEv = ev as CustomEvent<{ student?: StudentUser; students?: StudentUser[] }>;
+      const customEv = ev as CustomEvent<{
+        student?: StudentUser;
+        students?: StudentUser[];
+        countdownFieldsPatch?: Partial<StudentUser>;
+      }>;
       const updated =
         customEv.detail?.student?.id === uid
           ? customEv.detail.student
           : customEv.detail?.students?.find((s) => s.id === uid);
       if (updated) {
         if (updated.isDeleted) {
-          void wipeAllClientDataForDeletedStudent(updated).then(() => performFullBrowserLogoutCleanup());
+          void wipeAllClientDataForDeletedStudent(updated).then(() =>
+            performFullBrowserLogoutCleanup({
+              redirectTo: '/',
+              forceLandingOnNextProtectedVisit: true,
+            })
+          );
           return;
         }
-        const syncedLocal = mergeUserWithPersistentProfile(updated);
-        saveStudentSessionDurable(syncedLocal);
-        setCurrentUser(syncedLocal);
-        if (syncedLocal.telegramId) {
-          saveCachedTelegramUser(syncedLocal);
+        const countdownPatch = customEv.detail?.countdownFieldsPatch;
+        const baseForMerge = countdownPatch ? { ...updated, ...countdownPatch } : updated;
+        const syncedLocal = mergeUserWithPersistentProfile(baseForMerge);
+        const finalUpdated: StudentUser = countdownPatch
+          ? { ...syncedLocal, ...countdownPatch }
+          : syncedLocal;
+        saveStudentSessionDurable(finalUpdated);
+        setCurrentUser(finalUpdated);
+        pushStudentToServerDirectorySilent(finalUpdated);
+        if (finalUpdated.telegramId) {
+          saveCachedTelegramUser(finalUpdated);
+        }
+        if (countdownPatch) {
+          const cleanPatch: Record<string, any> = {};
+          for (const [k, v] of Object.entries(countdownPatch)) {
+            if (v !== undefined) cleanPatch[k] = v;
+          }
+          if (!uid.startsWith('tg_') && !isQuotaExceededActive()) {
+            void runResilientFirestoreWrite(
+              () => setDoc(doc(db, 'users', uid), cleanPatch, { merge: true }),
+              OperationType.UPDATE,
+              `users/${uid}`,
+              1800
+            ).then((res) => {
+              if (!res.synced) {
+                queuePendingUserPatch({ userId: uid, fields: cleanPatch });
+              }
+            });
+          } else if (uid.startsWith('tg_')) {
+            queuePendingUserPatch({ userId: uid, fields: cleanPatch });
+          }
+          if (finalUpdated.telegramId) {
+            fetch('/api/telegram/resolve-user', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              keepalive: true,
+              body: JSON.stringify({
+                telegramId: finalUpdated.telegramId,
+                user: finalUpdated,
+              }),
+            }).catch(() => {});
+          }
         }
       }
     };
@@ -1490,8 +1564,12 @@ export default function App() {
               (lifecycle.status === 'normal_deleted' &&
                 parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0))
             ) {
+              const isNormalDeleted = lifecycle.status === 'normal_deleted';
               void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
-                performFullBrowserLogoutCleanup({ redirectTo: '/login' })
+                performFullBrowserLogoutCleanup({
+                  redirectTo: isNormalDeleted ? '/' : '/login',
+                  forceLandingOnNextProtectedVisit: isNormalDeleted,
+                })
               );
               return;
             }
@@ -1547,8 +1625,12 @@ export default function App() {
             (lifecycle.status === 'normal_deleted' &&
               parseIsoTimestampMs(updated.createdAt) <= (lifecycle.deletedAt || 0))
           ) {
+            const isNormalDeleted = lifecycle.status === 'normal_deleted';
             void wipeAllClientDataForDeletedStudent(updated).then(() =>
-              performFullBrowserLogoutCleanup()
+              performFullBrowserLogoutCleanup({
+                redirectTo: '/',
+                forceLandingOnNextProtectedVisit: isNormalDeleted,
+              })
             );
             return;
           }
@@ -1840,6 +1922,14 @@ export default function App() {
     }
 
     if (!currentUser) {
+      let forceLanding = false;
+      try {
+        if (localStorage.getItem('raad_return_to_landing_v1') === '1') {
+          forceLanding = true;
+          localStorage.removeItem('raad_return_to_landing_v1');
+        }
+      } catch {}
+
       if (
         route.kind === 'courses' ||
         route.kind === 'course' ||
@@ -1850,8 +1940,16 @@ export default function App() {
         route.kind === 'exam' ||
         route.kind === 'certificate'
       ) {
-        pendingAuthRedirectRef.current = route.pathname;
-        navigateTo('/login', { replace: true });
+        if (forceLanding) {
+          pendingAuthRedirectRef.current = null;
+          navigateTo('/', { replace: true });
+        } else {
+          pendingAuthRedirectRef.current = route.pathname;
+          navigateTo('/login', { replace: true });
+        }
+      } else if (forceLanding && (route.kind === 'login' || route.kind === 'signup')) {
+        pendingAuthRedirectRef.current = null;
+        navigateTo('/', { replace: true });
       }
     } else if (route.kind === 'login' || route.kind === 'signup') {
       const target = pendingAuthRedirectRef.current || '/';
@@ -1909,18 +2007,55 @@ export default function App() {
   };
 
   // Logout cleanup (0 Firestore reads/writes; clears ONLY active auth session so ALL folders, notes, pen annotations, exam results, progress, and profile settings stay intact for re-login)
-  const performFullBrowserLogoutCleanup = async (options: { redirectTo?: '/' | '/login' } = {}) => {
-    const { redirectTo = '/' } = options;
+  const performFullBrowserLogoutCleanup = async (
+    options: { redirectTo?: '/' | '/login'; forceLandingOnNextProtectedVisit?: boolean } = {}
+  ) => {
+    const { redirectTo = '/', forceLandingOnNextProtectedVisit = false } = options;
     authEpochRef.current += 1;
     isLoggingOutRef.current = true;
 
-    // 1. Immediately transition React state back to Landing / Auth screen
+    // 1. Flush any pending preference patch before cancelling timer so read notifications / countdown / theme aren't dropped on logout
     if (prefsSyncTimerRef.current) {
       window.clearTimeout(prefsSyncTimerRef.current);
       prefsSyncTimerRef.current = null;
+      const pendingTarget = pendingPrefsUserRef.current;
+      const pendingPatch = { ...pendingPrefsPatchRef.current };
+      if (pendingTarget?.id && Object.keys(pendingPatch).length > 0) {
+        savePersistentStudentProfile(pendingTarget);
+        pushStudentToServerDirectorySilent(pendingTarget);
+        if (!pendingTarget.id.startsWith('tg_') && !isQuotaExceededActive()) {
+          void runResilientFirestoreWrite(
+            () => setDoc(doc(db, 'users', pendingTarget.id), pendingPatch, { merge: true }),
+            OperationType.UPDATE,
+            `users/${pendingTarget.id}`,
+            1200
+          ).then((res) => {
+            if (!res.synced) {
+              queuePendingUserPatch({ userId: pendingTarget.id, fields: pendingPatch });
+            }
+          });
+        }
+      }
     }
     pendingPrefsPatchRef.current = {};
     pendingPrefsUserRef.current = null;
+
+    if (forceLandingOnNextProtectedVisit) {
+      try {
+        localStorage.setItem('raad_return_to_landing_v1', '1');
+      } catch {}
+    }
+
+    // Navigate BEFORE clearing currentUser so protected-route guard never bounces '/' back to '/login'
+    try {
+      if (typeof window !== 'undefined') {
+        pendingAuthRedirectRef.current = null;
+        navigateTo(redirectTo, { replace: true });
+        resetHistoryBoundary();
+        window.scrollTo({ top: 0 });
+      }
+    } catch {}
+
     splashSequenceIdRef.current += 1;
     clearSplashTimers();
     setShowSplashScreen(false);
@@ -1960,14 +2095,6 @@ export default function App() {
 
     clearStudentFoldersMemoryCache();
     clearExamAttemptsMemoryCache();
-
-    try {
-      if (typeof window !== 'undefined') {
-        navigateTo(redirectTo, { replace: true });
-        resetHistoryBoundary();
-        window.scrollTo({ top: 0 });
-      }
-    } catch {}
 
     // 4. Terminate Firebase Authentication session only if active so email re-login never contends with IDB cleanup
     if (auth.currentUser) {
@@ -2513,20 +2640,64 @@ export default function App() {
 
   const handleMarkNotificationsRead = (allReadIds: string[]) => {
     if (!currentUser?.id || !Array.isArray(allReadIds) || allReadIds.length === 0) return;
+    const uid = currentUser.id;
     const existingSet = new Set(
       Array.isArray(currentUser.readNotificationIds)
         ? currentUser.readNotificationIds.filter((id): id is string => typeof id === 'string')
         : []
     );
-    const hasNew = allReadIds.some((id) => typeof id === 'string' && id.trim() && !existingSet.has(id.trim()));
-    if (!hasNew) return;
-    const merged = Array.from(
-      new Set([
-        ...existingSet,
-        ...allReadIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim())).map((id) => id.trim()),
-      ])
-    ).slice(-200);
-    scheduleStudentPreferencesSync({ readNotificationIds: merged });
+    const newlyReadIds = allReadIds
+      .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+      .map((id) => id.trim())
+      .filter((id) => !existingSet.has(id));
+    if (newlyReadIds.length === 0) return;
+
+    const merged = Array.from(new Set([...existingSet, ...newlyReadIds])).slice(-200);
+    const nowIso = new Date().toISOString();
+    const updatedUser: StudentUser = {
+      ...currentUser,
+      readNotificationIds: merged,
+      preferencesUpdatedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setCurrentUser((prev) => (prev && prev.id === uid ? { ...prev, readNotificationIds: merged, preferencesUpdatedAt: nowIso, updatedAt: nowIso } : prev));
+    saveStudentSessionDurable(updatedUser);
+    pushStudentToServerDirectorySilent(updatedUser);
+    if (updatedUser.telegramId) {
+      saveCachedTelegramUser(updatedUser);
+      fetch('/api/telegram/resolve-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          telegramId: updatedUser.telegramId,
+          user: updatedUser,
+        }),
+      }).catch(() => {});
+    }
+    if (!uid.startsWith('tg_') && !isQuotaExceededActive()) {
+      void runResilientFirestoreWrite(
+        () =>
+          setDoc(
+            doc(db, 'users', uid),
+            {
+              readNotificationIds: arrayUnion(...newlyReadIds),
+              preferencesUpdatedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          ),
+        OperationType.UPDATE,
+        `users/${uid}`,
+        1800
+      ).then((res) => {
+        if (!res.synced) {
+          queuePendingUserPatch({ userId: uid, fields: { readNotificationIds: merged, preferencesUpdatedAt: nowIso, updatedAt: nowIso } });
+        }
+      });
+    } else if (uid.startsWith('tg_')) {
+      queuePendingUserPatch({ userId: uid, fields: { readNotificationIds: merged, preferencesUpdatedAt: nowIso, updatedAt: nowIso } });
+    }
   };
 
   useLayoutEffect(() => {

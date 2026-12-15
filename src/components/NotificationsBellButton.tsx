@@ -169,6 +169,7 @@ interface NotificationsBellButtonProps {
   notifications?: PlatformNotification[];
   studentId?: string;
   telegramId?: string | number;
+  studentEmail?: string;
   initialReadIds?: string[];
   onMarkNotificationsRead?: (allReadIds: string[]) => void;
   isDarkMode: boolean;
@@ -192,6 +193,7 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
   notifications,
   studentId,
   telegramId,
+  studentEmail,
   initialReadIds,
   onMarkNotificationsRead,
   isDarkMode,
@@ -204,6 +206,16 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
     telegramId !== undefined && telegramId !== null && String(telegramId).trim()
       ? `raad_read_notifications_tg_${String(telegramId).trim()}`
       : null;
+  const emailKey =
+    typeof studentEmail === 'string' && studentEmail.trim()
+      ? `raad_read_notifications_email_${studentEmail.trim().toLowerCase()}`
+      : null;
+
+  const persistSeenKeys = (ids: string[]) => {
+    writeSeenIds(storageKey, ids);
+    if (tgKey && tgKey !== storageKey) writeSeenIds(tgKey, ids);
+    if (emailKey && emailKey !== storageKey) writeSeenIds(emailKey, ids);
+  };
 
   const sortedNotifications = useMemo(
     () =>
@@ -214,26 +226,30 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
   );
 
   const [seenIds, setSeenIds] = useState<string[]>(() =>
-    mergeReadIds(readSeenIds(storageKey), tgKey ? readSeenIds(tgKey) : [], initialReadIds)
+    mergeReadIds(
+      readSeenIds(storageKey),
+      tgKey ? readSeenIds(tgKey) : [],
+      emailKey ? readSeenIds(emailKey) : [],
+      initialReadIds
+    )
   );
 
   useEffect(() => {
     const merged = mergeReadIds(
       readSeenIds(storageKey),
       tgKey ? readSeenIds(tgKey) : [],
+      emailKey ? readSeenIds(emailKey) : [],
       initialReadIds
     );
     setSeenIds((prev) => {
-      if (prev.length === merged.length && merged.every((id, idx) => prev[idx] === id)) {
+      const prevCombined = mergeReadIds(prev, merged);
+      if (prev.length === prevCombined.length && prevCombined.every((id, idx) => prev[idx] === id)) {
         return prev;
       }
-      return merged;
+      return prevCombined;
     });
-    writeSeenIds(storageKey, merged);
-    if (tgKey && tgKey !== storageKey) {
-      writeSeenIds(tgKey, merged);
-    }
-  }, [storageKey, tgKey, initialReadIds]);
+    persistSeenKeys(merged);
+  }, [storageKey, tgKey, emailKey, initialReadIds]);
 
   const seenSet = useMemo(() => new Set(seenIds), [seenIds]);
 
@@ -242,19 +258,19 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
     [sortedNotifications, seenSet]
   );
 
-  useEffect(() => {
-    if (!isOpen) return;
-
+  const markAllVisibleAsReadNow = () => {
     const unreadIds = sortedNotifications.map((n) => n.id).filter((id) => !seenSet.has(id));
     if (unreadIds.length > 0) {
       const merged = mergeReadIds(seenIds, unreadIds);
       setSeenIds(merged);
-      writeSeenIds(storageKey, merged);
-      if (tgKey && tgKey !== storageKey) {
-        writeSeenIds(tgKey, merged);
-      }
+      persistSeenKeys(merged);
       onMarkNotificationsRead?.(merged);
     }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    markAllVisibleAsReadNow();
 
     const handleClickOutside = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -273,10 +289,16 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [isOpen, sortedNotifications, seenIds, seenSet, storageKey, tgKey, onMarkNotificationsRead]);
+  }, [isOpen, sortedNotifications, seenIds, seenSet, storageKey, tgKey, emailKey, onMarkNotificationsRead]);
 
   const handleToggle = () => {
-    setIsOpen((prev) => !prev);
+    setIsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        markAllVisibleAsReadNow();
+      }
+      return next;
+    });
   };
 
   return (

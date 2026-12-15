@@ -64,7 +64,7 @@ function calculateDaysRemaining(dateStr: string | null, now: Date): number | nul
   return Math.round((targetMidnight.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24));
 }
 
-function loadSavedExamDate(studentId?: string, telegramId?: string | number): string | null {
+function loadSavedExamDate(studentId?: string, telegramId?: string | number, email?: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
     if (studentId) {
@@ -76,7 +76,12 @@ function loadSavedExamDate(studentId?: string, telegramId?: string | number): st
       const tgVal = window.localStorage.getItem(tgKey);
       if (tgVal && parseIsoDateLocal(tgVal)) return tgVal;
     }
-    if (!studentId && !telegramId) {
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (cleanEmail) {
+      const emailVal = window.localStorage.getItem(`${STORAGE_KEY_PREFIX}email_${cleanEmail}`);
+      if (emailVal && parseIsoDateLocal(emailVal)) return emailVal;
+    }
+    if (!studentId && !telegramId && !cleanEmail) {
       const legacyVal = window.localStorage.getItem(LEGACY_GLOBAL_STORAGE_KEY);
       if (legacyVal && parseIsoDateLocal(legacyVal)) return legacyVal;
     }
@@ -86,7 +91,7 @@ function loadSavedExamDate(studentId?: string, telegramId?: string | number): st
   return null;
 }
 
-function loadSavedStartDate(studentId?: string, telegramId?: string | number): string | null {
+function loadSavedStartDate(studentId?: string, telegramId?: string | number, email?: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
     if (studentId) {
@@ -98,7 +103,12 @@ function loadSavedStartDate(studentId?: string, telegramId?: string | number): s
       const tgVal = window.localStorage.getItem(tgStartKey);
       if (tgVal && parseIsoDateLocal(tgVal)) return tgVal;
     }
-    if (!studentId && !telegramId) {
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (cleanEmail) {
+      const emailStartVal = window.localStorage.getItem(`${START_STORAGE_KEY_PREFIX}email_${cleanEmail}`);
+      if (emailStartVal && parseIsoDateLocal(emailStartVal)) return emailStartVal;
+    }
+    if (!studentId && !telegramId && !cleanEmail) {
       const legacyVal = window.localStorage.getItem(LEGACY_GLOBAL_START_KEY);
       if (legacyVal && parseIsoDateLocal(legacyVal)) return legacyVal;
     }
@@ -112,17 +122,23 @@ function saveExamDateLocally(
   studentId: string | undefined,
   dateStr: string | null,
   startStr?: string | null,
-  telegramId?: string | number
+  telegramId?: string | number,
+  email?: string
 ): void {
   if (typeof window === 'undefined') return;
   try {
     const tgIdStr =
       telegramId !== undefined && telegramId !== null ? String(telegramId).trim() : '';
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const keysToTouch = [getStorageKey(studentId)];
     const startKeysToTouch = [getStartStorageKey(studentId)];
     if (tgIdStr) {
       keysToTouch.push(`${STORAGE_KEY_PREFIX}tg_${tgIdStr}`);
       startKeysToTouch.push(`${START_STORAGE_KEY_PREFIX}tg_${tgIdStr}`);
+    }
+    if (cleanEmail) {
+      keysToTouch.push(`${STORAGE_KEY_PREFIX}email_${cleanEmail}`);
+      startKeysToTouch.push(`${START_STORAGE_KEY_PREFIX}email_${cleanEmail}`);
     }
 
     if (dateStr && parseIsoDateLocal(dateStr)) {
@@ -155,14 +171,15 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
   isDarkMode,
 }) => {
   const { t } = useDialect();
+  const userEmail = currentUser?.email;
   const [savedDate, setSavedDate] = useState<string | null>(() => {
-    const local = loadSavedExamDate(studentId, telegramId);
+    const local = loadSavedExamDate(studentId, telegramId, userEmail);
     if (local) return local;
     if (remoteExamDate && parseIsoDateLocal(remoteExamDate)) return remoteExamDate;
     return null;
   });
   const [savedStartDate, setSavedStartDate] = useState<string | null>(() => {
-    const localStart = loadSavedStartDate(studentId, telegramId);
+    const localStart = loadSavedStartDate(studentId, telegramId, userEmail);
     if (localStart) return localStart;
     if (remoteExamStartDate && parseIsoDateLocal(remoteExamStartDate)) return remoteExamStartDate;
     return null;
@@ -172,28 +189,30 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
   const [draftDate, setDraftDate] = useState<string>('');
 
   // Re-sync when studentId or remote Firestore date updates (0 extra reads)
+  // Never clear a locally saved date unless user explicitly clicks "حذف الموعد"
   useEffect(() => {
-    const localDate = loadSavedExamDate(studentId, telegramId);
-    const localStart = loadSavedStartDate(studentId, telegramId);
+    const localDate = loadSavedExamDate(studentId, telegramId, userEmail);
+    const localStart = loadSavedStartDate(studentId, telegramId, userEmail);
     const validRemoteDate =
       remoteExamDate && parseIsoDateLocal(remoteExamDate) ? remoteExamDate : null;
     const validRemoteStart =
       remoteExamStartDate && parseIsoDateLocal(remoteExamStartDate) ? remoteExamStartDate : null;
 
     if (localDate) {
+      saveExamDateLocally(studentId, localDate, localStart || validRemoteStart, telegramId, userEmail);
       setSavedDate(localDate);
       setSavedStartDate(localStart || validRemoteStart);
     } else if (validRemoteDate) {
-      saveExamDateLocally(studentId, validRemoteDate, validRemoteStart, telegramId);
+      saveExamDateLocally(studentId, validRemoteDate, validRemoteStart, telegramId, userEmail);
       setSavedDate(validRemoteDate);
       setSavedStartDate(validRemoteStart);
-    } else {
+    } else if (remoteExamDate === '') {
       setSavedDate(null);
       setSavedStartDate(null);
     }
-  }, [studentId, telegramId, remoteExamDate, remoteExamStartDate]);
+  }, [studentId, telegramId, userEmail, remoteExamDate, remoteExamStartDate]);
 
-  // Automatically keep device date up-to-date across midnight, tab focus, and 1-min tick
+  // Keep device date up-to-date across midnight, tab focus, and visibility return (0 polling intervals)
   useEffect(() => {
     const refreshClock = () => setNow(new Date());
 
@@ -205,8 +224,6 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
 
     window.addEventListener('focus', refreshClock);
     document.addEventListener('visibilitychange', handleVisibility);
-
-    const intervalId = window.setInterval(refreshClock, 60_000);
 
     // Schedule an exact refresh 2 seconds after next local midnight
     const current = new Date();
@@ -224,7 +241,6 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
     return () => {
       window.removeEventListener('focus', refreshClock);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.clearInterval(intervalId);
       window.clearTimeout(midnightTimeoutId);
     };
   }, [now]);
@@ -273,6 +289,7 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
     (nextDate: string | null, nextStart: string | null) => {
       if (currentUser) {
         try {
+          const nowIso = new Date().toISOString();
           window.dispatchEvent(
             new CustomEvent('raad-students-updated', {
               detail: {
@@ -280,6 +297,14 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
                   ...currentUser,
                   examCountdownDate: nextDate || '',
                   examCountdownStartDate: nextStart || '',
+                  preferencesUpdatedAt: nowIso,
+                  updatedAt: nowIso,
+                },
+                countdownFieldsPatch: {
+                  examCountdownDate: nextDate || '',
+                  examCountdownStartDate: nextStart || '',
+                  preferencesUpdatedAt: nowIso,
+                  updatedAt: nowIso,
                 },
               },
             })
@@ -296,24 +321,24 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
       if (!draftDate || !parseIsoDateLocal(draftDate)) return;
       const startToSave =
         draftDate === savedDate && savedStartDate ? savedStartDate : todayIso;
-      saveExamDateLocally(studentId, draftDate, startToSave, telegramId);
+      saveExamDateLocally(studentId, draftDate, startToSave, telegramId, userEmail);
       setSavedDate(draftDate);
       setSavedStartDate(startToSave);
       setNow(new Date());
       setIsPickerOpen(false);
       persistExamCountdown(draftDate, startToSave);
     },
-    [draftDate, savedDate, savedStartDate, studentId, telegramId, todayIso, persistExamCountdown]
+    [draftDate, savedDate, savedStartDate, studentId, telegramId, userEmail, todayIso, persistExamCountdown]
   );
 
   const handleDelete = useCallback(() => {
-    saveExamDateLocally(studentId, null, null, telegramId);
+    saveExamDateLocally(studentId, null, null, telegramId, userEmail);
     setSavedDate(null);
     setSavedStartDate(null);
     setDraftDate('');
     setIsPickerOpen(false);
     persistExamCountdown('', '');
-  }, [studentId, telegramId, persistExamCountdown]);
+  }, [studentId, telegramId, userEmail, persistExamCountdown]);
 
   const formattedSavedDate = useMemo(() => {
     if (!savedDate) return '';

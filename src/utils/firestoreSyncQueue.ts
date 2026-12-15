@@ -61,6 +61,7 @@ interface PendingSyncStore {
   catalogDeletes: Record<string, PendingCatalogDeleteEntry>;
   pendingCatalogVersion?: number;
   pendingNotifications?: PendingNotificationsEntry;
+  pendingSettingsPatch?: Record<string, unknown>;
 }
 
 const syncListeners = new Set<(count: number) => void>();
@@ -87,6 +88,9 @@ function readSyncStore(): PendingSyncStore {
       ...(parsed?.pendingNotifications && typeof parsed.pendingNotifications === 'object'
         ? { pendingNotifications: parsed.pendingNotifications }
         : {}),
+      ...(parsed?.pendingSettingsPatch && typeof parsed.pendingSettingsPatch === 'object'
+        ? { pendingSettingsPatch: parsed.pendingSettingsPatch }
+        : {}),
     };
   } catch {
     return { userPatches: {}, userDeletes: {}, examAttempts: {}, catalogDocs: {}, catalogDeletes: {} };
@@ -101,7 +105,8 @@ function countPendingOps(store: PendingSyncStore): number {
     Object.keys(store.catalogDocs).length +
     Object.keys(store.catalogDeletes).length +
     (store.pendingCatalogVersion ? 1 : 0) +
-    (store.pendingNotifications ? 1 : 0)
+    (store.pendingNotifications ? 1 : 0) +
+    (store.pendingSettingsPatch && Object.keys(store.pendingSettingsPatch).length > 0 ? 1 : 0)
   );
 }
 
@@ -128,9 +133,19 @@ function writeSyncStore(store: PendingSyncStore): void {
     try {
       const compactDocs: Record<string, PendingCatalogDocEntry> = {};
       for (const [k, entry] of Object.entries(store.catalogDocs)) {
-        const clone = { ...entry.payload };
-        if (typeof clone.fileData === 'string' && clone.fileData.length > 100_000) {
+        const clone: Record<string, unknown> = { ...entry.payload };
+        if (typeof clone.fileData === 'string' && clone.fileData.length > 80_000) {
           delete clone.fileData;
+        }
+        if (typeof clone.url === 'string' && clone.url.startsWith('data:') && clone.url.length > 60_000) {
+          clone.url = '';
+        }
+        if (Array.isArray(clone.questions)) {
+          clone.questions = clone.questions.map((q: any) =>
+            typeof q?.imageUrl === 'string' && q.imageUrl.startsWith('data:') && q.imageUrl.length > 40_000
+              ? { ...q, imageUrl: '' }
+              : q
+          );
         }
         compactDocs[k] = { ...entry, payload: clone };
       }
@@ -344,6 +359,29 @@ export function getPendingNotificationsState(): PendingNotificationsEntry | null
   return readSyncStore().pendingNotifications || null;
 }
 
+export function queuePendingSystemSettingsPatch(patch: Record<string, unknown>): void {
+  if (typeof window === 'undefined' || !patch || typeof patch !== 'object') return;
+  const store = readSyncStore();
+  store.pendingSettingsPatch = {
+    ...(store.pendingSettingsPatch || {}),
+    ...patch,
+  };
+  writeSyncStore(store);
+}
+
+export function clearPendingSystemSettingsPatch(): void {
+  if (typeof window === 'undefined') return;
+  const store = readSyncStore();
+  if (!store.pendingSettingsPatch) return;
+  delete store.pendingSettingsPatch;
+  writeSyncStore(store);
+}
+
+export function getPendingSystemSettingsPatch(): Record<string, unknown> | null {
+  const patch = readSyncStore().pendingSettingsPatch;
+  return patch && Object.keys(patch).length > 0 ? patch : null;
+}
+
 export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> {
   if (typeof window === 'undefined') return { flushed: 0 };
   if (isQuotaExceededActive()) return { flushed: 0 };
@@ -553,6 +591,25 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       if (notifRes.synced) {
         delete store.pendingNotifications;
         markNotificationsSynced();
+        totalFlushed += 1;
+      }
+    }
+
+    // 6. Flush pending system_settings/global patch (e.g. lock toggle/method saved while offline/quota backed off)
+    if (
+      store.pendingSettingsPatch &&
+      Object.keys(store.pendingSettingsPatch).length > 0 &&
+      !isQuotaExceededActive()
+    ) {
+      const patchToFlush = store.pendingSettingsPatch;
+      const settingsRes = await runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'system_settings', 'global'), patchToFlush, { merge: true }),
+        OperationType.WRITE,
+        'system_settings/global',
+        3000
+      );
+      if (settingsRes.synced) {
+        delete store.pendingSettingsPatch;
         totalFlushed += 1;
       }
     }
