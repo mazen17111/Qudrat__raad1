@@ -22,6 +22,7 @@ import {
   ChevronDown,
   X,
   Compass,
+  AlertTriangle,
 } from 'lucide-react';
 import { DefaultExamSystemProps } from './examSystemTypes';
 import { Whiteboard } from '../Whiteboard';
@@ -1191,6 +1192,19 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                       </button>
                     </div>
                   )}
+                  {!currentQ.imageUrl &&
+                    /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '') && (
+                      <div
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold flex items-center gap-2 ${
+                          isDarkMode
+                            ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                            : 'bg-amber-50 border-amber-300 text-amber-900'
+                        }`}
+                      >
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+                        <span>الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.</span>
+                      </div>
+                    )}
 
                   {/* Answer Choices */}
                   <div className="space-y-2.5">

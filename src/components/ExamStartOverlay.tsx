@@ -12,6 +12,8 @@ import {
   Layers,
   Columns2,
   LayoutGrid,
+  Check,
+  Sliders,
 } from 'lucide-react';
 import { ContentItem, ExamSystemType } from '../types';
 import { useDialect } from '../utils/dialect';
@@ -23,14 +25,27 @@ interface ExamStartOverlayProps {
   setStep: (step: 1 | 2) => void;
   selectedSystem: ExamSystemType;
   onSelectSystem: (system: ExamSystemType) => void;
-  examTheme: ExamThemeMode;
-  isManualTheme: boolean;
-  onSelectTheme: (mode: ExamThemeMode) => void;
+  systemThemes: Record<ExamSystemType, ExamThemeMode>;
+  onSelectSystemTheme: (system: ExamSystemType, mode: ExamThemeMode) => void;
   resultDisplayMode: 'immediate' | 'my_results';
   onSelectResultDisplayMode: (mode: 'immediate' | 'my_results') => void;
   isStartingExam: boolean;
   onConfirmStart: (isTimed: boolean) => void;
   onClose: () => void;
+}
+
+interface SystemCardMeta {
+  id: ExamSystemType;
+  title: string;
+  tag: string;
+  desc: string;
+  bullet1: string;
+  bullet2: string;
+  accentHex: string;
+  headerBg: string;
+  darkRing: string;
+  lightRing: string;
+  icon: React.ReactNode;
 }
 
 export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
@@ -39,9 +54,8 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
   setStep,
   selectedSystem,
   onSelectSystem,
-  examTheme,
-  isManualTheme,
-  onSelectTheme,
+  systemThemes,
+  onSelectSystemTheme,
   resultDisplayMode,
   onSelectResultDisplayMode,
   isStartingExam,
@@ -49,7 +63,8 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
   onClose,
 }) => {
   const { t } = useDialect();
-  const isDark = examTheme === 'dark';
+  const activeSystemTheme = systemThemes[selectedSystem] || 'dark';
+  const isDark = activeSystemTheme === 'dark';
 
   const systemLabel =
     selectedSystem === 'nimr'
@@ -58,78 +73,223 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
       ? t.examSystemBlueTitle
       : t.examSystemStandardTitle;
 
+  const systemCards: SystemCardMeta[] = [
+    {
+      id: 'nimr',
+      title: t.examSystemNimrTitle,
+      tag: t.examSystemNimrTag,
+      desc: t.examSystemNimrDesc,
+      bullet1: t.examSystemNimrBullet1,
+      bullet2: t.examSystemNimrBullet2,
+      accentHex: '#00a59a',
+      headerBg: 'bg-[#00a59a]',
+      darkRing: 'border-[#00a59a] ring-2 ring-[#00a59a]/35 shadow-2xl shadow-teal-950/45',
+      lightRing: 'border-[#00a59a] ring-2 ring-[#00a59a]/25 shadow-xl shadow-teal-900/10',
+      icon: <Layers className="w-5 h-5" />,
+    },
+    {
+      id: 'blue',
+      title: t.examSystemBlueTitle,
+      tag: t.examSystemBlueTag,
+      desc: t.examSystemBlueDesc,
+      bullet1: t.examSystemBlueBullet1,
+      bullet2: t.examSystemBlueBullet2,
+      accentHex: '#005A8C',
+      headerBg: 'bg-[#005A8C]',
+      darkRing: 'border-sky-400 ring-2 ring-sky-400/35 shadow-2xl shadow-sky-950/45',
+      lightRing: 'border-[#005A8C] ring-2 ring-[#005A8C]/25 shadow-xl shadow-sky-900/10',
+      icon: <Columns2 className="w-5 h-5" />,
+    },
+    {
+      id: 'standard',
+      title: t.examSystemStandardTitle,
+      tag: t.examSystemStandardTag,
+      desc: t.examSystemStandardDesc,
+      bullet1: t.examSystemStandardBullet1,
+      bullet2: t.examSystemStandardBullet2,
+      accentHex: '#2563eb',
+      headerBg: 'bg-blue-600',
+      darkRing: 'border-blue-400 ring-2 ring-blue-400/35 shadow-2xl shadow-blue-950/45',
+      lightRing: 'border-blue-600 ring-2 ring-blue-600/25 shadow-xl shadow-blue-900/10',
+      icon: <LayoutGrid className="w-5 h-5" />,
+    },
+  ];
+
+  const renderWireframe = (sysId: ExamSystemType, cardDark: boolean) => {
+    if (sysId === 'nimr') {
+      return (
+        <div
+          className={`w-full h-22 rounded-xl border p-2 flex flex-col gap-1.5 overflow-hidden ${
+            cardDark ? 'bg-slate-950/85 border-slate-800' : 'bg-slate-50 border-slate-200'
+          }`}
+          aria-hidden="true"
+        >
+          <div className="h-2.5 w-full rounded bg-[#00a59a] flex items-center justify-between px-1.5">
+            <span className="w-6 h-1 rounded bg-white/70" />
+            <span className="w-3 h-1 rounded bg-white/70" />
+          </div>
+          <div className="flex-1 flex gap-1.5">
+            <div
+              className={`w-1/4 rounded border p-1 flex flex-col gap-1 ${
+                cardDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className="h-1.5 w-full rounded bg-[#00a59a]/55" />
+              <div className="grid grid-cols-3 gap-0.5 flex-1">
+                <div className="rounded-[2px] bg-emerald-500/75" />
+                <div className="rounded-[2px] bg-sky-500/75" />
+                <div className="rounded-[2px] bg-orange-500/75" />
+              </div>
+            </div>
+            <div
+              className={`flex-1 rounded border p-1.5 flex flex-col justify-between ${
+                cardDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+              }`}
+            >
+              <div className={`h-2 w-3/4 rounded ${cardDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
+              <div className="space-y-1">
+                <div className={`h-2 w-full rounded ${cardDark ? 'bg-slate-800' : 'bg-slate-100'}`} />
+                <div className="h-2 w-full rounded bg-[#00a59a]/25 border border-[#00a59a]/55" />
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (sysId === 'blue') {
+      return (
+        <div
+          className={`w-full h-22 rounded-xl border p-2 flex flex-col gap-1.5 overflow-hidden ${
+            cardDark ? 'bg-slate-950/85 border-slate-800' : 'bg-slate-50 border-slate-200'
+          }`}
+          aria-hidden="true"
+        >
+          <div className="h-2.5 w-full rounded bg-[#005A8C] flex items-center justify-between px-1.5">
+            <span className="w-8 h-1 rounded bg-white/75" />
+            <span className="w-4 h-1 rounded bg-white/75" />
+          </div>
+          <div className="flex-1 grid grid-cols-2 gap-0 rounded overflow-hidden border border-[#005A8C]/40">
+            <div className={`p-1.5 space-y-1 ${cardDark ? 'bg-slate-900' : 'bg-white'}`}>
+              <div className={`h-2 w-4/5 rounded ${cardDark ? 'bg-sky-400/50' : 'bg-[#005A8C]/30'}`} />
+              <div className={`h-1.5 w-3/5 rounded ${cardDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
+              <div className={`h-1.5 w-2/3 rounded ${cardDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
+            </div>
+            <div className={`border-r-4 border-[#005A8C] ${cardDark ? 'bg-slate-900/70' : 'bg-white'}`} />
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={`w-full h-22 rounded-xl border p-2 flex flex-col gap-1.5 overflow-hidden ${
+          cardDark ? 'bg-slate-950/85 border-slate-800' : 'bg-slate-50 border-slate-200'
+        }`}
+        aria-hidden="true"
+      >
+        <div className="flex items-center gap-1">
+          <div className="h-2 w-5 rounded bg-blue-600" />
+          <div className="h-2 w-5 rounded bg-emerald-500/70" />
+          <div className={`h-2 w-5 rounded ${cardDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
+          <div className={`h-2 w-5 rounded ${cardDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
+        </div>
+        <div className="flex-1 flex gap-1.5">
+          <div
+            className={`flex-1 rounded border p-1.5 space-y-1 ${
+              cardDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+            }`}
+          >
+            <div className={`h-2 w-3/4 rounded ${cardDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
+            <div className="h-2 w-full rounded bg-blue-500/25 border border-blue-500/45" />
+          </div>
+          <div
+            className={`w-1/3 rounded border ${
+              cardDark ? 'bg-slate-900 border-indigo-500/35' : 'bg-indigo-50/80 border-indigo-200'
+            }`}
+          />
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       dir="rtl"
       data-exam-selector="true"
       data-exam-dark={isDark ? 'true' : 'false'}
       className={`fixed inset-0 z-50 overflow-y-auto overscroll-y-contain transition-colors duration-200 ${
-        isDark ? 'bg-[#0b1120] text-slate-100' : 'bg-[#f8fafc] text-slate-900'
+        isDark ? 'bg-[#090f1d] text-slate-100' : 'bg-[#f4f7fb] text-slate-900'
       }`}
     >
-      {/* Subtle Full-Screen Layered Gradient & Geometric Educational Pattern */}
+      {/* Subtle Full-Screen Layered Architectural Background */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        {/* Radial ambient gradients matching active system & theme */}
         <div
-          className="absolute -top-40 right-[-10%] w-[560px] h-[560px] rounded-full transition-colors duration-300"
+          className="absolute -top-36 right-[-8%] w-[540px] h-[540px] rounded-full transition-colors duration-300"
           style={{
             background:
               selectedSystem === 'nimr'
                 ? isDark
-                  ? 'radial-gradient(circle, rgba(0,165,154,0.18) 0%, transparent 70%)'
+                  ? 'radial-gradient(circle, rgba(0,165,154,0.20) 0%, transparent 70%)'
                   : 'radial-gradient(circle, rgba(0,165,154,0.14) 0%, transparent 70%)'
                 : selectedSystem === 'blue'
                 ? isDark
-                  ? 'radial-gradient(circle, rgba(56,189,248,0.16) 0%, transparent 70%)'
-                  : 'radial-gradient(circle, rgba(0,90,140,0.12) 0%, transparent 70%)'
+                  ? 'radial-gradient(circle, rgba(56,189,248,0.18) 0%, transparent 70%)'
+                  : 'radial-gradient(circle, rgba(0,90,140,0.14) 0%, transparent 70%)'
                 : isDark
-                ? 'radial-gradient(circle, rgba(59,130,246,0.16) 0%, transparent 70%)'
-                : 'radial-gradient(circle, rgba(37,99,235,0.1) 0%, transparent 70%)',
+                ? 'radial-gradient(circle, rgba(59,130,246,0.18) 0%, transparent 70%)'
+                : 'radial-gradient(circle, rgba(37,99,235,0.12) 0%, transparent 70%)',
           }}
         />
         <div
-          className="absolute -bottom-48 left-[-8%] w-[520px] h-[520px] rounded-full transition-colors duration-300"
+          className="absolute -bottom-44 left-[-6%] w-[500px] h-[500px] rounded-full transition-colors duration-300"
           style={{
             background: isDark
-              ? 'radial-gradient(circle, rgba(14,165,233,0.1) 0%, transparent 70%)'
-              : 'radial-gradient(circle, rgba(16,185,129,0.08) 0%, transparent 70%)',
+              ? 'radial-gradient(circle, rgba(16,185,129,0.11) 0%, transparent 70%)'
+              : 'radial-gradient(circle, rgba(14,165,233,0.10) 0%, transparent 70%)',
           }}
         />
-
-        {/* Light Geometric / Educational Coordinate SVG Motifs */}
         <svg
-          className={`w-full h-full ${isDark ? 'text-slate-400 opacity-[0.045]' : 'text-slate-700 opacity-[0.045]'}`}
+          className={`w-full h-full ${isDark ? 'text-slate-400 opacity-[0.04]' : 'text-slate-700 opacity-[0.04]'}`}
           xmlns="http://www.w3.org/2000/svg"
         >
           <defs>
-            <pattern id="examSelectorGeoGrid" width="72" height="72" patternUnits="userSpaceOnUse">
-              <path d="M 72 0 L 0 0 0 72" fill="none" stroke="currentColor" strokeWidth="0.75" />
-              <circle cx="36" cy="36" r="1.2" fill="currentColor" />
+            <pattern id="examStudioGridV2" width="64" height="64" patternUnits="userSpaceOnUse">
+              <path d="M 64 0 L 0 0 0 64" fill="none" stroke="currentColor" strokeWidth="0.7" />
+              <circle cx="32" cy="32" r="1.1" fill="currentColor" />
             </pattern>
           </defs>
-          <rect width="100%" height="100%" fill="url(#examSelectorGeoGrid)" />
-          {/* Right-triangle + circle mathematical diagram watermark lines (crisp linework, no text) */}
-          <g fill="none" stroke="currentColor" strokeWidth="1.2">
-            <circle cx="14%" cy="24%" r="96" />
-            <polygon points="140,140 240,290 80,290" opacity="0.7" />
-            <circle cx="88%" cy="76%" r="120" />
-            <rect x="80%" y="14%" width="110" height="110" rx="8" transform="rotate(14 1180 140)" opacity="0.6" />
-          </g>
+          <rect width="100%" height="100%" fill="url(#examStudioGridV2)" />
         </svg>
       </div>
 
-      {/* Main Content Container */}
-      <div className="relative z-10 min-h-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 flex flex-col justify-between gap-4 sm:gap-6">
-        {/* Top Navigation Strip */}
+      {/* Main Container */}
+      <div className="relative z-10 min-h-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-7 flex flex-col justify-between gap-4 sm:gap-5">
+        {/* Top Studio Navigation Strip */}
         <header
-          className={`flex items-center justify-between gap-3 pb-3.5 sm:pb-4 border-b ${
-            isDark ? 'border-slate-800/80' : 'border-slate-200'
+          className={`flex items-center justify-between gap-3 pb-3.5 border-b ${
+            isDark ? 'border-slate-800/80' : 'border-slate-200/90'
           }`}
         >
           <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 text-xs font-bold">
-              <span className={isDark ? 'text-teal-400' : 'text-[#00796b]'}>
-                {step === 1 ? t.examSelectorStep1Badge : t.examSelectorStep2Badge}
+            <div className="flex items-center gap-2 text-xs font-extrabold">
+              <span
+                className="inline-flex items-center gap-1.5"
+                style={{
+                  color:
+                    selectedSystem === 'nimr'
+                      ? '#00a59a'
+                      : selectedSystem === 'blue'
+                      ? isDark
+                        ? '#38bdf8'
+                        : '#005A8C'
+                      : isDark
+                      ? '#60a5fa'
+                      : '#2563eb',
+                }}
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                <span>{step === 1 ? t.examSelectorStep1Badge : t.examSelectorStep2Badge}</span>
               </span>
             </div>
             <h2
@@ -140,9 +300,8 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
             >
               {exam.title}
             </h2>
-            {/* Clean unboxed typographic metadata */}
             <div
-              className={`flex flex-wrap items-center gap-2 text-xs font-semibold tabular-nums ${
+              className={`flex flex-wrap items-center gap-2 text-xs font-bold tabular-nums ${
                 isDark ? 'text-slate-400' : 'text-slate-600'
               }`}
             >
@@ -169,11 +328,11 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
         </header>
 
         {/* Center Workspace */}
-        <div className="flex-1 flex flex-col justify-center space-y-6 py-1">
+        <div className="flex-1 flex flex-col justify-center space-y-5 py-1">
           {step === 1 ? (
             <>
-              {/* Title + Compact Dark / Light Switch Bar right above the system cards */}
-              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+              {/* Title + Active System Summary */}
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                 <div className="space-y-1">
                   <h3
                     className={`text-xl sm:text-3xl font-black tracking-tight ${
@@ -184,352 +343,227 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                     {t.examSelectorTitle}
                   </h3>
                   <p className={`text-xs sm:text-sm ${isDark ? 'text-slate-400' : 'text-slate-600 font-medium'}`}>
-                    {t.examSelectorSubtitle}
+                    لكل نظام زر تحكم علوي مستقل لاختيار الوضع الليلي أو النهاري ويتم حفظ اختيار كل نظام تلقائياً
                   </p>
                 </div>
 
-                {/* Theme Switcher Bar (الوضع الليلي 🌙 | الوضع النهاري ☀️) */}
-                <div className="flex flex-col sm:items-end gap-1.5 shrink-0 w-full sm:w-auto">
-                  <div
-                    className={`grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 rounded-xl border shadow-sm w-full sm:w-auto ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700/90'
-                        : 'bg-slate-100 border-slate-200'
-                    }`}
+                <div
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-black shrink-0 ${
+                    isDark
+                      ? 'bg-slate-900/90 border-slate-700 text-slate-200'
+                      : 'bg-white border-slate-200 text-slate-800 shadow-xs'
+                  }`}
+                >
+                  <span>النظام المختار:</span>
+                  <span
+                    style={{
+                      color:
+                        selectedSystem === 'nimr'
+                          ? '#00a59a'
+                          : selectedSystem === 'blue'
+                          ? isDark
+                            ? '#38bdf8'
+                            : '#005A8C'
+                          : '#2563eb',
+                    }}
                   >
-                    <span
-                      className={`text-[11px] font-bold px-2.5 hidden sm:inline ${
-                        isDark ? 'text-slate-400' : 'text-slate-600'
-                      }`}
-                    >
-                      {t.examThemeSwitchLabel}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => onSelectTheme('dark')}
-                      data-preserve-colors={isDark ? 'true' : undefined}
-                      className={`flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
-                        isDark
-                          ? 'bg-slate-800 text-amber-300 border border-slate-600 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-950 hover:bg-white/70'
-                      }`}
-                    >
-                      <Moon className="w-3.5 h-3.5" />
-                      <span>{t.examThemeDarkOption}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => onSelectTheme('light')}
-                      data-preserve-colors={!isDark ? 'true' : undefined}
-                      className={`flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-lg text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
-                        !isDark
-                          ? 'bg-[#005A8C] text-white shadow-sm'
-                          : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                      }`}
-                    >
-                      <Sun className="w-3.5 h-3.5" />
-                      <span>{t.examThemeLightOption}</span>
-                    </button>
-                  </div>
-
-                  <span className={`text-[11px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                    {isManualTheme ? t.examThemeSavedHint : t.examThemeAutoHint}
+                    {systemLabel}
+                  </span>
+                  <span className="opacity-40">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    {isDark ? <Moon className="w-3.5 h-3.5 text-amber-300" /> : <Sun className="w-3.5 h-3.5 text-amber-500" />}
+                    <span>{isDark ? 'ليلي' : 'نهاري'}</span>
                   </span>
                 </div>
               </div>
 
-              {/* System Cards Grid (Nimr, Blue, Standard) */}
+              {/* 3 Independent System Studio Columns (Each with its OWN Top Control Header + Per-System Light/Dark Toggle) */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
-                {/* 1. نظام نمر */}
-                <button
-                  type="button"
-                  onClick={() => onSelectSystem('nimr')}
-                  className={`group raad-card-interactive text-right rounded-2xl p-4 sm:p-6 border-2 flex flex-col justify-between gap-4 sm:gap-5 cursor-pointer ${
-                    selectedSystem === 'nimr'
-                      ? isDark
-                        ? 'bg-slate-900/95 border-[#00a59a] ring-2 ring-[#00a59a]/30 shadow-2xl shadow-teal-950/50'
-                        : 'bg-white border-[#00a59a] ring-2 ring-[#00a59a]/25 shadow-xl'
-                      : isDark
-                      ? 'bg-slate-900/65 border-slate-800 hover:border-[#00a59a]/60 hover:bg-slate-900'
-                      : 'bg-white border-slate-200 hover:border-[#00a59a]/60 hover:shadow-md'
-                  }`}
-                >
-                  <div className="space-y-4 w-full">
-                    {/* Card Header */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div
-                          data-preserve-colors="true"
-                          className="w-11 h-11 rounded-xl bg-[#00a59a] text-white flex items-center justify-center shadow-md shrink-0"
-                        >
-                          <Layers className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className={`text-[11px] font-bold ${isDark ? 'text-teal-400' : 'text-[#00796b]'}`}>
-                            {t.examSystemNimrTag}
-                          </div>
-                          <h4 className={`text-lg font-black ${isDark ? 'text-white' : 'text-slate-950'}`}>
-                            {t.examSystemNimrTitle}
-                          </h4>
-                        </div>
-                      </div>
+                {systemCards.map((sys) => {
+                  const cardMode = systemThemes[sys.id] || 'dark';
+                  const cardDark = cardMode === 'dark';
+                  const isSelected = selectedSystem === sys.id;
 
+                  return (
+                    <div key={sys.id} className="flex flex-col">
+                      {/* TOP INDEPENDENT SYSTEM CONTROL BAR ABOVE THE CARD */}
                       <div
-                        className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
-                          selectedSystem === 'nimr'
-                            ? 'border-[#00a59a] bg-[#00a59a] text-white'
-                            : isDark
-                            ? 'border-slate-700'
-                            : 'border-slate-300'
+                        className={`rounded-t-2xl border border-b-0 px-3 py-2.5 flex items-center justify-between gap-2 transition-colors ${
+                          cardDark
+                            ? 'bg-slate-900/95 border-slate-700/90 text-slate-100'
+                            : 'bg-white border-slate-200 text-slate-900 shadow-xs'
                         }`}
                       >
-                        {selectedSystem === 'nimr' && <CheckCircle2 className="w-4 h-4" />}
-                      </div>
-                    </div>
-
-                    {/* Mini Wireframe Preview Motif of Nimr Layout */}
-                    <div
-                      className={`w-full h-20 rounded-xl border p-2 flex flex-col gap-1.5 overflow-hidden ${
-                        isDark ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'
-                      }`}
-                      aria-hidden="true"
-                    >
-                      <div className="h-2.5 w-full rounded bg-[#00a59a]" />
-                      <div className="flex-1 flex gap-1.5">
-                        <div
-                          className={`w-1/4 rounded border p-1 flex flex-col gap-1 ${
-                            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                        {/* Top System Selection Button */}
+                        <button
+                          type="button"
+                          onClick={() => onSelectSystem(sys.id)}
+                          data-preserve-colors={isSelected ? 'true' : undefined}
+                          style={
+                            isSelected
+                              ? { backgroundColor: sys.accentHex, borderColor: sys.accentHex }
+                              : undefined
+                          }
+                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition cursor-pointer whitespace-nowrap ${
+                            isSelected
+                              ? 'text-white shadow-sm'
+                              : cardDark
+                              ? 'bg-slate-800/90 border-slate-700 text-slate-200 hover:bg-slate-800'
+                              : 'bg-slate-100 border-slate-300 text-slate-800 hover:bg-slate-200'
                           }`}
                         >
-                          <div className="h-1.5 w-full rounded bg-[#00a59a]/50" />
-                          <div className="grid grid-cols-3 gap-0.5 flex-1">
-                            <div className="rounded-[2px] bg-emerald-500/70" />
-                            <div className="rounded-[2px] bg-sky-500/70" />
-                            <div className="rounded-[2px] bg-orange-500/70" />
-                          </div>
-                        </div>
+                          {isSelected ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 stroke-[3]" />
+                              <span>النظام المعتمد</span>
+                            </>
+                          ) : (
+                            <span>اختيار النظام</span>
+                          )}
+                        </button>
+
+                        {/* Independent Dark / Light Switch for THIS System Only */}
                         <div
-                          className={`flex-1 rounded border p-1.5 flex flex-col justify-between ${
-                            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                          role="group"
+                          aria-label={`مظهر ${sys.title}`}
+                          className={`inline-flex items-center gap-1 p-0.5 rounded-lg border ${
+                            cardDark
+                              ? 'bg-slate-950 border-slate-800'
+                              : 'bg-slate-100 border-slate-200'
                           }`}
                         >
-                          <div className={`h-2 w-3/4 rounded ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
-                          <div className="space-y-1">
-                            <div className={`h-2 w-full rounded ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`} />
-                            <div className="h-2 w-full rounded bg-[#00a59a]/25 border border-[#00a59a]/50" />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectSystemTheme(sys.id, 'dark');
+                              if (!isSelected) onSelectSystem(sys.id);
+                            }}
+                            aria-pressed={cardDark}
+                            data-preserve-colors={cardDark ? 'true' : undefined}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-black transition cursor-pointer whitespace-nowrap ${
+                              cardDark
+                                ? 'bg-slate-800 text-amber-300 border border-slate-600 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-950'
+                            }`}
+                            title={`تشغيل ${sys.title} بالوضع الليلي`}
+                          >
+                            <Moon className="w-3 h-3" />
+                            <span>ليلي</span>
+                          </button>
 
-                    <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                      {t.examSystemNimrDesc}
-                    </p>
-                  </div>
-
-                  <div
-                    className={`w-full pt-3 border-t space-y-1.5 text-[11px] font-bold ${
-                      isDark ? 'border-slate-800 text-teal-200/90' : 'border-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-[#00a59a] shrink-0" />
-                      <span>{t.examSystemNimrBullet1}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-[#00a59a] shrink-0" />
-                      <span>{t.examSystemNimrBullet2}</span>
-                    </div>
-                  </div>
-                </button>
-
-                {/* 2. النظام الأزرق */}
-                <button
-                  type="button"
-                  onClick={() => onSelectSystem('blue')}
-                  className={`group raad-card-interactive text-right rounded-2xl p-4 sm:p-6 border-2 flex flex-col justify-between gap-4 sm:gap-5 cursor-pointer ${
-                    selectedSystem === 'blue'
-                      ? isDark
-                        ? 'bg-slate-900/95 border-sky-400 ring-2 ring-sky-400/30 shadow-2xl shadow-sky-950/50'
-                        : 'bg-white border-[#005A8C] ring-2 ring-[#005A8C]/25 shadow-xl'
-                      : isDark
-                      ? 'bg-slate-900/65 border-slate-800 hover:border-sky-500/60 hover:bg-slate-900'
-                      : 'bg-white border-slate-200 hover:border-[#005A8C]/60 hover:shadow-md'
-                  }`}
-                >
-                  <div className="space-y-4 w-full">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div
-                          data-preserve-colors="true"
-                          className="w-11 h-11 rounded-xl bg-[#005A8C] text-white flex items-center justify-center shadow-md shrink-0"
-                        >
-                          <Columns2 className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className={`text-[11px] font-bold ${isDark ? 'text-sky-400' : 'text-[#005A8C]'}`}>
-                            {t.examSystemBlueTag}
-                          </div>
-                          <h4 className={`text-lg font-black ${isDark ? 'text-white' : 'text-slate-950'}`}>
-                            {t.examSystemBlueTitle}
-                          </h4>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectSystemTheme(sys.id, 'light');
+                              if (!isSelected) onSelectSystem(sys.id);
+                            }}
+                            aria-pressed={!cardDark}
+                            data-preserve-colors={!cardDark ? 'true' : undefined}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-black transition cursor-pointer whitespace-nowrap ${
+                              !cardDark
+                                ? 'bg-white text-slate-950 border border-slate-300 shadow-xs'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                            title={`تشغيل ${sys.title} بالوضع النهاري`}
+                          >
+                            <Sun className="w-3 h-3 text-amber-500" />
+                            <span>نهاري</span>
+                          </button>
                         </div>
                       </div>
 
-                      <div
-                        className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
-                          selectedSystem === 'blue'
-                            ? 'border-[#005A8C] bg-[#005A8C] text-white'
-                            : isDark
-                            ? 'border-slate-700'
-                            : 'border-slate-300'
+                      {/* SYSTEM CARD BODY (Reflects its OWN Independent Light/Dark Mode!) */}
+                      <button
+                        type="button"
+                        onClick={() => onSelectSystem(sys.id)}
+                        className={`flex-1 group raad-card-interactive text-right rounded-b-2xl p-4 sm:p-5 border-2 flex flex-col justify-between gap-4 cursor-pointer transition-all ${
+                          isSelected
+                            ? cardDark
+                              ? `bg-slate-900/95 ${sys.darkRing}`
+                              : `bg-white ${sys.lightRing}`
+                            : cardDark
+                            ? 'bg-slate-900/75 border-slate-800 hover:border-slate-600 hover:bg-slate-900'
+                            : 'bg-white border-slate-200 hover:border-slate-300 hover:shadow-md'
                         }`}
                       >
-                        {selectedSystem === 'blue' && <CheckCircle2 className="w-4 h-4" />}
-                      </div>
-                    </div>
+                        <div className="space-y-3.5 w-full">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3">
+                              <div
+                                data-preserve-colors="true"
+                                className={`w-11 h-11 rounded-xl ${sys.headerBg} text-white flex items-center justify-center shadow-md shrink-0`}
+                              >
+                                {sys.icon}
+                              </div>
+                              <div>
+                                <div
+                                  className="text-[11px] font-extrabold"
+                                  style={{
+                                    color:
+                                      sys.id === 'nimr'
+                                        ? cardDark
+                                          ? '#2dd4bf'
+                                          : '#00796b'
+                                        : sys.id === 'blue'
+                                        ? cardDark
+                                          ? '#38bdf8'
+                                          : '#005A8C'
+                                        : cardDark
+                                        ? '#60a5fa'
+                                        : '#1d4ed8',
+                                  }}
+                                >
+                                  {sys.tag}
+                                </div>
+                                <h4 className={`text-lg font-black ${cardDark ? 'text-white' : 'text-slate-950'}`}>
+                                  {sys.title}
+                                </h4>
+                              </div>
+                            </div>
 
-                    {/* Mini Wireframe Preview Motif of Blue Split-Screen Layout */}
-                    <div
-                      className={`w-full h-20 rounded-xl border p-2 flex flex-col gap-1.5 overflow-hidden ${
-                        isDark ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'
-                      }`}
-                      aria-hidden="true"
-                    >
-                      <div className="h-2.5 w-full rounded bg-[#005A8C]" />
-                      <div className="flex-1 grid grid-cols-2 gap-0 rounded overflow-hidden border border-[#005A8C]/40">
-                        <div className={`p-1.5 space-y-1 ${isDark ? 'bg-slate-900' : 'bg-white'}`}>
-                          <div className={`h-2 w-4/5 rounded ${isDark ? 'bg-sky-400/50' : 'bg-[#4a148c]/30'}`} />
-                          <div className={`h-1.5 w-3/5 rounded ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
-                          <div className={`h-1.5 w-2/3 rounded ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
-                        </div>
-                        <div
-                          className={`border-r-4 border-[#005A8C] ${
-                            isDark ? 'bg-slate-900/70' : 'bg-white'
-                          }`}
-                        />
-                      </div>
-                    </div>
-
-                    <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                      {t.examSystemBlueDesc}
-                    </p>
-                  </div>
-
-                  <div
-                    className={`w-full pt-3 border-t space-y-1.5 text-[11px] font-bold ${
-                      isDark ? 'border-slate-800 text-sky-200/90' : 'border-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                      <span>{t.examSystemBlueBullet1}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                      <span>{t.examSystemBlueBullet2}</span>
-                    </div>
-                  </div>
-                </button>
-
-                {/* 3. النظام الافتراضي للمنصة */}
-                <button
-                  type="button"
-                  onClick={() => onSelectSystem('standard')}
-                  className={`group raad-card-interactive text-right rounded-2xl p-4 sm:p-6 border-2 flex flex-col justify-between gap-4 sm:gap-5 cursor-pointer ${
-                    selectedSystem === 'standard'
-                      ? isDark
-                        ? 'bg-slate-900/95 border-blue-400 ring-2 ring-blue-400/30 shadow-2xl shadow-blue-950/50'
-                        : 'bg-white border-blue-600 ring-2 ring-blue-600/20 shadow-xl'
-                      : isDark
-                      ? 'bg-slate-900/65 border-slate-800 hover:border-blue-500/60 hover:bg-slate-900'
-                      : 'bg-white border-slate-200 hover:border-blue-500/60 hover:shadow-md'
-                  }`}
-                >
-                  <div className="space-y-4 w-full">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div
-                          data-preserve-colors="true"
-                          className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md shrink-0"
-                        >
-                          <LayoutGrid className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className={`text-[11px] font-bold ${isDark ? 'text-blue-400' : 'text-blue-700'}`}>
-                            {t.examSystemStandardTag}
+                            <div
+                              style={
+                                isSelected
+                                  ? { borderColor: sys.accentHex, backgroundColor: sys.accentHex }
+                                  : undefined
+                              }
+                              className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
+                                isSelected
+                                  ? 'text-white'
+                                  : cardDark
+                                  ? 'border-slate-700'
+                                  : 'border-slate-300'
+                              }`}
+                            >
+                              {isSelected && <CheckCircle2 className="w-4 h-4" />}
+                            </div>
                           </div>
-                          <h4 className={`text-lg font-black ${isDark ? 'text-white' : 'text-slate-950'}`}>
-                            {t.examSystemStandardTitle}
-                          </h4>
+
+                          {renderWireframe(sys.id, cardDark)}
+
+                          <p className={`text-xs leading-relaxed ${cardDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                            {sys.desc}
+                          </p>
                         </div>
-                      </div>
 
-                      <div
-                        className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
-                          selectedSystem === 'standard'
-                            ? 'border-blue-600 bg-blue-600 text-white'
-                            : isDark
-                            ? 'border-slate-700'
-                            : 'border-slate-300'
-                        }`}
-                      >
-                        {selectedSystem === 'standard' && <CheckCircle2 className="w-4 h-4" />}
-                      </div>
-                    </div>
-
-                    {/* Mini Wireframe Preview Motif of Standard Horizontal Layout */}
-                    <div
-                      className={`w-full h-20 rounded-xl border p-2 flex flex-col gap-1.5 overflow-hidden ${
-                        isDark ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50 border-slate-200'
-                      }`}
-                      aria-hidden="true"
-                    >
-                      <div className="flex items-center gap-1">
-                        <div className="h-2 w-4 rounded bg-blue-600" />
-                        <div className="h-2 w-4 rounded bg-emerald-500/60" />
-                        <div className={`h-2 w-4 rounded ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
-                        <div className={`h-2 w-4 rounded ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
-                      </div>
-                      <div className="flex-1 flex gap-1.5">
                         <div
-                          className={`flex-1 rounded border p-1.5 space-y-1 ${
-                            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                          className={`w-full pt-3 border-t space-y-1.5 text-[11px] font-bold ${
+                            cardDark ? 'border-slate-800 text-slate-200' : 'border-slate-100 text-slate-800'
                           }`}
                         >
-                          <div className={`h-2 w-3/4 rounded ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
-                          <div className="h-2 w-full rounded bg-blue-500/25 border border-blue-500/40" />
+                          <div className="flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: sys.accentHex }} />
+                            <span>{sys.bullet1}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: sys.accentHex }} />
+                            <span>{sys.bullet2}</span>
+                          </div>
                         </div>
-                        <div
-                          className={`w-1/3 rounded border ${
-                            isDark ? 'bg-slate-900 border-indigo-500/30' : 'bg-indigo-50/70 border-indigo-200'
-                          }`}
-                        />
-                      </div>
+                      </button>
                     </div>
-
-                    <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                      {t.examSystemStandardDesc}
-                    </p>
-                  </div>
-
-                  <div
-                    className={`w-full pt-3 border-t space-y-1.5 text-[11px] font-bold ${
-                      isDark ? 'border-slate-800 text-blue-200/90' : 'border-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                      <span>{t.examSystemStandardBullet1}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                      <span>{t.examSystemStandardBullet2}</span>
-                    </div>
-                  </div>
-                </button>
+                  );
+                })}
               </div>
 
               {/* Result Display Preference */}
@@ -626,14 +660,14 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                 }`}
               >
                 <span>
-                  {t.continueToTimeBtnPrefix} ({systemLabel})
+                  {t.continueToTimeBtnPrefix} ({systemLabel} · {isDark ? 'ليلي' : 'نهاري'})
                 </span>
                 <ChevronLeft className="w-4 h-4" />
               </button>
             </>
           ) : (
             /* ================= STEP 2: Timed vs Untimed Selection ================= */
-            <div className="space-y-6 animate-in fade-in duration-150">
+            <div className="space-y-6">
               <div
                 className={`flex flex-wrap items-center justify-between gap-3 pb-4 border-b ${
                   isDark ? 'border-slate-800' : 'border-slate-200'
@@ -767,7 +801,7 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
 
         {/* Quiet Footer Strip */}
         <footer
-          className={`pt-4 border-t flex items-center justify-between gap-3 text-xs ${
+          className={`pt-3.5 border-t flex items-center justify-between gap-3 text-xs ${
             isDark ? 'border-slate-800/80 text-slate-400' : 'border-slate-200 text-slate-600'
           }`}
         >

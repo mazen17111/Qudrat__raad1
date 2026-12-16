@@ -9,7 +9,16 @@ import {
   SectionItem,
   ResourceItem,
   ContentItem,
+  AttachmentsPlacement,
+  ExamSystemType,
+  StudyBookmarkEntry,
 } from './types';
+import {
+  loadSavedAttachmentsPlacement,
+  saveAttachmentsPlacement,
+} from './utils/attachmentsPlacement';
+import { ExamThemeMode } from './utils/examThemePreference';
+import { mergeStudyBookmarks } from './utils/studyProgressBookmark';
 import {
   db,
   auth,
@@ -723,6 +732,13 @@ export default function App() {
       notifications: resolvedNotifications,
       features: mergedFeatures,
       introLesson: mergedIntroLesson,
+      liveStream: {
+        ...DEFAULT_SETTINGS.liveStream,
+        ...(effectiveSource.liveStream || {}),
+        color: effectiveSource.liveStream?.color === 'green' ? 'green' : 'red',
+        targetCourseId: effectiveSource.liveStream?.targetCourseId || 'all',
+        targetCourseTitle: effectiveSource.liveStream?.targetCourseTitle || '',
+      },
       authImages: {
         landingHeroImageUrl: resolveLandingHeroImageUrl(chosenAuthImages?.landingHeroImageUrl),
         loginStudioImageUrl: resolveLoginStudioImageUrl(chosenAuthImages?.loginStudioImageUrl),
@@ -1882,6 +1898,40 @@ export default function App() {
     }
   };
 
+  // Attachments Placement Preference ("أين تود ظهور الملحقات؟": inside_button | below_video)
+  const [attachmentsPlacement, setAttachmentsPlacement] = useState<AttachmentsPlacement>(() =>
+    loadSavedAttachmentsPlacement(currentUser?.id, currentUser?.preferredAttachmentsPlacement)
+  );
+
+  useLayoutEffect(() => {
+    const resolved = loadSavedAttachmentsPlacement(
+      currentUser?.id,
+      currentUser?.preferredAttachmentsPlacement
+    );
+    setAttachmentsPlacement(resolved);
+  }, [currentUser?.id, currentUser?.preferredAttachmentsPlacement]);
+
+  const handleSelectAttachmentsPlacement = (placement: AttachmentsPlacement) => {
+    const saved = saveAttachmentsPlacement(placement, currentUser?.id);
+    setAttachmentsPlacement(saved);
+    if (currentUser?.id) {
+      scheduleStudentPreferencesSync({ preferredAttachmentsPlacement: saved });
+    }
+  };
+
+  const handleSaveExamSystemThemes = (themesMap: Partial<Record<ExamSystemType, ExamThemeMode>>) => {
+    if (!currentUser?.id) return;
+    scheduleStudentPreferencesSync({ preferredExamSystemThemes: themesMap });
+  };
+
+  const handleSaveStudyBookmark = (courseId: string, entry: StudyBookmarkEntry) => {
+    if (!currentUser?.id || !courseId) return;
+    const mergedBookmarks = mergeStudyBookmarks(currentUser.lastStudyBookmarks, {
+      [courseId]: entry,
+    });
+    scheduleStudentPreferencesSync({ lastStudyBookmarks: mergedBookmarks });
+  };
+
   // Sync dark / light theme to document HTML element & localStorage before paint
   useLayoutEffect(() => {
     try {
@@ -2975,6 +3025,8 @@ export default function App() {
                   onSelectBackgroundTheme={handleSelectBackgroundTheme}
                   customBackgroundHex={customBackgroundHex}
                   onSelectCustomBackgroundHex={handleSelectCustomBackgroundHex}
+                  attachmentsPlacement={attachmentsPlacement}
+                  onSelectAttachmentsPlacement={handleSelectAttachmentsPlacement}
                   onMarkNotificationsRead={handleMarkNotificationsRead}
                 />
             </ErrorBoundary>
@@ -3009,6 +3061,10 @@ export default function App() {
                   onSelectBorderRadiusStyle={handleSelectBorderRadiusStyle}
                   backgroundTheme={backgroundTheme}
                   customBackgroundHex={customBackgroundHex}
+                  attachmentsPlacement={attachmentsPlacement}
+                  onSelectAttachmentsPlacement={handleSelectAttachmentsPlacement}
+                  onSaveExamSystemThemes={handleSaveExamSystemThemes}
+                  onSaveStudyBookmark={handleSaveStudyBookmark}
                   onMarkNotificationsRead={handleMarkNotificationsRead}
                   preloadedSections={sections}
                   preloadedResources={resources}

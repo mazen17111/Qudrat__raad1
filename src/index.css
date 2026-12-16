@@ -901,14 +901,24 @@ html.raad-low-end [class*="backdrop-blur"] {
   -webkit-backdrop-filter: none !important;
 }
 
-html.raad-low-end .raad-card-interactive {
-  transition-duration: 120ms !important;
+html.raad-low-end .shadow-2xl,
+html.raad-low-end .shadow-xl {
+  box-shadow: 0 4px 12px -4px rgba(2, 6, 23, 0.28) !important;
 }
 
-html.raad-low-end .raad-card-interactive:hover {
+html.raad-low-end .raad-card-interactive,
+html.raad-low-end .transition-all,
+html.raad-low-end .transition {
+  transition-duration: 90ms !important;
+}
+
+html.raad-low-end .raad-card-interactive:hover,
+html.raad-low-end .raad-attachment-card:hover {
   transform: none !important;
+  box-shadow: none !important;
 }
 
+html.raad-low-end .animate-in,
 html.raad-low-end [class*="animate-pulse"],
 html.raad-low-end [class*="animate-ping"],
 html.raad-low-end [class*="animate-bounce"] {

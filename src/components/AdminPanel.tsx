@@ -711,6 +711,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [notifColor, setNotifColor] = useState<NotificationColor>('blue');
   const [notifPinned, setNotifPinned] = useState(false);
   const [notifTargetUserId, setNotifTargetUserId] = useState('');
+  const [notifTargetCourseId, setNotifTargetCourseId] = useState('all');
 
   // Live Stream State
   const [liveStreamState, setLiveStreamState] = useState(systemSettings.liveStream);
@@ -3738,6 +3739,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ? studentsRef.current.find((s) => s.id === cleanTargetId)
       : undefined;
 
+    const cleanTargetCourseId = notifTargetCourseId.trim();
+    const targetCourse =
+      cleanTargetCourseId && cleanTargetCourseId !== 'all'
+        ? courses.find((c) => c.id === cleanTargetCourseId)
+        : undefined;
+
     const nowIso = new Date().toISOString();
     const newItem: PlatformNotification = {
       id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -3746,6 +3753,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       color: notifColor,
       isPinned: notifPinned,
       ...(cleanTargetId ? { targetUserId: cleanTargetId, targetStudentName: targetStudent?.name || 'طالب محدد' } : {}),
+      ...(targetCourse
+        ? { targetCourseId: targetCourse.id, targetCourseTitle: targetCourse.title }
+        : { targetCourseId: 'all' }),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -3756,9 +3766,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setNotifMessage('');
     setNotifPinned(false);
     setNotifTargetUserId('');
+    setNotifTargetCourseId('all');
     notifySave(
       targetStudent
         ? `تم إرسال الإشعار الخاص للطالب "${targetStudent.name}" بنجاح 🔔`
+        : targetCourse
+        ? `تم نشر الإشعار لكورس «${targetCourse.title}» بنجاح 🔔`
         : newItem.isPinned
         ? 'تم رفع وتثبيت الإشعار وسيظهر مثبتاً في زر الإشعارات للطلاب 📌'
         : 'تم رفع الإشعار بنجاح وسيظهر للطلاب في زر الإشعارات 🔔'
@@ -3777,14 +3790,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const targetStudent = cleanTargetId
       ? studentsRef.current.find((s) => s.id === cleanTargetId)
       : undefined;
+    const cleanTargetCourseId = notifTargetCourseId.trim();
+    const targetCourse =
+      cleanTargetCourseId && cleanTargetCourseId !== 'all'
+        ? courses.find((c) => c.id === cleanTargetCourseId)
+        : undefined;
 
     requestUnifiedSaveConfirmation({
       title: 'حفظ ونشر الإشعار للطلاب',
       actionSummary: targetStudent
         ? `إرسال إشعار خاص إلى الطالب: ${targetStudent.name}`
+        : targetCourse
+        ? `نشر إشعار موجه لطلاب كورس: ${targetCourse.title}`
         : 'نشر إشعار عام في زر الإشعارات لجميع الطلاب',
       details: [
         { label: 'العنوان', value: notifTitle.trim() || 'رسالة من الإدارة' },
+        {
+          label: 'نطاق الظهور',
+          value: targetCourse ? `كورس: ${targetCourse.title}` : 'لكل المنصة (جميع الكورسات)',
+        },
         { label: 'اللون', value: getNotificationColorMeta(notifColor).label },
         { label: 'التثبيت', value: notifPinned ? 'مثبت في الأعلى 📌' : 'عادي' },
         { label: 'نص الرسالة', value: cleanMessage },
@@ -3851,23 +3875,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // 7. Save Live Stream
   const executeSaveLiveStream = async () => {
+    const resolvedColor: 'green' | 'red' = liveStreamState.color === 'green' ? 'green' : 'red';
+    const rawCourseId = (liveStreamState.targetCourseId || 'all').trim();
+    const matchedCourse =
+      rawCourseId && rawCourseId !== 'all' ? courses.find((c) => c.id === rawCourseId) : undefined;
     notifySave('تم تحديث بيانات البث المباشر بنجاح!');
     await persistGlobalSettingsPatch({
       liveStream: {
         ...liveStreamState,
+        color: resolvedColor,
+        targetCourseId: matchedCourse ? matchedCourse.id : 'all',
+        targetCourseTitle: matchedCourse ? matchedCourse.title : '',
         updatedAt: new Date().toISOString(),
       },
     });
   };
 
   const handleSaveLiveStream = () => {
+    const resolvedColor = liveStreamState.color === 'green' ? 'أخضر مميز 🟢' : 'أحمر متوهج 🔴';
+    const rawCourseId = (liveStreamState.targetCourseId || 'all').trim();
+    const matchedCourse =
+      rawCourseId && rawCourseId !== 'all' ? courses.find((c) => c.id === rawCourseId) : undefined;
+    const scopeLabel = matchedCourse ? `كورس: ${matchedCourse.title}` : 'لكل المنصة (جميع الكورسات)';
+
     requestUnifiedSaveConfirmation({
       title: 'حفظ بيانات البث المباشر',
       actionSummary: liveStreamState.isActive
-        ? 'تفعيل ونشر البث المباشر لجميع الطلاب'
+        ? matchedCourse
+          ? `تفعيل ونشر البث المباشر لطلاب كورس «${matchedCourse.title}»`
+          : 'تفعيل ونشر البث المباشر لجميع طلاب المنصة'
         : 'حفظ إعدادات البث المباشر',
       details: [
         { label: 'حالة البث', value: liveStreamState.isActive ? 'نشط ومباشر 🔴' : 'متوقف' },
+        { label: 'لون الشريط', value: resolvedColor },
+        { label: 'نطاق الظهور', value: scopeLabel },
         { label: 'عنوان البث', value: liveStreamState.title.trim() || 'بدون عنوان' },
         { label: 'مقدم البث', value: liveStreamState.hostName.trim() || 'غير محدد' },
       ],
@@ -5601,7 +5642,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               return {
                 id: item.id || `q_${Date.now()}_${idx}`,
                 questionText: qText,
-                imageUrl: item.imageUrl || item.image || '',
+                imageUrl: item.imageUrl || item.image || item.img || item.photoUrl || item.image_url || '',
                 options: opts.length >= 4 ? opts.slice(0, 4) : [...opts, ...['أ', 'ب', 'ج', 'د'].slice(opts.length)],
                 correctOptionIndex: correctIdx,
                 explanation: item.explanation || item.notes || '',
@@ -5669,33 +5710,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } catch (err) {}
     }
 
-    // 2. Upload to server first for a small permanent URL
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      const data = await res.json();
-      if (data.success && data.url) {
-        setExamQuestions((prev) => {
-          const next = [...prev];
-          next[qIdx] = { ...next[qIdx], imageUrl: data.url };
-          return next;
-        });
-        if (currentTitle) {
-          setItemTitle(currentTitle);
-          pinnedTitleRef.current = currentTitle;
-        }
-        notifySave('تم رفع صورة السؤال وحفظها على الخادم بنجاح ✓');
-        return;
-      }
-    } catch (uploadErr) {
-      console.warn('Server upload fallback to canvas', uploadErr);
-    }
-
-    // Fallback: local compressed canvas image
+    // 2. Direct local high-efficiency canvas compression (later auto-packed into Firestore exam_image_packs on save)
     const reader = new FileReader();
     reader.onload = (event) => {
       const rawData = event.target?.result as string;
@@ -5704,7 +5719,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const canvas = document.createElement('canvas');
         let width = img.width;
         let height = img.height;
-        const maxDim = 800;
+        const maxDim = 1100;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
             height = Math.round((height * maxDim) / width);
@@ -5719,7 +5734,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, width, height);
-          const compressedUri = canvas.toDataURL('image/jpeg', 0.7);
+          const compressedUri = canvas.toDataURL('image/jpeg', 0.8);
           setExamQuestions((prev) => {
             const next = [...prev];
             next[qIdx] = { ...next[qIdx], imageUrl: compressedUri };
@@ -5729,6 +5744,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             setItemTitle(currentTitle);
             pinnedTitleRef.current = currentTitle;
           }
+          notifySave('تم ضغط وإرفاق صورة السؤال بنجاح ✓');
         }
       };
       img.src = rawData;
@@ -5978,9 +5994,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             }
           ];
 
-          // Safety guard: if inline data:image URLs push the exam doc near Firestore 1 MiB limit, auto-pack them
+          // Pack inline base64 question images into Firestore exam_image_packs so every device receives images reliably
           const estimatedBytes = JSON.stringify(finalQuestions).length;
-          if (estimatedBytes > 750000) {
+          const hasLargeInlineImage = finalQuestions.some(
+            (fq) => fq.imageUrl && fq.imageUrl.startsWith('data:image/') && fq.imageUrl.length > 18000
+          );
+          if (estimatedBytes > 90000 || hasLargeInlineImage) {
             const inlineIndices: number[] = [];
             const inlineDataUrls: string[] = [];
             finalQuestions.forEach((fq, fIdx) => {
@@ -5990,11 +6009,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }
             });
             if (inlineDataUrls.length > 0) {
-              const packed = await saveCompressedExamImagePacks(inlineDataUrls);
-              finalQuestions = finalQuestions.map((fq, fIdx) => {
-                const pos = inlineIndices.indexOf(fIdx);
-                return pos >= 0 && packed[pos] ? { ...fq, imageUrl: packed[pos] } : fq;
-              });
+              try {
+                const packed = await saveCompressedExamImagePacks(inlineDataUrls);
+                finalQuestions = finalQuestions.map((fq, fIdx) => {
+                  const pos = inlineIndices.indexOf(fIdx);
+                  return pos >= 0 && packed[pos] ? { ...fq, imageUrl: packed[pos] } : fq;
+                });
+              } catch (packErr) {
+                console.warn('Exam image pack fallback to inline image payload:', packErr);
+              }
             }
           }
 
@@ -6426,6 +6449,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           title: '',
           streamUrl: '',
           hostName: '',
+          color: 'red' as const,
+          targetCourseId: 'all',
+          targetCourseTitle: '',
           updatedAt: new Date().toISOString(),
         };
         setLiveStreamState(cleared);
@@ -6520,6 +6546,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         notifications: notifStore.notifications,
         liveStream: {
           ...liveStreamState,
+          color: liveStreamState.color === 'green' ? ('green' as const) : ('red' as const),
+          targetCourseId: liveStreamState.targetCourseId || 'all',
+          targetCourseTitle:
+            liveStreamState.targetCourseId && liveStreamState.targetCourseId !== 'all'
+              ? courses.find((c) => c.id === liveStreamState.targetCourseId)?.title || liveStreamState.targetCourseTitle || ''
+              : '',
           updatedAt: nowIso,
         },
         introLesson: {
@@ -8879,22 +8911,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-slate-300">
-                      توجيه الإشعار إلى:
-                    </label>
-                    <select
-                      value={notifTargetUserId}
-                      onChange={(e) => setNotifTargetUserId(e.target.value)}
-                      className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-sky-500 cursor-pointer"
-                    >
-                      <option value="">جميع الطلاب (إشعار عام للمنصة)</option>
-                      {students.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          طالب محدد: {st.name} ({st.email || (st.telegramUsername ? `@${st.telegramUsername}` : st.id)})
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-300">
+                        توجيه الإشعار إلى طالب:
+                      </label>
+                      <select
+                        value={notifTargetUserId}
+                        onChange={(e) => setNotifTargetUserId(e.target.value)}
+                        className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-sky-500 cursor-pointer"
+                      >
+                        <option value="">جميع الطلاب (إشعار عام للمنصة)</option>
+                        {students.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            طالب محدد: {st.name} ({st.email || (st.telegramUsername ? `@${st.telegramUsername}` : st.id)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-300">
+                        توجيه الإشعار إلى الكورس:
+                      </label>
+                      <select
+                        value={notifTargetCourseId}
+                        onChange={(e) => setNotifTargetCourseId(e.target.value)}
+                        className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-sky-500 cursor-pointer"
+                      >
+                        <option value="all">لكل المنصة (جميع الكورسات)</option>
+                        {courses.map((course) => (
+                          <option key={course.id} value={course.id}>
+                            كورس محدد: {course.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
 
                   <div className="space-y-2">
@@ -9008,6 +9060,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   {item.targetUserId && (
                                     <span className="inline-flex items-center px-2 py-0.5 rounded-md border bg-amber-500/20 text-amber-200 border-amber-400/40 text-[10px] font-bold">
                                       خاص: {item.targetStudentName || item.targetUserId}
+                                    </span>
+                                  )}
+                                  {item.targetCourseId && item.targetCourseId !== 'all' && (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md border bg-sky-500/20 text-sky-200 border-sky-400/40 text-[10px] font-bold">
+                                      كورس: {item.targetCourseTitle || item.targetCourseId}
                                     </span>
                                   )}
                                   {item.isPinned && (
@@ -9211,12 +9268,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xl">
               <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-800/60 border border-slate-700">
                 <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-xl bg-rose-500/20 text-rose-400">
+                  <div
+                    className={`p-2.5 rounded-xl ${
+                      liveStreamState.color === 'green'
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : 'bg-rose-500/20 text-rose-400'
+                    }`}
+                  >
                     <Tv className="w-6 h-6 animate-pulse" />
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-white">تفعيل البث المباشر الآن</h3>
-                    <p className="text-xs text-slate-400">يظهر مستطيل أحمر متوهج كبير لجميع الطلاب على الفور</p>
+                    <p className="text-xs text-slate-400">
+                      {liveStreamState.color === 'green'
+                        ? 'يظهر مستطيل أخضر متوهج كبير للطلاب حسب النطاق المختار'
+                        : 'يظهر مستطيل أحمر متوهج كبير للطلاب حسب النطاق المختار'}
+                    </p>
                   </div>
                 </div>
 
@@ -9227,8 +9294,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     onChange={(e) => setLiveStreamState({ ...liveStreamState, isActive: e.target.checked })}
                     className="sr-only peer"
                   />
-                  <div className="w-14 h-7 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all peer-checked:bg-rose-600"></div>
+                  <div
+                    className={`w-14 h-7 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all ${
+                      liveStreamState.color === 'green'
+                        ? 'peer-checked:bg-emerald-600'
+                        : 'peer-checked:bg-rose-600'
+                    }`}
+                  ></div>
                 </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-300">لون شريط البث المباشر:</label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setLiveStreamState({ ...liveStreamState, color: 'red' })}
+                      className={`px-3 py-3 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
+                        liveStreamState.color !== 'green'
+                          ? 'bg-rose-600/25 border-rose-500 text-rose-200 ring-2 ring-rose-500/40'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <span className="w-3 h-3 rounded-full bg-rose-500 shrink-0" />
+                      <span>أحمر متوهج</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLiveStreamState({ ...liveStreamState, color: 'green' })}
+                      className={`px-3 py-3 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
+                        liveStreamState.color === 'green'
+                          ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200 ring-2 ring-emerald-500/40'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <span className="w-3 h-3 rounded-full bg-emerald-500 shrink-0" />
+                      <span>أخضر مميز</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-300">نطاق ظهور البث المباشر:</label>
+                  <select
+                    value={liveStreamState.targetCourseId || 'all'}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const matched =
+                        nextId && nextId !== 'all' ? courses.find((c) => c.id === nextId) : undefined;
+                      setLiveStreamState({
+                        ...liveStreamState,
+                        targetCourseId: matched ? matched.id : 'all',
+                        targetCourseTitle: matched ? matched.title : '',
+                      });
+                    }}
+                    className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-purple-500 cursor-pointer"
+                  >
+                    <option value="all">لكل المنصة (كل الكورسات)</option>
+                    {courses.map((course) => (
+                      <option key={course.id} value={course.id}>
+                        كورس محدد: {course.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="space-y-2">

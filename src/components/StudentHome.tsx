@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Play,
   PlayCircle,
@@ -15,6 +15,7 @@ import {
   Bell,
   CheckCircle,
   ChevronDown,
+  ChevronUp,
   ChevronLeft,
   ChevronRight,
   Flame,
@@ -23,6 +24,7 @@ import {
   Layers,
   HelpCircle,
   Download,
+  ExternalLink,
   MessageCircle,
   Calendar,
   Infinity as InfinityIcon,
@@ -67,7 +69,9 @@ import {
   FolderItem,
   CourseItem,
   CourseThemeColor,
-  ExamSystemType
+  ExamSystemType,
+  AttachmentsPlacement,
+  StudyBookmarkEntry,
 } from '../types';
 import {
   db,
@@ -101,25 +105,29 @@ import {
 } from '../utils/firestoreCache';
 import { saveStudentSessionDurable } from '../utils/studentSessionStore';
 import { ExamStartOverlay } from './ExamStartOverlay';
-import { ExamThemeMode, resolveExamTheme, saveManualExamTheme } from '../utils/examThemePreference';
+import {
+  ExamThemeMode,
+  resolveAllExamSystemThemes,
+  resolveExamTheme,
+  saveExamSystemThemeForSystem,
+} from '../utils/examThemePreference';
+import {
+  loadSavedAttachmentsPlacement,
+  saveAttachmentsPlacement,
+} from '../utils/attachmentsPlacement';
+import {
+  loadCourseStudyBookmark,
+  saveCourseStudyBookmark,
+} from '../utils/studyProgressBookmark';
 import { FileOpenChoiceModal } from './FileOpenChoiceModal';
 import { CatalogWaitingCard } from './CatalogWaitingCard';
 
 import { ExamRunner } from './ExamRunner';
 import { InteractiveFileViewerModal } from './InteractiveFileViewerModal';
-
-const StatsModal = React.lazy(() =>
-  import('./StatsModal').then((m) => ({ default: m.StatsModal }))
-);
-const FoldersModal = React.lazy(() =>
-  import('./FoldersModal').then((m) => ({ default: m.FoldersModal }))
-);
-const FeaturesModal = React.lazy(() =>
-  import('./FeaturesModal').then((m) => ({ default: m.FeaturesModal }))
-);
-const CertificateModal = React.lazy(() =>
-  import('./CertificateModal').then((m) => ({ default: m.CertificateModal }))
-);
+import { StatsModal } from './StatsModal';
+import { FoldersModal } from './FoldersModal';
+import { FeaturesModal } from './FeaturesModal';
+import { CertificateModal } from './CertificateModal';
 import {
   CourseViewTab,
   getCourseRoutePath,
@@ -151,6 +159,10 @@ interface StudentHomeProps {
   onSelectBorderRadiusStyle?: (style: 'rounded' | 'sharp') => void;
   backgroundTheme?: PortalBackgroundTheme;
   customBackgroundHex?: string;
+  attachmentsPlacement?: AttachmentsPlacement;
+  onSelectAttachmentsPlacement?: (placement: AttachmentsPlacement) => void;
+  onSaveExamSystemThemes?: (themesMap: Partial<Record<ExamSystemType, ExamThemeMode>>) => void;
+  onSaveStudyBookmark?: (courseId: string, entry: StudyBookmarkEntry) => void;
   onMarkNotificationsRead?: (allReadIds: string[]) => void;
   preloadedSections?: SectionItem[];
   preloadedResources?: ResourceItem[];
@@ -549,6 +561,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   onSelectBorderRadiusStyle,
   backgroundTheme = 'natural',
   customBackgroundHex,
+  attachmentsPlacement,
+  onSelectAttachmentsPlacement,
+  onSaveExamSystemThemes,
+  onSaveStudyBookmark,
   onMarkNotificationsRead,
   preloadedSections,
   preloadedResources,
@@ -654,38 +670,66 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
   const [examStartStep, setExamStartStep] = useState<1 | 2>(1);
   const [selectedExamSystem, setSelectedExamSystem] = useState<ExamSystemType>('nimr');
-  const [selectedExamTheme, setSelectedExamTheme] = useState<ExamThemeMode>(() =>
-    resolveExamTheme('nimr', isDarkMode).mode
+  const [examSystemThemes, setExamSystemThemes] = useState<Record<ExamSystemType, ExamThemeMode>>(() =>
+    resolveAllExamSystemThemes(isDarkMode, currentUser.id, currentUser.preferredExamSystemThemes)
   );
-  const [isManualExamTheme, setIsManualExamTheme] = useState<boolean>(() =>
-    resolveExamTheme('nimr', isDarkMode).isManual
-  );
+  useEffect(() => {
+    setExamSystemThemes(
+      resolveAllExamSystemThemes(isDarkMode, currentUser.id, currentUser.preferredExamSystemThemes)
+    );
+  }, [currentUser.id, currentUser.preferredExamSystemThemes, isDarkMode]);
   const [selectedResultDisplayMode, setSelectedResultDisplayMode] = useState<'immediate' | 'my_results'>('immediate');
+
+  const resolvedPlacement: AttachmentsPlacement = useMemo(
+    () =>
+      attachmentsPlacement ??
+      loadSavedAttachmentsPlacement(currentUser.id, currentUser.preferredAttachmentsPlacement),
+    [attachmentsPlacement, currentUser.id, currentUser.preferredAttachmentsPlacement]
+  );
+
+  const handleSelectPlacement = useCallback(
+    (next: AttachmentsPlacement) => {
+      saveAttachmentsPlacement(next, currentUser.id);
+      onSelectAttachmentsPlacement?.(next);
+    },
+    [currentUser.id, onSelectAttachmentsPlacement]
+  );
+
+  // Inside-button mode states
+  const [isVideoAttachmentsExpanded, setIsVideoAttachmentsExpanded] = useState<boolean>(true);
+  const [leftStageAttachment, setLeftStageAttachment] = useState<
+    { kind: 'exam'; item: ContentItem } | { kind: 'file'; item: ContentItem } | null
+  >(null);
+  const [leftExamSystem, setLeftExamSystem] = useState<ExamSystemType>('nimr');
+  const [leftExamResultMode, setLeftExamResultMode] = useState<'immediate' | 'my_results'>('immediate');
+
+  useEffect(() => {
+    if (resolvedPlacement === 'below_video') {
+      setLeftStageAttachment(null);
+    }
+  }, [resolvedPlacement]);
 
   const handleOpenExamPrompt = (exam: ContentItem) => {
     const defaultSystem: ExamSystemType = 'nimr';
-    const resolved = resolveExamTheme(defaultSystem, isDarkMode);
     setActiveExam(null);
     setExamToStart(exam);
     setExamStartStep(1);
     setSelectedExamSystem(defaultSystem);
-    setSelectedExamTheme(resolved.mode);
-    setIsManualExamTheme(resolved.isManual);
     setSelectedResultDisplayMode('immediate');
     navigateTo(`/exam/${encodeURIComponent(exam.id)}`);
   };
 
   const handleSelectExamSystem = (system: ExamSystemType) => {
     setSelectedExamSystem(system);
-    const resolved = resolveExamTheme(system, isDarkMode);
-    setSelectedExamTheme(resolved.mode);
-    setIsManualExamTheme(resolved.isManual);
   };
 
-  const handleSelectExamTheme = (mode: ExamThemeMode) => {
-    saveManualExamTheme(mode);
-    setSelectedExamTheme(mode);
-    setIsManualExamTheme(true);
+  const handleSelectExamThemeForSystem = (system: ExamSystemType, mode: ExamThemeMode) => {
+    const overrides = saveExamSystemThemeForSystem(system, mode, currentUser.id);
+    setExamSystemThemes((prev) => ({
+      ...prev,
+      [system]: mode,
+    }));
+    onSaveExamSystemThemes?.(overrides);
   };
 
   // Educational Data with instant preloaded data & unified cache fallback
@@ -724,8 +768,23 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
   const [folders, setFolders] = useState<FolderItem[]>([]);
 
-  // Selection State
+  // Per-student, per-course persistent study bookmark ("آخر مصدر وآخر فيديو")
+  const initialBookmark = useMemo(
+    () =>
+      loadCourseStudyBookmark({
+        userId: currentUser.id,
+        courseId: resolvedCourseId,
+        remoteBookmarks: currentUser.lastStudyBookmarks,
+      }),
+    [currentUser.id, resolvedCourseId]
+  );
+  const savedBookmarkRef = useRef<StudyBookmarkEntry | null>(initialBookmark);
+  const bookmarkSyncTimerRef = useRef<number | null>(null);
+  const manualVideoChosenRef = useRef<boolean>(false);
+
+  // Selection State (Restores exact last section, resource & video for this student and course)
   const [selectedSectionId, setSelectedSectionId] = useState<string>(() => {
+    if (initialBookmark?.sectionId) return initialBookmark.sectionId;
     try {
       const cachedId = localStorage.getItem('raad_cached_selected_section_id');
       if (cachedId && cachedId !== 'sec_hamada') return cachedId;
@@ -736,6 +795,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   });
 
   const [selectedResourceId, setSelectedResourceId] = useState<string>(() => {
+    if (initialBookmark?.resourceId) return initialBookmark.resourceId;
     try {
       const cachedId = localStorage.getItem('raad_cached_selected_resource_id');
       if (cachedId && cachedId !== 'res_hamada_main') return cachedId;
@@ -771,10 +831,27 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         ? preloadedContentItems
         : loadCachedContentItems();
     if (Array.isArray(sourceItems) && sourceItems.length > 0) {
-      const firstVid = sourceItems.find(
-        (i: ContentItem) =>
-          i.type === 'video' && i.id !== 'item_video_1' && !i.url?.includes('BigBuckBunny')
-      );
+      if (initialBookmark?.videoId) {
+        const bookmarkedVid = sourceItems.find(
+          (i: ContentItem) => i.id === initialBookmark.videoId && i.type === 'video'
+        );
+        if (bookmarkedVid) {
+          return {
+            ...bookmarkedVid,
+            url: resolveVideoUrl(bookmarkedVid),
+            ...(bookmarkedVid.backupUrl ? { backupUrl: resolveVideoUrl(bookmarkedVid.backupUrl) } : {}),
+          };
+        }
+      }
+      const resVids = initialBookmark?.resourceId
+        ? sourceItems.filter((i: ContentItem) => i.type === 'video' && i.resourceId === initialBookmark.resourceId)
+        : [];
+      const firstVid =
+        resVids[0] ||
+        sourceItems.find(
+          (i: ContentItem) =>
+            i.type === 'video' && i.id !== 'item_video_1' && !i.url?.includes('BigBuckBunny')
+        );
       if (firstVid) {
         return {
           ...firstVid,
@@ -864,6 +941,67 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     };
   }, [activeExam, examToStart]);
 
+
+  const persistStudySelection = useCallback(
+    (patch: { sectionId?: string; resourceId?: string; videoId?: string }) => {
+      const saved = saveCourseStudyBookmark({
+        userId: currentUser.id,
+        courseId: resolvedCourseId,
+        sectionId: patch.sectionId ?? selectedSectionId,
+        resourceId: patch.resourceId ?? selectedResourceId,
+        videoId: patch.videoId ?? activeVideo?.id,
+      });
+      if (!saved) return;
+      savedBookmarkRef.current = saved;
+      if (onSaveStudyBookmark) {
+        if (bookmarkSyncTimerRef.current) {
+          window.clearTimeout(bookmarkSyncTimerRef.current);
+        }
+        bookmarkSyncTimerRef.current = window.setTimeout(() => {
+          bookmarkSyncTimerRef.current = null;
+          onSaveStudyBookmark(resolvedCourseId, saved);
+        }, 700);
+      }
+    },
+    [currentUser.id, resolvedCourseId, selectedSectionId, selectedResourceId, activeVideo?.id, onSaveStudyBookmark]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (bookmarkSyncTimerRef.current) {
+        window.clearTimeout(bookmarkSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Re-hydrate study bookmark when userId/courseId or remote bookmarks load
+  useEffect(() => {
+    const remoteBm = loadCourseStudyBookmark({
+      userId: currentUser.id,
+      courseId: resolvedCourseId,
+      remoteBookmarks: currentUser.lastStudyBookmarks,
+    });
+    if (!remoteBm) return;
+    savedBookmarkRef.current = remoteBm;
+    if (!manualVideoChosenRef.current) {
+      if (remoteBm.sectionId) {
+        setSelectedSectionId(remoteBm.sectionId);
+      }
+      if (remoteBm.resourceId) {
+        setSelectedResourceId(remoteBm.resourceId);
+      }
+      if (remoteBm.videoId) {
+        const matchedVid = contentItems.find((i) => i.id === remoteBm.videoId && i.type === 'video');
+        if (matchedVid) {
+          setActiveVideo({
+            ...matchedVid,
+            url: resolveVideoUrl(matchedVid),
+            ...(matchedVid.backupUrl ? { backupUrl: resolveVideoUrl(matchedVid.backupUrl) } : {}),
+          });
+        }
+      }
+    }
+  }, [currentUser.id, resolvedCourseId, currentUser.lastStudyBookmarks]);
 
   // Cache selected IDs whenever they change
   useEffect(() => {
@@ -1047,16 +1185,25 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   // Play Video
   const handleSelectVideo = (vid: ContentItem) => {
     pauseAllVideos();
+    manualVideoChosenRef.current = true;
     setIsShowingIntroOnLeft(false);
+    setLeftStageAttachment(null);
+    setIsVideoAttachmentsExpanded(true);
     setActiveVideo({
       ...vid,
       url: resolveVideoUrl(vid),
       ...(vid.backupUrl ? { backupUrl: resolveVideoUrl(vid.backupUrl) } : {}),
     });
+    persistStudySelection({
+      sectionId: selectedSectionId,
+      resourceId: vid.resourceId || selectedResourceId,
+      videoId: vid.id,
+    });
   };
 
   const watchedSyncTimerRef = React.useRef<number | null>(null);
   const checkedEmptyExamIdsRef = React.useRef<Set<string>>(new Set());
+  const checkedImageRepairExamIdsRef = React.useRef<Set<string>>(new Set());
 
   const scheduleWatchedVideoSync = (videoId: string, watched: boolean) => {
     if (!currentUser.id || currentUser.id.startsWith('tg_')) return;
@@ -1102,39 +1249,44 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
   const [isStartingExam, setIsStartingExam] = useState<boolean>(false);
 
-  // Start Exam with Timed/Untimed preference and System mode ('nimr' | 'standard' | 'blue')
-  const confirmStartExam = async (isTimed: boolean, systemMode: ExamSystemType = selectedExamSystem) => {
-    if (!examToStart) return;
+  // Start Exam directly with explicit parameters (shared by ExamStartOverlay and Left-Stage embedded exam panel)
+  const confirmStartExamDirect = async (
+    targetExam: ContentItem,
+    isTimed: boolean,
+    systemMode: ExamSystemType,
+    examIsDark: boolean,
+    resultMode: 'immediate' | 'my_results'
+  ) => {
     setIsStartingExam(true);
     pauseAllVideos();
 
-    if (examToStart.isExternal && examToStart.url) {
-      window.open(examToStart.url, '_blank');
+    if (targetExam.isExternal && targetExam.url) {
+      window.open(targetExam.url, '_blank');
       setExamToStart(null);
       setExamStartStep(1);
       setIsStartingExam(false);
       return;
     }
 
-    let finalQuestions: ExamQuestion[] = Array.isArray(examToStart.questions) ? [...examToStart.questions] : [];
+    let finalQuestions: ExamQuestion[] = Array.isArray(targetExam.questions) ? [...targetExam.questions] : [];
 
     // 1. Check contentItems in memory and unified localStorage catalog first (0 Firestore reads)
     if (finalQuestions.length === 0) {
-      const matchInState = contentItems.find((i) => i.id === examToStart.id);
+      const matchInState = contentItems.find((i) => i.id === targetExam.id);
       if (matchInState && Array.isArray(matchInState.questions) && matchInState.questions.length > 0) {
         finalQuestions = [...matchInState.questions];
       } else {
-        const matchInLocal = loadCachedContentItems().find((i) => i.id === examToStart.id);
+        const matchInLocal = loadCachedContentItems().find((i) => i.id === targetExam.id);
         if (matchInLocal && Array.isArray(matchInLocal.questions) && matchInLocal.questions.length > 0) {
           finalQuestions = [...matchInLocal.questions];
         }
       }
     }
 
-    // 2. If questions array is still empty in local state, try IndexedDB cache first (0 reads) then Firestore with fast timeout
+    // 2. If questions array is still empty in local state, try IndexedDB cache first (0 reads)
     if (finalQuestions.length === 0) {
       try {
-        const cachedSnap = await getDocFromCache(doc(db, 'content_items', examToStart.id));
+        const cachedSnap = await getDocFromCache(doc(db, 'content_items', targetExam.id));
         if (cachedSnap.exists()) {
           const cachedData = cachedSnap.data();
           if (Array.isArray(cachedData.questions) && cachedData.questions.length > 0) {
@@ -1144,14 +1296,27 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       } catch {}
     }
 
+    // 2b. Check if any question expects an attached image ("انظر الصورة المرفقة" etc.) whose imageUrl is empty
+    const hasMissingExpectedImage =
+      finalQuestions.length > 0 &&
+      finalQuestions.some(
+        (q) =>
+          (!q?.imageUrl || !String(q.imageUrl).trim()) &&
+          /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(String(q?.questionText || ''))
+      );
+
     if (
-      finalQuestions.length === 0 &&
-      !checkedEmptyExamIdsRef.current.has(examToStart.id) &&
+      (finalQuestions.length === 0 || hasMissingExpectedImage) &&
+      !checkedEmptyExamIdsRef.current.has(targetExam.id) &&
+      (!hasMissingExpectedImage || !checkedImageRepairExamIdsRef.current.has(targetExam.id)) &&
       !isQuotaExceededActive()
     ) {
+      if (hasMissingExpectedImage) {
+        checkedImageRepairExamIdsRef.current.add(targetExam.id);
+      }
       try {
-        const fetchPromise = getDoc(doc(db, 'content_items', examToStart.id));
-        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 800));
+        const fetchPromise = getDoc(doc(db, 'content_items', targetExam.id));
+        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 900));
         const snap = (await Promise.race([fetchPromise, timeoutPromise])) as any;
         if (snap && snap.exists && snap.exists()) {
           const data = snap.data();
@@ -1159,23 +1324,23 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             finalQuestions = data.questions;
             setContentItems((prev) => {
               const updated = prev.map((it) =>
-                it.id === examToStart.id ? { ...it, questions: data.questions } : it
+                it.id === targetExam.id ? { ...it, questions: data.questions } : it
               );
               saveCatalogToCache({ contentItems: updated }, { emit: false, markSynced: false });
               return updated;
             });
           } else {
-            checkedEmptyExamIdsRef.current.add(examToStart.id);
+            checkedEmptyExamIdsRef.current.add(targetExam.id);
           }
         } else if (snap) {
-          checkedEmptyExamIdsRef.current.add(examToStart.id);
+          checkedEmptyExamIdsRef.current.add(targetExam.id);
         }
       } catch (err) {
         console.warn('Fast questions fetch finished or timed out:', err);
       }
     }
 
-    // 3. High-yield practice fallback: if exam is still empty, populate practice questions so student is NEVER blocked!
+    // 3. Practice fallback if exam still has 0 questions
     if (finalQuestions.length === 0) {
       finalQuestions = [
         {
@@ -1201,20 +1366,20 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           options: ['7', '6', '8', '5'],
           correctOptionIndex: 0,
           explanation: 'بجمع المعادلتين: 2س = 14 => س = 7.',
-        }
+        },
       ];
     }
 
     const nextExamPayload: ActiveExamPayload = {
-      id: examToStart.id,
-      title: examToStart.title,
+      id: targetExam.id,
+      title: targetExam.title,
       questions: finalQuestions,
       isTimed,
       examSystem: systemMode,
-      examIsDarkMode: selectedExamTheme === 'dark',
-      resultDisplayMode: selectedResultDisplayMode,
-      durationMinutes: examToStart.durationMinutes || 15,
-      targetPercentage: examToStart.targetPercentage || 90,
+      examIsDarkMode: examIsDark,
+      resultDisplayMode: resultMode,
+      durationMinutes: targetExam.durationMinutes || 15,
+      targetPercentage: targetExam.targetPercentage || 90,
     };
     setActiveExam(nextExamPayload);
     setExamToStart(null);
@@ -1225,9 +1390,22 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     });
   };
 
+  // Start Exam from ExamStartOverlay
+  const confirmStartExam = async (isTimed: boolean, systemMode: ExamSystemType = selectedExamSystem) => {
+    if (!examToStart) return;
+    const examDark = (examSystemThemes[systemMode] || 'dark') === 'dark';
+    await confirmStartExamDirect(
+      examToStart,
+      isTimed,
+      systemMode,
+      examDark,
+      selectedResultDisplayMode
+    );
+  };
+
   // Start folder exam from FoldersModal
   const handleStartFolderExam = (folderTitle: string, questions: ExamQuestion[], isTimed: boolean, folderId?: string) => {
-    const resolvedTheme = resolveExamTheme('nimr', isDarkMode);
+    const resolvedTheme = resolveExamTheme('nimr', isDarkMode, currentUser.id, currentUser.preferredExamSystemThemes);
     const nextExamPayload: ActiveExamPayload = {
       id: `folder_${Date.now()}`,
       title: `اختبار ${folderTitle}`,
@@ -1253,16 +1431,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     const matched = contentItems.find((i) => i.id === route.examId && i.type === 'exam');
     if (matched) {
       const defaultSystem: ExamSystemType = 'nimr';
-      const resolved = resolveExamTheme(defaultSystem, isDarkMode);
       setActiveExam(null);
       setExamToStart(matched);
       setExamStartStep(1);
       setSelectedExamSystem(defaultSystem);
-      setSelectedExamTheme(resolved.mode);
-      setIsManualExamTheme(resolved.isManual);
       setSelectedResultDisplayMode('immediate');
     }
-  }, [route, contentItems, activeExam, examToStart, isDarkMode, setActiveExam, setExamToStart]);
+  }, [route, contentItems, activeExam, examToStart, setActiveExam, setExamToStart]);
 
   const effectiveTheme = useMemo(() => {
     return getEffectiveCourseTheme(currentThemeColor, systemSettings.activeTheme, customThemeHex);
@@ -1366,7 +1541,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     return currentSectionResources[0].id;
   }, [currentSectionResources, selectedResourceId]);
 
-  // Keep activeVideo strictly synced to the unlocked effectiveResourceId
+  // Keep activeVideo strictly synced to the unlocked effectiveResourceId while preserving saved bookmark
   useEffect(() => {
     if (!effectiveResourceId) {
       setActiveVideo(null);
@@ -1375,7 +1550,9 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     const vids = contentItems.filter((i) => i.resourceId === effectiveResourceId && i.type === 'video');
     if (vids.length > 0) {
       if (!activeVideo || !vids.some((v) => v.id === activeVideo.id)) {
-        setActiveVideo(vids[0]);
+        const bmVideoId = savedBookmarkRef.current?.videoId;
+        const matchedBookmark = bmVideoId ? vids.find((v) => v.id === bmVideoId) : undefined;
+        setActiveVideo(matchedBookmark || vids[0]);
       }
     } else {
       setActiveVideo(null);
@@ -1417,15 +1594,40 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     [optimisticWatchedVideoIds]
   );
 
-  const handleSelectSection = useCallback((sectionId: string) => {
-    pauseAllVideos();
-    setSelectedSectionId(sectionId);
-  }, []);
+  const handleSelectSection = useCallback(
+    (sectionId: string) => {
+      pauseAllVideos();
+      manualVideoChosenRef.current = true;
+      setLeftStageAttachment(null);
+      setSelectedSectionId(sectionId);
+      const secResources = resources
+        .filter((r) => r.sectionId === sectionId)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      const firstResId = secResources[0]?.id || '';
+      const firstVidId = firstResId
+        ? contentItems.find((i) => i.resourceId === firstResId && i.type === 'video')?.id || ''
+        : '';
+      persistStudySelection({ sectionId, resourceId: firstResId, videoId: firstVidId });
+    },
+    [pauseAllVideos, resources, contentItems, persistStudySelection]
+  );
 
-  const handleSelectResource = useCallback((resourceId: string) => {
-    pauseAllVideos();
-    setSelectedResourceId(resourceId);
-  }, []);
+  const handleSelectResource = useCallback(
+    (resourceId: string) => {
+      pauseAllVideos();
+      manualVideoChosenRef.current = true;
+      setLeftStageAttachment(null);
+      setSelectedResourceId(resourceId);
+      const firstVidId =
+        contentItems.find((i) => i.resourceId === resourceId && i.type === 'video')?.id || '';
+      persistStudySelection({
+        sectionId: selectedSectionId,
+        resourceId,
+        videoId: firstVidId,
+      });
+    },
+    [pauseAllVideos, contentItems, selectedSectionId, persistStudySelection]
+  );
 
   const selectedSectionObj = useMemo(
     () => courseSections.find((s) => s.id === effectiveSectionId),
@@ -1624,6 +1826,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             studentId={currentUser?.id}
             telegramId={currentUser?.telegramId}
             studentEmail={currentUser?.email}
+            activeCourseId={resolvedCourseId}
+            enrolledCourseIds={currentUser?.enrolledCourseIds}
             initialReadIds={currentUser?.readNotificationIds}
             onMarkNotificationsRead={onMarkNotificationsRead}
             isDarkMode={isDarkMode}
@@ -1668,6 +1872,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
             backgroundTheme={backgroundTheme}
             customBackgroundHex={customBackgroundHex}
+            attachmentsPlacement={resolvedPlacement}
+            onSelectAttachmentsPlacement={handleSelectPlacement}
             isDarkMode={isDarkMode}
           />
         </div>
@@ -1909,38 +2115,70 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         </div>
       )}
 
-      {/* Prominent Live Stream Banner */}
-      {systemSettings.liveStream?.isActive && (
-        <div className="px-4 sm:px-6 lg:px-10 pt-4 max-w-[1700px] mx-auto w-full">
-          <div
-            data-preserve-colors="true"
-            className="p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-rose-950 via-purple-950 to-slate-900 border border-rose-500/60 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4"
-          >
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 rounded-xl bg-rose-600 flex items-center justify-center text-white shrink-0">
-                <Tv className="w-6 h-6" />
-              </div>
-              <div className="space-y-0.5">
-                <span className="text-[11px] font-bold text-rose-400">بث مباشر الآن</span>
-                <h2 className="text-lg md:text-2xl font-bold text-white">
-                  {systemSettings.liveStream.title}
-                </h2>
-                <p className="text-xs text-slate-300">بتقديم: {systemSettings.liveStream.hostName}</p>
+      {/* Prominent Live Stream Banner (respects targetCourseId & admin color: green | red) */}
+      {systemSettings.liveStream?.isActive &&
+        (!systemSettings.liveStream.targetCourseId ||
+          systemSettings.liveStream.targetCourseId === 'all' ||
+          systemSettings.liveStream.targetCourseId === resolvedCourseId) && (() => {
+          const isGreenLive = systemSettings.liveStream.color === 'green';
+          return (
+            <div className="px-4 sm:px-6 lg:px-10 pt-4 max-w-[1700px] mx-auto w-full">
+              <div
+                data-preserve-colors="true"
+                className={`p-5 sm:p-6 rounded-2xl border shadow-xl flex flex-col md:flex-row items-center justify-between gap-4 ${
+                  isGreenLive
+                    ? 'bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-900 border-emerald-500/60'
+                    : 'bg-gradient-to-r from-rose-950 via-purple-950 to-slate-900 border-rose-500/60'
+                }`}
+              >
+                <div className="flex items-center gap-4">
+                  <div
+                    className={`w-12 h-12 rounded-xl flex items-center justify-center text-white shrink-0 ${
+                      isGreenLive ? 'bg-emerald-600' : 'bg-rose-600'
+                    }`}
+                  >
+                    <Tv className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`text-[11px] font-bold ${
+                          isGreenLive ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        بث مباشر الآن
+                      </span>
+                      {systemSettings.liveStream.targetCourseId &&
+                        systemSettings.liveStream.targetCourseId !== 'all' && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/10 text-white/90">
+                            {systemSettings.liveStream.targetCourseTitle || activeCourse?.title || 'بث مخصص للكورس'}
+                          </span>
+                        )}
+                    </div>
+                    <h2 className="text-lg md:text-2xl font-bold text-white">
+                      {systemSettings.liveStream.title}
+                    </h2>
+                    <p className="text-xs text-slate-300">بتقديم: {systemSettings.liveStream.hostName}</p>
+                  </div>
+                </div>
+
+                <a
+                  href={systemSettings.liveStream.streamUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`flex items-center gap-2 px-6 py-3 rounded-xl text-white font-bold text-xs md:text-sm transition shrink-0 ${
+                    isGreenLive
+                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                      : 'bg-rose-600 hover:bg-rose-500'
+                  }`}
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>الانضمام للبث المباشر الآن</span>
+                </a>
               </div>
             </div>
-
-            <a
-              href={systemSettings.liveStream.streamUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-2 px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs md:text-sm transition shrink-0"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>الانضمام للبث المباشر الآن</span>
-            </a>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       {/* If waiting for catalog due to quota on a new device, or Course has no sections/content yet */}
       {isWaitingForCatalogDueToQuota && onRetryCatalogSync && courseSections.length === 0 && courseContentItems.length === 0 ? (
@@ -2196,6 +2434,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         type="button"
                         onClick={() => {
                           pauseAllVideos();
+                          setLeftStageAttachment(null);
                           setIsShowingIntroOnLeft(true);
                           const leftEl = document.getElementById('left-video-player-container');
                           if (leftEl) {
@@ -2414,20 +2653,161 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           {resourceVideos.length === 0 ? (
                             <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noVideosMsg}</div>
                           ) : (
-                            resourceVideos.map((v, vIdx) => (
-                              <MemoVideoRow
-                                key={v.id}
-                                video={v}
-                                idx={vIdx}
-                                isWatched={optimisticWatchedVideoSet.has(v.id)}
-                                isCurrent={activeVideo?.id === v.id}
-                                isDarkMode={isDarkMode}
-                                bgSurface={bgSurface}
-                                primaryColor={activeTheme?.primary}
-                                accentColor={activeTheme?.accent}
-                                onSelect={handleSelectVideo}
-                              />
-                            ))
+                            resourceVideos.map((v, vIdx) => {
+                              const isCurrentVideo = activeVideo?.id === v.id;
+                              const showInsideButtonTree =
+                                resolvedPlacement === 'inside_button' &&
+                                isCurrentVideo &&
+                                (linkedExams.length > 0 || linkedFiles.length > 0);
+                              return (
+                                <div key={v.id} className="space-y-1.5">
+                                  <MemoVideoRow
+                                    video={v}
+                                    idx={vIdx}
+                                    isWatched={optimisticWatchedVideoSet.has(v.id)}
+                                    isCurrent={isCurrentVideo}
+                                    isDarkMode={isDarkMode}
+                                    bgSurface={bgSurface}
+                                    primaryColor={activeTheme?.primary}
+                                    accentColor={activeTheme?.accent}
+                                    onSelect={handleSelectVideo}
+                                  />
+
+                                  {/* INSIDE-BUTTON MODE: Shows "الاختبار" then below it "الملف" under video name with "طي / نزول" toggle */}
+                                  {showInsideButtonTree && (
+                                    <div
+                                      className={`mr-3 pr-3 border-r-2 space-y-2 py-1 ${
+                                        isDarkMode ? 'border-slate-700' : 'border-slate-300'
+                                      }`}
+                                    >
+                                      {/* Collapse / Expand Toggle ("طي / نزول") — Strictly visible ONLY in inside_button mode */}
+                                      <button
+                                        type="button"
+                                        onClick={() => setIsVideoAttachmentsExpanded((prev) => !prev)}
+                                        className={`w-full px-3 py-1.5 rounded-xl border text-[11px] font-black flex items-center justify-between gap-2 transition cursor-pointer ${
+                                          isDarkMode
+                                            ? 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                                            : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/70'
+                                        }`}
+                                      >
+                                        <span className="inline-flex items-center gap-1.5">
+                                          <Layers className="w-3.5 h-3.5 text-amber-500" />
+                                          <span>
+                                            {isVideoAttachmentsExpanded
+                                              ? 'طي الملحقات'
+                                              : 'نزول الملحقات'}
+                                          </span>
+                                          <span className="text-[10px] opacity-75 tabular-nums">
+                                            ({linkedExams.length + linkedFiles.length})
+                                          </span>
+                                        </span>
+                                        {isVideoAttachmentsExpanded ? (
+                                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                                        ) : (
+                                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                                        )}
+                                      </button>
+
+                                      {isVideoAttachmentsExpanded && (
+                                        <div className="space-y-1.5">
+                                          {/* 1. "الاختبار" rows first */}
+                                          {linkedExams.map((linkedEx) => {
+                                            const isSelectedInLeft =
+                                              leftStageAttachment?.kind === 'exam' &&
+                                              leftStageAttachment.item.id === linkedEx.id;
+                                            return (
+                                              <button
+                                                key={linkedEx.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  pauseAllVideos();
+                                                  setIsShowingIntroOnLeft(false);
+                                                  setLeftStageAttachment({ kind: 'exam', item: linkedEx });
+                                                  const el = document.getElementById('left-video-player-container');
+                                                  if (el && window.innerWidth < 1024) {
+                                                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                                  }
+                                                }}
+                                                className={`w-full px-3 py-2.5 rounded-xl border text-right flex items-center justify-between gap-2 transition cursor-pointer ${
+                                                  isSelectedInLeft
+                                                    ? isDarkMode
+                                                      ? 'bg-amber-500/20 border-amber-400 text-amber-200 ring-1 ring-amber-400/40'
+                                                      : 'bg-amber-50 border-amber-500 text-amber-950 ring-1 ring-amber-500/30'
+                                                    : isDarkMode
+                                                    ? 'bg-[#0b1120]/90 border-slate-800 hover:border-amber-500/50 text-slate-200'
+                                                    : 'bg-white border-slate-200 hover:border-amber-400 text-slate-900 shadow-2xs'
+                                                }`}
+                                              >
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                  <span className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-500 flex items-center justify-center shrink-0">
+                                                    <Award className="w-3.5 h-3.5" />
+                                                  </span>
+                                                  <div className="min-w-0">
+                                                    <span className="text-[10px] font-black text-amber-500 block leading-none mb-0.5">
+                                                      الاختبار
+                                                    </span>
+                                                    <span className="text-xs font-extrabold truncate block">
+                                                      {linkedEx.title}
+                                                    </span>
+                                                  </div>
+                                                </div>
+                                                <ChevronLeft className="w-4 h-4 shrink-0 text-amber-500" />
+                                              </button>
+                                            );
+                                          })}
+
+                                          {/* 2. Directly below "الاختبار": "الملف" rows */}
+                                          {linkedFiles.map((linkedFl) => {
+                                            const isSelectedInLeft =
+                                              leftStageAttachment?.kind === 'file' &&
+                                              leftStageAttachment.item.id === linkedFl.id;
+                                            return (
+                                              <button
+                                                key={linkedFl.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  pauseAllVideos();
+                                                  setIsShowingIntroOnLeft(false);
+                                                  setLeftStageAttachment({ kind: 'file', item: linkedFl });
+                                                  const el = document.getElementById('left-video-player-container');
+                                                  if (el && window.innerWidth < 1024) {
+                                                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                                  }
+                                                }}
+                                                className={`w-full px-3 py-2.5 rounded-xl border text-right flex items-center justify-between gap-2 transition cursor-pointer ${
+                                                  isSelectedInLeft
+                                                    ? isDarkMode
+                                                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 ring-1 ring-emerald-400/40'
+                                                      : 'bg-emerald-50 border-emerald-500 text-emerald-950 ring-1 ring-emerald-500/30'
+                                                    : isDarkMode
+                                                    ? 'bg-[#0b1120]/90 border-slate-800 hover:border-emerald-500/50 text-slate-200'
+                                                    : 'bg-white border-slate-200 hover:border-emerald-400 text-slate-900 shadow-2xs'
+                                                }`}
+                                              >
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                  <span className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 flex items-center justify-center shrink-0">
+                                                    <FileText className="w-3.5 h-3.5" />
+                                                  </span>
+                                                  <div className="min-w-0">
+                                                    <span className="text-[10px] font-black text-emerald-500 block leading-none mb-0.5">
+                                                      الملف
+                                                    </span>
+                                                    <span className="text-xs font-extrabold truncate block">
+                                                      {linkedFl.title || linkedFl.fileName || 'ملف الشرح والملخص'}
+                                                    </span>
+                                                  </div>
+                                                </div>
+                                                <ChevronLeft className="w-4 h-4 shrink-0 text-emerald-500" />
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })
                           )}
                         </div>
                       )}
@@ -2582,6 +2962,418 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       </div>
                     )}
                   </div>
+                ) : resolvedPlacement === 'inside_button' && leftStageAttachment ? (
+                  leftStageAttachment.kind === 'exam' ? (() => {
+                    const exItem = leftStageAttachment.item;
+                    const activeSysMode = examSystemThemes[leftExamSystem] || 'dark';
+                    const activeSysLabel =
+                      leftExamSystem === 'nimr'
+                        ? t.examSystemNimrTitle
+                        : leftExamSystem === 'blue'
+                        ? t.examSystemBlueTitle
+                        : t.examSystemStandardTitle;
+                    return (
+                      <div
+                        data-bg-surface={bgSurface?.tone}
+                        style={
+                          bgSurface
+                            ? {
+                                backgroundColor: bgSurface.menuBg,
+                                borderColor: bgSurface.menuBorder,
+                                color: bgSurface.textPrimary,
+                                backdropFilter: 'blur(12px)',
+                              }
+                            : undefined
+                        }
+                        className={`rounded-2xl border overflow-hidden p-4 md:p-6 space-y-5 transition-all ${
+                          bgSurface
+                            ? ''
+                            : isDarkMode
+                            ? 'bg-[#0f1623] border-amber-500/35'
+                            : 'bg-white border-amber-200 shadow-sm'
+                        }`}
+                      >
+                        {/* Header Strip */}
+                        <div
+                          className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border ${
+                            isDarkMode ? 'bg-[#0b1120] border-amber-500/25' : 'bg-amber-50/70 border-amber-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div
+                              data-preserve-colors="true"
+                              className="w-10 h-10 rounded-xl bg-amber-500 flex items-center justify-center text-slate-950 shrink-0 shadow-sm"
+                            >
+                              <Award className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-[11px] font-black text-amber-500 block">
+                                تفاصيل الاختبار المربوط بالفيديو
+                              </span>
+                              <h2 className={`text-base sm:text-xl font-black leading-snug ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                                {exItem.title}
+                              </h2>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setLeftStageAttachment(null)}
+                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer shrink-0 ${
+                              isDarkMode
+                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                                : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            <span>العودة للفيديو</span>
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        {/* Stats Summary Strip */}
+                        <div className="grid grid-cols-3 gap-3">
+                          <div className={`p-3 rounded-xl border text-center ${isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                            <div className="text-[11px] font-bold text-slate-400">عدد الأسئلة</div>
+                            <div className={`text-lg font-black tabular-nums mt-0.5 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                              {exItem.questions?.length || 0} سؤال
+                            </div>
+                          </div>
+                          <div className={`p-3 rounded-xl border text-center ${isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                            <div className="text-[11px] font-bold text-slate-400">المدة الزمنية</div>
+                            <div className={`text-lg font-black tabular-nums mt-0.5 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                              {exItem.durationMinutes || 15} دقيقة
+                            </div>
+                          </div>
+                          <div className={`p-3 rounded-xl border text-center ${isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                            <div className="text-[11px] font-bold text-slate-400">الهدف المطلوب</div>
+                            <div className="text-lg font-black tabular-nums mt-0.5 text-emerald-500">
+                              %{exItem.targetPercentage || 90}
+                            </div>
+                          </div>
+                        </div>
+
+                        {exItem.description && (
+                          <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                            {exItem.description}
+                          </p>
+                        )}
+
+                        {/* Quick Per-System Selector with Independent Dark/Light Switch */}
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-xs font-black ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                              اختر نظام الاختبار ومظهره المستقل:
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenExamPrompt(exItem)}
+                              className="text-[11px] font-black text-sky-500 hover:underline cursor-pointer"
+                            >
+                              عرض الواجهة الموسعة للأنظمة ↗
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            {(['nimr', 'blue', 'standard'] as const).map((sysId) => {
+                              const sysDark = (examSystemThemes[sysId] || 'dark') === 'dark';
+                              const active = leftExamSystem === sysId;
+                              const title =
+                                sysId === 'nimr'
+                                  ? t.examSystemNimrTitle
+                                  : sysId === 'blue'
+                                  ? t.examSystemBlueTitle
+                                  : t.examSystemStandardTitle;
+                              return (
+                                <div
+                                  key={sysId}
+                                  className={`rounded-xl border p-2.5 space-y-2 transition ${
+                                    active
+                                      ? isDarkMode
+                                        ? 'bg-slate-900 border-amber-400 ring-1 ring-amber-400/30'
+                                        : 'bg-amber-50/40 border-amber-500 ring-1 ring-amber-500/20'
+                                      : isDarkMode
+                                      ? 'bg-[#0b1120] border-slate-800'
+                                      : 'bg-slate-50 border-slate-200'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setLeftExamSystem(sysId)}
+                                      className={`text-xs font-black truncate cursor-pointer ${
+                                        active
+                                          ? isDarkMode
+                                            ? 'text-amber-300'
+                                            : 'text-amber-900'
+                                          : isDarkMode
+                                          ? 'text-slate-200'
+                                          : 'text-slate-800'
+                                      }`}
+                                    >
+                                      {title}
+                                    </button>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectExamThemeForSystem(sysId, 'dark')}
+                                        className={`p-1 rounded-md border cursor-pointer ${
+                                          sysDark
+                                            ? 'bg-slate-800 border-slate-600 text-amber-300'
+                                            : 'border-transparent text-slate-400'
+                                        }`}
+                                        title="ليلي"
+                                      >
+                                        <Moon className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSelectExamThemeForSystem(sysId, 'light')}
+                                        className={`p-1 rounded-md border cursor-pointer ${
+                                          !sysDark
+                                            ? 'bg-white border-slate-300 text-amber-600 shadow-2xs'
+                                            : 'border-transparent text-slate-400'
+                                        }`}
+                                        title="نهاري"
+                                      >
+                                        <Sun className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setLeftExamSystem(sysId)}
+                                    className={`w-full py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                                      active
+                                        ? 'bg-amber-500 text-slate-950'
+                                        : isDarkMode
+                                        ? 'bg-slate-800 text-slate-300'
+                                        : 'bg-white border border-slate-200 text-slate-700'
+                                    }`}
+                                  >
+                                    {active ? 'مُحدد ✓' : 'تحديد'}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Result Display Mode Switch */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setLeftExamResultMode('immediate')}
+                            className={`px-3.5 py-2.5 rounded-xl border text-right text-xs font-bold transition cursor-pointer ${
+                              leftExamResultMode === 'immediate'
+                                ? isDarkMode
+                                  ? 'bg-sky-500/15 border-sky-400 text-sky-200'
+                                  : 'bg-blue-50 border-blue-600 text-blue-900'
+                                : isDarkMode
+                                ? 'bg-[#0b1120] border-slate-800 text-slate-300'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {t.examResultImmediateTitle}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLeftExamResultMode('my_results')}
+                            className={`px-3.5 py-2.5 rounded-xl border text-right text-xs font-bold transition cursor-pointer ${
+                              leftExamResultMode === 'my_results'
+                                ? isDarkMode
+                                  ? 'bg-emerald-500/15 border-emerald-400 text-emerald-200'
+                                  : 'bg-emerald-50 border-emerald-600 text-emerald-900'
+                                : isDarkMode
+                                ? 'bg-[#0b1120] border-slate-800 text-slate-300'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {t.examResultMyResultsTitle}
+                          </button>
+                        </div>
+
+                        {/* Primary Enter Exam Action Buttons */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                          <button
+                            type="button"
+                            disabled={isStartingExam}
+                            onClick={() =>
+                              confirmStartExamDirect(
+                                exItem,
+                                true,
+                                leftExamSystem,
+                                activeSysMode === 'dark',
+                                leftExamResultMode
+                              )
+                            }
+                            data-preserve-colors="true"
+                            className="py-3.5 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-md cursor-pointer disabled:opacity-60"
+                          >
+                            <Clock className="w-4 h-4" />
+                            <span>
+                              {isStartingExam
+                                ? 'جاري الدخول...'
+                                : `${t.startTimedExamPrefix} (${activeSysLabel})`}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isStartingExam}
+                            onClick={() =>
+                              confirmStartExamDirect(
+                                exItem,
+                                false,
+                                leftExamSystem,
+                                activeSysMode === 'dark',
+                                leftExamResultMode
+                              )
+                            }
+                            data-preserve-colors="true"
+                            className="py-3.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-md cursor-pointer disabled:opacity-60"
+                          >
+                            <Sparkles className="w-4 h-4" />
+                            <span>
+                              {isStartingExam
+                                ? 'جاري الدخول...'
+                                : `${t.startUntimedExamPrefix} (${activeSysLabel})`}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })() : (() => {
+                    const flItem = leftStageAttachment.item;
+                    const fileLink = flItem.url || flItem.fileData;
+                    return (
+                      <div
+                        data-bg-surface={bgSurface?.tone}
+                        style={
+                          bgSurface
+                            ? {
+                                backgroundColor: bgSurface.menuBg,
+                                borderColor: bgSurface.menuBorder,
+                                color: bgSurface.textPrimary,
+                                backdropFilter: 'blur(12px)',
+                              }
+                            : undefined
+                        }
+                        className={`rounded-2xl border overflow-hidden p-4 md:p-6 space-y-5 transition-all ${
+                          bgSurface
+                            ? ''
+                            : isDarkMode
+                            ? 'bg-[#0f1623] border-emerald-500/35'
+                            : 'bg-white border-emerald-200 shadow-sm'
+                        }`}
+                      >
+                        <div
+                          className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border ${
+                            isDarkMode ? 'bg-[#0b1120] border-emerald-500/25' : 'bg-emerald-50/70 border-emerald-200'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div
+                              data-preserve-colors="true"
+                              className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center text-white shrink-0 shadow-sm"
+                            >
+                              <FileText className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-[11px] font-black text-emerald-500 block">
+                                تفاصيل الملف المرفق بالفيديو
+                              </span>
+                              <h2 className={`text-base sm:text-xl font-black leading-snug ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                                {flItem.title || flItem.fileName || 'ملف الشرح والملخص'}
+                              </h2>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setLeftStageAttachment(null)}
+                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer shrink-0 ${
+                              isDarkMode
+                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                                : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-200'
+                            }`}
+                          >
+                            <span>العودة للفيديو</span>
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div
+                          className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${
+                            isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                            <span className={isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}>
+                              ملف جاهز للحل والكتابة والتصفح الفوري
+                            </span>
+                            <span
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] tabular-nums ${
+                                isDarkMode
+                                  ? 'bg-slate-900 border-slate-700 text-slate-300'
+                                  : 'bg-white border-slate-300 text-slate-700'
+                              }`}
+                            >
+                              {flItem.fileSize || 'PDF / مرفق'}
+                            </span>
+                          </div>
+                          <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                            {flItem.description ||
+                              'يمكنك فتح الملف والكتابة عليه مباشرة داخل المنصة مع حفظ ملاحظاتك تلقائياً، أو تحميله وفتحه في نافذة مستقلة.'}
+                          </p>
+                        </div>
+
+                        {fileLink ? (
+                          <div className="flex flex-wrap items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setViewingFile(flItem)}
+                              data-preserve-colors="true"
+                              className="flex-1 min-w-[220px] py-3.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-md cursor-pointer"
+                            >
+                              <BookOpen className="w-4 h-4" />
+                              <span>الدخول للملف والكتابة والحل داخله</span>
+                            </button>
+
+                            <a
+                              href={fileLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={`py-3.5 px-4 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                isDarkMode
+                                  ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                  : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                              }`}
+                            >
+                              <ExternalLink className="w-4 h-4" />
+                              <span>فتح خارجياً</span>
+                            </a>
+
+                            <a
+                              href={fileLink}
+                              download={flItem.fileName || 'document.pdf'}
+                              className={`py-3.5 px-4 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                isDarkMode
+                                  ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-emerald-300'
+                                  : 'bg-white hover:bg-slate-100 border-slate-300 text-emerald-700'
+                              }`}
+                            >
+                              <Download className="w-4 h-4" />
+                              <span>تحميل</span>
+                            </a>
+                          </div>
+                        ) : (
+                          <div className="p-4 rounded-xl bg-slate-800/40 text-center text-xs font-bold text-slate-400">
+                            الملف غير متاح للتحميل حالياً.
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
                 ) : (() => {
                   if (!activeVideoItem) {
                     return (
@@ -2814,26 +3606,32 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     />
                   </div>
 
-                  {/* ================= الملحقات المربوطة بالفيديو — بطاقات متناسقة ومريحة للعين ================= */}
-                  {(linkedExams.length > 0 || linkedFiles.length > 0) && (
+                  {/* ================= الملحقات المربوطة بالفيديو (وضع تحت الفيديو — تصميم متجدد بدون زر طي) ================= */}
+                  {resolvedPlacement === 'below_video' && (linkedExams.length > 0 || linkedFiles.length > 0) && (
                     <div
-                      className={`pt-4 mt-1 border-t space-y-3.5 ${
+                      className={`pt-4 mt-2 border-t space-y-4 ${
                         isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90'
                       }`}
                     >
-                      {/* Header Row */}
-                      <div className="flex flex-wrap items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-2.5">
+                      {/* Creative Studio Header with Geometric Accent */}
+                      <div
+                        className={`rounded-2xl border p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 relative overflow-hidden ${
+                          isDarkMode
+                            ? 'bg-gradient-to-l from-[#0f192d] via-[#0d1424] to-[#111b2e] border-slate-700/80'
+                            : 'bg-gradient-to-l from-slate-50 via-white to-blue-50/40 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 relative z-10">
                           <div
                             data-preserve-colors="true"
-                            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-sm"
+                            className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md"
                             style={{
                               background: `linear-gradient(135deg, ${activeTheme?.primary || '#2563eb'}, ${
-                                activeTheme?.secondary || activeTheme?.primary || '#1d4ed8'
+                                activeTheme?.accent || activeTheme?.secondary || '#1d4ed8'
                               })`,
                             }}
                           >
-                            <Layers className="w-4 h-4 text-white" />
+                            <Layers className="w-5 h-5 text-white" />
                           </div>
                           <div>
                             <h3
@@ -2841,21 +3639,23 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                 isDarkMode ? 'text-white' : 'text-slate-950'
                               }`}
                             >
-                              الملحقات المربوطة بهذا الفيديو
+                              محطة التطبيق والملخصات للدرس
                             </h3>
                             <p
                               className={`text-[11px] font-medium ${
                                 isDarkMode ? 'text-slate-400' : 'text-slate-600'
                               }`}
                             >
-                              اختبارات تطبيقية وملخصات مخصصة لتثبيت فهم الدرس
+                              ابدأ التدريب التفاعلي أو افتح ملف الشرح لتثبيت كل فكرة فوراً
                             </p>
                           </div>
                         </div>
 
                         <div
-                          className={`flex items-center gap-2 text-[11px] font-bold tabular-nums ${
-                            isDarkMode ? 'text-slate-300' : 'text-slate-700'
+                          className={`flex items-center gap-2.5 text-[11px] font-black tabular-nums relative z-10 px-3 py-1.5 rounded-xl border ${
+                            isDarkMode
+                              ? 'bg-slate-900/80 border-slate-700/80 text-slate-200'
+                              : 'bg-white border-slate-200 text-slate-800 shadow-2xs'
                           }`}
                         >
                           {linkedExams.length > 0 && (
@@ -2888,30 +3688,38 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         </div>
                       </div>
 
-                      {/* Responsive Calm Bento Grid */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                        {/* ================= بطاقات الاختبارات المربوطة ================= */}
+                      {/* Responsive Architectural Bento Cards */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* بطاقات الاختبارات المربوطة */}
                         {linkedExams.map((linkedEx) => {
                           const needsLightCtaText = !linkedExamTheme.button.includes('text-slate-950');
                           return (
                             <div
                               key={linkedEx.id}
                               style={linkedExamTheme.cardStyle}
-                              className={`raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
+                              className={`raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-200 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
                             >
-                              {/* Subtle Soft Corner Aura (Eye-Friendly) */}
+                              {/* Top Colored Structural Bar */}
                               <div
-                                data-transparent-overlay="true"
-                                aria-hidden="true"
+                                className="absolute top-0 left-0 right-0 h-1"
                                 style={{
-                                  background: `radial-gradient(circle at 0% 0%, ${
+                                  background: `linear-gradient(90deg, ${
                                     activeTheme?.accent || activeTheme?.primary || '#f59e0b'
-                                  }1a, transparent 62%)`,
+                                  }, transparent)`,
                                 }}
-                                className="pointer-events-none absolute inset-0"
                               />
 
-                              <div className="relative z-10 space-y-3">
+                              {/* Subtle Corner Geometric SVG Motif */}
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 120 120"
+                                className="pointer-events-none absolute -bottom-5 -left-5 w-28 h-28 opacity-[0.07] text-amber-400"
+                              >
+                                <circle cx="60" cy="60" r="46" fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray="6 6" />
+                                <polygon points="60,22 92,82 28,82" fill="none" stroke="currentColor" strokeWidth="2" />
+                              </svg>
+
+                              <div className="relative z-10 space-y-3 pt-1">
                                 <div className="flex items-start justify-between gap-3">
                                   <div className="flex items-center gap-3 min-w-0">
                                     <div
@@ -2951,8 +3759,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   <span
                                     className={`text-[10px] font-black px-2 py-1 rounded-lg border shrink-0 tabular-nums ${
                                       isDarkMode
-                                        ? 'bg-slate-900/70 border-slate-700/80 text-slate-200'
-                                        : 'bg-white/85 border-slate-200 text-slate-700'
+                                        ? 'bg-slate-900/80 border-slate-700 text-amber-300'
+                                        : 'bg-white border-slate-200 text-amber-800'
                                     }`}
                                   >
                                     الهدف {linkedEx.targetPercentage || 90}%
@@ -3008,7 +3816,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           );
                         })}
 
-                        {/* ================= بطاقات الملفات المربوطة ================= */}
+                        {/* بطاقات الملفات المربوطة */}
                         {linkedFiles.map((linkedFl) => {
                           const fileLink = linkedFl.url || linkedFl.fileData;
                           const needsLightFileCtaText = !linkedFileTheme.button.includes('text-slate-950');
@@ -3024,23 +3832,30 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                     }
                                   : undefined
                               }
-                              className={`raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5 group relative overflow-hidden ${
+                              className={`raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-200 group relative overflow-hidden ${
                                 fileLink ? 'cursor-pointer' : ''
                               } ${linkedFileTheme.cardBg}`}
                             >
-                              {/* Subtle Soft Corner Aura (Eye-Friendly) */}
                               <div
-                                data-transparent-overlay="true"
-                                aria-hidden="true"
+                                className="absolute top-0 left-0 right-0 h-1"
                                 style={{
-                                  background: `radial-gradient(circle at 0% 0%, ${
+                                  background: `linear-gradient(90deg, ${
                                     activeTheme?.primary || '#10b981'
-                                  }1a, transparent 62%)`,
+                                  }, transparent)`,
                                 }}
-                                className="pointer-events-none absolute inset-0"
                               />
 
-                              <div className="relative z-10 space-y-3">
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 120 120"
+                                className="pointer-events-none absolute -bottom-5 -left-5 w-28 h-28 opacity-[0.07] text-emerald-400"
+                              >
+                                <rect x="26" y="20" width="68" height="80" rx="10" fill="none" stroke="currentColor" strokeWidth="2.5" />
+                                <line x1="40" y1="45" x2="80" y2="45" stroke="currentColor" strokeWidth="2.5" />
+                                <line x1="40" y1="62" x2="72" y2="62" stroke="currentColor" strokeWidth="2.5" />
+                              </svg>
+
+                              <div className="relative z-10 space-y-3 pt-1">
                                 <div className="flex items-start justify-between gap-3">
                                   <div className="flex items-center gap-3 min-w-0">
                                     <div
@@ -3065,7 +3880,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                         }`}
                                       >
                                         <CheckCircle className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                                        <span>جاهز للقراءة والتحميل</span>
+                                        <span>جاهز للقراءة والكتابة والتحميل</span>
                                       </div>
                                     </div>
                                   </div>
@@ -3073,8 +3888,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   <span
                                     className={`text-[10px] font-black px-2 py-1 rounded-lg border shrink-0 tabular-nums ${
                                       isDarkMode
-                                        ? 'bg-slate-900/70 border-slate-700/80 text-slate-200'
-                                        : 'bg-white/85 border-slate-200 text-slate-700'
+                                        ? 'bg-slate-900/80 border-slate-700 text-emerald-300'
+                                        : 'bg-white border-slate-200 text-emerald-800'
                                     }`}
                                   >
                                     {linkedFl.fileSize || 'PDF'}
@@ -3128,7 +3943,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                       download={linkedFl.fileName || 'document.pdf'}
                                       onClick={(e) => e.stopPropagation()}
                                       style={linkedFileTheme.badgeStyle}
-                                      className={`py-2 px-3 rounded-xl border transition flex items-center justify-center gap-1 shrink-0 cursor-pointer font-black text-xs whitespace-nowrap hover:scale-[1.03] ${
+                                      className={`py-2 px-3 rounded-xl border transition flex items-center justify-center gap-1 shrink-0 cursor-pointer font-black text-xs whitespace-nowrap ${
                                         isDarkMode
                                           ? `bg-slate-900/90 hover:bg-slate-800 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
                                           : `bg-white hover:bg-slate-100 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
@@ -3194,7 +4009,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         />
       </div>
 
-      {/* Full-Screen Modern Exam System Selector + Dark/Light Theme Switch */}
+      {/* Full-Screen Modern Exam System Selector + Per-System Dark/Light Theme Switch */}
       {isMatchingExamToStart && examToStart && (
         <ExamStartOverlay
           exam={examToStart}
@@ -3202,9 +4017,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           setStep={setExamStartStep}
           selectedSystem={selectedExamSystem}
           onSelectSystem={handleSelectExamSystem}
-          examTheme={selectedExamTheme}
-          isManualTheme={isManualExamTheme}
-          onSelectTheme={handleSelectExamTheme}
+          systemThemes={examSystemThemes}
+          onSelectSystemTheme={handleSelectExamThemeForSystem}
           resultDisplayMode={selectedResultDisplayMode}
           onSelectResultDisplayMode={setSelectedResultDisplayMode}
           isStartingExam={isStartingExam}
@@ -3217,92 +4031,86 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         />
       )}
 
-      {/* احصائياتي Modal */}
+      {/* احصائياتي Modal (Immediate Instant Open) */}
       {showStatsModal && (
-        <Suspense fallback={null}>
-          <StatsModal
-            isOpen={showStatsModal}
-            onClose={() => navigateBack(courseFallbackPath)}
-            currentUser={currentUser}
-            isDarkMode={isDarkMode}
-            items={contentItems}
-            sections={sections}
-            resources={resources}
-            watchedVideoIds={optimisticWatchedVideoIds}
-            onSelectVideo={(videoItem) => {
-              const res = resources.find((r) => r.id === videoItem.resourceId);
-              if (res) {
-                setSelectedSectionId(res.sectionId);
-                setSelectedResourceId(res.id);
-              }
-              handleSelectVideo(videoItem);
-              navigateTo(getCourseRoutePath(resolvedCourseId, 'videos', false));
-            }}
-          />
-        </Suspense>
+        <StatsModal
+          isOpen={showStatsModal}
+          onClose={() => navigateBack(courseFallbackPath)}
+          currentUser={currentUser}
+          isDarkMode={isDarkMode}
+          items={contentItems}
+          sections={sections}
+          resources={resources}
+          watchedVideoIds={optimisticWatchedVideoIds}
+          onSelectVideo={(videoItem) => {
+            const res = resources.find((r) => r.id === videoItem.resourceId);
+            if (res) {
+              setSelectedSectionId(res.sectionId);
+              setSelectedResourceId(res.id);
+            }
+            handleSelectVideo(videoItem);
+            navigateTo(getCourseRoutePath(resolvedCourseId, 'videos', false));
+          }}
+        />
       )}
 
-      {/* مجلداتي Modal */}
+      {/* مجلداتي Modal (Immediate Instant Open) */}
       {showFoldersModal && (
         <ErrorBoundary
           fallbackTitle="تعذر عرض نافذة المجلدات"
           onReset={() => navigateBack(courseFallbackPath)}
         >
-          <Suspense fallback={null}>
-            <FoldersModal
-              isOpen={showFoldersModal}
-              onClose={() => navigateBack(courseFallbackPath)}
-              currentUser={currentUser}
-              onStartFolderExam={handleStartFolderExam}
-              isDarkMode={isDarkMode}
-              courseId={activeCourse?.id || 'course_default_1'}
-              courseTitle={activeCourse?.title}
-              logoUrl={systemSettings.logoUrl}
-            />
-          </Suspense>
+          <FoldersModal
+            isOpen={showFoldersModal}
+            onClose={() => navigateBack(courseFallbackPath)}
+            currentUser={currentUser}
+            onStartFolderExam={handleStartFolderExam}
+            isDarkMode={isDarkMode}
+            courseId={activeCourse?.id || 'course_default_1'}
+            courseTitle={activeCourse?.title}
+            logoUrl={systemSettings.logoUrl}
+          />
         </ErrorBoundary>
       )}
 
-      {/* المميزات Modal */}
+      {/* المميزات Modal (Immediate Instant Open) */}
       {showFeaturesModal && (
-        <Suspense fallback={null}>
-          <FeaturesModal
-            isOpen={showFeaturesModal}
-            onClose={() => navigateBack(courseFallbackPath)}
-            currentUser={currentUser}
-            systemSettings={{
-              ...systemSettings,
-              features: effectiveFeatures,
-              introLesson: effectiveIntroLesson,
-            }}
-            courseTitle={activeCourse?.title}
-            courseId={activeCourse?.id}
-            featuresConfig={effectiveFeatures}
-            isDarkMode={isDarkMode}
-            sections={courseSections}
-            resources={courseResources}
-            contentItems={courseContentItems}
-            initialView={featuresInitialView}
-            onStartDiagnosticExam={(examData) => {
-              pauseAllVideos();
-              const diagExam: ActiveExamPayload = {
-                id: `diag_${Date.now()}`,
-                title: examData.title,
-                questions: examData.questions,
-                isTimed: examData.isTimed,
-                durationMinutes: examData.durationMinutes,
-                targetPercentage: examData.targetPercentage || 85,
-              };
-              setExamToStart(null);
-              setActiveExam(diagExam);
-              navigateTo(`/exam/${encodeURIComponent(diagExam.id)}`);
-            }}
-            onSelectExam={(exam) => {
-              pauseAllVideos();
-              handleOpenExamPrompt(exam);
-            }}
-          />
-        </Suspense>
+        <FeaturesModal
+          isOpen={showFeaturesModal}
+          onClose={() => navigateBack(courseFallbackPath)}
+          currentUser={currentUser}
+          systemSettings={{
+            ...systemSettings,
+            features: effectiveFeatures,
+            introLesson: effectiveIntroLesson,
+          }}
+          courseTitle={activeCourse?.title}
+          courseId={activeCourse?.id}
+          featuresConfig={effectiveFeatures}
+          isDarkMode={isDarkMode}
+          sections={courseSections}
+          resources={courseResources}
+          contentItems={courseContentItems}
+          initialView={featuresInitialView}
+          onStartDiagnosticExam={(examData) => {
+            pauseAllVideos();
+            const diagExam: ActiveExamPayload = {
+              id: `diag_${Date.now()}`,
+              title: examData.title,
+              questions: examData.questions,
+              isTimed: examData.isTimed,
+              durationMinutes: examData.durationMinutes,
+              targetPercentage: examData.targetPercentage || 85,
+            };
+            setExamToStart(null);
+            setActiveExam(diagExam);
+            navigateTo(`/exam/${encodeURIComponent(diagExam.id)}`);
+          }}
+          onSelectExam={(exam) => {
+            pauseAllVideos();
+            handleOpenExamPrompt(exam);
+          }}
+        />
       )}
 
       {/* ================= FULL-SCREEN THEATER: الحصة التعريفية ================= */}
@@ -3528,15 +4336,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
       {/* ================= MODAL: VIEW & PRINT OFFICIAL CERTIFICATE ================= */}
       {currentUser.certificateIssued && showCertificateModal && (
-        <Suspense fallback={null}>
-          <CertificateModal
-            isOpen={showCertificateModal}
-            onClose={() => navigateBack(courseFallbackPath)}
-            certificate={currentUser.certificateIssued}
-            logoUrl={systemSettings.logoUrl}
-            primaryColor={activeTheme?.primary || '#2563eb'}
-          />
-        </Suspense>
+        <CertificateModal
+          isOpen={showCertificateModal}
+          onClose={() => navigateBack(courseFallbackPath)}
+          certificate={currentUser.certificateIssued}
+          logoUrl={systemSettings.logoUrl}
+          primaryColor={activeTheme?.primary || '#2563eb'}
+        />
       )}
 
       {/* ================= FILE OPEN CHOICE & INTERACTIVE FILE VIEWER ================= */}

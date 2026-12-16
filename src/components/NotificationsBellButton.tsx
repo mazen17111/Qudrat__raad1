@@ -108,16 +108,32 @@ export function getNotificationColorMeta(color?: string): NotificationColorMeta 
 export function isNotificationVisibleToStudent(
   notification: PlatformNotification,
   studentId?: string,
-  telegramId?: string | number
+  telegramId?: string | number,
+  activeCourseId?: string,
+  enrolledCourseIds?: string[]
 ): boolean {
   const target = (notification.targetUserId || '').trim();
-  if (!target) return true;
-  if (studentId && target === studentId.trim()) return true;
-  if (telegramId !== undefined && telegramId !== null && String(telegramId).trim()) {
-    const tgKey = `tg_${String(telegramId).trim()}`;
-    if (target === tgKey || target === String(telegramId).trim()) return true;
+  if (target) {
+    let userMatched = false;
+    if (studentId && target === studentId.trim()) userMatched = true;
+    if (!userMatched && telegramId !== undefined && telegramId !== null && String(telegramId).trim()) {
+      const tgKey = `tg_${String(telegramId).trim()}`;
+      if (target === tgKey || target === String(telegramId).trim()) userMatched = true;
+    }
+    if (!userMatched) return false;
   }
-  return false;
+
+  const targetCourse = (notification.targetCourseId || '').trim();
+  if (targetCourse && targetCourse !== 'all') {
+    if (activeCourseId && activeCourseId.trim()) {
+      return activeCourseId.trim() === targetCourse;
+    }
+    if (Array.isArray(enrolledCourseIds)) {
+      return enrolledCourseIds.includes(targetCourse);
+    }
+  }
+
+  return true;
 }
 
 export function sortPlatformNotifications(list?: PlatformNotification[]): PlatformNotification[] {
@@ -170,6 +186,8 @@ interface NotificationsBellButtonProps {
   studentId?: string;
   telegramId?: string | number;
   studentEmail?: string;
+  activeCourseId?: string;
+  enrolledCourseIds?: string[];
   initialReadIds?: string[];
   onMarkNotificationsRead?: (allReadIds: string[]) => void;
   isDarkMode: boolean;
@@ -194,6 +212,8 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
   studentId,
   telegramId,
   studentEmail,
+  activeCourseId,
+  enrolledCourseIds,
   initialReadIds,
   onMarkNotificationsRead,
   isDarkMode,
@@ -220,9 +240,9 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
   const sortedNotifications = useMemo(
     () =>
       sortPlatformNotifications(notifications).filter((n) =>
-        isNotificationVisibleToStudent(n, studentId, telegramId)
+        isNotificationVisibleToStudent(n, studentId, telegramId, activeCourseId, enrolledCourseIds)
       ),
-    [notifications, studentId, telegramId]
+    [notifications, studentId, telegramId, activeCourseId, enrolledCourseIds]
   );
 
   const [seenIds, setSeenIds] = useState<string[]>(() =>
@@ -461,6 +481,17 @@ export const NotificationsBellButton: React.FC<NotificationsBellButtonProps> = (
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1 shrink-0">
+                        {item.targetCourseId && item.targetCourseId !== 'all' && (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                              isDarkMode
+                                ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                                : 'bg-sky-100 text-sky-900 border-sky-300'
+                            }`}
+                          >
+                            {item.targetCourseTitle || 'كورس محدد'}
+                          </span>
+                        )}
                         {item.targetUserId && (
                           <span
                             className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${
@@ -503,6 +534,8 @@ interface PinnedNotificationsStripProps {
   notifications?: PlatformNotification[];
   studentId?: string;
   telegramId?: string | number;
+  activeCourseId?: string;
+  enrolledCourseIds?: string[];
   isDarkMode: boolean;
   className?: string;
 }
@@ -511,15 +544,19 @@ export const PinnedNotificationsStrip: React.FC<PinnedNotificationsStripProps> =
   notifications,
   studentId,
   telegramId,
+  activeCourseId,
+  enrolledCourseIds,
   isDarkMode,
   className = '',
 }) => {
   const pinnedList = useMemo(
     () =>
       sortPlatformNotifications(notifications).filter(
-        (n) => n.isPinned && isNotificationVisibleToStudent(n, studentId, telegramId)
+        (n) =>
+          n.isPinned &&
+          isNotificationVisibleToStudent(n, studentId, telegramId, activeCourseId, enrolledCourseIds)
       ),
-    [notifications, studentId, telegramId]
+    [notifications, studentId, telegramId, activeCourseId, enrolledCourseIds]
   );
 
   if (pinnedList.length === 0) return null;

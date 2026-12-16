@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { LogOut, Check, ChevronDown, BookOpen, Palette, Edit3, Camera } from 'lucide-react';
-import { StudentUser, CourseThemeColor } from '../types';
+import { LogOut, Check, ChevronDown, BookOpen, Palette, Edit3, Camera, Layers, PanelBottom, PanelRight } from 'lucide-react';
+import { StudentUser, CourseThemeColor, AttachmentsPlacement } from '../types';
 import {
   COURSE_COLOR_OPTIONS,
   DEFAULT_CUSTOM_THEME_HEX,
@@ -12,6 +12,10 @@ import {
   loadSavedBorderRadiusStyle,
   saveAndApplyBorderRadiusStyle,
 } from '../utils/borderRadiusTheme';
+import {
+  loadSavedAttachmentsPlacement,
+  saveAttachmentsPlacement,
+} from '../utils/attachmentsPlacement';
 import { useDialect } from '../utils/dialect';
 import { PortalBackgroundTheme, getBackgroundSurfacePalette } from '../utils/backgroundTheme';
 import { StudentAvatar } from './StudentAvatar';
@@ -30,6 +34,8 @@ interface StudentProfileDropdownProps {
   onSelectBorderRadiusStyle?: (style: BorderRadiusStyle) => void;
   backgroundTheme?: PortalBackgroundTheme;
   customBackgroundHex?: string;
+  attachmentsPlacement?: AttachmentsPlacement;
+  onSelectAttachmentsPlacement?: (placement: AttachmentsPlacement) => void;
   isDarkMode: boolean;
 }
 
@@ -47,6 +53,8 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   onSelectBorderRadiusStyle,
   backgroundTheme,
   customBackgroundHex,
+  attachmentsPlacement,
+  onSelectAttachmentsPlacement,
   isDarkMode,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -58,16 +66,32 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
   const [localRadiusStyle, setLocalRadiusStyle] = useState<BorderRadiusStyle>(() =>
     loadSavedBorderRadiusStyle(currentUser?.id)
   );
+  const [localAttachmentsPlacement, setLocalAttachmentsPlacement] = useState<AttachmentsPlacement>(() =>
+    loadSavedAttachmentsPlacement(currentUser?.id, currentUser?.preferredAttachmentsPlacement)
+  );
   useEffect(() => {
     setLocalRadiusStyle(borderRadiusStyle ?? loadSavedBorderRadiusStyle(currentUser?.id));
   }, [currentUser?.id, borderRadiusStyle]);
+  useEffect(() => {
+    setLocalAttachmentsPlacement(
+      attachmentsPlacement ??
+        loadSavedAttachmentsPlacement(currentUser?.id, currentUser?.preferredAttachmentsPlacement)
+    );
+  }, [currentUser?.id, currentUser?.preferredAttachmentsPlacement, attachmentsPlacement]);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const activeRadiusStyle: BorderRadiusStyle = borderRadiusStyle ?? localRadiusStyle;
+  const activePlacement: AttachmentsPlacement = attachmentsPlacement ?? localAttachmentsPlacement;
 
   const handleRadiusSelect = (style: BorderRadiusStyle) => {
     setLocalRadiusStyle(style);
     saveAndApplyBorderRadiusStyle(style, currentUser?.id);
     onSelectBorderRadiusStyle?.(style);
+  };
+
+  const handleAttachmentsPlacementSelect = (placement: AttachmentsPlacement) => {
+    const saved = saveAttachmentsPlacement(placement, currentUser?.id);
+    setLocalAttachmentsPlacement(saved);
+    onSelectAttachmentsPlacement?.(saved);
   };
 
   useEffect(() => {
@@ -486,6 +510,62 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                   }`}
                 />
                 <span>حواف عادية</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+            className={`my-3 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}
+          />
+
+          {/* Attachments Placement Switcher ("أين تود ظهور الملحقات؟") */}
+          <div className="px-1 text-right">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className={`text-[11px] font-bold flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                <Layers className="w-3.5 h-3.5 text-amber-400" />
+                <span>أين تود ظهور الملحقات؟</span>
+              </span>
+              <span className="text-[10px] font-bold text-amber-500">
+                {activePlacement === 'inside_button' ? 'داخل الزر' : 'تحت الفيديو'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleAttachmentsPlacementSelect('inside_button')}
+                aria-pressed={activePlacement === 'inside_button'}
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+                  activePlacement === 'inside_button'
+                    ? isDarkMode
+                      ? 'bg-amber-500/15 border-amber-400 text-amber-300'
+                      : 'bg-amber-50 border-amber-600 text-amber-800'
+                    : isDarkMode
+                    ? 'bg-[#0b1120] border-slate-800 text-slate-300 hover:border-slate-600'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <PanelRight className="w-3.5 h-3.5 shrink-0" />
+                <span>داخل الزر</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleAttachmentsPlacementSelect('below_video')}
+                aria-pressed={activePlacement === 'below_video'}
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+                  activePlacement === 'below_video'
+                    ? isDarkMode
+                      ? 'bg-emerald-500/15 border-emerald-400 text-emerald-300'
+                      : 'bg-emerald-50 border-emerald-600 text-emerald-800'
+                    : isDarkMode
+                    ? 'bg-[#0b1120] border-slate-800 text-slate-300 hover:border-slate-600'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <PanelBottom className="w-3.5 h-3.5 shrink-0" />
+                <span>تحت الفيديو</span>
               </button>
             </div>
           </div>

@@ -665,6 +665,18 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
                   </button>
                 </div>
               )}
+              {!currentQ.imageUrl &&
+                /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '') && (
+                  <div
+                    className={`mb-4 rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
+                      isDarkMode
+                        ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                        : 'bg-amber-50 border-amber-300 text-amber-900'
+                    }`}
+                  >
+                    الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.
+                  </div>
+                )}
 
               {/* قائمة الخيارات (Options List) */}
               <div className="flex flex-col gap-3.5 sm:gap-4">

@@ -7,6 +7,7 @@ import {
 } from '../firebase';
 import { PlatformNotification } from '../types';
 import { markNotificationsSynced, mergePlatformNotifications } from './notificationsCache';
+import { saveLocalOnlyExamImageData } from './examImagePack';
 
 const PENDING_SYNC_STORAGE_KEY = 'raad_pending_firestore_sync_v1';
 
@@ -143,7 +144,7 @@ function writeSyncStore(store: PendingSyncStore): void {
         if (Array.isArray(clone.questions)) {
           clone.questions = clone.questions.map((q: any) =>
             typeof q?.imageUrl === 'string' && q.imageUrl.startsWith('data:') && q.imageUrl.length > 40_000
-              ? { ...q, imageUrl: '' }
+              ? { ...q, imageUrl: saveLocalOnlyExamImageData(q.imageUrl) }
               : q
           );
         }

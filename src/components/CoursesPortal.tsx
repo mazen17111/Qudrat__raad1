@@ -24,14 +24,21 @@ import {
   SlidersHorizontal,
   ChevronDown,
   ArrowRight,
+  Layers,
+  PanelRight,
+  PanelBottom,
 } from 'lucide-react';
-import { StudentUser, CourseItem, SystemSettings, CourseThemeColor } from '../types';
+import { StudentUser, CourseItem, SystemSettings, CourseThemeColor, AttachmentsPlacement } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { NotificationsBellButton } from './NotificationsBellButton';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentAvatar } from './StudentAvatar';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
+import {
+  loadSavedAttachmentsPlacement,
+  saveAttachmentsPlacement,
+} from '../utils/attachmentsPlacement';
 import {
   COURSE_COLOR_OPTIONS,
   getEffectiveCourseTheme,
@@ -101,6 +108,8 @@ interface CoursesPortalProps {
   onSelectBackgroundTheme?: (theme: PortalBackgroundTheme) => void;
   customBackgroundHex?: string;
   onSelectCustomBackgroundHex?: (hex: string) => void;
+  attachmentsPlacement?: AttachmentsPlacement;
+  onSelectAttachmentsPlacement?: (placement: AttachmentsPlacement) => void;
   onMarkNotificationsRead?: (allReadIds: string[]) => void;
   isWaitingForCatalogDueToQuota?: boolean;
   isRetryingCatalog?: boolean;
@@ -471,6 +480,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   onSelectBackgroundTheme,
   customBackgroundHex,
   onSelectCustomBackgroundHex,
+  attachmentsPlacement,
+  onSelectAttachmentsPlacement,
   onMarkNotificationsRead,
   isWaitingForCatalogDueToQuota = false,
   isRetryingCatalog = false,
@@ -566,16 +577,32 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   const [localCustomBackgroundHex, setLocalCustomBackgroundHex] = useState<string>(() =>
     loadSavedCustomBackgroundHex(currentUser?.id)
   );
+  const [localAttachmentsPlacement, setLocalAttachmentsPlacement] = useState<AttachmentsPlacement>(() =>
+    loadSavedAttachmentsPlacement(currentUser?.id, currentUser?.preferredAttachmentsPlacement)
+  );
 
   useLayoutEffect(() => {
     setLocalRadiusStyle(borderRadiusStyle ?? loadSavedBorderRadiusStyle(currentUser?.id));
     setLocalBackgroundTheme(backgroundTheme ?? loadSavedBackgroundTheme(currentUser?.id));
     setLocalCustomBackgroundHex(customBackgroundHex ?? loadSavedCustomBackgroundHex(currentUser?.id));
-  }, [currentUser?.id, borderRadiusStyle, backgroundTheme, customBackgroundHex]);
+    setLocalAttachmentsPlacement(
+      attachmentsPlacement ??
+        loadSavedAttachmentsPlacement(currentUser?.id, currentUser?.preferredAttachmentsPlacement)
+    );
+  }, [
+    currentUser?.id,
+    currentUser?.preferredAttachmentsPlacement,
+    borderRadiusStyle,
+    backgroundTheme,
+    customBackgroundHex,
+    attachmentsPlacement,
+  ]);
 
   const activeRadiusStyle: BorderRadiusStyle = borderRadiusStyle ?? localRadiusStyle;
   const activeBackgroundTheme: PortalBackgroundTheme = backgroundTheme ?? localBackgroundTheme;
   const activeCustomBackgroundHex: string = customBackgroundHex ?? localCustomBackgroundHex;
+  const activeAttachmentsPlacement: AttachmentsPlacement =
+    attachmentsPlacement ?? localAttachmentsPlacement;
   const activeBackgroundOption = getBackgroundOption(activeBackgroundTheme);
   const bgSurface = useMemo(
     () =>
@@ -586,6 +613,12 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
       ),
     [activeBackgroundTheme, isDarkMode, currentThemeColor, activeCustomBackgroundHex]
   );
+
+  const handleAttachmentsPlacementSelect = (placement: AttachmentsPlacement) => {
+    const saved = saveAttachmentsPlacement(placement, currentUser?.id);
+    setLocalAttachmentsPlacement(saved);
+    onSelectAttachmentsPlacement?.(saved);
+  };
 
   const handleRadiusSelect = (style: BorderRadiusStyle) => {
     const applied = saveAndApplyBorderRadiusStyle(style, currentUser?.id);
@@ -810,6 +843,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             studentId={currentUser?.id}
             telegramId={currentUser?.telegramId}
             studentEmail={currentUser?.email}
+            enrolledCourseIds={currentUser?.enrolledCourseIds}
             initialReadIds={currentUser?.readNotificationIds}
             onMarkNotificationsRead={onMarkNotificationsRead}
             isDarkMode={isDarkMode}
@@ -857,6 +891,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
             backgroundTheme={activeBackgroundTheme}
             customBackgroundHex={activeCustomBackgroundHex}
+            attachmentsPlacement={activeAttachmentsPlacement}
+            onSelectAttachmentsPlacement={handleAttachmentsPlacementSelect}
             isDarkMode={isDarkMode}
           />
         </div>
@@ -1444,6 +1480,63 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                     })}
                   </div>
                 </div>
+              </div>
+
+              {/* 4. Attachments Placement Preference ("أين تود ظهور الملحقات؟") */}
+              <div
+                style={bgSurface ? { borderColor: bgSurface.dividerColor } : undefined}
+                className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800/30"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className={`text-xs sm:text-sm font-bold flex items-center gap-1.5 shrink-0 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                    <Layers className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>أين تود ظهور الملحقات؟</span>
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAttachmentsPlacementSelect('inside_button')}
+                      aria-pressed={activeAttachmentsPlacement === 'inside_button'}
+                      className={`px-3.5 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition cursor-pointer ${
+                        activeAttachmentsPlacement === 'inside_button'
+                          ? isDarkMode
+                            ? 'bg-amber-500/15 border-amber-400 text-amber-300'
+                            : 'bg-amber-50 border-amber-600 text-amber-800'
+                          : isDarkMode
+                          ? 'bg-slate-800/70 border-slate-700 text-slate-300'
+                          : 'bg-white border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <PanelRight className="w-3.5 h-3.5 shrink-0" />
+                      <span>داخل الزر</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleAttachmentsPlacementSelect('below_video')}
+                      aria-pressed={activeAttachmentsPlacement === 'below_video'}
+                      className={`px-3.5 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition cursor-pointer ${
+                        activeAttachmentsPlacement === 'below_video'
+                          ? isDarkMode
+                            ? 'bg-emerald-500/15 border-emerald-400 text-emerald-300'
+                            : 'bg-emerald-50 border-emerald-600 text-emerald-800'
+                          : isDarkMode
+                          ? 'bg-slate-800/70 border-slate-700 text-slate-300'
+                          : 'bg-white border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <PanelBottom className="w-3.5 h-3.5 shrink-0" />
+                      <span>تحت الفيديو</span>
+                    </button>
+                  </div>
+                </div>
+
+                <span className={`text-[11px] font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                  {activeAttachmentsPlacement === 'inside_button'
+                    ? 'تظهر «الاختبار» و«الملف» أسفل اسم الفيديو مع زر الطي والفتح في اللوحة اليسرى'
+                    : 'تظهر الملحقات مصممة ومباشرة أسفل مشغل الفيديو'}
+                </span>
               </div>
             </div>
           )}

@@ -11,6 +11,8 @@ import {
 
 const PACK_PREFIX = 'fbpack://';
 const CACHE_STORAGE_PREFIX = 'raad_img_pack_v1_';
+const IDB_NAME = 'raad_exam_images_db_v1';
+const IDB_STORE = 'packs';
 
 const memoryPackCache = new Map<string, string[]>();
 const inFlightPackLoads = new Map<string, Promise<string[] | null>>();
@@ -30,6 +32,71 @@ export function parseExamImagePackUrl(url: string): { packId: string; index: num
   return { packId, index };
 }
 
+function openExamImageIdb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        try {
+          if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+            req.result.createObjectStore(IDB_STORE);
+          }
+        } catch {}
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function loadPackFromIdb(packId: string): Promise<string[] | null> {
+  const database = await openExamImageIdb();
+  if (!database) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(packId);
+      req.onsuccess = () => {
+        try { database.close(); } catch {}
+        resolve(Array.isArray(req.result) ? req.result : null);
+      };
+      req.onerror = () => {
+        try { database.close(); } catch {}
+        resolve(null);
+      };
+    } catch {
+      try { database.close(); } catch {}
+      resolve(null);
+    }
+  });
+}
+
+async function savePackToIdb(packId: string, images: string[]): Promise<void> {
+  const database = await openExamImageIdb();
+  if (!database) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = database.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(images, packId);
+      tx.oncomplete = () => {
+        try { database.close(); } catch {}
+        resolve();
+      };
+      tx.onerror = () => {
+        try { database.close(); } catch {}
+        resolve();
+      };
+    } catch {
+      try { database.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
 function loadPackFromLocalStorage(packId: string): string[] | null {
   try {
     const raw = localStorage.getItem(`${CACHE_STORAGE_PREFIX}${packId}`);
@@ -45,8 +112,59 @@ function savePackToLocalStorage(packId: string, images: string[]) {
   try {
     localStorage.setItem(`${CACHE_STORAGE_PREFIX}${packId}`, JSON.stringify(images));
   } catch {
-    // Ignore localStorage quota exceeded; memoryPackCache still holds it for this session
+    // Ignore localStorage quota exceeded; IndexedDB + memoryPackCache still hold it
   }
+  void savePackToIdb(packId, images);
+}
+
+/**
+ * Offloads an inline base64 question image to IndexedDB + memory so localStorage compaction
+ * NEVER erases question images to empty string ('').
+ */
+export function saveLocalOnlyExamImageData(dataUrl: string): string {
+  if (!dataUrl || typeof dataUrl !== 'string') return '';
+  let hash = 2166136261;
+  for (let i = 0; i < dataUrl.length; i++) {
+    hash ^= dataUrl.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const packId = `local_${(hash >>> 0).toString(36)}_${dataUrl.length.toString(36)}`;
+  memoryPackCache.set(packId, [dataUrl]);
+  void savePackToIdb(packId, [dataUrl]);
+  return `${PACK_PREFIX}${packId}/0`;
+}
+
+export function normalizeRawQuestionImageUrl(rawUrl?: string | null): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith(PACK_PREFIX)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/|$)/.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+export function getExternalImageProxyUrl(rawUrl: string): string | null {
+  const clean = normalizeRawQuestionImageUrl(rawUrl);
+  if (!clean) return null;
+  if (
+    clean.startsWith('data:') ||
+    clean.startsWith('blob:') ||
+    clean.startsWith('/api/proxy') ||
+    clean.startsWith(PACK_PREFIX)
+  ) {
+    return null;
+  }
+  if (clean.startsWith('http://') || clean.startsWith('https://')) {
+    return `/api/proxy?kind=image&url=${encodeURIComponent(clean)}`;
+  }
+  return null;
 }
 
 export async function loadExamImagePack(packId: string): Promise<string[] | null> {
@@ -59,7 +177,13 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
     return lsHit;
   }
 
-  if (isQuotaExceededActive()) {
+  const idbHit = await loadPackFromIdb(packId);
+  if (idbHit && idbHit.length > 0) {
+    memoryPackCache.set(packId, idbHit);
+    return idbHit;
+  }
+
+  if (packId.startsWith('local_') || isQuotaExceededActive()) {
     return null;
   }
 
@@ -94,9 +218,10 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
 }
 
 export async function resolveExamImageUrl(url?: string | null): Promise<string> {
-  if (!url) return '';
-  const parsed = parseExamImagePackUrl(url);
-  if (!parsed) return url;
+  const clean = normalizeRawQuestionImageUrl(url);
+  if (!clean) return '';
+  const parsed = parseExamImagePackUrl(clean);
+  if (!parsed) return clean;
 
   const images = await loadExamImagePack(parsed.packId);
   if (!images || parsed.index >= images.length) return '';
@@ -104,7 +229,7 @@ export async function resolveExamImageUrl(url?: string | null): Promise<string> 
 }
 
 /**
- * Packs an array of base64 DataURLs into minimal Firestore docs (~600 KB per doc)
+ * Packs an array of base64 DataURLs into minimal Firestore docs (~580 KB per doc)
  * so even 100+ questions only consume 2-4 Firestore writes total instead of hundreds.
  */
 export async function saveCompressedExamImagePacks(
@@ -170,49 +295,57 @@ export async function saveCompressedExamImagePacks(
   return resolvedUrls;
 }
 
-export function useResolvedExamImageUrl(rawUrl?: string | null): string {
-  const [resolved, setResolved] = useState<string>(() => {
-    if (!rawUrl) return '';
-    const parsed = parseExamImagePackUrl(rawUrl);
-    if (!parsed) return rawUrl;
+export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): {
+  resolvedUrl: string;
+  isResolving: boolean;
+} {
+  const normalizedRaw = normalizeRawQuestionImageUrl(rawUrl);
+
+  const [state, setState] = useState<{ resolvedUrl: string; isResolving: boolean }>(() => {
+    if (!normalizedRaw) return { resolvedUrl: '', isResolving: false };
+    const parsed = parseExamImagePackUrl(normalizedRaw);
+    if (!parsed) return { resolvedUrl: normalizedRaw, isResolving: false };
     const mem = memoryPackCache.get(parsed.packId);
-    if (mem && mem[parsed.index]) return mem[parsed.index];
+    if (mem && mem[parsed.index]) return { resolvedUrl: mem[parsed.index], isResolving: false };
     const ls = loadPackFromLocalStorage(parsed.packId);
     if (ls && ls[parsed.index]) {
       memoryPackCache.set(parsed.packId, ls);
-      return ls[parsed.index];
+      return { resolvedUrl: ls[parsed.index], isResolving: false };
     }
-    return '';
+    return { resolvedUrl: '', isResolving: true };
   });
 
   useEffect(() => {
     let active = true;
-    if (!rawUrl) {
-      setResolved('');
+    if (!normalizedRaw) {
+      setState({ resolvedUrl: '', isResolving: false });
       return;
     }
-    const parsed = parseExamImagePackUrl(rawUrl);
+    const parsed = parseExamImagePackUrl(normalizedRaw);
     if (!parsed) {
-      setResolved(rawUrl);
+      setState({ resolvedUrl: normalizedRaw, isResolving: false });
       return;
     }
 
     const mem = memoryPackCache.get(parsed.packId);
     if (mem && mem[parsed.index]) {
-      setResolved(mem[parsed.index]);
+      setState({ resolvedUrl: mem[parsed.index], isResolving: false });
       return;
     }
 
-    resolveExamImageUrl(rawUrl).then((val) => {
-      if (active) setResolved(val);
+    setState((prev) => (prev.resolvedUrl ? prev : { resolvedUrl: '', isResolving: true }));
+    resolveExamImageUrl(normalizedRaw).then((val) => {
+      if (active) {
+        setState({ resolvedUrl: val, isResolving: false });
+      }
     });
 
     return () => {
       active = false;
     };
-  }, [rawUrl]);
+  }, [normalizedRaw, retryTick]);
 
-  return resolved;
+  return state;
 }
 
 interface ExamQuestionImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
@@ -220,10 +353,71 @@ interface ExamQuestionImageProps extends React.ImgHTMLAttributes<HTMLImageElemen
 }
 
 export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
-  ({ src, alt = '', loading = 'lazy', decoding = 'async', ...rest }) => {
-    const resolvedSrc = useResolvedExamImageUrl(src);
-    if (!resolvedSrc) return null;
-    return React.createElement('img', { src: resolvedSrc, alt, loading, decoding, ...rest });
+  ({ src, alt = 'صورة السؤال', loading = 'eager', decoding = 'async', onError, className = '', ...rest }) => {
+    const [retryTick, setRetryTick] = useState(0);
+    const [useProxyFallback, setUseProxyFallback] = useState(false);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const { resolvedUrl, isResolving } = useResolvedExamImageUrl(src, retryTick);
+
+    useEffect(() => {
+      setUseProxyFallback(false);
+      setLoadFailed(false);
+    }, [src, resolvedUrl]);
+
+    const effectiveSrc = React.useMemo(() => {
+      if (!resolvedUrl) return '';
+      if (useProxyFallback) {
+        return getExternalImageProxyUrl(resolvedUrl) || resolvedUrl;
+      }
+      return resolvedUrl;
+    }, [resolvedUrl, useProxyFallback]);
+
+    if (isResolving) {
+      return React.createElement(
+        'div',
+        {
+          className: `w-full min-h-[120px] rounded-xl border border-slate-300/30 bg-slate-500/10 flex items-center justify-center text-xs font-bold text-slate-400 p-4 ${className}`,
+        },
+        'جاري تحميل صورة السؤال...'
+      );
+    }
+
+    if (!effectiveSrc || loadFailed) {
+      if (!src) return null;
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+            e.stopPropagation();
+            setLoadFailed(false);
+            setUseProxyFallback(false);
+            setRetryTick((t) => t + 1);
+          },
+          className:
+            'w-full py-4 px-4 rounded-xl border border-dashed border-amber-500/40 bg-amber-500/10 text-amber-500 text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer hover:bg-amber-500/15 transition',
+        },
+        React.createElement('span', null, 'تعذر عرض صورة السؤال مؤقتاً'),
+        React.createElement('span', { className: 'text-[11px] opacity-85 underline' }, 'اضغط هنا لإعادة محاولة تحميل الصورة')
+      );
+    }
+
+    return React.createElement('img', {
+      src: effectiveSrc,
+      alt,
+      loading,
+      decoding,
+      referrerPolicy: 'no-referrer',
+      className,
+      onError: (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
+        if (!useProxyFallback && getExternalImageProxyUrl(resolvedUrl)) {
+          setUseProxyFallback(true);
+          return;
+        }
+        setLoadFailed(true);
+        onError?.(e);
+      },
+      ...rest,
+    });
   }
 );
-

@@ -28,6 +28,7 @@ import {
   pushCourseCoversToServerSilent,
   syncCourseCoversFromServerFallback,
 } from './courseCoversCache';
+import { saveLocalOnlyExamImageData } from './examImagePack';
 
 export const CACHED_COURSES_KEY = 'raad_cached_courses';
 export const CACHED_SECTIONS_KEY = 'raad_cached_sections';
@@ -413,7 +414,8 @@ function stripHeavyInlineDataFromContent(
           q.imageUrl.length > 40_000
         ) {
           questionsChanged = true;
-          return { ...q, imageUrl: '' };
+          const localPackUrl = saveLocalOnlyExamImageData(q.imageUrl);
+          return { ...q, imageUrl: localPackUrl };
         }
         return q;
       });

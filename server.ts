@@ -3831,9 +3831,23 @@ app.post('/api/platform-sync/settings', (req: Request, res: Response) => {
       return;
     }
     const ver = Number(req.body?.version) || Date.now();
+    if (platformSettingsSnapshot && ver < platformSyncVersions.settingsVersion) {
+      res.json({ ok: true, settingsVersion: platformSyncVersions.settingsVersion, skippedStale: true });
+      return;
+    }
+    const prevAnn = platformSettingsSnapshot?.announcement;
+    const nextAnn = (incoming as any).announcement;
+    const prevAnnMs = Date.parse(String(prevAnn?.updatedAt || '')) || 0;
+    const nextAnnMs = Date.parse(String(nextAnn?.updatedAt || '')) || 0;
+    const preservedAnnouncement =
+      prevAnn && nextAnn && prevAnnMs > 0 && nextAnnMs > 0 && prevAnnMs > nextAnnMs
+        ? prevAnn
+        : nextAnn ?? prevAnn;
+
     platformSettingsSnapshot = {
       ...(platformSettingsSnapshot || {}),
       ...incoming,
+      ...(preservedAnnouncement ? { announcement: preservedAnnouncement } : {}),
     };
     savePlatformSettingsSnapshotFile(platformSettingsSnapshot, ver);
     broadcastPlatformSyncUpdate('settings', ver);

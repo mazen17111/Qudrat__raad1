@@ -23,10 +23,13 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   };
 }
 
-export function isLightResourceColor(hex: string): boolean {
+function getResourceColorLuminance(hex: string): number {
   const { r, g, b } = hexToRgb(hex);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.62;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+export function isLightResourceColor(hex: string): boolean {
+  return getResourceColorLuminance(hex) > 0.62;
 }
 
 export interface ResourceVisualStyleResult {
@@ -44,7 +47,7 @@ export function getResourceVisualStyle(
     isDarkMode?: boolean;
   } = {}
 ): ResourceVisualStyleResult {
-  const { isSelected = false, isDarkMode = true } = options;
+  const { isSelected = false } = options;
   if (!res) return { hasCustomColor: false, isSelectedLightFill: false };
 
   const mode = res.colorMode === 'solid' || res.colorMode === 'gradient' ? res.colorMode : 'default';
@@ -57,80 +60,66 @@ export function getResourceVisualStyle(
 
   if (mode === 'solid') {
     const lightFill = isLightResourceColor(primary);
-    if (isSelected) {
-      return {
-        hasCustomColor: true,
-        isSelectedLightFill: lightFill,
-        accentColor: primary,
-        style: {
-          background: primary,
-          borderColor: lightFill ? 'rgba(15, 23, 42, 0.25)' : 'rgba(255, 255, 255, 0.28)',
-          color: lightFill ? '#0f172a' : '#ffffff',
-          boxShadow: `0 6px 18px ${primary}45`,
-        },
-        badgeStyle: {
-          backgroundColor: lightFill ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.22)',
-          color: lightFill ? '#0f172a' : '#ffffff',
-          borderColor: lightFill ? 'rgba(15, 23, 42, 0.18)' : 'rgba(255, 255, 255, 0.26)',
-        },
-      };
-    }
-
     return {
       hasCustomColor: true,
-      isSelectedLightFill: false,
+      isSelectedLightFill: lightFill,
       accentColor: primary,
       style: {
-        background: isDarkMode
-          ? `linear-gradient(135deg, ${primary}2b, ${primary}14)`
-          : `linear-gradient(135deg, ${primary}20, ${primary}0d)`,
-        borderColor: `${primary}6b`,
-        color: isDarkMode ? '#f1f5f9' : '#0f172a',
+        backgroundColor: primary,
+        background: primary,
+        borderColor: isSelected
+          ? lightFill
+            ? '#0f172a'
+            : '#ffffff'
+          : lightFill
+          ? 'rgba(15, 23, 42, 0.24)'
+          : 'rgba(255, 255, 255, 0.30)',
+        color: lightFill ? '#0f172a' : '#ffffff',
+        boxShadow: isSelected
+          ? lightFill
+            ? `0 0 0 2px rgba(15, 23, 42, 0.72), 0 8px 20px ${primary}55`
+            : `0 0 0 2px rgba(255, 255, 255, 0.90), 0 8px 20px ${primary}55`
+          : `0 3px 10px ${primary}30`,
       },
       badgeStyle: {
-        backgroundColor: `${primary}29`,
-        color: isDarkMode ? '#ffffff' : '#0f172a',
-        borderColor: `${primary}55`,
+        backgroundColor: lightFill ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.22)',
+        color: lightFill ? '#0f172a' : '#ffffff',
+        borderColor: lightFill ? 'rgba(15, 23, 42, 0.22)' : 'rgba(255, 255, 255, 0.30)',
       },
     };
   }
 
   // mode === 'gradient'
-  const avgLight = (isLightResourceColor(primary) ? 1 : 0) + (isLightResourceColor(secondary) ? 1 : 0) >= 2;
-  if (isSelected) {
-    return {
-      hasCustomColor: true,
-      isSelectedLightFill: avgLight,
-      accentColor: primary,
-      style: {
-        background: `linear-gradient(135deg, ${primary}, ${secondary})`,
-        borderColor: avgLight ? 'rgba(15, 23, 42, 0.25)' : 'rgba(255, 255, 255, 0.30)',
-        color: avgLight ? '#0f172a' : '#ffffff',
-        boxShadow: `0 6px 18px ${primary}42`,
-      },
-      badgeStyle: {
-        backgroundColor: avgLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.22)',
-        color: avgLight ? '#0f172a' : '#ffffff',
-        borderColor: avgLight ? 'rgba(15, 23, 42, 0.18)' : 'rgba(255, 255, 255, 0.26)',
-      },
-    };
-  }
+  const avgLuminance = (getResourceColorLuminance(primary) + getResourceColorLuminance(secondary)) / 2;
+  const avgLight =
+    avgLuminance > 0.60 ||
+    (isLightResourceColor(primary) ? 1 : 0) + (isLightResourceColor(secondary) ? 1 : 0) >= 2;
 
   return {
     hasCustomColor: true,
-    isSelectedLightFill: false,
+    isSelectedLightFill: avgLight,
     accentColor: primary,
     style: {
-      background: isDarkMode
-        ? `linear-gradient(135deg, ${primary}2e, ${secondary}28)`
-        : `linear-gradient(135deg, ${primary}22, ${secondary}1e)`,
-      borderColor: `${primary}70`,
-      color: isDarkMode ? '#f1f5f9' : '#0f172a',
+      backgroundColor: primary,
+      background: `linear-gradient(135deg, ${primary} 0%, ${secondary} 100%)`,
+      borderColor: isSelected
+        ? avgLight
+          ? '#0f172a'
+          : '#ffffff'
+        : avgLight
+        ? 'rgba(15, 23, 42, 0.24)'
+        : 'rgba(255, 255, 255, 0.30)',
+      color: avgLight ? '#0f172a' : '#ffffff',
+      boxShadow: isSelected
+        ? avgLight
+          ? `0 0 0 2px rgba(15, 23, 42, 0.72), 0 8px 20px ${primary}52`
+          : `0 0 0 2px rgba(255, 255, 255, 0.90), 0 8px 20px ${primary}52`
+        : `0 3px 10px ${primary}30`,
     },
     badgeStyle: {
-      background: `linear-gradient(135deg, ${primary}35, ${secondary}35)`,
-      color: isDarkMode ? '#ffffff' : '#0f172a',
-      borderColor: `${primary}60`,
+      backgroundColor: avgLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.22)',
+      color: avgLight ? '#0f172a' : '#ffffff',
+      borderColor: avgLight ? 'rgba(15, 23, 42, 0.22)' : 'rgba(255, 255, 255, 0.30)',
     },
   };
 }

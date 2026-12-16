@@ -49,6 +49,17 @@ export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = Rea
     ? option.glowSecondaryDark
     : option.glowSecondaryLight;
 
+  if (lowEnd) {
+    return (
+      <div
+        data-portal-bg-canvas="true"
+        aria-hidden="true"
+        className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden"
+        style={{ background: backgroundStyle }}
+      />
+    );
+  }
+
   return (
     <div
       data-portal-bg-canvas="true"
@@ -91,18 +102,14 @@ export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = Rea
           >
             <circle cx="2" cy="2" r="1.15" fill="currentColor" opacity="0.52" />
           </pattern>
-          {!lowEnd && (
-            <>
-              <radialGradient id="raad-grid-fade" cx="50%" cy="45%" r="65%">
-                <stop offset="0%" stopColor="white" stopOpacity="0.9" />
-                <stop offset="75%" stopColor="white" stopOpacity="0.38" />
-                <stop offset="100%" stopColor="white" stopOpacity="0.08" />
-              </radialGradient>
-              <mask id="raad-grid-mask">
-                <rect width="1440" height="900" fill="url(#raad-grid-fade)" />
-              </mask>
-            </>
-          )}
+          <radialGradient id="raad-grid-fade" cx="50%" cy="45%" r="65%">
+            <stop offset="0%" stopColor="white" stopOpacity="0.9" />
+            <stop offset="75%" stopColor="white" stopOpacity="0.38" />
+            <stop offset="100%" stopColor="white" stopOpacity="0.08" />
+          </radialGradient>
+          <mask id="raad-grid-mask">
+            <rect width="1440" height="900" fill="url(#raad-grid-fade)" />
+          </mask>
         </defs>
 
         {/* Soft architectural dot matrix */}
@@ -110,7 +117,7 @@ export const PortalBackgroundCanvas: React.FC<PortalBackgroundCanvasProps> = Rea
           width="1440"
           height="900"
           fill="url(#raad-portal-dot-grid)"
-          {...(lowEnd ? { opacity: 0.28 } : { mask: 'url(#raad-grid-mask)' })}
+          mask="url(#raad-grid-mask)"
         />
 
         {/* Top-Right: Celestial compass arcs & geometric protractor */}

@@ -1,4 +1,5 @@
-import { StudentUser } from '../types';
+import { StudentUser, StudyBookmarkEntry } from '../types';
+import { mergeStudyBookmarks } from './studyProgressBookmark';
 
 export type StudentAuthMethod = 'telegram' | 'google' | 'email';
 
@@ -685,6 +686,21 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
       : typeof backup.preferredDarkMode === 'boolean'
       ? backup.preferredDarkMode
       : undefined;
+  const mergedAttachmentsPlacement = pickPref(
+    backup.preferredAttachmentsPlacement,
+    user.preferredAttachmentsPlacement,
+    (v) => v === 'inside_button' || v === 'below_video'
+  );
+  const mergedExamSystemThemes =
+    localPrefsNewer && backup.preferredExamSystemThemes
+      ? { ...(user.preferredExamSystemThemes || {}), ...backup.preferredExamSystemThemes }
+      : user.preferredExamSystemThemes || backup.preferredExamSystemThemes
+      ? { ...(backup.preferredExamSystemThemes || {}), ...(user.preferredExamSystemThemes || {}) }
+      : undefined;
+  const mergedStudyBookmarks: Record<string, StudyBookmarkEntry> = mergeStudyBookmarks(
+    backup.lastStudyBookmarks,
+    user.lastStudyBookmarks
+  );
   const mergedPrefsUpdatedAt =
     localPrefsNewer && backup.preferencesUpdatedAt
       ? backup.preferencesUpdatedAt
@@ -730,6 +746,11 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
     ...(mergedCustomBgHex ? { preferredCustomBackgroundHex: mergedCustomBgHex } : {}),
     ...(mergedBorderRadius ? { preferredBorderRadius: mergedBorderRadius } : {}),
     ...(typeof mergedDarkMode === 'boolean' ? { preferredDarkMode: mergedDarkMode } : {}),
+    ...(mergedAttachmentsPlacement ? { preferredAttachmentsPlacement: mergedAttachmentsPlacement } : {}),
+    ...(mergedExamSystemThemes && Object.keys(mergedExamSystemThemes).length > 0
+      ? { preferredExamSystemThemes: mergedExamSystemThemes }
+      : {}),
+    ...(Object.keys(mergedStudyBookmarks).length > 0 ? { lastStudyBookmarks: mergedStudyBookmarks } : {}),
     ...(mergedPrefsUpdatedAt ? { preferencesUpdatedAt: mergedPrefsUpdatedAt } : {}),
   };
   if (mergedResult.isIndividuallyBlocked === false) {
@@ -1123,6 +1144,28 @@ export function savePersistentStudentProfile(user: StudentUser): void {
           ...(existingBackup.examCountdownStartDate
             ? { examCountdownStartDate: existingBackup.examCountdownStartDate }
             : {}),
+        }
+      : {}),
+    ...(user.preferredAttachmentsPlacement || existingBackup?.preferredAttachmentsPlacement
+      ? {
+          preferredAttachmentsPlacement:
+            user.preferredAttachmentsPlacement || existingBackup?.preferredAttachmentsPlacement,
+        }
+      : {}),
+    ...((user.preferredExamSystemThemes || existingBackup?.preferredExamSystemThemes)
+      ? {
+          preferredExamSystemThemes: {
+            ...(existingBackup?.preferredExamSystemThemes || {}),
+            ...(user.preferredExamSystemThemes || {}),
+          },
+        }
+      : {}),
+    ...((user.lastStudyBookmarks || existingBackup?.lastStudyBookmarks)
+      ? {
+          lastStudyBookmarks: {
+            ...(existingBackup?.lastStudyBookmarks || {}),
+            ...(user.lastStudyBookmarks || {}),
+          },
         }
       : {}),
     updatedAt: (user as any).updatedAt || new Date().toISOString(),

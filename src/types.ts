@@ -73,6 +73,19 @@ export interface StudentUser {
   examCountdownDate?: string | null; // تاريخ موعد الاختبار المحدد من الطالب
   examCountdownStartDate?: string | null; // تاريخ بدء العد التنازلي للاختبار
   readNotificationIds?: string[]; // معرّفات الإشعارات التي قرأها الطالب لمنع عودتها كغير مقروءة بعد تسجيل الخروج
+  preferredAttachmentsPlacement?: AttachmentsPlacement; // مكان ظهور الملحقات (داخل الزر | تحت الفيديو)
+  preferredExamSystemThemes?: Partial<Record<ExamSystemType, 'dark' | 'light'>>; // ثيم كل نظام اختبار بشكل مستقل
+  lastStudyBookmarks?: Record<string, StudyBookmarkEntry>; // آخر مصدر وفيديو لكل كورس
+}
+
+export type AttachmentsPlacement = 'inside_button' | 'below_video';
+
+export interface StudyBookmarkEntry {
+  sectionId?: string;
+  resourceId?: string;
+  videoId?: string;
+  tab?: 'videos' | 'exams' | 'files';
+  updatedAt?: string;
 }
 
 export type CourseThemeColor = 'default' | 'red' | 'green' | 'blue' | 'purple' | 'pink' | 'orange' | 'black' | 'custom';
@@ -233,6 +246,8 @@ export interface PlatformNotification {
   isPinned: boolean;
   targetUserId?: string; // عند التوجيه لطالب محدد فقط (يترك فارغاً للجميع)
   targetStudentName?: string;
+  targetCourseId?: string; // عند توجيه الإشعار لكورس معين فقط (يترك فارغاً لكل المنصة)
+  targetCourseTitle?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -251,6 +266,9 @@ export interface SystemLiveStream {
   streamUrl: string;
   hostName: string;
   notes?: string;
+  color?: 'green' | 'red'; // لون شريط البث عند الطالب (أخضر أو أحمر)
+  targetCourseId?: string; // نطاق البث (الكل أو كورس محدد)
+  targetCourseTitle?: string;
   updatedAt?: string;
 }
 

@@ -680,7 +680,10 @@ export const DEFAULT_SETTINGS: SystemSettings = {
     isActive: false,
     title: 'مراجعة ليلة الامتحان الشاملة - بث مباشر للقدرات',
     streamUrl: '',
-    hostName: 'أ. رعد & فريق منصة أقسام رعد'
+    hostName: 'أ. رعد & فريق منصة أقسام رعد',
+    color: 'red',
+    targetCourseId: 'all',
+    targetCourseTitle: '',
   },
   activeTheme: THEME_PRESETS[0],
   introLesson: {
