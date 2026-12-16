@@ -64,7 +64,7 @@ function canvasToCompressedBlob(
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (webpBlob) => {
-        if (webpBlob && webpBlob.size > 0) {
+        if (webpBlob && webpBlob.size > 0 && webpBlob.type === 'image/webp') {
           resolve({ blob: webpBlob, ext: 'webp' });
           return;
         }

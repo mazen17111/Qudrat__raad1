@@ -2,7 +2,7 @@ import { jsPDF } from 'jspdf';
 import { FolderQuestionItem } from '../types';
 import { DEFAULT_PLATFORM_LOGO_URL, resolvePlatformLogoUrl } from '../firebase';
 import { getImageProxyUrl } from './courseCoversCache';
-import { resolveExamImageUrl } from './examImagePack';
+import { extractQuestionImageUrl, resolveExamImageUrl } from './examImagePack';
 
 export interface ExportFolderPdfParams {
   folderTitle: string;
@@ -260,7 +260,8 @@ function measureQuestionCard(
 
   let imageDrawWidth = 0;
   let imageDrawHeight = 0;
-  const hasMissingImageNotice = Boolean(q.imageUrl && !img);
+  const qImgUrl = extractQuestionImageUrl(q);
+  const hasMissingImageNotice = Boolean(qImgUrl && !img);
 
   if (img) {
     const maxImgW = CARD_INNER_WIDTH - 32;
@@ -967,7 +968,7 @@ export async function exportFolderQuestionsToPdf(params: ExportFolderPdfParams):
   // Preload platform logo + all question images cleanly in parallel (pure client-side fetch, zero Firestore)
   const [coverLogoImg, loadedImages] = await Promise.all([
     loadPlatformCoverLogo(params.logoUrl),
-    Promise.all(questions.map((q) => loadSafeImage(q.imageUrl))),
+    Promise.all(questions.map((q) => loadSafeImage(extractQuestionImageUrl(q)))),
   ]);
 
   // Page 1: Dedicated Elegant Cover Page

@@ -3895,12 +3895,27 @@ app.get('/api/platform-sync/events', (req: Request, res: Response) => {
   });
 });
 
+function isDurableServerQuestionImg(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  if (!s) return false;
+  if (s.startsWith('fbpack://local_')) return false;
+  const lower = s.toLowerCase();
+  if (lower.startsWith('/uploads/') || lower.includes('/uploads/images/')) return false;
+  return true;
+}
+
 function mergeServerCatalogEntities<T extends { id?: string; imageVersion?: number; imageUrl?: string }>(
   existing: T[],
   incoming: T[],
   deletedIds: string[] = []
 ): T[] {
   const deletedSet = new Set(deletedIds);
+  const parseTs = (v?: unknown): number => {
+    if (typeof v !== 'string' || !v) return 0;
+    const ms = Date.parse(v);
+    return Number.isFinite(ms) ? ms : 0;
+  };
   const map = new Map<string, T>();
   for (const item of existing) {
     if (item?.id && !deletedSet.has(item.id)) {
@@ -3914,15 +3929,32 @@ function mergeServerCatalogEntities<T extends { id?: string; imageVersion?: numb
       map.set(item.id, item);
       continue;
     }
+    const prevTs = Math.max(parseTs((prev as any)?.updatedAt), parseTs((prev as any)?.createdAt));
+    const nextTs = Math.max(parseTs((item as any)?.updatedAt), parseTs((item as any)?.createdAt));
+    const keepPrev = prevTs > nextTs && nextTs > 0;
+
     const prevImgVer = Number((prev as any)?.imageVersion) || 0;
     const nextImgVer = Number((item as any)?.imageVersion) || 0;
-    const merged: any = { ...prev, ...item };
+    const merged: any = keepPrev ? { ...item, ...prev } : { ...prev, ...item };
     if (prevImgVer > nextImgVer && (prev as any)?.imageUrl && (!item.imageUrl || nextImgVer === 0)) {
       merged.imageUrl = (prev as any).imageUrl;
       merged.imageVersion = prevImgVer;
     } else if (nextImgVer > 0) {
       merged.imageVersion = Math.max(prevImgVer, nextImgVer);
     }
+
+    if (merged.type === 'exam' && Array.isArray((prev as any)?.questions) && Array.isArray((item as any)?.questions)) {
+      const baseQs: any[] = keepPrev ? (prev as any).questions : (item as any).questions;
+      const otherQs: any[] = keepPrev ? (item as any).questions : (prev as any).questions;
+      merged.questions = baseQs.map((q: any, idx: number) => {
+        const currentImg = typeof q?.imageUrl === 'string' ? q.imageUrl.trim() : '';
+        if (isDurableServerQuestionImg(currentImg)) return q;
+        const otherMatch = otherQs.find((oq: any) => oq?.id && oq.id === q?.id) || otherQs[idx];
+        const otherImg = typeof otherMatch?.imageUrl === 'string' ? otherMatch.imageUrl.trim() : '';
+        return isDurableServerQuestionImg(otherImg) ? { ...q, imageUrl: otherImg } : q;
+      });
+    }
+
     map.set(item.id, merged as T);
   }
   return Array.from(map.values());

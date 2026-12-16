@@ -92,11 +92,11 @@ import { SmartVideoPlayer } from './SmartVideoPlayer';
 import { PdfExamCropImporter } from './PdfExamCropImporter';
 import {
   ExamQuestionImage,
+  examNeedsCloudImageMigration,
   extractQuestionImageUrl,
-  isLocalOnlyExamImagePackUrl,
   normalizeExamQuestionsList,
-  resolveExamImageUrl,
-  saveCompressedExamImagePacksDetailed,
+  prepareExamForCloudSave,
+  prewarmExamImagePacks,
 } from '../utils/examImagePack';
 import {
   db,
@@ -989,8 +989,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   useEffect(() => {
     examQuestionsRef.current = examQuestions;
   }, [examQuestions]);
+  const setExamQuestionsSynced = (
+    updater: ExamQuestion[] | ((prev: ExamQuestion[]) => ExamQuestion[])
+  ) => {
+    if (typeof updater === 'function') {
+      setExamQuestions((prev) => {
+        const base = prev.length > 0 || examQuestionsRef.current.length === 0 ? prev : examQuestionsRef.current;
+        const next = updater(base);
+        examQuestionsRef.current = next;
+        return next;
+      });
+    } else {
+      examQuestionsRef.current = updater;
+      setExamQuestions(updater);
+    }
+  };
   const [uploadingQuestionImages, setUploadingQuestionImages] = useState<Record<number, boolean>>({});
   const isUploadingAnyQuestionImage = Object.values(uploadingQuestionImages).some(Boolean);
+  const autoExamMigrationRanRef = useRef<boolean>(false);
+  const [isAuditingAllExams, setIsAuditingAllExams] = useState(false);
+  const [globalExamAuditReport, setGlobalExamAuditReport] = useState<{
+    totalExams: number;
+    repairedExams: number;
+    packedImages: number;
+    healthyExams: number;
+    issueDetails: Array<{
+      examId: string;
+      examTitle: string;
+      locationLabel: string;
+      questionNumbers: number[];
+      reason: 'broken_url' | 'missing_pack';
+    }>;
+  } | null>(null);
 
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
@@ -5349,27 +5379,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const makeCloneId = (prefix: string) =>
         `${prefix}_c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
+      const normalizeTransferredExam = (ex: ContentItem): ContentItem =>
+        ex.type === 'exam' && Array.isArray(ex.questions)
+          ? { ...ex, questions: normalizeExamQuestionsList(ex.questions) }
+          : ex;
+
       if (mode === 'move') {
         const movedExamIdSet = new Set(attachedExams.map((e) => e.id));
         const movedFileIdSet = new Set(attachedFiles.map((f) => f.id));
 
-        const movedMainItem: ContentItem = {
+        const movedMainItem: ContentItem = normalizeTransferredExam({
           ...item,
           resourceId: targetRes.id,
           updatedAt: nowIso,
           ...(item.type === 'video' && !transferIncludeAttachments
             ? { linkedExamIds: [], linkedFileIds: [] }
             : {}),
-        };
+        });
         docsToUpsert.push(movedMainItem);
 
         if (item.type === 'video' && transferIncludeAttachments) {
           attachedExams.forEach((ex) => {
-            docsToUpsert.push({
-              ...ex,
-              resourceId: targetRes.id,
-              updatedAt: nowIso,
-            });
+            docsToUpsert.push(
+              normalizeTransferredExam({
+                ...ex,
+                resourceId: targetRes.id,
+                updatedAt: nowIso,
+              })
+            );
           });
           attachedFiles.forEach((fl) => {
             docsToUpsert.push({
@@ -5422,14 +5459,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           attachedExams.forEach((ex) => {
             const newExId = makeCloneId('exam');
             clonedExamIds.push(newExId);
-            docsToUpsert.push({
-              ...ex,
-              id: newExId,
-              resourceId: targetRes.id,
-              title: sameResourceCopy ? `${ex.title} (نسخة)` : ex.title,
-              createdAt: nowIso,
-              updatedAt: nowIso,
-            });
+            docsToUpsert.push(
+              normalizeTransferredExam({
+                ...ex,
+                id: newExId,
+                resourceId: targetRes.id,
+                title: sameResourceCopy ? `${ex.title} (نسخة)` : ex.title,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              })
+            );
           });
           attachedFiles.forEach((fl) => {
             const newFlId = makeCloneId('file');
@@ -5446,7 +5485,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
 
         const clonedMainId = makeCloneId(item.type);
-        const copiedMainItem: ContentItem = {
+        const copiedMainItem: ContentItem = normalizeTransferredExam({
           ...item,
           id: clonedMainId,
           resourceId: targetRes.id,
@@ -5459,7 +5498,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 linkedFileIds: transferIncludeAttachments ? clonedFileIds : [],
               }
             : {}),
-        };
+        });
         docsToUpsert.push(copiedMainItem);
       }
 
@@ -5697,8 +5736,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       if (importedQuestions.length > 0) {
-        examQuestionsRef.current = importedQuestions;
-        setExamQuestions(importedQuestions);
+        setExamQuestionsSynced(importedQuestions);
         if (!itemTitle.trim() && !pinnedTitleRef.current.trim()) {
           updateItemTitle(file.name.replace(/\.[^/.]+$/, ''));
         } else if (pinnedTitleRef.current.trim() && !itemTitle.trim()) {
@@ -5789,12 +5827,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         img.src = rawData;
       });
 
-      setExamQuestions((prev) => {
+      setExamQuestionsSynced((prev) => {
         const next = [...prev];
         if (next[qIdx]) {
           next[qIdx] = { ...next[qIdx], imageUrl: compressedUri };
         }
-        examQuestionsRef.current = next;
         return next;
       });
       if (currentTitle) {
@@ -6024,7 +6061,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
         basePayload.fileName = itemFileName || (editingItem ? editingItem.fileName : '') || 'document.pdf';
         basePayload.fileSize = itemFileSize || (editingItem ? editingItem.fileSize : '') || '1.5 MB';
-      } else if (itemType === 'exam') {
+      }
+      let examSaveWarnings: { brokenCount: number; syncedToCloud: boolean } = {
+        brokenCount: 0,
+        syncedToCloud: true,
+      };
+      if (itemType === 'exam') {
         basePayload.isExternal = Boolean(isExternalExam);
         if (isExternalExam) {
           basePayload.url = itemUrl.trim();
@@ -6034,89 +6076,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               ? examQuestionsRef.current
               : examQuestions;
 
-          // Recover any browser-local fbpack://local_... or reachable /uploads/images/... URLs back into data:image/ so we pack them permanently into Firestore exam_image_packs
-          const recoveredQuestions: ExamQuestion[] = await Promise.all(
-            latestQuestions.map(async (q, idx) => {
-              let image = extractQuestionImageUrl(q);
-              if (image && isLocalOnlyExamImagePackUrl(image)) {
-                const resolvedLocal = await resolveExamImageUrl(image);
-                image = resolvedLocal || '';
-              } else if (image && image.startsWith('/uploads/')) {
-                try {
-                  const resp = await fetch(image);
-                  const cType = resp.headers.get('content-type') || '';
-                  if (resp.ok && cType.startsWith('image/')) {
-                    const blob = await resp.blob();
-                    image = await new Promise<string>((res, rej) => {
-                      const fr = new FileReader();
-                      fr.onload = () => res(String(fr.result || ''));
-                      fr.onerror = () => rej(new Error('read error'));
-                      fr.readAsDataURL(blob);
-                    });
-                  }
-                } catch {}
-              }
-
-              const opts =
-                Array.isArray(q.options) && q.options.length > 0
-                  ? q.options.map((opt, oIdx) => (opt || '').trim() || `الخيار ${['أ', 'ب', 'ج', 'د'][oIdx] || oIdx + 1}`)
-                  : ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'];
-
-              return {
-                id: String(q.id || `q_${idx + 1}`),
-                questionText: String(q.questionText || '').trim(),
-                imageUrl: String(image || ''),
-                options: opts.map((o) => String(o || '')),
-                correctOptionIndex: typeof q.correctOptionIndex === 'number' ? q.correctOptionIndex : 0,
-                explanation: String(q.explanation || ''),
-              };
-            })
-          );
-
-          let finalQuestions: ExamQuestion[] =
-            recoveredQuestions.length > 0
-              ? recoveredQuestions
-              : [
-                  {
-                    id: 'q_1',
-                    questionText: 'سؤال رقم 1',
-                    imageUrl: '',
-                    options: ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'],
-                    correctOptionIndex: 0,
-                    explanation: '',
-                  },
-                ];
-
-          // Always pack ALL data:image/ question images into Firestore exam_image_packs so every device receives images reliably and content_items stays lightweight
-          const inlineIndices: number[] = [];
-          const inlineDataUrls: string[] = [];
-          finalQuestions.forEach((fq, fIdx) => {
-            if (fq.imageUrl && fq.imageUrl.startsWith('data:image/')) {
-              inlineIndices.push(fIdx);
-              inlineDataUrls.push(fq.imageUrl);
-            }
+          const prepared = await prepareExamForCloudSave(basePayload as ContentItem, {
+            rawQuestions: latestQuestions,
           });
-          if (inlineDataUrls.length > 0) {
-            try {
-              const packResult = await saveCompressedExamImagePacksDetailed(inlineDataUrls);
-              finalQuestions = finalQuestions.map((fq, fIdx) => {
-                const pos = inlineIndices.indexOf(fIdx);
-                return pos >= 0 && packResult.urls[pos] ? { ...fq, imageUrl: packResult.urls[pos] } : fq;
-              });
-            } catch (packErr) {
-              console.warn('Exam image pack fallback to inline image payload:', packErr);
-            }
-          }
-
-          // Finalize questionText ONLY AFTER final imageUrl is settled (never leave "(انظر الصورة المرفقة)" without an imageUrl)
-          finalQuestions = finalQuestions.map((fq, idx) => ({
-            ...fq,
-            questionText: fq.questionText || (fq.imageUrl ? `سؤال رقم ${idx + 1} (انظر الصورة المرفقة)` : `سؤال رقم ${idx + 1}`),
-          }));
-
-          basePayload.questions = finalQuestions;
+          basePayload.questions = prepared.exam.questions;
           basePayload.durationMinutes = Number(examDurationMinutes) || 15;
           basePayload.targetPercentage = Number(examTargetPercentage) || 90;
+          examSaveWarnings = {
+            brokenCount: prepared.brokenQuestionNumbers.length,
+            syncedToCloud: prepared.allPacksSynced,
+          };
         }
       }
 
@@ -6207,14 +6176,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setIsAddingItem(false);
       clearContentItemModalDraft();
       const typeAr = savedType === 'video' ? 'الفيديو التعليمي' : savedType === 'exam' ? 'الاختبار التفاعلي' : 'الملف والمستند';
+      const examWarnSub =
+        examSaveWarnings.brokenCount > 0
+          ? `تنبيه: ${examSaveWarnings.brokenCount} أسئلة تحتوي على رابط صورة قديم مفقود من الخادم؛ يرجى إعادة رفع صورها لضمان ظهورها.`
+          : !examSaveWarnings.syncedToCloud
+          ? 'تم الحفظ محلياً وفي السحابة وجاري استكمال مزامنة حزمة الصور.'
+          : 'تم تثبيت العنصر مع بقاء كافة العناصر السابقة، وأصبح متاحاً للطلاب فوراً.';
       notifySave(
         wasEditingItem
           ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`
           : `تمت إضافة وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
         {
-          subtitle: 'تم تثبيت العنصر مع بقاء كافة العناصر السابقة، وأصبح متاحاً للطلاب فوراً.',
+          subtitle: examWarnSub,
           variant: 'success',
-          durationMs: 6000,
+          durationMs: 6500,
         }
       );
 
@@ -6393,8 +6368,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
     if (it.questions && it.questions.length > 0) {
       const normalized = normalizeExamQuestionsList(it.questions);
-      examQuestionsRef.current = normalized;
-      setExamQuestions(normalized);
+      if (it.type === 'exam') {
+        void prewarmExamImagePacks(normalized);
+      }
+      setExamQuestionsSynced(normalized);
     } else {
       const emptyInit: ExamQuestion[] = [
         {
@@ -6406,11 +6383,189 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           explanation: '',
         },
       ];
-      examQuestionsRef.current = emptyInit;
-      setExamQuestions(emptyInit);
+      setExamQuestionsSynced(emptyInit);
     }
     setIsAddingItem(true);
   };
+
+  // Platform-wide exam image audit & cloud migration across ALL courses, sections, and resources
+  const runGlobalExamImageAuditAndMigration = async (options: { silentAuto?: boolean } = {}) => {
+    const { silentAuto = false } = options;
+    if (!silentAuto) {
+      setIsAuditingAllExams(true);
+    }
+    try {
+      const catalogItems = items.length > 0 ? items : getCachedCatalogSnapshot().contentItems;
+      const allExams = catalogItems.filter((it) => it.type === 'exam' && !it.isExternal);
+      if (allExams.length === 0) {
+        if (!silentAuto) {
+          setGlobalExamAuditReport({
+            totalExams: 0,
+            repairedExams: 0,
+            packedImages: 0,
+            healthyExams: 0,
+            issueDetails: [],
+          });
+          notifySave('لا توجد اختبارات تفاعلية حالياً للفحص.');
+        }
+        return;
+      }
+
+      const resById = new Map(resources.map((r) => [r.id, r]));
+      const secById = new Map(sections.map((s) => [s.id, s]));
+      const crsById = new Map(courses.map((c) => [c.id, c]));
+      const describeExamLocation = (ex: ContentItem): string => {
+        const res = resById.get(ex.resourceId);
+        const sec = res ? secById.get(res.sectionId) : undefined;
+        const crs = sec ? crsById.get(sec.courseId || 'course_default_1') : undefined;
+        return [crs?.title, sec?.title, res?.title].filter(Boolean).join(' / ') || 'قسم عام';
+      };
+
+      const examsToProcess = silentAuto
+        ? allExams.filter((ex) => examNeedsCloudImageMigration(ex))
+        : allExams;
+
+      const updatedExams: ContentItem[] = [];
+      let totalPacked = 0;
+      let healthyCount = 0;
+      const issueDetails: Array<{
+        examId: string;
+        examTitle: string;
+        locationLabel: string;
+        questionNumbers: number[];
+        reason: 'broken_url' | 'missing_pack';
+      }> = [];
+
+      for (const ex of examsToProcess) {
+        const needsSavePrep = examNeedsCloudImageMigration(ex);
+        let workingExam = ex;
+        if (needsSavePrep) {
+          const prepared = await prepareExamForCloudSave(ex);
+          totalPacked += prepared.packedImagesCount;
+          if (prepared.changed) {
+            workingExam = prepared.exam;
+            updatedExams.push(prepared.exam);
+          }
+          if (prepared.brokenQuestionNumbers.length > 0) {
+            issueDetails.push({
+              examId: ex.id,
+              examTitle: ex.title,
+              locationLabel: describeExamLocation(ex),
+              questionNumbers: prepared.brokenQuestionNumbers,
+              reason: 'broken_url',
+            });
+          }
+        }
+
+        if (!silentAuto) {
+          const qs = normalizeExamQuestionsList(workingExam.questions || []);
+          const packsHealthy = qs.length > 0 ? await prewarmExamImagePacks(qs) : true;
+          if (!packsHealthy) {
+            const missingQs: number[] = [];
+            qs.forEach((q, idx) => {
+              const u = extractQuestionImageUrl(q);
+              if (u && u.startsWith('fbpack://')) missingQs.push(idx + 1);
+            });
+            issueDetails.push({
+              examId: ex.id,
+              examTitle: ex.title,
+              locationLabel: describeExamLocation(ex),
+              questionNumbers: missingQs,
+              reason: 'missing_pack',
+            });
+          } else {
+            healthyCount += 1;
+          }
+        }
+      }
+
+      if (updatedExams.length > 0) {
+        const catalogVersion = Date.now();
+        const mergedCatalog = mergeUpsertCatalog(
+          { contentItems: updatedExams },
+          { version: catalogVersion }
+        );
+        setItems(mergedCatalog.contentItems);
+
+        // Chunked batch Firestore persistence (نوفر نوفر نوفر)
+        for (let i = 0; i < updatedExams.length; i += 350) {
+          const chunk = updatedExams.slice(i, i + 350);
+          const batchRes = await runResilientFirestoreWrite(
+            async () => {
+              const batch = writeBatch(db);
+              chunk.forEach((docItem) => {
+                batch.set(
+                  doc(db, 'content_items', docItem.id),
+                  sanitizeContentPayloadForFirestore(docItem),
+                  { merge: true }
+                );
+              });
+              await batch.commit();
+            },
+            OperationType.WRITE,
+            `content_items/exam_migration_${i}`,
+            12000
+          );
+          if (!batchRes.synced) {
+            chunk.forEach((docItem) => {
+              queuePendingCatalogDoc(
+                'content_items',
+                docItem.id,
+                sanitizeContentPayloadForFirestore(docItem),
+                true
+              );
+            });
+          }
+        }
+        if (!isQuotaExceededActive()) {
+          void flushPendingFirestoreSync();
+        }
+        await bumpCatalogVersion(undefined, { version: catalogVersion });
+      }
+
+      if (!silentAuto) {
+        setGlobalExamAuditReport({
+          totalExams: allExams.length,
+          repairedExams: updatedExams.length,
+          packedImages: totalPacked,
+          healthyExams: healthyCount,
+          issueDetails,
+        });
+        notifySave(
+          updatedExams.length > 0
+            ? `تم فحص جميع الاختبارات (${allExams.length}) وإصلاح وترحيل ${updatedExams.length} اختباراً إلى السحابة ✓`
+            : `تم فحص جميع الاختبارات (${allExams.length}) عبر كل الكورسات والأقسام بنجاح ✓`
+        );
+      } else if (updatedExams.length > 0) {
+        notifySave(
+          `تم ترحيل وتثبيت صور ${updatedExams.length} اختبار تلقائياً في السحابة لجميع الأجهزة ✓`
+        );
+      }
+    } catch (err) {
+      console.error('Exam audit/migration error:', err);
+      if (!silentAuto) {
+        notifySave('تعذر إكمال فحص صور الاختبارات، يرجى المحاولة مرة أخرى.', { variant: 'error' });
+      }
+    } finally {
+      if (!silentAuto) {
+        setIsAuditingAllExams(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (autoExamMigrationRanRef.current || items.length === 0) return;
+    const needsAuto = items.some((it) => it.type === 'exam' && !it.isExternal && examNeedsCloudImageMigration(it));
+    if (!needsAuto) {
+      autoExamMigrationRanRef.current = true;
+      return;
+    }
+    autoExamMigrationRanRef.current = true;
+    const timer = window.setTimeout(() => {
+      void runGlobalExamImageAuditAndMigration({ silentAuto: true });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [items]);
 
   const handleDeleteItem = (itemId: string, itemTitle?: string, type?: 'video' | 'exam' | 'file') => {
     const it = items.find((i) => i.id === itemId);
@@ -9534,6 +9689,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
+                  disabled={isAuditingAllExams}
+                  onClick={() => void runGlobalExamImageAuditAndMigration({ silentAuto: false })}
+                  className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-black transition cursor-pointer disabled:opacity-50"
+                  title="فحص وترحيل صور جميع الاختبارات عبر كل الأقسام والكورسات"
+                >
+                  <ShieldCheck className={`w-4 h-4 ${isAuditingAllExams ? 'animate-pulse' : ''}`} />
+                  <span>{isAuditingAllExams ? 'جاري فحص كل الاختبارات...' : 'فحص وتثبيت صور كل الاختبارات'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => {
                     const firstVideo = items.find((i) => i.type === 'video');
                     if (firstVideo) {
@@ -9562,6 +9728,63 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            {globalExamAuditReport && (
+              <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/35 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-black text-emerald-300">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      تقرير فحص وتثبيت صور الاختبارات (جميع الأقسام والكورسات): {globalExamAuditReport.totalExams} اختبار
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGlobalExamAuditReport(null)}
+                    className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    title="إغلاق التقرير"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    اختبارات سليمة بالسحابة: {globalExamAuditReport.healthyExams}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                    تم ترحيلها وتثبيتها الآن: {globalExamAuditReport.repairedExams} ({globalExamAuditReport.packedImages} صورة)
+                  </span>
+                </div>
+                {globalExamAuditReport.issueDetails.length > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-500/35 space-y-1.5">
+                    <div className="font-black text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>اختبارات قديمة بها روابط صور مفقودة من التخزين المؤقت وتحتاج لإعادة رفع الصورة:</span>
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-amber-200">
+                      {globalExamAuditReport.issueDetails.map((iss) => (
+                        <li key={iss.examId} className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/50 px-2.5 py-1.5 rounded-lg">
+                          <span>
+                            • <strong>{iss.examTitle}</strong> ({iss.locationLabel}) — أسئلة رقم:{' '}
+                            {iss.questionNumbers.join('، ')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const found = items.find((i) => i.id === iss.examId);
+                              if (found) handleOpenEditItem(found);
+                            }}
+                            className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-black cursor-pointer"
+                          >
+                            تعديل الآن
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Content Structure Navigator (Courses -> Sections -> Resources -> Items) */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -13850,19 +14073,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       }}
                       onImportQuestions={(importedQuestions, mode) => {
                         if (mode === 'replace') {
-                          examQuestionsRef.current = importedQuestions;
-                          setExamQuestions(importedQuestions);
+                          setExamQuestionsSynced(importedQuestions);
                         } else {
-                          setExamQuestions((prev) => {
+                          setExamQuestionsSynced((prev) => {
                             const filtered = prev.filter(
                               (q) =>
                                 Boolean((q.questionText || '').trim()) ||
                                 Boolean(extractQuestionImageUrl(q)) ||
                                 (Array.isArray(q.options) && q.options.some((o) => Boolean((o || '').trim())))
                             );
-                            const next = [...filtered, ...importedQuestions];
-                            examQuestionsRef.current = next;
-                            return next;
+                            return [...filtered, ...importedQuestions];
                           });
                         }
                       }}
@@ -13876,7 +14096,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          setExamQuestions((prev) => [
+                          setExamQuestionsSynced((prev) => [
                             ...prev,
                             {
                               id: `q_${prev.length + 1}`,
@@ -13903,9 +14123,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             type="button"
                             onClick={() => {
                               if (examQuestions.length > 1) {
-                                setExamQuestions((prev) => prev.filter((_, i) => i !== qIdx));
+                                setExamQuestionsSynced((prev) => prev.filter((_, i) => i !== qIdx));
                               } else {
-                                setExamQuestions([
+                                setExamQuestionsSynced([
                                   {
                                     id: `q_${Date.now()}`,
                                     questionText: '',
@@ -13931,11 +14151,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           value={q.questionText}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setExamQuestions((prev) => {
-                              const next = [...prev];
-                              next[qIdx].questionText = val;
-                              return next;
-                            });
+                            setExamQuestionsSynced((prev) =>
+                              prev.map((item, idx) =>
+                                idx === qIdx ? { ...item, questionText: val } : item
+                              )
+                            );
                           }}
                           className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white"
                         />
@@ -13957,13 +14177,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             value={q.imageUrl || ''}
                             onChange={(e) => {
                               const val = e.target.value;
-                              setExamQuestions((prev) => {
-                                const next = prev.map((item, idx) =>
+                              setExamQuestionsSynced((prev) =>
+                                prev.map((item, idx) =>
                                   idx === qIdx ? { ...item, imageUrl: val } : item
-                                );
-                                examQuestionsRef.current = next;
-                                return next;
-                              });
+                                )
+                              );
                             }}
                             className="mt-1.5 w-full px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-[11px] placeholder:text-right"
                           />
@@ -13983,13 +14201,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setExamQuestions((prev) => {
-                                    const next = prev.map((item, idx) =>
+                                  setExamQuestionsSynced((prev) =>
+                                    prev.map((item, idx) =>
                                       idx === qIdx ? { ...item, imageUrl: '' } : item
-                                    );
-                                    examQuestionsRef.current = next;
-                                    return next;
-                                  });
+                                    )
+                                  );
                                 }}
                                 className="w-full bg-rose-950/90 hover:bg-rose-900 text-rose-300 text-[10px] py-1.5 text-center flex items-center justify-center gap-1 transition font-bold"
                               >
@@ -14009,7 +14225,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   key={letter}
                                   type="button"
                                   onClick={() => {
-                                    setExamQuestions((prev) =>
+                                    setExamQuestionsSynced((prev) =>
                                       prev.map((item, idx) =>
                                         idx === qIdx ? { ...item, correctOptionIndex: oIdx } : item
                                       )
@@ -14033,7 +14249,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 name={`correct_${qIdx}`}
                                 checked={q.correctOptionIndex === oIdx}
                                 onChange={() => {
-                                  setExamQuestions((prev) =>
+                                  setExamQuestionsSynced((prev) =>
                                     prev.map((item, idx) =>
                                       idx === qIdx ? { ...item, correctOptionIndex: oIdx } : item
                                     )
@@ -14047,7 +14263,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 value={opt}
                                 onChange={(e) => {
                                   const val = e.target.value;
-                                  setExamQuestions((prev) =>
+                                  setExamQuestionsSynced((prev) =>
                                     prev.map((item, idx) =>
                                       idx === qIdx
                                         ? {
@@ -14070,11 +14286,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           value={q.explanation || ''}
                           onChange={(e) => {
                             const val = e.target.value;
-                            setExamQuestions((prev) => {
-                              const next = [...prev];
-                              next[qIdx].explanation = val;
-                              return next;
-                            });
+                            setExamQuestionsSynced((prev) =>
+                              prev.map((item, idx) =>
+                                idx === qIdx ? { ...item, explanation: val } : item
+                              )
+                            );
                           }}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-xs"
                         />

@@ -1114,6 +1114,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                         }`}
                       >
                         <ExamQuestionImage
+                          key={`${currentQ.id || currentIdx}::${currentImageUrl}`}
                           id="questionImage"
                           src={currentImageUrl}
                           alt="صورة السؤال"

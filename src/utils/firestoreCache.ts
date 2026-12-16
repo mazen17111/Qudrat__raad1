@@ -30,6 +30,7 @@ import {
 } from './courseCoversCache';
 import {
   extractQuestionImageUrl,
+  isEphemeralDiskImageUrl,
   isLocalOnlyExamImagePackUrl,
   normalizeExamQuestionsList,
   saveLocalOnlyExamImageData,
@@ -508,6 +509,10 @@ function mergeById<T extends { id: string }>(
   return Array.from(map.values());
 }
 
+function isDurableExamImageUrl(url: string): boolean {
+  return Boolean(url && !isLocalOnlyExamImagePackUrl(url) && !isEphemeralDiskImageUrl(url));
+}
+
 function mergeContentItemRecord(prev: ContentItem, next: ContentItem): ContentItem {
   const parseTs = (v?: string): number => {
     if (!v) return 0;
@@ -517,7 +522,19 @@ function mergeContentItemRecord(prev: ContentItem, next: ContentItem): ContentIt
   const prevTs = Math.max(parseTs(prev.updatedAt), parseTs(prev.createdAt));
   const nextTs = Math.max(parseTs(next.updatedAt), parseTs(next.createdAt));
   if (prevTs > nextTs && nextTs > 0) {
-    return { ...next, ...prev };
+    const newerRecord = { ...next, ...prev };
+    if (newerRecord.type === 'exam' && Array.isArray(newerRecord.questions) && Array.isArray(next.questions)) {
+      const prevQs = normalizeExamQuestionsList(newerRecord.questions);
+      const nextQs = normalizeExamQuestionsList(next.questions);
+      newerRecord.questions = prevQs.map((pq, idx) => {
+        const pImg = extractQuestionImageUrl(pq);
+        if (isDurableExamImageUrl(pImg)) return pq;
+        const nextMatch = nextQs.find((nq) => nq?.id && nq.id === pq.id) || nextQs[idx];
+        const nImg = extractQuestionImageUrl(nextMatch);
+        return isDurableExamImageUrl(nImg) ? { ...pq, imageUrl: nImg } : pq;
+      });
+    }
+    return newerRecord;
   }
   const merged = { ...prev, ...next };
   if (next.type === 'video') {
@@ -533,17 +550,20 @@ function mergeContentItemRecord(prev: ContentItem, next: ContentItem): ContentIt
       delete merged.fileData;
     }
   } else if (next.type === 'exam' && Array.isArray(merged.questions)) {
-    const prevQs = Array.isArray(prev.questions) ? prev.questions : [];
+    const prevQs = Array.isArray(prev.questions) ? normalizeExamQuestionsList(prev.questions) : [];
     const normalizedNextQs = normalizeExamQuestionsList(merged.questions);
     const sameOrUnstamped = nextTs === 0 || prevTs === nextTs;
-    merged.questions = sameOrUnstamped && prevQs.length > 0
+    merged.questions = prevQs.length > 0
       ? normalizedNextQs.map((nq, idx) => {
           const nImg = extractQuestionImageUrl(nq);
-          if (nImg && !isLocalOnlyExamImagePackUrl(nImg)) return nq;
-          const prevMatch = prevQs.find((pq) => pq?.id && pq.id === nq.id) || prevQs[idx];
-          const pImg = extractQuestionImageUrl(prevMatch);
-          if (pImg && !isLocalOnlyExamImagePackUrl(pImg)) {
-            return { ...nq, imageUrl: pImg };
+          if (isDurableExamImageUrl(nImg)) return nq;
+          // Recover durable cloud/HTTPS image from previous copy if same/unstamped OR if incoming was compacted/ephemeral
+          if (sameOrUnstamped || !nImg || isLocalOnlyExamImagePackUrl(nImg) || isEphemeralDiskImageUrl(nImg)) {
+            const prevMatch = prevQs.find((pq) => pq?.id && pq.id === nq.id) || prevQs[idx];
+            const pImg = extractQuestionImageUrl(prevMatch);
+            if (isDurableExamImageUrl(pImg)) {
+              return { ...nq, imageUrl: pImg };
+            }
           }
           return nq;
         })

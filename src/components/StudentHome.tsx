@@ -88,9 +88,12 @@ import {
   getDocFromServer,
 } from 'firebase/firestore';
 import {
+  doesQuestionNeedImageCheck,
   extractQuestionImageUrl,
+  isEphemeralDiskImageUrl,
   isLocalOnlyExamImagePackUrl,
   normalizeExamQuestionsList,
+  prewarmExamImagePacks,
 } from '../utils/examImagePack';
 import { queuePendingUserPatch, flushPendingFirestoreSync } from '../utils/firestoreSyncQueue';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -719,13 +722,20 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   }, [resolvedPlacement]);
 
   const handleOpenExamPrompt = (exam: ContentItem) => {
+    const freshExam =
+      contentItems.find((i) => i.id === exam.id) ||
+      loadCachedContentItems().find((i) => i.id === exam.id) ||
+      exam;
+    if (Array.isArray(freshExam.questions) && freshExam.questions.length > 0) {
+      void prewarmExamImagePacks(freshExam.questions);
+    }
     const defaultSystem: ExamSystemType = 'nimr';
     setActiveExam(null);
-    setExamToStart(exam);
+    setExamToStart(freshExam);
     setExamStartStep(1);
     setSelectedExamSystem(defaultSystem);
     setSelectedResultDisplayMode('immediate');
-    navigateTo(`/exam/${encodeURIComponent(exam.id)}`);
+    navigateTo(`/exam/${encodeURIComponent(freshExam.id)}`);
   };
 
   const handleSelectExamSystem = (system: ExamSystemType) => {
@@ -1277,21 +1287,25 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       return;
     }
 
-    let finalQuestions: ExamQuestion[] = Array.isArray(targetExam.questions)
-      ? normalizeExamQuestionsList(targetExam.questions)
-      : [];
+    const countDurableImages = (qs: ExamQuestion[]) =>
+      qs.reduce((acc, q) => {
+        const u = extractQuestionImageUrl(q);
+        return u && !isLocalOnlyExamImagePackUrl(u) && !isEphemeralDiskImageUrl(u) ? acc + 1 : acc;
+      }, 0);
 
-    // 1. Check contentItems in memory and unified localStorage catalog first (0 Firestore reads)
-    if (finalQuestions.length === 0) {
-      const matchInState = contentItems.find((i) => i.id === targetExam.id);
-      if (matchInState && Array.isArray(matchInState.questions) && matchInState.questions.length > 0) {
-        finalQuestions = normalizeExamQuestionsList(matchInState.questions);
-      } else {
-        const matchInLocal = loadCachedContentItems().find((i) => i.id === targetExam.id);
-        if (matchInLocal && Array.isArray(matchInLocal.questions) && matchInLocal.questions.length > 0) {
-          finalQuestions = normalizeExamQuestionsList(matchInLocal.questions);
-        }
-      }
+    const stateExam = contentItems.find((i) => i.id === targetExam.id);
+    const localExam = loadCachedContentItems().find((i) => i.id === targetExam.id);
+
+    const candidates: ExamQuestion[][] = [
+      Array.isArray(stateExam?.questions) ? normalizeExamQuestionsList(stateExam.questions) : [],
+      Array.isArray(localExam?.questions) ? normalizeExamQuestionsList(localExam.questions) : [],
+      Array.isArray(targetExam.questions) ? normalizeExamQuestionsList(targetExam.questions) : [],
+    ].filter((arr) => arr.length > 0);
+
+    let finalQuestions: ExamQuestion[] = [];
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => countDurableImages(b) - countDurableImages(a));
+      finalQuestions = candidates[0];
     }
 
     // 2. If questions array is still empty in local state, try IndexedDB cache first (0 reads)
@@ -1307,39 +1321,45 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       } catch {}
     }
 
-    // 2b. Check if any question expects an attached image ("انظر الصورة المرفقة" etc.) whose imageUrl is empty or browser-local
-    const hasMissingExpectedImage =
+    // 2a. Pre-warm any referenced exam_image_packs so images appear instantaneously across ALL questions
+    let packsHealthy = true;
+    if (finalQuestions.length > 0) {
+      packsHealthy = await Promise.race([
+        prewarmExamImagePacks(finalQuestions),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 1800)),
+      ]);
+    }
+
+    // 2b. Check if any question expects an attached image, uses local/ephemeral URL, or failed pack resolution
+    const hasMissingOrBrokenImage =
       finalQuestions.length > 0 &&
-      finalQuestions.some((q) => {
-        const img = extractQuestionImageUrl(q);
-        if (img && isLocalOnlyExamImagePackUrl(img)) return true;
-        return (
-          !img &&
-          /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(String(q?.questionText || ''))
-        );
-      });
+      (!packsHealthy || finalQuestions.some((q) => doesQuestionNeedImageCheck(q)));
 
     if (
-      (finalQuestions.length === 0 || hasMissingExpectedImage) &&
+      (finalQuestions.length === 0 || hasMissingOrBrokenImage) &&
       !checkedEmptyExamIdsRef.current.has(targetExam.id) &&
-      (!hasMissingExpectedImage || !checkedImageRepairExamIdsRef.current.has(targetExam.id)) &&
+      (!hasMissingOrBrokenImage || !checkedImageRepairExamIdsRef.current.has(targetExam.id)) &&
       !isQuotaExceededActive()
     ) {
       try {
         const itemRef = doc(db, 'content_items', targetExam.id);
-        const fetchPromise = (hasMissingExpectedImage ? getDocFromServer(itemRef) : getDoc(itemRef)).catch(() =>
+        const fetchPromise = (hasMissingOrBrokenImage ? getDocFromServer(itemRef) : getDoc(itemRef)).catch(() =>
           getDoc(itemRef)
         );
         const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500));
         const snap = (await Promise.race([fetchPromise, timeoutPromise])) as any;
         if (snap && snap.exists && snap.exists()) {
-          if (hasMissingExpectedImage) {
+          if (hasMissingOrBrokenImage) {
             checkedImageRepairExamIdsRef.current.add(targetExam.id);
           }
           const data = snap.data();
           if (Array.isArray(data.questions) && data.questions.length > 0) {
             const normalizedServerQs = normalizeExamQuestionsList(data.questions);
             finalQuestions = normalizedServerQs;
+            await Promise.race([
+              prewarmExamImagePacks(normalizedServerQs),
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 1500)),
+            ]);
             setContentItems((prev) => {
               const updated = prev.map((it) =>
                 it.id === targetExam.id ? { ...it, questions: normalizedServerQs } : it
@@ -1423,14 +1443,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
   // Start folder exam from FoldersModal
   const handleStartFolderExam = (folderTitle: string, questions: ExamQuestion[], isTimed: boolean, folderId?: string) => {
+    const normalizedFolderQs = normalizeExamQuestionsList(questions);
+    if (normalizedFolderQs.length > 0) {
+      void prewarmExamImagePacks(normalizedFolderQs);
+    }
     const resolvedTheme = resolveExamTheme('nimr', isDarkMode, currentUser.id, currentUser.preferredExamSystemThemes);
     const nextExamPayload: ActiveExamPayload = {
       id: `folder_${Date.now()}`,
       title: `اختبار ${folderTitle}`,
-      questions,
+      questions: normalizedFolderQs,
       isTimed,
       examIsDarkMode: resolvedTheme.mode === 'dark',
-      durationMinutes: Math.max(5, questions.length * 2),
+      durationMinutes: Math.max(5, normalizedFolderQs.length * 2),
       targetPercentage: 90,
       isFolderExam: true,
       folderId: folderId,
@@ -2740,7 +2764,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                                 onClick={() => {
                                                   pauseAllVideos();
                                                   setIsShowingIntroOnLeft(false);
-                                                  setLeftStageAttachment({ kind: 'exam', item: linkedEx });
+                                                  const latestLinkedEx =
+                                                    contentItems.find((i) => i.id === linkedEx.id) || linkedEx;
+                                                  if (Array.isArray(latestLinkedEx.questions) && latestLinkedEx.questions.length > 0) {
+                                                    void prewarmExamImagePacks(latestLinkedEx.questions);
+                                                  }
+                                                  setLeftStageAttachment({ kind: 'exam', item: latestLinkedEx });
                                                   const el = document.getElementById('left-video-player-container');
                                                   if (el && window.innerWidth < 1024) {
                                                     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2982,7 +3011,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </div>
                 ) : resolvedPlacement === 'inside_button' && leftStageAttachment ? (
                   leftStageAttachment.kind === 'exam' ? (() => {
-                    const exItem = leftStageAttachment.item;
+                    const exItem =
+                      contentItems.find((i) => i.id === leftStageAttachment.item.id) || leftStageAttachment.item;
                     const activeSysMode = examSystemThemes[leftExamSystem] || 'dark';
                     const activeSysLabel =
                       leftExamSystem === 'nimr'
@@ -4112,10 +4142,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           initialView={featuresInitialView}
           onStartDiagnosticExam={(examData) => {
             pauseAllVideos();
+            const normalizedDiagQs = normalizeExamQuestionsList(examData.questions);
+            if (normalizedDiagQs.length > 0) {
+              void prewarmExamImagePacks(normalizedDiagQs);
+            }
             const diagExam: ActiveExamPayload = {
               id: `diag_${Date.now()}`,
               title: examData.title,
-              questions: examData.questions,
+              questions: normalizedDiagQs,
               isTimed: examData.isTimed,
               durationMinutes: examData.durationMinutes,
               targetPercentage: examData.targetPercentage || 85,

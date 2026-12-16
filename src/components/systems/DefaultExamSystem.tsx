@@ -1169,6 +1169,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                           }`}
                         >
                           <ExamQuestionImage
+                            key={`${currentQ.id || currentIdx}::${currentImageUrl}`}
                             src={currentImageUrl}
                             alt="صورة السؤال"
                             className={`mx-auto object-contain rounded-xl cursor-pointer transition-all ${

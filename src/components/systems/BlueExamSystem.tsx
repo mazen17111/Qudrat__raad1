@@ -642,6 +642,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
                       }`}
                     >
                       <ExamQuestionImage
+                        key={`${currentQ.id || currentIdx}::${currentImageUrl}`}
                         src={currentImageUrl}
                         alt="صورة السؤال"
                         className={`mx-auto rounded object-contain cursor-pointer transition hover:opacity-95 ${

@@ -53,6 +53,7 @@ import {
   ExamQuestionImage,
   extractQuestionImageUrl,
   normalizeExamQuestionsList,
+  prewarmExamImagePacks,
 } from '../utils/examImagePack';
 import {
   db,
@@ -218,6 +219,7 @@ const MemoReviewQuestionCard = React.memo<{
                   title="انقر لتكبير صورة السؤال"
                 >
                   <ExamQuestionImage
+                    key={`${q.id || idx}::${qImg}`}
                     src={qImg}
                     alt="صورة السؤال"
                     className="max-h-48 object-contain rounded-lg mx-auto"
@@ -750,6 +752,12 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       }
     ];
   }, [questions]);
+
+  useEffect(() => {
+    if (safeQuestions.length > 0) {
+      void prewarmExamImagePacks(safeQuestions);
+    }
+  }, [safeQuestions]);
 
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<number, number>>({});
@@ -2515,6 +2523,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           className="w-full max-w-4xl max-h-[80vh] overflow-auto rounded-3xl border border-slate-800 bg-slate-950/80 p-2 sm:p-4 flex items-center justify-center shadow-2xl"
         >
           <ExamQuestionImage
+            key={`zoom::${zoomedImageUrl}`}
             src={zoomedImageUrl}
             alt="صورة مكبرة"
             style={{ transform: `scale(${imageZoomScale})`, transformOrigin: 'center' }}
