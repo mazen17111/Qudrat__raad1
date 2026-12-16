@@ -27,6 +27,8 @@ import {
   Layers,
   PanelRight,
   PanelBottom,
+  Tv,
+  Play,
 } from 'lucide-react';
 import { StudentUser, CourseItem, SystemSettings, CourseThemeColor, AttachmentsPlacement } from '../types';
 import { BrandLogo } from './BrandLogo';
@@ -986,6 +988,88 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             </button>
           </div>
         )}
+
+        {systemSettings.liveStream?.isActive &&
+          (!systemSettings.liveStream.targetCourseId ||
+            systemSettings.liveStream.targetCourseId === 'all' ||
+            courses.some((c) => c.id === systemSettings.liveStream.targetCourseId)) && (() => {
+            const isGreenLive = systemSettings.liveStream.color === 'green';
+            const rawUrl = (systemSettings.liveStream.streamUrl || '').trim();
+            const safeHref = rawUrl
+              ? /^https?:\/\//i.test(rawUrl)
+                ? rawUrl
+                : `https://${rawUrl}`
+              : '#';
+            return (
+              <div
+                data-preserve-colors="true"
+                style={{
+                  background: isGreenLive
+                    ? 'linear-gradient(135deg, #065f46 0%, #047857 52%, #064e3b 100%)'
+                    : 'linear-gradient(135deg, #9f1239 0%, #be123c 52%, #881337 100%)',
+                  borderColor: isGreenLive ? 'rgba(52, 211, 153, 0.75)' : 'rgba(251, 113, 133, 0.75)',
+                  color: '#ffffff',
+                }}
+                className="relative z-20 p-5 sm:p-6 rounded-2xl border-2 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-4 min-w-0">
+                  <div
+                    style={{
+                      backgroundColor: isGreenLive ? '#10b981' : '#e11d48',
+                      color: '#ffffff',
+                    }}
+                    className="w-12 h-12 rounded-xl flex items-center justify-center text-white shrink-0 shadow-md"
+                  >
+                    <Tv className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        style={{
+                          backgroundColor: isGreenLive ? 'rgba(16, 185, 129, 0.28)' : 'rgba(244, 63, 94, 0.32)',
+                          borderColor: isGreenLive ? 'rgba(110, 231, 183, 0.65)' : 'rgba(253, 164, 175, 0.65)',
+                          color: '#ffffff',
+                        }}
+                        className="text-[11px] font-black px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1.5"
+                      >
+                        <span className="w-2 h-2 rounded-full bg-white inline-block" />
+                        <span>بث مباشر الآن</span>
+                      </span>
+                      {systemSettings.liveStream.targetCourseId &&
+                        systemSettings.liveStream.targetCourseId !== 'all' && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-black/25 text-white border border-white/20">
+                            {systemSettings.liveStream.targetCourseTitle ||
+                              courses.find((c) => c.id === systemSettings.liveStream.targetCourseId)?.title ||
+                              'بث مخصص للكورس'}
+                          </span>
+                        )}
+                    </div>
+                    <h2 className="text-lg md:text-2xl font-bold text-white">
+                      {systemSettings.liveStream.title || 'بث مباشر تعليمي'}
+                    </h2>
+                    {systemSettings.liveStream.hostName && (
+                      <p className="text-xs text-white/90">بتقديم: {systemSettings.liveStream.hostName}</p>
+                    )}
+                  </div>
+                </div>
+
+                <a
+                  href={safeHref}
+                  target={rawUrl ? '_blank' : undefined}
+                  rel={rawUrl ? 'noopener noreferrer' : undefined}
+                  style={{
+                    backgroundColor: isGreenLive ? '#10b981' : '#e11d48',
+                    borderColor: 'rgba(255, 255, 255, 0.35)',
+                    color: '#ffffff',
+                  }}
+                  className="flex items-center gap-2 px-6 py-3 rounded-xl border text-white font-bold text-xs md:text-sm transition shrink-0 shadow-lg hover:brightness-110"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>الانضمام للبث المباشر الآن</span>
+                </a>
+              </div>
+            );
+          })()}
 
         {/* ================= ACADEMY WELCOME & COLLAPSIBLE APPEARANCE STUDIO ================= */}
         <section

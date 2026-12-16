@@ -9917,7 +9917,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   )}
                 </div>
 
-                <div className="space-y-2">
+                <div className="raad-sections-scroll max-h-[372px] overflow-y-auto overscroll-contain touch-pan-y space-y-2 pl-1">
                   {courseSections.length === 0 ? (
                     <div className="py-10 px-4 rounded-2xl bg-purple-500/5 border border-dashed border-purple-500/30 text-center space-y-3">
                       <div className="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-400 mx-auto flex items-center justify-center">
@@ -9950,7 +9950,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       return (
                         <div
                           key={sec.id}
-                          className={`w-full p-3 rounded-2xl border text-xs font-bold transition flex items-center justify-between gap-2 group ${
+                          className={`raad-section-row w-full p-3 rounded-2xl border text-xs font-bold transition flex items-center justify-between gap-2 group ${
                             isSecSelected
                               ? 'text-white shadow-md'
                               : 'bg-slate-800/40 border-slate-700/60 text-slate-300 hover:bg-slate-800'

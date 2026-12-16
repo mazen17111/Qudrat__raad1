@@ -192,10 +192,11 @@ const MemoSectionButton = React.memo<{
   onSelect: (id: string) => void;
 }>(({ sec, idx, isSecActive, isDarkMode, bgSurface, primaryColor = '#2563eb', accentColor = '#38bdf8', onSelect }) => (
   <button
+    type="button"
     onClick={() => onSelect(sec.id)}
     data-active-menu-item={isSecActive ? 'true' : undefined}
     data-preserve-colors={isSecActive ? 'true' : undefined}
-    className={`relative px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition flex items-center gap-2 cursor-pointer border shrink-0 ${
+    className={`raad-section-row relative w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-between gap-2.5 cursor-pointer border text-right min-h-[40px] ${
       isSecActive
         ? 'text-white shadow-sm'
         : bgSurface
@@ -219,18 +220,25 @@ const MemoSectionButton = React.memo<{
         : undefined
     }
   >
-    <span
-      className={`text-[10px] font-black tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
-        isSecActive
-          ? 'bg-white/20 text-white'
-          : isDarkMode
-          ? 'bg-slate-800 text-slate-400'
-          : 'bg-slate-100 text-slate-600'
-      }`}
-    >
-      {String(sec.order || idx + 1).padStart(2, '0')}
-    </span>
-    <span>{sec.title}</span>
+    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      <span
+        className={`text-[10px] font-black tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
+          isSecActive
+            ? 'bg-white/20 text-white'
+            : isDarkMode
+            ? 'bg-slate-800 text-slate-400'
+            : 'bg-slate-100 text-slate-600'
+        }`}
+      >
+        {String(sec.order || idx + 1).padStart(2, '0')}
+      </span>
+      <span className="truncate">{sec.title}</span>
+    </div>
+    {isSecActive && (
+      <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-white/20 text-white shrink-0">
+        نشط
+      </span>
+    )}
   </button>
 ));
 
@@ -2080,7 +2088,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
       {/* ================= CUSTOM RED MESSAGE FOR THIS STUDENT ================= */}
       {currentUser.customRedMessage && currentUser.customRedMessage.trim() !== '' && currentUser.isRedMessageActive !== false && (
-        <div className="w-full max-w-[1700px] mx-auto px-4 sm:px-6 lg:px-10 pt-4">
+        <div className="relative z-10 w-full max-w-[1700px] mx-auto px-4 sm:px-6 lg:px-10 pt-4">
           <div
             data-preserve-colors="true"
             className="p-4 rounded-2xl bg-gradient-to-r from-red-700 via-rose-600 to-red-700 text-white border border-red-400/60 flex items-start sm:items-center gap-3 shadow-lg"
@@ -2100,7 +2108,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
       {/* ================= OFFICIAL CERTIFICATE ANNOUNCEMENT BANNER ================= */}
       {currentUser.certificateIssued && (
-        <div className="w-full max-w-[1700px] mx-auto px-4 sm:px-6 lg:px-10 pt-4">
+        <div className="relative z-10 w-full max-w-[1700px] mx-auto px-4 sm:px-6 lg:px-10 pt-4">
           <div
             data-preserve-colors="true"
             className="p-4 rounded-2xl bg-gradient-to-r from-amber-600 via-yellow-600 to-amber-700 text-white border border-yellow-300/60 flex flex-wrap items-center justify-between gap-3 shadow-lg"
@@ -2139,7 +2147,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {/* Global Announcement Alert Banner */}
       {systemSettings.announcement?.isActive && (
         <div
-          className={`px-4 py-3 border-b flex items-center justify-between gap-3 text-xs md:text-sm font-bold ${
+          className={`relative z-10 px-4 py-3 border-b flex items-center justify-between gap-3 text-xs md:text-sm font-bold ${
             systemSettings.announcement.type === 'urgent'
               ? 'bg-rose-600/20 text-rose-300 border-rose-500/40'
               : systemSettings.announcement.type === 'warning'
@@ -2157,62 +2165,81 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         </div>
       )}
 
-      {/* Prominent Live Stream Banner (respects targetCourseId & admin color: green | red) */}
+      {/* Prominent Live Stream Banner (respects targetCourseId & admin color: green | red; isolated above canvas) */}
       {systemSettings.liveStream?.isActive &&
         (!systemSettings.liveStream.targetCourseId ||
           systemSettings.liveStream.targetCourseId === 'all' ||
           systemSettings.liveStream.targetCourseId === resolvedCourseId) && (() => {
           const isGreenLive = systemSettings.liveStream.color === 'green';
+          const rawUrl = (systemSettings.liveStream.streamUrl || '').trim();
+          const safeHref = rawUrl
+            ? /^https?:\/\//i.test(rawUrl)
+              ? rawUrl
+              : `https://${rawUrl}`
+            : '#';
           return (
-            <div className="px-4 sm:px-6 lg:px-10 pt-4 max-w-[1700px] mx-auto w-full">
+            <div className="relative z-20 px-4 sm:px-6 lg:px-10 pt-4 max-w-[1700px] mx-auto w-full">
               <div
                 data-preserve-colors="true"
-                className={`p-5 sm:p-6 rounded-2xl border shadow-xl flex flex-col md:flex-row items-center justify-between gap-4 ${
-                  isGreenLive
-                    ? 'bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-900 border-emerald-500/60'
-                    : 'bg-gradient-to-r from-rose-950 via-purple-950 to-slate-900 border-rose-500/60'
-                }`}
+                style={{
+                  background: isGreenLive
+                    ? 'linear-gradient(135deg, #065f46 0%, #047857 52%, #064e3b 100%)'
+                    : 'linear-gradient(135deg, #9f1239 0%, #be123c 52%, #881337 100%)',
+                  borderColor: isGreenLive ? 'rgba(52, 211, 153, 0.78)' : 'rgba(251, 113, 133, 0.78)',
+                  color: '#ffffff',
+                  isolation: 'isolate',
+                }}
+                className="p-5 sm:p-6 rounded-2xl border-2 shadow-xl flex flex-col md:flex-row items-center justify-between gap-4 opacity-100"
               >
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-4 min-w-0">
                   <div
-                    className={`w-12 h-12 rounded-xl flex items-center justify-center text-white shrink-0 ${
-                      isGreenLive ? 'bg-emerald-600' : 'bg-rose-600'
-                    }`}
+                    style={{
+                      backgroundColor: isGreenLive ? '#10b981' : '#e11d48',
+                      color: '#ffffff',
+                    }}
+                    className="w-12 h-12 rounded-xl flex items-center justify-center text-white shrink-0 shadow-md"
                   >
                     <Tv className="w-6 h-6" />
                   </div>
-                  <div className="space-y-0.5">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`text-[11px] font-bold ${
-                          isGreenLive ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
+                        style={{
+                          backgroundColor: isGreenLive ? 'rgba(16, 185, 129, 0.28)' : 'rgba(244, 63, 94, 0.32)',
+                          borderColor: isGreenLive ? 'rgba(110, 231, 183, 0.65)' : 'rgba(253, 164, 175, 0.65)',
+                          color: '#ffffff',
+                        }}
+                        className="text-[11px] font-black px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1.5"
                       >
-                        بث مباشر الآن
+                        <span className="w-2 h-2 rounded-full bg-white inline-block" />
+                        <span>بث مباشر الآن</span>
                       </span>
                       {systemSettings.liveStream.targetCourseId &&
                         systemSettings.liveStream.targetCourseId !== 'all' && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/10 text-white/90">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-black/25 text-white border border-white/20">
                             {systemSettings.liveStream.targetCourseTitle || activeCourse?.title || 'بث مخصص للكورس'}
                           </span>
                         )}
                     </div>
                     <h2 className="text-lg md:text-2xl font-bold text-white">
-                      {systemSettings.liveStream.title}
+                      {systemSettings.liveStream.title || 'بث مباشر تعليمي'}
                     </h2>
-                    <p className="text-xs text-slate-300">بتقديم: {systemSettings.liveStream.hostName}</p>
+                    {systemSettings.liveStream.hostName && (
+                      <p className="text-xs text-white/90">بتقديم: {systemSettings.liveStream.hostName}</p>
+                    )}
                   </div>
                 </div>
 
                 <a
-                  href={systemSettings.liveStream.streamUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`flex items-center gap-2 px-6 py-3 rounded-xl text-white font-bold text-xs md:text-sm transition shrink-0 ${
-                    isGreenLive
-                      ? 'bg-emerald-600 hover:bg-emerald-500'
-                      : 'bg-rose-600 hover:bg-rose-500'
-                  }`}
+                  href={safeHref}
+                  target={rawUrl ? '_blank' : undefined}
+                  rel={rawUrl ? 'noopener noreferrer' : undefined}
+                  style={{
+                    backgroundColor: isGreenLive ? '#10b981' : '#e11d48',
+                    borderColor: 'rgba(255, 255, 255, 0.38)',
+                    color: '#ffffff',
+                  }}
+                  className="flex items-center gap-2 px-6 py-3 rounded-xl border text-white font-bold text-xs md:text-sm transition shrink-0 shadow-lg hover:brightness-110"
                 >
                   <Play className="w-4 h-4 fill-current" />
                   <span>الانضمام للبث المباشر الآن</span>
@@ -2282,7 +2309,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         </main>
       ) : (
         <>
-          {/* Section Switcher Rail */}
+          {/* Bounded Scrollable Sections Container (displays ~6 sections comfortably with mouse/touch scroll) */}
           <div
             data-bg-surface={bgSurface?.tone}
             style={
@@ -2294,7 +2321,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   }
                 : undefined
             }
-            className={`relative z-10 px-4 sm:px-6 lg:px-10 py-3 border-b overflow-x-auto ${
+            className={`relative z-20 px-4 sm:px-6 lg:px-10 py-3 border-b ${
               bgSurface
                 ? ''
                 : isDarkMode
@@ -2302,23 +2329,64 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 : 'border-slate-200 bg-white/85'
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-max max-w-[1700px] mx-auto">
-              <span className={`text-xs font-bold ml-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                {t.sectionsHeader}
-              </span>
-              {courseSections.map((sec, sIdx) => (
-                <MemoSectionButton
-                  key={sec.id}
-                  sec={sec}
-                  idx={sIdx}
-                  isSecActive={effectiveSectionId === sec.id}
-                  isDarkMode={isDarkMode}
-                  bgSurface={bgSurface}
-                  primaryColor={activeTheme?.primary}
-                  accentColor={activeTheme?.accent}
-                  onSelect={handleSelectSection}
-                />
-              ))}
+            <div className="max-w-[1700px] mx-auto">
+              <div
+                className={`rounded-2xl border p-2.5 sm:p-3 ${
+                  bgSurface
+                    ? 'border-white/15 bg-black/15'
+                    : isDarkMode
+                    ? 'bg-[#0b1120]/85 border-slate-800/90'
+                    : 'bg-slate-50/90 border-slate-200/90 shadow-xs'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-500/15 px-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Layers className="w-3.5 h-3.5 shrink-0" style={{ color: activeTheme?.primary || '#2563eb' }} />
+                    <span className={`text-xs font-extrabold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                      {t.sectionsHeader}
+                    </span>
+                    <span
+                      className={`text-[10px] font-black tabular-nums px-2 py-0.5 rounded-full ${
+                        isDarkMode
+                          ? 'bg-slate-800 text-slate-300'
+                          : 'bg-white text-slate-700 border border-slate-200'
+                      }`}
+                    >
+                      {courseSections.length}
+                    </span>
+                    {selectedSectionObj && (
+                      <span className={`text-[11px] font-bold truncate max-w-[200px] sm:max-w-[340px] ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                        — {selectedSectionObj.title}
+                      </span>
+                    )}
+                  </div>
+                  {courseSections.length > 6 && (
+                    <span className={`text-[10px] font-bold flex items-center gap-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                      <ChevronDown className="w-3 h-3 shrink-0" />
+                      <span>مرّر بالماوس أو اللمس لعرض باقي الأقسام</span>
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className="raad-sections-scroll overflow-y-auto overscroll-contain touch-pan-y max-h-[282px] space-y-1.5 pl-1"
+                  aria-label={t.sectionsHeader}
+                >
+                  {courseSections.map((sec, sIdx) => (
+                    <MemoSectionButton
+                      key={sec.id}
+                      sec={sec}
+                      idx={sIdx}
+                      isSecActive={effectiveSectionId === sec.id}
+                      isDarkMode={isDarkMode}
+                      bgSurface={bgSurface}
+                      primaryColor={activeTheme?.primary}
+                      accentColor={activeTheme?.accent}
+                      onSelect={handleSelectSection}
+                    />
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
 
