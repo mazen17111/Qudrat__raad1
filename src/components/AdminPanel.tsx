@@ -90,7 +90,14 @@ import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { SmartVideoPlayer } from './SmartVideoPlayer';
 import { PdfExamCropImporter } from './PdfExamCropImporter';
-import { ExamQuestionImage, saveCompressedExamImagePacks } from '../utils/examImagePack';
+import {
+  ExamQuestionImage,
+  extractQuestionImageUrl,
+  isLocalOnlyExamImagePackUrl,
+  normalizeExamQuestionsList,
+  resolveExamImageUrl,
+  saveCompressedExamImagePacksDetailed,
+} from '../utils/examImagePack';
 import {
   db,
   THEME_PRESETS,
@@ -904,7 +911,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setLinkedExamIds([]);
     setLinkedFileIds([]);
     setAttachToVideoId('');
-    setExamQuestions([
+    const emptyInit: ExamQuestion[] = [
       {
         id: 'q_1',
         questionText: '',
@@ -913,7 +920,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         correctOptionIndex: 0,
         explanation: '',
       },
-    ]);
+    ];
+    examQuestionsRef.current = emptyInit;
+    setExamQuestions(emptyInit);
+    setUploadingQuestionImages({});
   };
 
   // Sync active modal title to refs/session while the modal is open so file uploads never clear it
@@ -975,6 +985,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       explanation: '',
     },
   ]);
+  const examQuestionsRef = useRef<ExamQuestion[]>(examQuestions);
+  useEffect(() => {
+    examQuestionsRef.current = examQuestions;
+  }, [examQuestions]);
+  const [uploadingQuestionImages, setUploadingQuestionImages] = useState<Record<number, boolean>>({});
+  const isUploadingAnyQuestionImage = Object.values(uploadingQuestionImages).some(Boolean);
 
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
@@ -5642,7 +5658,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               return {
                 id: item.id || `q_${Date.now()}_${idx}`,
                 questionText: qText,
-                imageUrl: item.imageUrl || item.image || item.img || item.photoUrl || item.image_url || '',
+                imageUrl: extractQuestionImageUrl(item),
                 options: opts.length >= 4 ? opts.slice(0, 4) : [...opts, ...['أ', 'ب', 'ج', 'د'].slice(opts.length)],
                 correctOptionIndex: correctIdx,
                 explanation: item.explanation || item.notes || '',
@@ -5667,10 +5683,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             }
             const correctNum = parts[5] ? parseInt(parts[5], 10) : 0;
             const explanation = parts[6] || '';
+            const csvImageUrl = parts[7] ? extractQuestionImageUrl(parts[7]) : '';
             importedQuestions.push({
               id: `q_csv_${Date.now()}_${idx}`,
               questionText: qText,
-              imageUrl: '',
+              imageUrl: csvImageUrl,
               options: opts,
               correctOptionIndex: isNaN(correctNum) ? 0 : Math.max(0, Math.min(3, correctNum)),
               explanation,
@@ -5680,6 +5697,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       if (importedQuestions.length > 0) {
+        examQuestionsRef.current = importedQuestions;
         setExamQuestions(importedQuestions);
         if (!itemTitle.trim() && !pinnedTitleRef.current.trim()) {
           updateItemTitle(file.name.replace(/\.[^/.]+$/, ''));
@@ -5697,7 +5715,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleQuestionImageUpload = async (qIdx: number, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = '';
     if (!file) return;
 
     // 1. Permanently protect current title so it NEVER gets deleted
@@ -5707,54 +5727,98 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setItemTitle(currentTitle);
       try {
         localStorage.setItem('admin_draft_item_title', currentTitle);
-      } catch (err) {}
+      } catch {}
     }
 
-    // 2. Direct local high-efficiency canvas compression (later auto-packed into Firestore exam_image_packs on save)
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const rawData = event.target?.result as string;
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDim = 1100;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressedUri = canvas.toDataURL('image/jpeg', 0.8);
-          setExamQuestions((prev) => {
-            const next = [...prev];
-            next[qIdx] = { ...next[qIdx], imageUrl: compressedUri };
-            return next;
-          });
-          if (currentTitle) {
-            setItemTitle(currentTitle);
-            pinnedTitleRef.current = currentTitle;
-          }
-          notifySave('تم ضغط وإرفاق صورة السؤال بنجاح ✓');
-        }
-      };
-      img.src = rawData;
+    const clearUploading = () => {
+      setUploadingQuestionImages((prev) => {
+        const next = { ...prev };
+        delete next[qIdx];
+        return next;
+      });
     };
-    reader.readAsDataURL(file);
+
+    setUploadingQuestionImages((prev) => ({ ...prev, [qIdx]: true }));
+
+    // 2. Direct local high-efficiency canvas compression with white background (prevents transparent PNG blackouts)
+    try {
+      const rawData = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));
+        reader.readAsDataURL(file);
+      });
+
+      const compressedUri = await new Promise<string>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            let width = img.naturalWidth || img.width || 800;
+            let height = img.naturalHeight || img.height || 600;
+            const maxDim = 1100;
+            if (width > maxDim || height > maxDim) {
+              if (width > height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
+            }
+            canvas.width = Math.max(1, width);
+            canvas.height = Math.max(1, height);
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('تعذر معالجة الصورة في المتصفح'));
+              return;
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            let out = canvas.toDataURL('image/jpeg', 0.8);
+            if (out.length > 260_000) {
+              out = canvas.toDataURL('image/jpeg', 0.68);
+            }
+            resolve(out);
+          } catch (canvasErr) {
+            reject(canvasErr);
+          }
+        };
+        img.onerror = () => reject(new Error('صيغة الصورة غير مدعومة أو الملف تالف'));
+        img.src = rawData;
+      });
+
+      setExamQuestions((prev) => {
+        const next = [...prev];
+        if (next[qIdx]) {
+          next[qIdx] = { ...next[qIdx], imageUrl: compressedUri };
+        }
+        examQuestionsRef.current = next;
+        return next;
+      });
+      if (currentTitle) {
+        setItemTitle(currentTitle);
+        pinnedTitleRef.current = currentTitle;
+      }
+      notifySave(`تم تجهيز صورة السؤال ${qIdx + 1} بنجاح ✓ اضغط «حفظ الآن» لتثبيتها في السحابة.`);
+    } catch (uploadErr: any) {
+      console.error('Question image upload error:', uploadErr);
+      notifySave(uploadErr?.message || 'تعذر قراءة أو ضغط صورة السؤال، جرب صورة بصيغة JPG أو PNG.', {
+        variant: 'error',
+      });
+    } finally {
+      clearUploading();
+    }
   };
 
   // Request to Save: opens unified confirmation modal
   const handleRequestSaveItem = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isUploadingAnyQuestionImage) {
+      notifySave('انتظر لحظة حتى يكتمل تجهيز وضغط صورة السؤال قبل الحفظ...');
+      return;
+    }
     const resolvedTitle = (
       itemTitle.trim() ||
       itemTitleRef.current.trim() ||
@@ -5965,61 +6029,90 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (isExternalExam) {
           basePayload.url = itemUrl.trim();
         } else {
-          // Process ALL questions: ensure questions are preserved even if only image or choices were added
-          const cleanQuestions: ExamQuestion[] = examQuestions.map((q, idx) => {
-            const text = (q.questionText || '').trim();
-            const image = (q.imageUrl || '').trim();
-            const opts = (Array.isArray(q.options) && q.options.length > 0)
-              ? q.options.map((opt, oIdx) => (opt || '').trim() || `الخيار ${['أ', 'ب', 'ج', 'د'][oIdx] || oIdx + 1}`)
-              : ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'];
+          const latestQuestions =
+            examQuestionsRef.current && examQuestionsRef.current.length > 0
+              ? examQuestionsRef.current
+              : examQuestions;
 
-            return {
-              id: String(q.id || `q_${idx + 1}`),
-              questionText: String(text || (image ? `سؤال رقم ${idx + 1} (انظر الصورة المرفقة)` : `سؤال رقم ${idx + 1}`)),
-              imageUrl: String(image || ''),
-              options: opts.map((o) => String(o || '')),
-              correctOptionIndex: typeof q.correctOptionIndex === 'number' ? q.correctOptionIndex : 0,
-              explanation: String(q.explanation || ''),
-            };
-          });
+          // Recover any browser-local fbpack://local_... or reachable /uploads/images/... URLs back into data:image/ so we pack them permanently into Firestore exam_image_packs
+          const recoveredQuestions: ExamQuestion[] = await Promise.all(
+            latestQuestions.map(async (q, idx) => {
+              let image = extractQuestionImageUrl(q);
+              if (image && isLocalOnlyExamImagePackUrl(image)) {
+                const resolvedLocal = await resolveExamImageUrl(image);
+                image = resolvedLocal || '';
+              } else if (image && image.startsWith('/uploads/')) {
+                try {
+                  const resp = await fetch(image);
+                  const cType = resp.headers.get('content-type') || '';
+                  if (resp.ok && cType.startsWith('image/')) {
+                    const blob = await resp.blob();
+                    image = await new Promise<string>((res, rej) => {
+                      const fr = new FileReader();
+                      fr.onload = () => res(String(fr.result || ''));
+                      fr.onerror = () => rej(new Error('read error'));
+                      fr.readAsDataURL(blob);
+                    });
+                  }
+                } catch {}
+              }
 
-          let finalQuestions = cleanQuestions.length > 0 ? cleanQuestions : [
-            {
-              id: 'q_1',
-              questionText: 'سؤال رقم 1',
-              imageUrl: '',
-              options: ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'],
-              correctOptionIndex: 0,
-              explanation: '',
-            }
-          ];
+              const opts =
+                Array.isArray(q.options) && q.options.length > 0
+                  ? q.options.map((opt, oIdx) => (opt || '').trim() || `الخيار ${['أ', 'ب', 'ج', 'د'][oIdx] || oIdx + 1}`)
+                  : ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'];
 
-          // Pack inline base64 question images into Firestore exam_image_packs so every device receives images reliably
-          const estimatedBytes = JSON.stringify(finalQuestions).length;
-          const hasLargeInlineImage = finalQuestions.some(
-            (fq) => fq.imageUrl && fq.imageUrl.startsWith('data:image/') && fq.imageUrl.length > 18000
+              return {
+                id: String(q.id || `q_${idx + 1}`),
+                questionText: String(q.questionText || '').trim(),
+                imageUrl: String(image || ''),
+                options: opts.map((o) => String(o || '')),
+                correctOptionIndex: typeof q.correctOptionIndex === 'number' ? q.correctOptionIndex : 0,
+                explanation: String(q.explanation || ''),
+              };
+            })
           );
-          if (estimatedBytes > 90000 || hasLargeInlineImage) {
-            const inlineIndices: number[] = [];
-            const inlineDataUrls: string[] = [];
-            finalQuestions.forEach((fq, fIdx) => {
-              if (fq.imageUrl && fq.imageUrl.startsWith('data:image/')) {
-                inlineIndices.push(fIdx);
-                inlineDataUrls.push(fq.imageUrl);
-              }
-            });
-            if (inlineDataUrls.length > 0) {
-              try {
-                const packed = await saveCompressedExamImagePacks(inlineDataUrls);
-                finalQuestions = finalQuestions.map((fq, fIdx) => {
-                  const pos = inlineIndices.indexOf(fIdx);
-                  return pos >= 0 && packed[pos] ? { ...fq, imageUrl: packed[pos] } : fq;
-                });
-              } catch (packErr) {
-                console.warn('Exam image pack fallback to inline image payload:', packErr);
-              }
+
+          let finalQuestions: ExamQuestion[] =
+            recoveredQuestions.length > 0
+              ? recoveredQuestions
+              : [
+                  {
+                    id: 'q_1',
+                    questionText: 'سؤال رقم 1',
+                    imageUrl: '',
+                    options: ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'],
+                    correctOptionIndex: 0,
+                    explanation: '',
+                  },
+                ];
+
+          // Always pack ALL data:image/ question images into Firestore exam_image_packs so every device receives images reliably and content_items stays lightweight
+          const inlineIndices: number[] = [];
+          const inlineDataUrls: string[] = [];
+          finalQuestions.forEach((fq, fIdx) => {
+            if (fq.imageUrl && fq.imageUrl.startsWith('data:image/')) {
+              inlineIndices.push(fIdx);
+              inlineDataUrls.push(fq.imageUrl);
+            }
+          });
+          if (inlineDataUrls.length > 0) {
+            try {
+              const packResult = await saveCompressedExamImagePacksDetailed(inlineDataUrls);
+              finalQuestions = finalQuestions.map((fq, fIdx) => {
+                const pos = inlineIndices.indexOf(fIdx);
+                return pos >= 0 && packResult.urls[pos] ? { ...fq, imageUrl: packResult.urls[pos] } : fq;
+              });
+            } catch (packErr) {
+              console.warn('Exam image pack fallback to inline image payload:', packErr);
             }
           }
+
+          // Finalize questionText ONLY AFTER final imageUrl is settled (never leave "(انظر الصورة المرفقة)" without an imageUrl)
+          finalQuestions = finalQuestions.map((fq, idx) => ({
+            ...fq,
+            questionText: fq.questionText || (fq.imageUrl ? `سؤال رقم ${idx + 1} (انظر الصورة المرفقة)` : `سؤال رقم ${idx + 1}`),
+          }));
 
           basePayload.questions = finalQuestions;
           basePayload.durationMinutes = Number(examDurationMinutes) || 15;
@@ -6299,9 +6392,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setAttachToVideoId('');
     }
     if (it.questions && it.questions.length > 0) {
-      setExamQuestions(it.questions);
+      const normalized = normalizeExamQuestionsList(it.questions);
+      examQuestionsRef.current = normalized;
+      setExamQuestions(normalized);
     } else {
-      setExamQuestions([
+      const emptyInit: ExamQuestion[] = [
         {
           id: 'q_1',
           questionText: '',
@@ -6310,7 +6405,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           correctOptionIndex: 0,
           explanation: '',
         },
-      ]);
+      ];
+      examQuestionsRef.current = emptyInit;
+      setExamQuestions(emptyInit);
     }
     setIsAddingItem(true);
   };
@@ -13753,16 +13850,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       }}
                       onImportQuestions={(importedQuestions, mode) => {
                         if (mode === 'replace') {
+                          examQuestionsRef.current = importedQuestions;
                           setExamQuestions(importedQuestions);
                         } else {
                           setExamQuestions((prev) => {
                             const filtered = prev.filter(
                               (q) =>
                                 Boolean((q.questionText || '').trim()) ||
-                                Boolean((q.imageUrl || '').trim()) ||
+                                Boolean(extractQuestionImageUrl(q)) ||
                                 (Array.isArray(q.options) && q.options.some((o) => Boolean((o || '').trim())))
                             );
-                            return [...filtered, ...importedQuestions];
+                            const next = [...filtered, ...importedQuestions];
+                            examQuestionsRef.current = next;
+                            return next;
                           });
                         }
                       }}
@@ -13842,7 +13942,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                         <div>
                           <label className="text-[10px] text-slate-400 block mb-1">
-                            صورة توضيحية للسؤال (حفظ دائم):
+                            صورة توضيحية للسؤال (رفع من الجهاز أو رابط مباشر — حفظ دائم):
                           </label>
                           <input
                             type="file"
@@ -13850,19 +13950,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             onChange={(e) => handleQuestionImageUpload(qIdx, e)}
                             className="w-full text-[11px] text-slate-400 file:mr-2 file:py-1 file:px-2 file:rounded-lg file:border-0 file:text-[10px] file:bg-slate-800 file:text-slate-200"
                           />
-                          {q.imageUrl && (
+                          <input
+                            type="text"
+                            dir="ltr"
+                            placeholder="أو الصق رابط صورة السؤال مباشرة (https://...)"
+                            value={q.imageUrl || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setExamQuestions((prev) => {
+                                const next = prev.map((item, idx) =>
+                                  idx === qIdx ? { ...item, imageUrl: val } : item
+                                );
+                                examQuestionsRef.current = next;
+                                return next;
+                              });
+                            }}
+                            className="mt-1.5 w-full px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-[11px] placeholder:text-right"
+                          />
+                          {uploadingQuestionImages[qIdx] && (
+                            <div className="mt-2 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center gap-2">
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              <span>جاري تجهيز وضغط صورة السؤال...</span>
+                            </div>
+                          )}
+                          {extractQuestionImageUrl(q) && (
                             <div className="mt-2 max-w-lg rounded-xl border border-slate-700 overflow-hidden bg-slate-950">
                               <ExamQuestionImage
-                                src={q.imageUrl}
+                                src={extractQuestionImageUrl(q)}
                                 alt={`سؤال ${qIdx + 1}`}
                                 className="max-h-72 w-full object-contain bg-white p-1"
                               />
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setExamQuestions((prev) =>
-                                    prev.map((item, idx) => (idx === qIdx ? { ...item, imageUrl: '' } : item))
-                                  );
+                                  setExamQuestions((prev) => {
+                                    const next = prev.map((item, idx) =>
+                                      idx === qIdx ? { ...item, imageUrl: '' } : item
+                                    );
+                                    examQuestionsRef.current = next;
+                                    return next;
+                                  });
                                 }}
                                 className="w-full bg-rose-950/90 hover:bg-rose-900 text-rose-300 text-[10px] py-1.5 text-center flex items-center justify-center gap-1 transition font-bold"
                               >
@@ -13986,13 +14113,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => handleRequestSaveItem()}
-                  disabled={isSavingItem || isUploadingServerFile}
+                  disabled={isSavingItem || isUploadingServerFile || isUploadingAnyQuestionImage}
                   className="px-6 py-2.5 text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-black rounded-xl shadow-lg shadow-emerald-600/30 transition flex items-center gap-1.5 cursor-pointer"
                 >
                   {isUploadingServerFile ? (
                     <>
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                       <span>انتظر اكتمال رفع الملف ({serverUploadProgress}%)...</span>
+                    </>
+                  ) : isUploadingAnyQuestionImage ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>جاري تجهيز صورة السؤال...</span>
                     </>
                   ) : isSavingItem ? (
                     <>

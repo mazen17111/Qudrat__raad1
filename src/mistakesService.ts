@@ -1,4 +1,5 @@
 import { ExamQuestion, FolderItem, FolderQuestionItem } from './types';
+import { extractQuestionImageUrl } from './utils/examImagePack';
 import {
   addLocalDeletedSignature,
   addLocalFolder,
@@ -292,7 +293,7 @@ function getOptionsKey(options?: string[]): string {
 function getQuestionDedupeSignature(question: ExamQuestion): string {
   const qId = (question.id || '').trim();
   const qText = (question.questionText || '').trim();
-  const qImg = (question.imageUrl || '').trim();
+  const qImg = extractQuestionImageUrl(question);
   const qOpts = getOptionsKey(question.options);
 
   if (qImg) {
@@ -313,14 +314,14 @@ function isQuestionAlreadyInFolder(
 ): boolean {
   const qId = (question.id || '').trim();
   const qText = (question.questionText || '').trim();
-  const qImg = (question.imageUrl || '').trim();
+  const qImg = extractQuestionImageUrl(question);
   const qOpts = getOptionsKey(question.options);
   const qIsGeneric = isGenericQuestionPlaceholder(qText);
 
   return folderQuestions.some((data) => {
     if (data.folderId !== folderId) return false;
     const dText = String(data.questionText || '').trim();
-    const dImg = String(data.imageUrl || '').trim();
+    const dImg = extractQuestionImageUrl(data);
     const dOrigId = String(data.originalQuestionId || '').trim();
     const dOpts = getOptionsKey(data.options);
 
@@ -427,7 +428,7 @@ export async function prepareCumulativeMistakesWrite({
       userId,
       originalQuestionId: question.id || '',
       questionText: typeof question.questionText === 'string' ? question.questionText : String(question.questionText ?? ''),
-      imageUrl: typeof question.imageUrl === 'string' ? question.imageUrl : '',
+      imageUrl: extractQuestionImageUrl(question),
       options: Array.isArray(question.options) ? question.options.map((o) => String(o ?? '')) : [],
       correctOptionIndex:
         typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,
@@ -537,7 +538,7 @@ export async function transferMistakeImmediately({
       userId,
       originalQuestionId: question.id || '',
       questionText: typeof question.questionText === 'string' ? question.questionText : String(question.questionText ?? ''),
-      imageUrl: typeof question.imageUrl === 'string' ? question.imageUrl : '',
+      imageUrl: extractQuestionImageUrl(question),
       options: Array.isArray(question.options) ? question.options.map((o) => String(o ?? '')) : [],
       correctOptionIndex:
         typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,

@@ -49,7 +49,11 @@ import { Whiteboard } from './Whiteboard';
 import { NimrExamSystem } from './systems/NimrExamSystem';
 import { DefaultExamSystem } from './systems/DefaultExamSystem';
 import { BlueExamSystem } from './systems/BlueExamSystem';
-import { ExamQuestionImage } from '../utils/examImagePack';
+import {
+  ExamQuestionImage,
+  extractQuestionImageUrl,
+  normalizeExamQuestionsList,
+} from '../utils/examImagePack';
 import {
   db,
   isQuotaExceededActive,
@@ -203,30 +207,34 @@ const MemoReviewQuestionCard = React.memo<{
             {q.questionText}
           </h4>
 
-          {q.imageUrl && (
-            <div className="relative group max-w-md">
-              <div
-                onClick={() => onZoomImage(q.imageUrl || '')}
-                className="rounded-xl overflow-hidden border border-slate-700 p-1 bg-black/40 cursor-pointer hover:border-amber-400 transition"
-                title="انقر لتكبير صورة السؤال"
-              >
-                <ExamQuestionImage
-                  src={q.imageUrl}
-                  alt="صورة السؤال"
-                  className="max-h-48 object-contain rounded-lg mx-auto"
-                />
+          {(() => {
+            const qImg = extractQuestionImageUrl(q);
+            if (!qImg) return null;
+            return (
+              <div className="relative group max-w-md">
+                <div
+                  onClick={() => onZoomImage(qImg)}
+                  className="rounded-xl overflow-hidden border border-slate-700 p-1 bg-black/40 cursor-pointer hover:border-amber-400 transition"
+                  title="انقر لتكبير صورة السؤال"
+                >
+                  <ExamQuestionImage
+                    src={qImg}
+                    alt="صورة السؤال"
+                    className="max-h-48 object-contain rounded-lg mx-auto"
+                  />
+                </div>
+                <button
+                  type="button"
+                  data-preserve-colors="true"
+                  onClick={() => onZoomImage(qImg)}
+                  className="absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-black/85 hover:bg-black text-amber-300 text-[11px] font-bold border border-amber-500/40 flex items-center gap-1 shadow transition cursor-pointer"
+                >
+                  <ZoomIn className="w-3 h-3 text-amber-400" />
+                  <span>تكبير الصورة</span>
+                </button>
               </div>
-              <button
-                type="button"
-                data-preserve-colors="true"
-                onClick={() => onZoomImage(q.imageUrl || '')}
-                className="absolute top-2 left-2 px-2.5 py-1 rounded-lg bg-black/85 hover:bg-black text-amber-300 text-[11px] font-bold border border-amber-500/40 flex items-center gap-1 shadow transition cursor-pointer"
-              >
-                <ZoomIn className="w-3 h-3 text-amber-400" />
-                <span>تكبير الصورة</span>
-              </button>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
             {(Array.isArray(q.options) ? q.options : []).map((opt, optIdx) => {
@@ -710,15 +718,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   // Normalize and guard questions to completely eliminate any possibility of an empty or broken screen
   const safeQuestions: ExamQuestion[] = useMemo(() => {
     if (Array.isArray(questions) && questions.length > 0) {
-      return questions.map((q, idx) => ({
-        id: q?.id || `q_${idx}`,
-        questionText: q?.questionText || `سؤال ${idx + 1}`,
-        imageUrl: q?.imageUrl || '',
-        options: (Array.isArray(q?.options) && q.options.length > 0)
-          ? q.options.map((o) => (typeof o === 'string' ? o : String(o ?? '')))
-          : ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'],
-        correctOptionIndex: typeof q?.correctOptionIndex === 'number' ? q.correctOptionIndex : 0,
-        explanation: q?.explanation || '',
+      return normalizeExamQuestionsList(questions).map((nq, idx) => ({
+        ...nq,
+        questionText: nq.questionText || (nq.imageUrl ? `سؤال رقم ${idx + 1} (انظر الصورة المرفقة)` : `سؤال ${idx + 1}`),
       }));
     }
     return [
@@ -948,7 +950,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         userId: currentUser.id,
         originalQuestionId: question.id || '',
         questionText: typeof question.questionText === 'string' ? question.questionText : String(question.questionText ?? ''),
-        imageUrl: typeof question.imageUrl === 'string' ? question.imageUrl : '',
+        imageUrl: extractQuestionImageUrl(question),
         options: Array.isArray(question.options) ? question.options.map((o) => String(o ?? '')) : [],
         correctOptionIndex: typeof question.correctOptionIndex === 'number' ? question.correctOptionIndex : 0,
         explanation: typeof question.explanation === 'string' ? question.explanation : '',

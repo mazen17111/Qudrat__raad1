@@ -14,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ExamQuestion } from '../types';
-import { saveCompressedExamImagePacks } from '../utils/examImagePack';
+import { saveCompressedExamImagePacksDetailed } from '../utils/examImagePack';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -84,20 +84,6 @@ function canvasToCompressedBlob(
       quality
     );
   });
-}
-
-async function safeParseJsonResponse(resp: Response): Promise<{ ok: boolean; data: any; rawText: string }> {
-  const rawText = await resp.text();
-  const trimmed = rawText.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      return { ok: resp.ok, data: parsed, rawText };
-    } catch {
-      return { ok: false, data: null, rawText };
-    }
-  }
-  return { ok: false, data: null, rawText };
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -449,134 +435,24 @@ export const PdfExamCropImporter: React.FC<PdfExamCropImporterProps> = ({
         croppedItems.push({ pageNumber: pageNum, blob: compressed.blob, ext: compressed.ext, dataUrl });
       }
 
-      // Helper to upload one small batch to server (JSON first, then FormData) with 0 Firestore ops
-      const tryServerUploadBatch = async (chunk: CroppedItem[]): Promise<string[] | null> => {
-        // 1) Pure JSON batch upload (bypasses strict multipart proxies)
-        try {
-          const rJson = await fetch('/api/upload-exam-images-json', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              images: chunk.map((it) => ({
-                name: `pdf_q_p${it.pageNumber}.${it.ext}`,
-                dataUrl: it.dataUrl,
-              })),
-            }),
-          });
-          const pJson = await safeParseJsonResponse(rJson);
-          if (
-            pJson.ok &&
-            pJson.data?.success &&
-            Array.isArray(pJson.data.urls) &&
-            pJson.data.urls.length === chunk.length
-          ) {
-            return pJson.data.urls;
-          }
-        } catch {}
-
-        // 2) Multipart FormData upload (/api/upload-exam-images)
-        try {
-          const formData = new FormData();
-          chunk.forEach((item) => {
-            formData.append('files', item.blob, `pdf_q_p${item.pageNumber}.${item.ext}`);
-          });
-          const rBulk = await fetch('/api/upload-exam-images', { method: 'POST', body: formData });
-          const pBulk = await safeParseJsonResponse(rBulk);
-          if (
-            pBulk.ok &&
-            pBulk.data?.success &&
-            Array.isArray(pBulk.data.urls) &&
-            pBulk.data.urls.length === chunk.length
-          ) {
-            return pBulk.data.urls;
-          }
-        } catch {}
-
-        return null;
-      };
-
-      // Build small byte-capped batches (max 360 KB and max 4 images per request)
-      const batches: CroppedItem[][] = [];
-      let currentBatch: CroppedItem[] = [];
-      let currentBytes = 0;
-      const MAX_BATCH_BYTES = 360 * 1024;
-      const MAX_BATCH_COUNT = 4;
-
-      for (const item of croppedItems) {
-        if (
-          currentBatch.length > 0 &&
-          (currentBatch.length >= MAX_BATCH_COUNT || currentBytes + item.dataUrl.length > MAX_BATCH_BYTES)
-        ) {
-          batches.push(currentBatch);
-          currentBatch = [];
-          currentBytes = 0;
-        }
-        currentBatch.push(item);
-        currentBytes += item.dataUrl.length;
-      }
-      if (currentBatch.length > 0) {
-        batches.push(currentBatch);
-      }
-
-      const uploadedUrls: string[] = [];
-      let processedCount = 0;
-      let serverUploadAvailable = true;
-
-      for (let b = 0; b < batches.length; b++) {
-        if (!serverUploadAvailable) break;
-
-        const chunk = batches[b];
+      // Pack ALL cropped question images permanently into Firestore exam_image_packs (~25 images per doc)
+      // Never rely on ephemeral local container disk paths (/uploads/images/...) that break across deployments/devices.
+      const allDataUrls = croppedItems.map((it) => it.dataUrl);
+      setProgressInfo({
+        current: 0,
+        total,
+        stage: `جاري حفظ حزم الصور المضغوطة (${total} صورة) بأقل استهلاك لفايربيس...`,
+      });
+      const packResult = await saveCompressedExamImagePacksDetailed(allDataUrls, (done) => {
         setProgressInfo({
-          current: Math.min(processedCount + chunk.length, total),
+          current: done,
           total,
-          stage: `جاري رفع الصور (${Math.min(processedCount + chunk.length, total)} من ${total}) بتوفير فايربيس...`,
+          stage: `جاري حفظ الصور المضغوطة (${done} من ${total})...`,
         });
-
-        const serverUrls = await tryServerUploadBatch(chunk);
-        if (serverUrls) {
-          uploadedUrls.push(...serverUrls);
-          processedCount += chunk.length;
-        } else {
-          // Server endpoint unavailable or proxy blocked — seamlessly switch remaining items to packed client mode
-          serverUploadAvailable = false;
-          break;
-        }
-      }
-
-      // Tier 3 Seamless Fallback: If server /api/* was unavailable/blocked, save remaining items directly without failing!
-      if (uploadedUrls.length < croppedItems.length) {
-        const remainingItems = croppedItems.slice(uploadedUrls.length);
-        const remainingDataUrls = remainingItems.map((it) => it.dataUrl);
-        const totalInlineBytes = remainingDataUrls.reduce((acc, s) => acc + s.length, 0);
-
-        if (totalInlineBytes <= 520 * 1024) {
-          // Small enough to embed directly in the single exam doc (0 extra Firestore writes!)
-          setProgressInfo({
-            current: total,
-            total,
-            stage: 'جاري تجهيز الصور المضغوطة داخل الاختبار (صفر استهلاك فايربيس)...',
-          });
-          uploadedUrls.push(...remainingDataUrls);
-        } else {
-          // Pack ~30 images per single Firestore document (minimal 1-4 writes total)
-          setProgressInfo({
-            current: uploadedUrls.length,
-            total,
-            stage: 'جاري حفظ حزم الصور المضغوطة بأقل استهلاك لفايربيس...',
-          });
-          const packedUrls = await saveCompressedExamImagePacks(remainingDataUrls, (done) => {
-            setProgressInfo({
-              current: uploadedUrls.length + done,
-              total,
-              stage: `جاري حفظ الصور المضغوطة (${uploadedUrls.length + done} من ${total})...`,
-            });
-          });
-          uploadedUrls.push(...packedUrls);
-        }
-      }
+      });
 
       const baseTimestamp = Date.now();
-      const generatedQuestions: ExamQuestion[] = uploadedUrls.map((url, idx) => ({
+      const generatedQuestions: ExamQuestion[] = packResult.urls.map((url, idx) => ({
         id: `q_pdf_${baseTimestamp}_${idx + 1}`,
         questionText: '',
         imageUrl: url,
@@ -587,7 +463,9 @@ export const PdfExamCropImporter: React.FC<PdfExamCropImporterProps> = ({
 
       onImportQuestions(generatedQuestions, importMode);
       onNotify?.(
-        `تم قص ورفع ${generatedQuestions.length} سؤال من ملف PDF بنجاح (بتوفير 100% لفايربيس)! حدد الإجابة الصحيحة لكل سؤال بالأسفل.`
+        packResult.allSyncedToFirestore
+          ? `تم قص ورفع وحفظ ${generatedQuestions.length} صورة سؤال من PDF بنجاح في السحابة ✓ حدد الإجابة الصحيحة لكل سؤال بالأسفل.`
+          : `تم قص وتجهيز ${generatedQuestions.length} صورة سؤال من PDF وحفظها في قائمة المزامنة (تأكد من الاتصال ليتم رفعها للسحابة).`
       );
       setProgressInfo(null);
     } catch (err: any) {

@@ -17,7 +17,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { BaseExamSystemProps } from './examSystemTypes';
-import { ExamQuestionImage } from '../../utils/examImagePack';
+import { ExamQuestionImage, extractQuestionImageUrl } from '../../utils/examImagePack';
 import { ExamPenMenuButton, ExamPenOverlay, ExamPenMode } from '../ExamPenOverlay';
 import { useDialect } from '../../utils/dialect';
 
@@ -1100,58 +1100,65 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                 )}
 
                 {/* صورة السؤال الكمية */}
-                {currentQ.imageUrl && (
-                  <div
-                    className={`text-center my-2.5 border rounded-lg relative transition-all ${
-                      penMode === 'overlay' ? 'p-3 sm:p-5 w-full' : 'p-2'
-                    } ${
-                      isDarkMode
-                        ? 'bg-slate-900/80 border-slate-700'
-                        : 'bg-white border-[#CBD5E1]'
-                    }`}
-                  >
-                    <ExamQuestionImage
-                      id="questionImage"
-                      src={currentQ.imageUrl}
-                      alt="صورة السؤال"
-                      className={`mx-auto rounded object-contain cursor-pointer transition-all ${
-                        penMode === 'overlay'
-                          ? 'w-full max-h-[440px] sm:max-h-[560px]'
-                          : 'max-w-full max-h-[220px] sm:max-h-[250px]'
-                      }`}
-                      onClick={() => {
-                        setZoomedImageUrl(currentQ.imageUrl || null);
-                        setImageZoomScale(1);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      data-preserve-colors="true"
-                      onClick={() => {
-                        setZoomedImageUrl(currentQ.imageUrl || null);
-                        setImageZoomScale(1);
-                      }}
-                      className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/85 hover:bg-slate-900 text-amber-300 text-[11px] font-bold flex items-center gap-1 shadow transition cursor-pointer"
-                      title="تكبير صورة السؤال"
-                    >
-                      <ZoomIn className="w-3 h-3 text-amber-400" />
-                      <span>تكبير</span>
-                    </button>
-                  </div>
-                )}
-                {!currentQ.imageUrl &&
-                  /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '') && (
-                    <div
-                      className={`my-2.5 rounded-lg border px-3 py-2 text-xs font-bold flex items-center gap-2 ${
-                        isDarkMode
-                          ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
-                          : 'bg-amber-50 border-amber-300 text-amber-900'
-                      }`}
-                    >
-                      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
-                      <span>الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.</span>
-                    </div>
-                  )}
+                {(() => {
+                  const currentImageUrl = extractQuestionImageUrl(currentQ);
+                  if (currentImageUrl) {
+                    return (
+                      <div
+                        className={`text-center my-2.5 border rounded-lg relative transition-all ${
+                          penMode === 'overlay' ? 'p-3 sm:p-5 w-full' : 'p-2'
+                        } ${
+                          isDarkMode
+                            ? 'bg-slate-900/80 border-slate-700'
+                            : 'bg-white border-[#CBD5E1]'
+                        }`}
+                      >
+                        <ExamQuestionImage
+                          id="questionImage"
+                          src={currentImageUrl}
+                          alt="صورة السؤال"
+                          className={`mx-auto rounded object-contain cursor-pointer transition-all ${
+                            penMode === 'overlay'
+                              ? 'w-full max-h-[440px] sm:max-h-[560px]'
+                              : 'max-w-full max-h-[220px] sm:max-h-[250px]'
+                          }`}
+                          onClick={() => {
+                            setZoomedImageUrl(currentImageUrl);
+                            setImageZoomScale(1);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-preserve-colors="true"
+                          onClick={() => {
+                            setZoomedImageUrl(currentImageUrl);
+                            setImageZoomScale(1);
+                          }}
+                          className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/85 hover:bg-slate-900 text-amber-300 text-[11px] font-bold flex items-center gap-1 shadow transition cursor-pointer"
+                          title="تكبير صورة السؤال"
+                        >
+                          <ZoomIn className="w-3 h-3 text-amber-400" />
+                          <span>تكبير</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (/الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '')) {
+                    return (
+                      <div
+                        className={`my-2.5 rounded-lg border px-3 py-2 text-xs font-bold flex items-center gap-2 ${
+                          isDarkMode
+                            ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                            : 'bg-amber-50 border-amber-300 text-amber-900'
+                        }`}
+                      >
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+                        <span>الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.</span>
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
 
                 {/* بطاقات الخيارات الأربعة (ارتفاع 52px، مسافة 12px) */}
                 <div className="space-y-3 my-4">

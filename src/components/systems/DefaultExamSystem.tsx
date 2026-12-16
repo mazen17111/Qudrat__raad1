@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { DefaultExamSystemProps } from './examSystemTypes';
 import { Whiteboard } from '../Whiteboard';
-import { ExamQuestionImage } from '../../utils/examImagePack';
+import { ExamQuestionImage, extractQuestionImageUrl } from '../../utils/examImagePack';
 import { ExamPenMenuButton, ExamPenOverlay, ExamPenMode } from '../ExamPenOverlay';
 
 const DEFAULT_FONT_SIZE_KEY = 'default_exam_font_size_v1';
@@ -1155,56 +1155,63 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                   )}
 
                   {/* Question Image */}
-                  {currentQ.imageUrl && (
-                    <div
-                      className={`relative rounded-2xl border overflow-hidden text-center transition-all ${
-                        penMode === 'overlay' ? 'p-4 sm:p-6 w-full' : 'p-3'
-                      } ${
-                        isDarkMode
-                          ? 'bg-[#0b101b] border-slate-800'
-                          : 'bg-slate-50 border-slate-200'
-                      }`}
-                    >
-                      <ExamQuestionImage
-                        src={currentQ.imageUrl}
-                        alt="صورة السؤال"
-                        className={`mx-auto object-contain rounded-xl cursor-pointer transition-all ${
-                          penMode === 'overlay'
-                            ? 'w-full max-h-[460px] sm:max-h-[580px]'
-                            : 'max-h-[380px]'
-                        }`}
-                        onClick={() => {
-                          setZoomedImageUrl(currentQ.imageUrl || null);
-                          setImageZoomScale(1);
-                        }}
-                      />
-                      <button
-                        type="button"
-                        data-preserve-colors="true"
-                        onClick={() => {
-                          setZoomedImageUrl(currentQ.imageUrl || null);
-                          setImageZoomScale(1);
-                        }}
-                        className="absolute top-3 left-3 px-2.5 py-1.5 rounded-xl bg-slate-950/80 hover:bg-slate-950 text-amber-300 text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer"
-                      >
-                        <ZoomIn className="w-3.5 h-3.5" />
-                        <span>تكبير</span>
-                      </button>
-                    </div>
-                  )}
-                  {!currentQ.imageUrl &&
-                    /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '') && (
-                      <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold flex items-center gap-2 ${
-                          isDarkMode
-                            ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
-                            : 'bg-amber-50 border-amber-300 text-amber-900'
-                        }`}
-                      >
-                        <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
-                        <span>الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.</span>
-                      </div>
-                    )}
+                  {(() => {
+                    const currentImageUrl = extractQuestionImageUrl(currentQ);
+                    if (currentImageUrl) {
+                      return (
+                        <div
+                          className={`relative rounded-2xl border overflow-hidden text-center transition-all ${
+                            penMode === 'overlay' ? 'p-4 sm:p-6 w-full' : 'p-3'
+                          } ${
+                            isDarkMode
+                              ? 'bg-[#0b101b] border-slate-800'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <ExamQuestionImage
+                            src={currentImageUrl}
+                            alt="صورة السؤال"
+                            className={`mx-auto object-contain rounded-xl cursor-pointer transition-all ${
+                              penMode === 'overlay'
+                                ? 'w-full max-h-[460px] sm:max-h-[580px]'
+                                : 'max-h-[380px]'
+                            }`}
+                            onClick={() => {
+                              setZoomedImageUrl(currentImageUrl);
+                              setImageZoomScale(1);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            data-preserve-colors="true"
+                            onClick={() => {
+                              setZoomedImageUrl(currentImageUrl);
+                              setImageZoomScale(1);
+                            }}
+                            className="absolute top-3 left-3 px-2.5 py-1.5 rounded-xl bg-slate-950/80 hover:bg-slate-950 text-amber-300 text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer"
+                          >
+                            <ZoomIn className="w-3.5 h-3.5" />
+                            <span>تكبير</span>
+                          </button>
+                        </div>
+                      );
+                    }
+                    if (/الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '')) {
+                      return (
+                        <div
+                          className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold flex items-center gap-2 ${
+                            isDarkMode
+                              ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                              : 'bg-amber-50 border-amber-300 text-amber-900'
+                          }`}
+                        >
+                          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+                          <span>الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.</span>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
 
                   {/* Answer Choices */}
                   <div className="space-y-2.5">

@@ -7,11 +7,15 @@ import {
 } from '../firebase';
 import { PlatformNotification } from '../types';
 import { markNotificationsSynced, mergePlatformNotifications } from './notificationsCache';
-import { saveLocalOnlyExamImageData } from './examImagePack';
 
 const PENDING_SYNC_STORAGE_KEY = 'raad_pending_firestore_sync_v1';
 
-export type CatalogCollectionName = 'courses' | 'sections' | 'resources' | 'content_items';
+export type CatalogCollectionName =
+  | 'courses'
+  | 'sections'
+  | 'resources'
+  | 'content_items'
+  | 'exam_image_packs';
 
 export interface PendingUserPatchEntry {
   userId: string;
@@ -130,7 +134,8 @@ function writeSyncStore(store: PendingSyncStore): void {
       localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(store));
     }
   } catch {
-    // If localStorage space is tight, keep user patches & exam attempts safe by shedding large inline fields from catalog queue
+    // If localStorage space is tight, keep user patches & exam attempts safe by shedding ONLY non-question heavy file/video fields
+    // NEVER replace question images with browser-local fbpack://local_ references inside queued Firestore payloads
     try {
       const compactDocs: Record<string, PendingCatalogDocEntry> = {};
       for (const [k, entry] of Object.entries(store.catalogDocs)) {
@@ -140,13 +145,6 @@ function writeSyncStore(store: PendingSyncStore): void {
         }
         if (typeof clone.url === 'string' && clone.url.startsWith('data:') && clone.url.length > 60_000) {
           clone.url = '';
-        }
-        if (Array.isArray(clone.questions)) {
-          clone.questions = clone.questions.map((q: any) =>
-            typeof q?.imageUrl === 'string' && q.imageUrl.startsWith('data:') && q.imageUrl.length > 40_000
-              ? { ...q, imageUrl: saveLocalOnlyExamImageData(q.imageUrl) }
-              : q
-          );
         }
         compactDocs[k] = { ...entry, payload: clone };
       }
@@ -498,12 +496,16 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       totalFlushed += 1;
     }
 
-    // 3. Flush ALL queued catalog writes & deletes in batches of 25
+    // 3. Flush ALL queued catalog writes & deletes in batches of 25 (exam_image_packs first)
     while (
       (Object.keys(store.catalogDocs).length > 0 || Object.keys(store.catalogDeletes).length > 0) &&
       !isQuotaExceededActive()
     ) {
-      const remDocKeys = Object.keys(store.catalogDocs);
+      const remDocKeys = Object.keys(store.catalogDocs).sort((a, b) => {
+        const aPack = a.startsWith('exam_image_packs/') ? 0 : 1;
+        const bPack = b.startsWith('exam_image_packs/') ? 0 : 1;
+        return aPack - bPack;
+      });
       const remDeleteKeys = Object.keys(store.catalogDeletes);
       const batch = writeBatch(db);
       const batchedDocKeys: string[] = [];

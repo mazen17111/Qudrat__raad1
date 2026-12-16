@@ -7,6 +7,7 @@ import {
   OperationType,
 } from '../firebase';
 import { FolderItem, FolderQuestionItem } from '../types';
+import { extractQuestionImageUrl } from './examImagePack';
 
 export interface LocalDeletedSignature {
   courseId: string;
@@ -227,7 +228,7 @@ export function normalizeFolderQuestionItem(raw: any, fallbackUserId = ''): Fold
       typeof raw.questionText === 'string'
         ? raw.questionText
         : String(raw.questionText ?? ''),
-    imageUrl: typeof raw.imageUrl === 'string' ? raw.imageUrl : '',
+    imageUrl: extractQuestionImageUrl(raw),
     options: rawOptions,
     correctOptionIndex: safeCorrectIdx,
     explanation:

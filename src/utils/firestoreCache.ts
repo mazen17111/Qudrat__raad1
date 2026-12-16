@@ -28,7 +28,12 @@ import {
   pushCourseCoversToServerSilent,
   syncCourseCoversFromServerFallback,
 } from './courseCoversCache';
-import { saveLocalOnlyExamImageData } from './examImagePack';
+import {
+  extractQuestionImageUrl,
+  isLocalOnlyExamImagePackUrl,
+  normalizeExamQuestionsList,
+  saveLocalOnlyExamImageData,
+} from './examImagePack';
 
 export const CACHED_COURSES_KEY = 'raad_cached_courses';
 export const CACHED_SECTIONS_KEY = 'raad_cached_sections';
@@ -232,15 +237,22 @@ function writeMeta(meta: Partial<CatalogCacheMeta>): void {
 }
 
 function normalizeContentItems(items: ContentItem[]): ContentItem[] {
-  return items.map((i) =>
-    i.type === 'video'
-      ? {
-          ...i,
-          url: resolveVideoUrl(i),
-          ...(i.backupUrl ? { backupUrl: resolveVideoUrl(i.backupUrl) } : {}),
-        }
-      : i
-  );
+  return items.map((i) => {
+    if (i.type === 'video') {
+      return {
+        ...i,
+        url: resolveVideoUrl(i),
+        ...(i.backupUrl ? { backupUrl: resolveVideoUrl(i.backupUrl) } : {}),
+      };
+    }
+    if (i.type === 'exam' && Array.isArray(i.questions)) {
+      return {
+        ...i,
+        questions: normalizeExamQuestionsList(i.questions),
+      };
+    }
+    return i;
+  });
 }
 
 function isLegacyDemoSectionList(list: SectionItem[]): boolean {
@@ -520,6 +532,22 @@ function mergeContentItemRecord(prev: ContentItem, next: ContentItem): ContentIt
     if (next.fileData === '') {
       delete merged.fileData;
     }
+  } else if (next.type === 'exam' && Array.isArray(merged.questions)) {
+    const prevQs = Array.isArray(prev.questions) ? prev.questions : [];
+    const normalizedNextQs = normalizeExamQuestionsList(merged.questions);
+    const sameOrUnstamped = nextTs === 0 || prevTs === nextTs;
+    merged.questions = sameOrUnstamped && prevQs.length > 0
+      ? normalizedNextQs.map((nq, idx) => {
+          const nImg = extractQuestionImageUrl(nq);
+          if (nImg && !isLocalOnlyExamImagePackUrl(nImg)) return nq;
+          const prevMatch = prevQs.find((pq) => pq?.id && pq.id === nq.id) || prevQs[idx];
+          const pImg = extractQuestionImageUrl(prevMatch);
+          if (pImg && !isLocalOnlyExamImagePackUrl(pImg)) {
+            return { ...nq, imageUrl: pImg };
+          }
+          return nq;
+        })
+      : normalizedNextQs;
   }
   return merged;
 }
@@ -1240,6 +1268,8 @@ async function readCatalogFromIndexedDbCache(includeContent: boolean): Promise<C
           if (raw.backupUrl) {
             raw.backupUrl = resolveVideoUrl(raw.backupUrl);
           }
+        } else if (raw.type === 'exam' && Array.isArray(raw.questions)) {
+          raw.questions = normalizeExamQuestionsList(raw.questions);
         }
         list.push(raw);
       });
@@ -1651,6 +1681,8 @@ export async function syncCatalogFromFirestore({
             if (raw.backupUrl) {
               raw.backupUrl = resolveVideoUrl(raw.backupUrl);
             }
+          } else if (raw.type === 'exam' && Array.isArray(raw.questions)) {
+            raw.questions = normalizeExamQuestionsList(raw.questions);
           }
           list.push(raw);
         });

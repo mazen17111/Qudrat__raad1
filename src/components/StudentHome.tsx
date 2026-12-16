@@ -85,7 +85,13 @@ import {
   doc,
   getDoc,
   getDocFromCache,
+  getDocFromServer,
 } from 'firebase/firestore';
+import {
+  extractQuestionImageUrl,
+  isLocalOnlyExamImagePackUrl,
+  normalizeExamQuestionsList,
+} from '../utils/examImagePack';
 import { queuePendingUserPatch, flushPendingFirestoreSync } from '../utils/firestoreSyncQueue';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SmartVideoPlayer } from './SmartVideoPlayer';
@@ -627,7 +633,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw) as ActiveExamPayload;
         if (parsed && parsed.id && Array.isArray(parsed.questions)) {
-          return parsed;
+          return {
+            ...parsed,
+            questions: normalizeExamQuestionsList(parsed.questions),
+          };
         }
       }
     } catch {}
@@ -1268,17 +1277,19 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       return;
     }
 
-    let finalQuestions: ExamQuestion[] = Array.isArray(targetExam.questions) ? [...targetExam.questions] : [];
+    let finalQuestions: ExamQuestion[] = Array.isArray(targetExam.questions)
+      ? normalizeExamQuestionsList(targetExam.questions)
+      : [];
 
     // 1. Check contentItems in memory and unified localStorage catalog first (0 Firestore reads)
     if (finalQuestions.length === 0) {
       const matchInState = contentItems.find((i) => i.id === targetExam.id);
       if (matchInState && Array.isArray(matchInState.questions) && matchInState.questions.length > 0) {
-        finalQuestions = [...matchInState.questions];
+        finalQuestions = normalizeExamQuestionsList(matchInState.questions);
       } else {
         const matchInLocal = loadCachedContentItems().find((i) => i.id === targetExam.id);
         if (matchInLocal && Array.isArray(matchInLocal.questions) && matchInLocal.questions.length > 0) {
-          finalQuestions = [...matchInLocal.questions];
+          finalQuestions = normalizeExamQuestionsList(matchInLocal.questions);
         }
       }
     }
@@ -1290,20 +1301,23 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         if (cachedSnap.exists()) {
           const cachedData = cachedSnap.data();
           if (Array.isArray(cachedData.questions) && cachedData.questions.length > 0) {
-            finalQuestions = cachedData.questions;
+            finalQuestions = normalizeExamQuestionsList(cachedData.questions);
           }
         }
       } catch {}
     }
 
-    // 2b. Check if any question expects an attached image ("انظر الصورة المرفقة" etc.) whose imageUrl is empty
+    // 2b. Check if any question expects an attached image ("انظر الصورة المرفقة" etc.) whose imageUrl is empty or browser-local
     const hasMissingExpectedImage =
       finalQuestions.length > 0 &&
-      finalQuestions.some(
-        (q) =>
-          (!q?.imageUrl || !String(q.imageUrl).trim()) &&
+      finalQuestions.some((q) => {
+        const img = extractQuestionImageUrl(q);
+        if (img && isLocalOnlyExamImagePackUrl(img)) return true;
+        return (
+          !img &&
           /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(String(q?.questionText || ''))
-      );
+        );
+      });
 
     if (
       (finalQuestions.length === 0 || hasMissingExpectedImage) &&
@@ -1311,20 +1325,24 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       (!hasMissingExpectedImage || !checkedImageRepairExamIdsRef.current.has(targetExam.id)) &&
       !isQuotaExceededActive()
     ) {
-      if (hasMissingExpectedImage) {
-        checkedImageRepairExamIdsRef.current.add(targetExam.id);
-      }
       try {
-        const fetchPromise = getDoc(doc(db, 'content_items', targetExam.id));
-        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 900));
+        const itemRef = doc(db, 'content_items', targetExam.id);
+        const fetchPromise = (hasMissingExpectedImage ? getDocFromServer(itemRef) : getDoc(itemRef)).catch(() =>
+          getDoc(itemRef)
+        );
+        const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500));
         const snap = (await Promise.race([fetchPromise, timeoutPromise])) as any;
         if (snap && snap.exists && snap.exists()) {
+          if (hasMissingExpectedImage) {
+            checkedImageRepairExamIdsRef.current.add(targetExam.id);
+          }
           const data = snap.data();
           if (Array.isArray(data.questions) && data.questions.length > 0) {
-            finalQuestions = data.questions;
+            const normalizedServerQs = normalizeExamQuestionsList(data.questions);
+            finalQuestions = normalizedServerQs;
             setContentItems((prev) => {
               const updated = prev.map((it) =>
-                it.id === targetExam.id ? { ...it, questions: data.questions } : it
+                it.id === targetExam.id ? { ...it, questions: normalizedServerQs } : it
               );
               saveCatalogToCache({ contentItems: updated }, { emit: false, markSynced: false });
               return updated;

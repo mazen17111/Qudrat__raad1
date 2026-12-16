@@ -27,7 +27,11 @@ import {
 } from 'lucide-react';
 import { MyResultsQiyasModal } from './MyResultsQiyasModal';
 import { useDialect } from '../utils/dialect';
-import { ExamQuestionImage } from '../utils/examImagePack';
+import {
+  ExamQuestionImage,
+  extractQuestionImageUrl,
+  normalizeExamQuestionsList,
+} from '../utils/examImagePack';
 import { getFeaturesRoutePath, navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
 import {
   StudentUser,
@@ -211,6 +215,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
           if (originalQ) {
             hydrated.push({
               ...originalQ,
+              imageUrl: extractQuestionImageUrl(originalQ),
               id: ref.questionId || `chal_q_${idx}`,
             });
             return;
@@ -218,13 +223,17 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         }
         // Fallback to lightweight question if original not found
         if (activeChallengeRoom.questions?.[idx]) {
-          hydrated.push(activeChallengeRoom.questions[idx]);
+          const fallbackQ = activeChallengeRoom.questions[idx];
+          hydrated.push({
+            ...fallbackQ,
+            imageUrl: extractQuestionImageUrl(fallbackQ),
+          });
         }
       });
       if (hydrated.length > 0) return hydrated;
     }
 
-    return activeChallengeRoom.questions || [];
+    return normalizeExamQuestionsList(activeChallengeRoom.questions || []);
   }, [activeChallengeRoom, contentItems]);
 
   // ================= HELPER: True Fisher-Yates (Knuth) Shuffle =================
@@ -378,7 +387,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     chosenExams.forEach((exam) => {
       if (Array.isArray(exam.questions)) {
         exam.questions.forEach((q, qIdx) => {
-          const safeUrl = sanitizeUrl(q.imageUrl);
+          const safeUrl = sanitizeUrl(extractQuestionImageUrl(q));
           const lq: ExamQuestion = {
             id: `chal_${exam.id}_${q.id || qIdx}_${Math.random().toString(36).substring(2, 6)}`,
             questionText: sanitizeText(q.questionText, 350),
@@ -1628,15 +1637,19 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                       {activeQuestions[challengeCurrentQIdx]?.questionText}
                     </div>
 
-                    {activeQuestions[challengeCurrentQIdx]?.imageUrl && (
-                      <div className={`max-h-72 overflow-hidden rounded-2xl border flex items-center justify-center p-2 ${subSurface}`}>
-                        <ExamQuestionImage
-                          src={activeQuestions[challengeCurrentQIdx]?.imageUrl}
-                          alt="صورة السؤال"
-                          className="max-h-64 object-contain rounded-xl"
-                        />
-                      </div>
-                    )}
+                    {(() => {
+                      const challengeImg = extractQuestionImageUrl(activeQuestions[challengeCurrentQIdx]);
+                      if (!challengeImg) return null;
+                      return (
+                        <div className={`max-h-72 overflow-hidden rounded-2xl border flex items-center justify-center p-2 ${subSurface}`}>
+                          <ExamQuestionImage
+                            src={challengeImg}
+                            alt="صورة السؤال"
+                            className="max-h-64 object-contain rounded-xl"
+                          />
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                       {activeQuestions[challengeCurrentQIdx]?.options?.map((opt, optIdx) => {

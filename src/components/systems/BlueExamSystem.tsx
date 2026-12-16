@@ -11,7 +11,7 @@ import {
   Moon,
 } from 'lucide-react';
 import { BaseExamSystemProps } from './examSystemTypes';
-import { ExamQuestionImage } from '../../utils/examImagePack';
+import { ExamQuestionImage, extractQuestionImageUrl } from '../../utils/examImagePack';
 import { ExamPenMenuButton, ExamPenOverlay, ExamPenMode } from '../ExamPenOverlay';
 
 export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
@@ -630,53 +630,60 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
               )}
 
               {/* في حال وجود صورة للسؤال */}
-              {currentQ.imageUrl && (
-                <div
-                  className={`mb-6 border rounded-lg relative group transition-all ${
-                    penMode === 'overlay' ? 'p-3 sm:p-5 max-w-4xl w-full mx-auto' : 'p-2 max-w-md'
-                  } ${
-                    isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <ExamQuestionImage
-                    src={currentQ.imageUrl}
-                    alt="صورة السؤال"
-                    className={`mx-auto rounded object-contain cursor-pointer transition hover:opacity-95 ${
-                      penMode === 'overlay'
-                        ? 'w-full max-h-[440px] sm:max-h-[560px]'
-                        : 'max-h-60'
-                    }`}
-                    onClick={() => {
-                      setZoomedImageUrl(currentQ.imageUrl || null);
-                      setImageZoomScale(1);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    data-preserve-colors="true"
-                    onClick={() => {
-                      setZoomedImageUrl(currentQ.imageUrl || null);
-                      setImageZoomScale(1);
-                    }}
-                    className="absolute top-2 left-2 px-2.5 py-1 rounded bg-[#005A8C] text-white text-xs font-bold flex items-center gap-1 shadow cursor-pointer"
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                    <span>تكبير</span>
-                  </button>
-                </div>
-              )}
-              {!currentQ.imageUrl &&
-                /الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '') && (
-                  <div
-                    className={`mb-4 rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
-                      isDarkMode
-                        ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
-                        : 'bg-amber-50 border-amber-300 text-amber-900'
-                    }`}
-                  >
-                    الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.
-                  </div>
-                )}
+              {(() => {
+                const currentImageUrl = extractQuestionImageUrl(currentQ);
+                if (currentImageUrl) {
+                  return (
+                    <div
+                      className={`mb-6 border rounded-lg relative group transition-all ${
+                        penMode === 'overlay' ? 'p-3 sm:p-5 max-w-4xl w-full mx-auto' : 'p-2 max-w-md'
+                      } ${
+                        isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <ExamQuestionImage
+                        src={currentImageUrl}
+                        alt="صورة السؤال"
+                        className={`mx-auto rounded object-contain cursor-pointer transition hover:opacity-95 ${
+                          penMode === 'overlay'
+                            ? 'w-full max-h-[440px] sm:max-h-[560px]'
+                            : 'max-h-60'
+                        }`}
+                        onClick={() => {
+                          setZoomedImageUrl(currentImageUrl);
+                          setImageZoomScale(1);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        data-preserve-colors="true"
+                        onClick={() => {
+                          setZoomedImageUrl(currentImageUrl);
+                          setImageZoomScale(1);
+                        }}
+                        className="absolute top-2 left-2 px-2.5 py-1 rounded bg-[#005A8C] text-white text-xs font-bold flex items-center gap-1 shadow cursor-pointer"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                        <span>تكبير</span>
+                      </button>
+                    </div>
+                  );
+                }
+                if (/الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '')) {
+                  return (
+                    <div
+                      className={`mb-4 rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
+                        isDarkMode
+                          ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                          : 'bg-amber-50 border-amber-300 text-amber-900'
+                      }`}
+                    >
+                      الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.
+                    </div>
+                  );
+                }
+                return null;
+              })()}
 
               {/* قائمة الخيارات (Options List) */}
               <div className="flex flex-col gap-3.5 sm:gap-4">

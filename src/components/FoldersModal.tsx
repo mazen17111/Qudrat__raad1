@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { StudentUser, FolderItem, FolderQuestionItem, ExamQuestion } from '../types';
 import { exportFolderQuestionsToPdf } from '../utils/folderPdfExport';
-import { ExamQuestionImage } from '../utils/examImagePack';
+import { ExamQuestionImage, extractQuestionImageUrl } from '../utils/examImagePack';
 import { markQuestionAsPermanentlyDeleted } from '../mistakesService';
 import {
   createLocalFolder,
@@ -315,7 +315,7 @@ const MemoFolderQuestionCard = React.memo<{
   const safeQuestionText = typeof q.questionText === 'string' ? q.questionText : String(q.questionText ?? '');
   const safeExplanation = typeof q.explanation === 'string' ? q.explanation : '';
   const safeSourceExamTitle = typeof q.sourceExamTitle === 'string' ? q.sourceExamTitle : '';
-  const safeImageUrl = typeof q.imageUrl === 'string' ? q.imageUrl : '';
+  const safeImageUrl = extractQuestionImageUrl(q);
 
   return (
     <div
@@ -742,7 +742,7 @@ export const FoldersModal: React.FC<FoldersModalProps> = ({
     const examQuestions: ExamQuestion[] = folderQuestions.map((fq, idx) => ({
       id: fq.id || `fq_${idx}`,
       questionText: typeof fq.questionText === 'string' ? fq.questionText : String(fq.questionText ?? ''),
-      imageUrl: typeof fq.imageUrl === 'string' ? fq.imageUrl : '',
+      imageUrl: extractQuestionImageUrl(fq),
       options: Array.isArray(fq.options) ? fq.options : [],
       correctOptionIndex: typeof fq.correctOptionIndex === 'number' ? fq.correctOptionIndex : 0,
       explanation: typeof fq.explanation === 'string' ? fq.explanation : '',
