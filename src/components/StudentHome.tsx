@@ -196,14 +196,14 @@ const MemoSectionButton = React.memo<{
     onClick={() => onSelect(sec.id)}
     data-active-menu-item={isSecActive ? 'true' : undefined}
     data-preserve-colors={isSecActive ? 'true' : undefined}
-    className={`raad-section-row relative w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-between gap-2.5 cursor-pointer border text-right min-h-[40px] ${
+    className={`raad-section-row relative w-full px-3.5 py-2.5 rounded-2xl text-xs sm:text-[13px] font-bold transition-all flex items-center justify-between gap-2.5 cursor-pointer border text-right min-h-[48px] ${
       isSecActive
-        ? 'text-white shadow-sm'
+        ? 'text-white shadow-md'
         : bgSurface
         ? 'hover:opacity-95'
         : isDarkMode
-        ? 'bg-[#101726]/90 border-slate-800/80 text-slate-300 hover:text-white hover:border-slate-600'
-        : 'bg-white text-slate-700 hover:text-slate-950 hover:bg-slate-50 border-slate-200'
+        ? 'bg-[#101829]/95 border-slate-800/90 text-slate-200 hover:text-white hover:border-slate-600'
+        : 'bg-white text-slate-700 hover:text-slate-950 hover:border-slate-300 border-slate-200/90 shadow-2xs'
     }`}
     style={
       isSecActive
@@ -222,20 +222,20 @@ const MemoSectionButton = React.memo<{
   >
     <div className="flex items-center gap-2.5 min-w-0 flex-1">
       <span
-        className={`text-[10px] font-black tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
+        className={`w-7 h-7 rounded-xl text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 ${
           isSecActive
             ? 'bg-white/20 text-white'
             : isDarkMode
-            ? 'bg-slate-800 text-slate-400'
-            : 'bg-slate-100 text-slate-600'
+            ? 'bg-slate-800/90 text-slate-300'
+            : 'bg-slate-100 text-slate-700'
         }`}
       >
         {String(sec.order || idx + 1).padStart(2, '0')}
       </span>
-      <span className="truncate">{sec.title}</span>
+      <span className="truncate leading-snug">{sec.title}</span>
     </div>
     {isSecActive && (
-      <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-white/20 text-white shrink-0">
+      <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-white/20 text-white shrink-0">
         نشط
       </span>
     )}
@@ -1949,105 +1949,58 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             : 'bg-slate-50/90 border-slate-200'
         }`}
       >
-        <div className="max-w-[1700px] mx-auto flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          {/* Quick Student Actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => navigateTo('/features')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                isDarkMode
-                  ? 'bg-amber-500/12 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
-                  : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
-              }`}
-              title="المميزات الإضافية"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>{t.featuresBtn}</span>
-            </button>
-
-            <button
-              onClick={() => navigateTo('/stats')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                isDarkMode
-                  ? 'bg-[#101726] border-slate-800 text-slate-200 hover:border-slate-600'
-                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5 text-blue-500" />
-              <span>{t.statsBtn}</span>
-            </button>
-
-            <button
-              onClick={() => navigateTo('/folders')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                isDarkMode
-                  ? 'bg-[#101726] border-slate-800 text-slate-200 hover:border-slate-600'
-                  : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
-              }`}
-            >
-              <Folder className="w-3.5 h-3.5 text-amber-500" />
-              <span>{t.foldersBtn}</span>
-            </button>
-
-            {currentUser.certificateIssued && (
-              <button
-                onClick={() => {
-                  try {
-                    sessionStorage.setItem(CERTIFICATE_ORIGIN_KEY, 'course');
-                  } catch {}
-                  navigateTo('/certificate');
-                }}
-                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                  isDarkMode
-                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
-                    : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
-                }`}
-                title="عرض وطباعة شهادتي المعتمدة"
-              >
-                <Award className="w-3.5 h-3.5 text-amber-400" />
-                <span>شهادتي</span>
-              </button>
-            )}
-
-            {/* Inline Compact Subscription Pill / Meter */}
-            {(isVipActive || currentUser.isUnlimited || isCounterPaused || (totalDays > 0 && currentUser.subscriptionEndDate)) && (
+        <div className="max-w-[1700px] mx-auto space-y-3">
+          {/* Top Row: Subscription Meter + Modern Rectangular Exam Countdown */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            {(isVipActive || currentUser.isUnlimited || isCounterPaused || (totalDays > 0 && currentUser.subscriptionEndDate)) ? (
               <div
-                className={`flex items-center gap-2.5 px-3 py-1.5 rounded-xl border text-xs font-bold ${
-                  isVipActive
+                style={
+                  bgSurface
+                    ? {
+                        backgroundColor: bgSurface.menuItemBg,
+                        borderColor: bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                      }
+                    : undefined
+                }
+                className={`inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border text-xs font-bold shadow-xs ${
+                  bgSurface
+                    ? ''
+                    : isVipActive
                     ? isDarkMode
-                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-300'
-                      : 'bg-amber-50 border-amber-300 text-amber-800'
+                      ? 'bg-[#101829] border-amber-500/40 text-amber-200'
+                      : 'bg-white border-amber-300 text-amber-900'
                     : isCounterPaused
                     ? isDarkMode
-                      ? 'bg-purple-500/10 border-purple-500/35 text-purple-300'
-                      : 'bg-purple-50 border-purple-300 text-purple-800'
+                      ? 'bg-[#101829] border-purple-500/40 text-purple-200'
+                      : 'bg-white border-purple-300 text-purple-900'
                     : isDarkMode
-                    ? 'bg-[#101726] border-slate-800 text-slate-200'
+                    ? 'bg-[#101829] border-slate-800 text-slate-200'
                     : 'bg-white border-slate-200 text-slate-800'
                 }`}
               >
                 {isVipActive ? (
                   <>
-                    <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <Crown className="w-4 h-4 text-amber-500 shrink-0" />
                     <span>عضوية VIP دائمة</span>
                   </>
                 ) : currentUser.isUnlimited ? (
                   <>
-                    <InfinityIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <InfinityIcon className="w-4 h-4 text-emerald-500 shrink-0" />
                     <span>اشتراك مفتوح دائم</span>
                   </>
                 ) : isCounterPaused ? (
                   <>
-                    <Pause className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                    <Pause className="w-4 h-4 text-purple-500 shrink-0" />
                     <span className="tabular-nums">موقوف مؤقتاً ({daysLeft} يوم)</span>
                   </>
                 ) : (
-                  <div className="flex items-center gap-2.5 tabular-nums">
-                    <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <div className="flex items-center gap-2.5 tabular-nums flex-wrap">
+                    <Calendar className="w-4 h-4 text-blue-500 shrink-0" />
                     <span>متبقي {daysLeft} يوم</span>
                     <div
                       data-progress-track="true"
-                      className={`w-20 sm:w-24 h-2 rounded-full overflow-hidden ${
+                      className={`w-24 sm:w-28 h-2 rounded-full overflow-hidden ${
                         isDarkMode ? 'bg-slate-800' : 'bg-slate-200'
                       }`}
                     >
@@ -2072,17 +2025,240 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </div>
                 )}
               </div>
+            ) : (
+              <div />
             )}
+
+            <ExamCountdownCard
+              studentId={currentUser.id}
+              telegramId={currentUser.telegramId}
+              currentUser={currentUser}
+              remoteExamDate={currentUser.examCountdownDate}
+              remoteExamStartDate={currentUser.examCountdownStartDate}
+              isDarkMode={isDarkMode}
+            />
           </div>
 
-          <ExamCountdownCard
-            studentId={currentUser.id}
-            telegramId={currentUser.telegramId}
-            currentUser={currentUser}
-            remoteExamDate={currentUser.examCountdownDate}
-            remoteExamStartDate={currentUser.examCountdownStartDate}
-            isDarkMode={isDarkMode}
-          />
+          {/* Primary Student Command Deck: المميزات | المجلدات | الإحصائيات (+ شهادتي) */}
+          <div
+            className={`grid grid-cols-1 ${
+              currentUser.certificateIssued ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
+            } gap-2.5`}
+          >
+            {/* المميزات */}
+            <button
+              type="button"
+              onClick={() => navigateTo('/features')}
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.menuItemBg,
+                      borderColor: 'rgba(217, 119, 6, 0.38)',
+                      color: bgSurface.textPrimary,
+                    }
+                  : {
+                      borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.34)' : 'rgba(245, 158, 11, 0.42)',
+                    }
+              }
+              className={`group flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-right transition-all cursor-pointer shadow-xs hover:shadow-md ${
+                bgSurface
+                  ? 'hover:opacity-95'
+                  : isDarkMode
+                  ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
+                  : 'bg-white text-slate-900 hover:bg-amber-50/40'
+              }`}
+              title="المميزات الإضافية"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  data-preserve-colors="true"
+                  style={{
+                    background: 'linear-gradient(135deg, #d97706 0%, #f59e0b 100%)',
+                  }}
+                  className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm group-hover:scale-105 transition-transform"
+                >
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black truncate">{t.featuresBtn}</div>
+                  <div
+                    className={`text-[10px] sm:text-[11px] font-semibold truncate mt-0.5 ${
+                      isDarkMode ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
+                    تحدي الأصدقاء، التشخيصي، والقروبات
+                  </div>
+                </div>
+              </div>
+              <ChevronLeft
+                className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
+                  isDarkMode ? 'text-amber-400/80' : 'text-amber-600'
+                }`}
+              />
+            </button>
+
+            {/* المجلدات */}
+            <button
+              type="button"
+              onClick={() => navigateTo('/folders')}
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.menuItemBg,
+                      borderColor: 'rgba(16, 185, 129, 0.36)',
+                      color: bgSurface.textPrimary,
+                    }
+                  : {
+                      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.34)' : 'rgba(16, 185, 129, 0.42)',
+                    }
+              }
+              className={`group flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-right transition-all cursor-pointer shadow-xs hover:shadow-md ${
+                bgSurface
+                  ? 'hover:opacity-95'
+                  : isDarkMode
+                  ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
+                  : 'bg-white text-slate-900 hover:bg-emerald-50/40'
+              }`}
+              title={t.foldersBtn}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  data-preserve-colors="true"
+                  style={{
+                    background: 'linear-gradient(135deg, #059669 0%, #0d9488 100%)',
+                  }}
+                  className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm group-hover:scale-105 transition-transform"
+                >
+                  <Folder className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black truncate">{t.foldersBtn}</div>
+                  <div
+                    className={`text-[10px] sm:text-[11px] font-semibold truncate mt-0.5 ${
+                      isDarkMode ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
+                    مجلد الأخطاء والمجلدات المخصصة
+                  </div>
+                </div>
+              </div>
+              <ChevronLeft
+                className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
+                  isDarkMode ? 'text-emerald-400/80' : 'text-emerald-600'
+                }`}
+              />
+            </button>
+
+            {/* الإحصائيات */}
+            <button
+              type="button"
+              onClick={() => navigateTo('/stats')}
+              style={
+                bgSurface
+                  ? {
+                      backgroundColor: bgSurface.menuItemBg,
+                      borderColor: 'rgba(59, 130, 246, 0.36)',
+                      color: bgSurface.textPrimary,
+                    }
+                  : {
+                      borderColor: isDarkMode ? 'rgba(59, 130, 246, 0.36)' : 'rgba(59, 130, 246, 0.42)',
+                    }
+              }
+              className={`group flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-right transition-all cursor-pointer shadow-xs hover:shadow-md ${
+                bgSurface
+                  ? 'hover:opacity-95'
+                  : isDarkMode
+                  ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
+                  : 'bg-white text-slate-900 hover:bg-blue-50/40'
+              }`}
+              title={t.statsBtn}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  data-preserve-colors="true"
+                  style={{
+                    background: 'linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)',
+                  }}
+                  className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm group-hover:scale-105 transition-transform"
+                >
+                  <BarChart3 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black truncate">{t.statsBtn}</div>
+                  <div
+                    className={`text-[10px] sm:text-[11px] font-semibold truncate mt-0.5 ${
+                      isDarkMode ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
+                    معدل الأداء وسجل الاختبارات
+                  </div>
+                </div>
+              </div>
+              <ChevronLeft
+                className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
+                  isDarkMode ? 'text-blue-400/80' : 'text-blue-600'
+                }`}
+              />
+            </button>
+
+            {currentUser.certificateIssued && (
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    sessionStorage.setItem(CERTIFICATE_ORIGIN_KEY, 'course');
+                  } catch {}
+                  navigateTo('/certificate');
+                }}
+                style={
+                  bgSurface
+                    ? {
+                        backgroundColor: bgSurface.menuItemBg,
+                        borderColor: 'rgba(217, 119, 6, 0.42)',
+                        color: bgSurface.textPrimary,
+                      }
+                    : {
+                        borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.4)' : 'rgba(245, 158, 11, 0.48)',
+                      }
+                }
+                className={`group flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border text-right transition-all cursor-pointer shadow-xs hover:shadow-md ${
+                  bgSurface
+                    ? 'hover:opacity-95'
+                    : isDarkMode
+                    ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
+                    : 'bg-white text-slate-900 hover:bg-amber-50/40'
+                }`}
+                title="عرض وطباعة شهادتي المعتمدة"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    data-preserve-colors="true"
+                    style={{
+                      background: 'linear-gradient(135deg, #b45309 0%, #eab308 100%)',
+                    }}
+                    className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm group-hover:scale-105 transition-transform"
+                  >
+                    <Award className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-black truncate">شهادتي</div>
+                    <div
+                      className={`text-[10px] sm:text-[11px] font-semibold truncate mt-0.5 ${
+                        isDarkMode ? 'text-slate-400' : 'text-slate-500'
+                      }`}
+                    >
+                      عرض وطباعة الشهادة
+                    </div>
+                  </div>
+                </div>
+                <ChevronLeft
+                  className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
+                    isDarkMode ? 'text-amber-400/80' : 'text-amber-600'
+                  }`}
+                />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -2331,18 +2507,33 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           >
             <div className="max-w-[1700px] mx-auto">
               <div
-                className={`rounded-2xl border p-2.5 sm:p-3 ${
+                style={
                   bgSurface
-                    ? 'border-white/15 bg-black/15'
+                    ? {
+                        backgroundColor: bgSurface.menuBg,
+                        borderColor: bgSurface.menuBorder,
+                        color: bgSurface.textPrimary,
+                      }
+                    : undefined
+                }
+                className={`rounded-2xl border p-3 sm:p-4 ${
+                  bgSurface
+                    ? ''
                     : isDarkMode
-                    ? 'bg-[#0b1120]/85 border-slate-800/90'
-                    : 'bg-slate-50/90 border-slate-200/90 shadow-xs'
+                    ? 'bg-[#0b1220]/90 border-slate-800/90'
+                    : 'bg-slate-50/95 border-slate-200/90 shadow-xs'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-500/15 px-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-3 border-b border-slate-500/15 px-1">
                   <div className="flex items-center gap-2 min-w-0">
-                    <Layers className="w-3.5 h-3.5 shrink-0" style={{ color: activeTheme?.primary || '#2563eb' }} />
-                    <span className={`text-xs font-extrabold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+                    <span
+                      data-preserve-colors="true"
+                      style={{ backgroundColor: activeTheme?.primary || '#2563eb' }}
+                      className="w-6 h-6 rounded-lg flex items-center justify-center text-white shrink-0 shadow-2xs"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                    </span>
+                    <span className={`text-xs sm:text-sm font-black ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
                       {t.sectionsHeader}
                     </span>
                     <span
@@ -2355,7 +2546,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       {courseSections.length}
                     </span>
                     {selectedSectionObj && (
-                      <span className={`text-[11px] font-bold truncate max-w-[200px] sm:max-w-[340px] ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                      <span className={`text-[11px] font-bold truncate max-w-[200px] sm:max-w-[360px] ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
                         — {selectedSectionObj.title}
                       </span>
                     )}
@@ -2369,7 +2560,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 </div>
 
                 <div
-                  className="raad-sections-scroll overflow-y-auto overscroll-contain touch-pan-y max-h-[282px] space-y-1.5 pl-1"
+                  className="raad-sections-scroll overflow-y-auto overscroll-contain touch-pan-y max-h-[214px] sm:max-h-[228px] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pl-1"
                   aria-label={t.sectionsHeader}
                 >
                   {courseSections.map((sec, sIdx) => (

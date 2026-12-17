@@ -6,6 +6,8 @@ import {
   parseCustomAvatarToken,
 } from '../utils/studentAvatar';
 
+import { getImageProxyUrl } from '../utils/courseCoversCache';
+
 interface StudentAvatarProps {
   photoUrl?: string | null;
   avatarUrl?: string | null;
@@ -33,8 +35,12 @@ export const StudentAvatar: React.FC<StudentAvatarProps> = ({
   const [imgStatus, setImgStatus] = useState<'loading' | 'loaded' | 'error'>(() =>
     safeSrc ? 'loading' : 'error'
   );
+  const [useProxy, setUseProxy] = useState(false);
+
+  const effectiveSrc = useProxy && safeSrc ? getImageProxyUrl(safeSrc) || safeSrc : safeSrc;
 
   useEffect(() => {
+    setUseProxy(false);
     if (!safeSrc) {
       setImgStatus('error');
       return;
@@ -57,20 +63,37 @@ export const StudentAvatar: React.FC<StudentAvatarProps> = ({
       aria-label={name || email || 'صورة الطالب'}
     >
       {/* Initials / custom glyph shown when no image is used, while loading, or on load failure */}
-      {(!safeSrc || imgStatus !== 'loaded') && (
+      {(!effectiveSrc || imgStatus !== 'loaded') && (
         <span className="leading-none tracking-tight">{initials}</span>
       )}
 
-      {safeSrc && imgStatus !== 'error' && (
+      {effectiveSrc && imgStatus !== 'error' && (
         <img
           ref={imgRef}
-          src={safeSrc}
+          src={effectiveSrc}
           alt={name || email || 'صورة الطالب'}
           referrerPolicy="no-referrer"
+          loading="eager"
           decoding="async"
-          onLoad={() => setImgStatus('loaded')}
-          onError={() => setImgStatus('error')}
-          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+          onLoad={(e) => {
+            if (e.currentTarget && e.currentTarget.naturalWidth === 0) {
+              if (!useProxy && getImageProxyUrl(safeSrc)) {
+                setUseProxy(true);
+                return;
+              }
+              setImgStatus('error');
+              return;
+            }
+            setImgStatus('loaded');
+          }}
+          onError={() => {
+            if (!useProxy && getImageProxyUrl(safeSrc)) {
+              setUseProxy(true);
+              return;
+            }
+            setImgStatus('error');
+          }}
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-150 ${
             imgStatus === 'loaded' ? 'opacity-100' : 'opacity-0'
           }`}
         />

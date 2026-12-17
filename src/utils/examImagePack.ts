@@ -130,24 +130,50 @@ async function savePackToIdb(packId: string, images: string[]): Promise<void> {
   });
 }
 
-function loadPackFromLocalStorage(packId: string): string[] | null {
-  try {
-    const raw = localStorage.getItem(`${CACHE_STORAGE_PREFIX}${packId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+function loadPackFromLocalStorage(_packId: string): string[] | null {
+  return null;
 }
 
 function savePackToLocalStorage(packId: string, images: string[]) {
-  try {
-    localStorage.setItem(`${CACHE_STORAGE_PREFIX}${packId}`, JSON.stringify(images));
-  } catch {
-    // Ignore localStorage quota exceeded; IndexedDB + memoryPackCache still hold it
-  }
+  // Store large image packs strictly in IndexedDB + memoryCache so localStorage 5MB quota is NEVER starved.
   void savePackToIdb(packId, images);
+}
+
+export async function clearExamImageMemoryAndIdb(): Promise<void> {
+  memoryPackCache.clear();
+  inFlightPackLoads.clear();
+  unsyncedPackIdsMemory.clear();
+  if (typeof window === 'undefined') return;
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CACHE_STORAGE_PREFIX)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {}
+  try {
+    const database = await openExamImageIdb();
+    if (database) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = database.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).clear();
+          tx.oncomplete = () => {
+            try { database.close(); } catch {}
+            resolve();
+          };
+          tx.onerror = () => {
+            try { database.close(); } catch {}
+            resolve();
+          };
+        } catch {
+          try { database.close(); } catch {}
+          resolve();
+        }
+      });
+    }
+  } catch {}
 }
 
 /**
@@ -469,14 +495,21 @@ export async function saveCompressedExamImagePacksDetailed(
   dataUrls: string[],
   onProgress?: (done: number, total: number) => void
 ): Promise<{ urls: string[]; allSyncedToFirestore: boolean; unsyncedPackIds: string[] }> {
-  const MAX_DOC_BYTES = 380 * 1024; // fast reliable writes well under Firestore 1 MiB limit
-  const MAX_ITEMS_PER_PACK = 25;
+  // Ensure every image fits safely within compact target budget (~150KB) before batching into Firestore packs
+  const compressedDataUrls: string[] = [];
+  for (let i = 0; i < dataUrls.length; i++) {
+    const compressed = await compressInlineExamImageDataUrl(dataUrls[i], 150_000);
+    compressedDataUrls.push(compressed);
+  }
+
+  const MAX_DOC_BYTES = 240 * 1024; // compact fast writes well below Firestore 1 MiB ceiling
+  const MAX_ITEMS_PER_PACK = 12;
 
   const chunks: string[][] = [];
   let current: string[] = [];
   let currentBytes = 0;
 
-  for (const dataUrl of dataUrls) {
+  for (const dataUrl of compressedDataUrls) {
     const itemBytes = dataUrl.length + 32;
     if (
       current.length > 0 &&
@@ -493,12 +526,12 @@ export async function saveCompressedExamImagePacksDetailed(
     chunks.push(current);
   }
 
-  const resolvedUrls: string[] = [];
+  const resolvedUrlsByChunk: string[][] = new Array(chunks.length);
   const unsyncedPackIds: string[] = [];
   const baseStamp = Date.now();
   let uploadedCount = 0;
 
-  for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+  const uploadSingleChunk = async (cIdx: number): Promise<void> => {
     const packImages = chunks[cIdx];
     const packId = `pack_${baseStamp}_${cIdx}_${Math.random().toString(36).slice(2, 7)}`;
     const packPayload = {
@@ -508,20 +541,23 @@ export async function saveCompressedExamImagePacksDetailed(
       createdAt: new Date().toISOString(),
     };
 
+    memoryPackCache.set(packId, packImages);
+    await savePackToIdb(packId, packImages);
+
     let writeRes = await runResilientFirestoreWrite(
       () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
       OperationType.WRITE,
       `exam_image_packs/${packId}`,
-      12000
+      14000
     );
 
     if (!writeRes.synced && !writeRes.quotaExceeded && !writeRes.offline) {
-      await new Promise((r) => window.setTimeout(r, 350));
+      await new Promise((r) => window.setTimeout(r, 400));
       writeRes = await runResilientFirestoreWrite(
         () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
         OperationType.WRITE,
         `exam_image_packs/${packId}`,
-        14000
+        16000
       );
     }
 
@@ -533,16 +569,21 @@ export async function saveCompressedExamImagePacksDetailed(
       unsyncedPackIdsMemory.delete(packId);
     }
 
-    memoryPackCache.set(packId, packImages);
-    savePackToLocalStorage(packId, packImages);
-
-    packImages.forEach((_, itemIdx) => {
-      resolvedUrls.push(`${PACK_PREFIX}${packId}/${itemIdx}`);
-    });
-
+    resolvedUrlsByChunk[cIdx] = packImages.map((_, itemIdx) => `${PACK_PREFIX}${packId}/${itemIdx}`);
     uploadedCount += packImages.length;
-    onProgress?.(uploadedCount, dataUrls.length);
+    onProgress?.(uploadedCount, compressedDataUrls.length);
+  };
+
+  // Upload 2 packs concurrently for speed without saturating Firestore connection
+  for (let i = 0; i < chunks.length; i += 2) {
+    const pair = [uploadSingleChunk(i)];
+    if (i + 1 < chunks.length) {
+      pair.push(uploadSingleChunk(i + 1));
+    }
+    await Promise.all(pair);
   }
+
+  const resolvedUrls = resolvedUrlsByChunk.flat();
 
   return {
     urls: resolvedUrls,

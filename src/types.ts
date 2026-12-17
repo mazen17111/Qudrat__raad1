@@ -363,5 +363,6 @@ export interface SystemSettings {
   catalogUpdatedAt?: number;
   cachedStudentsCount?: number;
   studentsResetAt?: number;
+  examsPurgedVersion?: number;
   updatedAt?: string;
 }

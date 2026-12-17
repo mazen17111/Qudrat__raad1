@@ -896,7 +896,7 @@ export async function seedInitialPlatformData() {
 
       const baseTime = Date.now() - 3600000 * 24; // 24 hours ago
 
-      // Seed items under res_analogy: video, quiz, file
+      // Seed initial video & file under res_analogy (no demo exams seeded)
       const item1Ref = doc(db, 'content_items', 'item_video_1');
       await setDoc(item1Ref, {
         id: 'item_video_1',
@@ -907,55 +907,6 @@ export async function seedInitialPlatformData() {
         url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
         durationMinutes: 15,
         createdAt: new Date(baseTime).toISOString()
-      });
-
-      const item2Ref = doc(db, 'content_items', 'item_exam_1');
-      await setDoc(item2Ref, {
-        id: 'item_exam_1',
-        resourceId: 'res_analogy',
-        type: 'exam',
-        title: 'اختبار التناظر اللفظي المحاكي (10 أسئلة)',
-        description: 'اختبار دقيق يقيس سرعتك ودقتك في علاقات التناظر اللفظي',
-        isExternal: false,
-        durationMinutes: 10,
-        questions: [
-          {
-            id: 'q1',
-            questionText: 'كتاب : ورقة',
-            options: ['شجرة : غصن', 'بحر : سفينة', 'بيت : شارع', 'سيارة : طريق'],
-            correctOptionIndex: 0,
-            explanation: 'العلاقة: كل وجزء (الكتاب يتكون من أوراق، والشجرة تتكون من أغصان).'
-          },
-          {
-            id: 'q2',
-            questionText: 'شمس : ضياء',
-            options: ['نار : دفء', 'قمر : ليل', 'ثلج : شتاء', 'مطر : سحاب'],
-            correctOptionIndex: 0,
-            explanation: 'العلاقة: مصدرية أو نتيجة، الشمس تمدنا بالضياء والنار تمدنا بالدفء.'
-          },
-          {
-            id: 'q3',
-            questionText: 'منشار : خشب',
-            options: ['مقص : قماش', 'سكين : يد', 'قلم : حبر', 'فرشاة : لوحة'],
-            correctOptionIndex: 0,
-            explanation: 'العلاقة: أداة واستخدامها في القطع والتفصيل.'
-          },
-          {
-            id: 'q4',
-            questionText: 'رئة : تنفس',
-            options: ['عين : بصر', 'قدم : حذاء', 'أذن : صوت', 'يد : خاتم'],
-            correctOptionIndex: 0,
-            explanation: 'العلاقة: عضو ووظيفته الأساسية.'
-          },
-          {
-            id: 'q5',
-            questionText: 'غمد : سيف',
-            options: ['عرين : أسد', 'ماء : كأس', 'قلم : مقلمة', 'ثوب : خزانة'],
-            correctOptionIndex: 0,
-            explanation: 'العلاقة: مكان الاستقرار والوعاء المخصص (السيف موضعه الغمد والأسد موضعه العرين).'
-          }
-        ],
-        createdAt: new Date(baseTime + 60000 * 10).toISOString()
       });
 
       const item3Ref = doc(db, 'content_items', 'item_file_1');
@@ -971,35 +922,7 @@ export async function seedInitialPlatformData() {
         createdAt: new Date(baseTime + 60000 * 20).toISOString()
       });
 
-      // Quant item
-      const item4Ref = doc(db, 'content_items', 'item_exam_2');
-      await setDoc(item4Ref, {
-        id: 'item_exam_2',
-        resourceId: 'res_quant_geometry',
-        type: 'exam',
-        title: 'اختبار الزوايا والمثلثات الحسابي',
-        description: 'اختبار هندسي يقيس قدراتك الرياضية مع السبورة للمسودات',
-        isExternal: false,
-        durationMinutes: 12,
-        questions: [
-          {
-            id: 'qg1',
-            questionText: 'مثلث قياس زاويتين فيه 50° و 60°، ما قياس الزاوية الثالثة؟',
-            options: ['70°', '60°', '80°', '90°'],
-            correctOptionIndex: 0,
-            explanation: 'مجموع زوايا المثلث = 180°، إذن الزاوية الثالثة = 180 - (50 + 60) = 70°'
-          },
-          {
-            id: 'qg2',
-            questionText: 'مستطيل طوله ضعف عرضه ومحيطه 36 سم، فما هي مساحته؟',
-            options: ['72 سم²', '36 سم²', '54 سم²', '64 سم²'],
-            correctOptionIndex: 0,
-            explanation: 'المحيط = 2 × (الطول + العرض) = 36، إذن الطول + العرض = 18. إذا كان العرض س والطول 2س => 3س = 18 => س = 6 (العرض)، والطول = 12. المساحة = 12 × 6 = 72 سم²'
-          }
-        ],
-        createdAt: new Date(baseTime + 60000 * 30).toISOString()
-      });
-
+      // Quant video item
       const item5Ref = doc(db, 'content_items', 'item_video_2');
       await setDoc(item5Ref, {
         id: 'item_video_2',
@@ -1119,58 +1042,7 @@ export async function restoreDefaultCoursesAndContent(): Promise<{ restored: boo
       }, { merge: true });
     }
 
-    // 6. Restore Exam Item for Course 2
-    const itemVipExam1 = doc(db, 'content_items', 'item_vip_exam_1');
-    const itemVipExam1Snap = await getDoc(itemVipExam1);
-    if (!itemVipExam1Snap.exists()) {
-      await setDoc(itemVipExam1, {
-        id: 'item_vip_exam_1',
-        resourceId: 'res_vip_models',
-        type: 'exam',
-        title: 'اختبار التسريبات والنماذج الذهبية المحاكي',
-        description: 'اختبار دقيق يقيس سرعتك في أسئلة التسريبات المتكررة',
-        isExternal: false,
-        durationMinutes: 15,
-        targetPercentage: 90,
-        questions: [
-          {
-            id: 'qv1',
-            questionText: 'ما الحد التالي في المتتابعة: 3 ، 7 ، 15 ، 31 ، ...؟',
-            imageUrl: '',
-            options: ['63', '60', '58', '65'],
-            correctOptionIndex: 0,
-            explanation: 'النمط: مضاعفة وإضافة 1 (3×2+1=7 ، 7×2+1=15 ، 15×2+1=31 ، 31×2+1=63).',
-          },
-          {
-            id: 'qv2',
-            questionText: 'إذا كان ثمن 3 أقلام ودفترين 28 ريالاً، وثمن قلم ودفترين 16 ريالاً، فما ثمن القلم؟',
-            imageUrl: '',
-            options: ['6 ريالات', '5 ريالات', '7 ريالات', '4 ريالات'],
-            correctOptionIndex: 0,
-            explanation: 'بطرح المعادلتين: 2 قلم = 12 => القلم الواحد = 6 ريالات.',
-          },
-          {
-            id: 'qv3',
-            questionText: 'قطار يسير بسرعة 120 كم/س، كم المسافة التي يقطعها في 20 دقيقة؟',
-            imageUrl: '',
-            options: ['40 كم', '30 كم', '50 كم', '60 كم'],
-            correctOptionIndex: 0,
-            explanation: '20 دقيقة = ثلث ساعة، المسافة = 120 ÷ 3 = 40 كم.',
-          },
-          {
-            id: 'qv4',
-            questionText: 'سماء : نجوم (تناظر لفظي)',
-            imageUrl: '',
-            options: ['حديقة : أشجار', 'بحر : سفينة', 'غابة : أسد', 'مدينة : سيارات'],
-            correctOptionIndex: 0,
-            explanation: 'العلاقة: تكوينية ومكانية (النجوم تزين السماء والأشجار تزين الحديقة).',
-          },
-        ],
-        createdAt: new Date().toISOString(),
-      }, { merge: true });
-    }
-
-    // 7. Restore File Item for Course 2
+    // 6. Restore File Item for Course 2 (no demo exams seeded)
     const itemVipFile1 = doc(db, 'content_items', 'item_vip_file_1');
     const itemVipFile1Snap = await getDoc(itemVipFile1);
     if (!itemVipFile1Snap.exists()) {

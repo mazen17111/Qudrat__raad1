@@ -99,6 +99,10 @@ import {
   prewarmExamImagePacks,
 } from '../utils/examImagePack';
 import {
+  CURRENT_EXAM_PURGE_VERSION,
+  executeOneTimePlatformExamPurge,
+} from '../utils/examPurgeMigration';
+import {
   db,
   THEME_PRESETS,
   DEFAULT_SETTINGS,
@@ -154,6 +158,7 @@ import {
   clearPendingNotificationsSync,
   clearPendingSystemSettingsPatch,
   flushPendingFirestoreSync,
+  purgePendingSyncForUser,
   queuePendingCatalogDelete,
   queuePendingCatalogDoc,
   queuePendingNotificationsSync,
@@ -188,6 +193,7 @@ import {
   saveCachedBannedAccounts,
   unbanAccountInLocalCaches,
   wipeAllClientDataForDeletedStudent,
+  writeFirestoreStudentTombstones,
 } from '../utils/studentAccountLifecycle';
 import {
   fetchServerStudentsDirectoryMeta,
@@ -720,8 +726,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [notifTargetUserId, setNotifTargetUserId] = useState('');
   const [notifTargetCourseId, setNotifTargetCourseId] = useState('all');
 
-  // Live Stream State
+  // Live Stream State (guarded by dirty ref so background settings refreshes never clobber edits or toggle actions)
   const [liveStreamState, setLiveStreamState] = useState(systemSettings.liveStream);
+  const liveStreamDraftDirtyRef = useRef<boolean>(false);
+  const [isTogglingLiveStream, setIsTogglingLiveStream] = useState<boolean>(false);
+  const updateLiveStreamDraft = (patch: Partial<SystemSettings['liveStream']>) => {
+    liveStreamDraftDirtyRef.current = true;
+    setLiveStreamState((prev) => ({ ...prev, ...patch }));
+  };
 
   // Active theme selection
   const [selectedThemeId, setSelectedThemeId] = useState(systemSettings.activeTheme?.id || THEME_PRESETS[0].id);
@@ -2511,7 +2523,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (mergedNotifs.length > 0) {
       pushServerNotificationsSnapshotSilent({ notifications: mergedNotifs });
     }
-    setLiveStreamState(systemSettings.liveStream);
+    if (!liveStreamDraftDirtyRef.current) {
+      setLiveStreamState(systemSettings.liveStream);
+    }
     setSelectedThemeId(systemSettings.activeTheme?.id || THEME_PRESETS[0].id);
     if (systemSettings.introLesson) {
       const activeIntroCourse = courses.find((c) => c.id === selectedIntroCourseId);
@@ -3221,27 +3235,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const action = isPermanent ? 'permanent_delete' : 'normal_delete';
 
-      // 1. Register deletion in local + server persistent lifecycle registry FIRST (works offline & during quota exhaustion)
-      await registerStudentLifecycleAction({
+      // 1. Register deletion in local + server persistent lifecycle registry AND Firestore `deleted_students/*` tombstones (works for BOTH Normal & Permanent delete across all devices/browsers)
+      const cleanEmail = (targetStudent.email || '').trim().toLowerCase();
+      const tgIdStr = targetStudent.telegramId ? String(targetStudent.telegramId).trim() : '';
+
+      const deletedAtTs = await registerStudentLifecycleAction({
         action,
         userId: targetStudent.id,
-        email: targetStudent.email,
-        telegramId: targetStudent.telegramId,
+        email: cleanEmail,
+        telegramId: tgIdStr,
         name: targetStudent.name,
-        reason: isPermanent ? 'حذف دائم وحظر من لوحة الإدارة' : undefined,
+        reason: isPermanent ? 'حذف دائم وحظر من لوحة الإدارة' : 'حذف عادي من لوحة الإدارة',
       });
 
-      // 2. Completely wipe ALL client-side data (courses, colors, custom hex, background, radius, IDB mistake folders, stats, sessions)
+      const tombstoneWritePromise = writeFirestoreStudentTombstones({
+        action,
+        userId: targetStudent.id,
+        email: cleanEmail,
+        telegramId: tgIdStr,
+        name: targetStudent.name,
+        reason: isPermanent ? 'حذف دائم وحظر من لوحة الإدارة' : 'حذف عادي من لوحة الإدارة',
+        deletedAt: deletedAtTs,
+      });
+
+      // 2. Completely wipe ALL client-side data (courses, colors, custom hex, background, radius, IDB mistake folders, annotations, countdowns, placements, exam themes, sync queue, sessions)
+      purgePendingSyncForUser([targetStudent.id, tgIdStr ? `tg_${tgIdStr}` : '']);
       await wipeAllClientDataForDeletedStudent({
         id: targetStudent.id,
-        email: targetStudent.email,
-        telegramId: targetStudent.telegramId,
+        email: cleanEmail,
+        telegramId: tgIdStr,
       });
 
       removeStudentFromLocalDirectory({
         id: targetStudent.id,
-        email: targetStudent.email,
-        telegramId: targetStudent.telegramId,
+        email: cleanEmail,
+        telegramId: tgIdStr,
       });
 
       // 3. Update local admin student list immediately & propagate to other tabs
@@ -3252,11 +3280,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       saveSyncedFirestoreCountMeta(nextRemainingCount, nextRemainingCount, nextRemainingCount);
       syncGlobalStudentCountIfChanged(nextRemainingCount);
 
-      // 4. Sync permanent ban + user deletion to Firestore AND server caches cleanly (awaited so reload never brings deleted account back)
-      const cleanEmail = (targetStudent.email || '').trim().toLowerCase();
-      const tgIdStr = targetStudent.telegramId ? String(targetStudent.telegramId).trim() : '';
-
-      const banWrites: Promise<any>[] = [];
+      // 4. Sync permanent ban + full user/attempts/folders/links deletion to Firestore AND server caches
+      const banWrites: Promise<any>[] = [tombstoneWritePromise];
       if (isPermanent) {
         if (cleanEmail) {
           const cleanEmailId = cleanEmail.replace(/[@.]/g, '_');
@@ -3343,6 +3368,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
       }
 
+      const allCandidateRelationIds = Array.from(
+        new Set([
+          targetStudent.id,
+          ...(tgIdStr ? [`tg_${tgIdStr}`] : []),
+          ...Array.from(firestoreUserIdsToDelete),
+        ].filter(Boolean))
+      );
+
       const deletePromises: Promise<any>[] = Array.from(firestoreUserIdsToDelete).map(async (docId) => {
         const delRes = await runResilientFirestoreWrite(
           () => deleteDoc(doc(db, 'users', docId)),
@@ -3353,40 +3386,54 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (!delRes.synced) {
           queuePendingUserDelete(docId);
         }
-        if (isOnlineAndQuotaAvailable) {
-          try {
-            const [attemptsSnap, foldersSnap, fqSnap] = await Promise.all([
-              Promise.race([
-                getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', docId))).catch(() => null),
-                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
-              ]),
-              Promise.race([
-                getDocs(query(collection(db, 'folders'), where('userId', '==', docId))).catch(() => null),
-                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
-              ]),
-              Promise.race([
-                getDocs(query(collection(db, 'folder_questions'), where('userId', '==', docId))).catch(() => null),
-                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
-              ]),
-            ]);
-            const relatedRefs: any[] = [];
-            attemptsSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'exam_attempts', d.id)));
-            foldersSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folders', d.id)));
-            fqSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folder_questions', d.id)));
-            if (relatedRefs.length > 0) {
-              const batch = writeBatch(db);
-              relatedRefs.slice(0, 400).forEach((ref) => batch.delete(ref));
-              await runResilientFirestoreWrite(
-                () => batch.commit(),
-                OperationType.DELETE,
-                `cleanup/${docId}`,
-                3000
-              );
-            }
-          } catch {}
-        }
         return delRes;
       });
+
+      const relatedCleanupPromise = (async () => {
+        if (!isOnlineAndQuotaAvailable) return;
+        const relatedRefs: any[] = [];
+        if (tgIdStr) {
+          relatedRefs.push(doc(db, 'telegram_phone_links', tgIdStr));
+        }
+
+        await Promise.all(
+          allCandidateRelationIds.map(async (relId) => {
+            try {
+              const [attemptsSnap, foldersSnap, fqSnap] = await Promise.all([
+                Promise.race([
+                  getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', relId))).catch(() => null),
+                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+                ]),
+                Promise.race([
+                  getDocs(query(collection(db, 'folders'), where('userId', '==', relId))).catch(() => null),
+                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+                ]),
+                Promise.race([
+                  getDocs(query(collection(db, 'folder_questions'), where('userId', '==', relId))).catch(() => null),
+                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+                ]),
+              ]);
+              attemptsSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'exam_attempts', d.id)));
+              foldersSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folders', d.id)));
+              fqSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folder_questions', d.id)));
+            } catch {}
+          })
+        );
+
+        for (let i = 0; i < relatedRefs.length; i += 350) {
+          const chunk = relatedRefs.slice(i, i + 350);
+          try {
+            const batch = writeBatch(db);
+            chunk.forEach((ref) => batch.delete(ref));
+            await runResilientFirestoreWrite(
+              () => batch.commit(),
+              OperationType.DELETE,
+              `cleanup_${targetStudent.id}_${i}`,
+              4000
+            );
+          } catch {}
+        }
+      })();
 
       const serverPurgePromise =
         tgIdStr || targetStudent.id
@@ -3402,7 +3449,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             }).catch(() => null)
           : Promise.resolve(null);
 
-      await Promise.all([...banWrites, ...deletePromises, serverPurgePromise]);
+      await Promise.all([...banWrites, ...deletePromises, relatedCleanupPromise, serverPurgePromise]);
 
       notifySave(
         isPermanent
@@ -3919,21 +3966,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // 7. Save Live Stream
-  const executeSaveLiveStream = async () => {
+  // 7. Save & Quick Open/Close Live Stream
+  const buildNormalizedLiveStreamPayload = (nextIsActive: boolean) => {
     const resolvedColor: 'green' | 'red' = liveStreamState.color === 'green' ? 'green' : 'red';
     const rawCourseId = (liveStreamState.targetCourseId || 'all').trim();
     const matchedCourse =
       rawCourseId && rawCourseId !== 'all' ? courses.find((c) => c.id === rawCourseId) : undefined;
-    notifySave('تم تحديث بيانات البث المباشر بنجاح!');
+    return {
+      ...liveStreamState,
+      isActive: nextIsActive,
+      color: resolvedColor,
+      targetCourseId: matchedCourse ? matchedCourse.id : 'all',
+      targetCourseTitle: matchedCourse ? matchedCourse.title : '',
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const handleQuickToggleLiveStream = async (nextIsActive: boolean) => {
+    if (isTogglingLiveStream) return;
+    setIsTogglingLiveStream(true);
+    const nextPayload = buildNormalizedLiveStreamPayload(nextIsActive);
+    liveStreamDraftDirtyRef.current = false;
+    setLiveStreamState(nextPayload);
+    notifySave(
+      nextIsActive
+        ? 'تم فتح البث المباشر وإظهاره للطلاب الآن!'
+        : 'تم إغلاق البث المباشر وإخفاؤه من واجهة الطلاب ✓'
+    );
+    try {
+      await persistGlobalSettingsPatch({ liveStream: nextPayload });
+    } finally {
+      setIsTogglingLiveStream(false);
+    }
+  };
+
+  const executeSaveLiveStream = async () => {
+    const nextPayload = buildNormalizedLiveStreamPayload(liveStreamState.isActive);
+    liveStreamDraftDirtyRef.current = false;
+    setLiveStreamState(nextPayload);
+    notifySave('تم حفظ وتحديث بيانات البث المباشر بنجاح!');
     await persistGlobalSettingsPatch({
-      liveStream: {
-        ...liveStreamState,
-        color: resolvedColor,
-        targetCourseId: matchedCourse ? matchedCourse.id : 'all',
-        targetCourseTitle: matchedCourse ? matchedCourse.title : '',
-        updatedAt: new Date().toISOString(),
-      },
+      liveStream: nextPayload,
     });
   };
 
@@ -3952,7 +4025,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           : 'تفعيل ونشر البث المباشر لجميع طلاب المنصة'
         : 'حفظ إعدادات البث المباشر',
       details: [
-        { label: 'حالة البث', value: liveStreamState.isActive ? 'نشط ومباشر 🔴' : 'متوقف' },
+        { label: 'حالة البث', value: liveStreamState.isActive ? 'مفتوح ومباشر' : 'مغلق' },
         { label: 'لون الشريط', value: resolvedColor },
         { label: 'نطاق الظهور', value: scopeLabel },
         { label: 'عنوان البث', value: liveStreamState.title.trim() || 'بدون عنوان' },
@@ -6193,7 +6266,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       );
 
-      // 3. Persist to Firestore reliably (non-hanging; queues ONLY if direct write did not sync)
+      // 3. Persist to Firestore reliably (non-hanging; flushes any queued image packs together cleanly)
       const [itemWriteRes, linkedVideoWriteRes] = await Promise.all([
         runResilientFirestoreWrite(
           () => setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true }),
@@ -6218,8 +6291,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           true
         );
       }
-      if ((!itemWriteRes.synced || (linkedVideoPatch && !linkedVideoWriteRes?.synced)) && !isQuotaExceededActive()) {
-        void flushPendingFirestoreSync();
+      if (
+        (savedType === 'exam' && !examSaveWarnings.syncedToCloud) ||
+        !itemWriteRes.synced ||
+        (linkedVideoPatch && !linkedVideoWriteRes?.synced)
+      ) {
+        if (!isQuotaExceededActive()) {
+          void flushPendingFirestoreSync();
+        }
       }
       await bumpCatalogVersion(undefined, { version: catalogVersion });
     } catch (err) {
@@ -6554,6 +6633,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   useEffect(() => {
+    if ((Number(systemSettings.examsPurgedVersion) || 0) >= CURRENT_EXAM_PURGE_VERSION) {
+      return;
+    }
+    void executeOneTimePlatformExamPurge({
+      knownRemotePurgedVersion: systemSettings.examsPurgedVersion,
+    }).then((didPurge) => {
+      if (didPurge) {
+        setItems((prev) =>
+          prev
+            .filter((it) => it && it.type !== 'exam')
+            .map((it) =>
+              it.type === 'video' && Array.isArray(it.linkedExamIds) && it.linkedExamIds.length > 0
+                ? { ...it, linkedExamIds: [] }
+                : it
+            )
+        );
+        setExamAttempts([]);
+      }
+    });
+  }, [systemSettings.examsPurgedVersion]);
+
+  useEffect(() => {
     if (autoExamMigrationRanRef.current || items.length === 0) return;
     const needsAuto = items.some((it) => it.type === 'exam' && !it.isExternal && examNeedsCloudImageMigration(it));
     if (!needsAuto) {
@@ -6706,6 +6807,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           targetCourseTitle: '',
           updatedAt: new Date().toISOString(),
         };
+        liveStreamDraftDirtyRef.current = false;
         setLiveStreamState(cleared);
         notifySave('تم إيقاف وحذف بيانات البث المباشر بنجاح 🗑️');
         await persistGlobalSettingsPatch({ liveStream: cleared });
@@ -9518,42 +9620,72 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xl">
-              <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-800/60 border border-slate-700">
+              {/* Live Status Bar + Instant One-Click Open / Close Live Stream Buttons */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-slate-800/60 border border-slate-700">
                 <div className="flex items-center gap-3">
                   <div
                     className={`p-2.5 rounded-xl ${
-                      liveStreamState.color === 'green'
-                        ? 'bg-emerald-500/20 text-emerald-400'
-                        : 'bg-rose-500/20 text-rose-400'
+                      liveStreamState.isActive
+                        ? liveStreamState.color === 'green'
+                          ? 'bg-emerald-500/20 text-emerald-400'
+                          : 'bg-rose-500/20 text-rose-400'
+                        : 'bg-slate-700/70 text-slate-400'
                     }`}
                   >
-                    <Tv className="w-6 h-6 animate-pulse" />
+                    <Tv className={`w-6 h-6 ${liveStreamState.isActive ? 'animate-pulse' : ''}`} />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-white">تفعيل البث المباشر الآن</h3>
-                    <p className="text-xs text-slate-400">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base font-bold text-white">حالة البث المباشر للطلاب</h3>
+                      <span
+                        className={`text-[11px] font-black px-2.5 py-0.5 rounded-full border ${
+                          liveStreamState.isActive
+                            ? liveStreamState.color === 'green'
+                              ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                              : 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                            : 'bg-slate-700/70 border-slate-600 text-slate-300'
+                        }`}
+                      >
+                        {liveStreamState.isActive ? 'مفتوح ويظهر للطلاب' : 'مغلق ومخفي'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
                       {liveStreamState.color === 'green'
-                        ? 'يظهر مستطيل أخضر متوهج كبير للطلاب حسب النطاق المختار'
-                        : 'يظهر مستطيل أحمر متوهج كبير للطلاب حسب النطاق المختار'}
+                        ? 'يظهر مستطيل أخضر بارز للطلاب حسب النطاق المختار عند الفتح'
+                        : 'يظهر مستطيل أحمر بارز للطلاب حسب النطاق المختار عند الفتح'}
                     </p>
                   </div>
                 </div>
 
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={liveStreamState.isActive}
-                    onChange={(e) => setLiveStreamState({ ...liveStreamState, isActive: e.target.checked })}
-                    className="sr-only peer"
-                  />
-                  <div
-                    className={`w-14 h-7 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:right-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all ${
-                      liveStreamState.color === 'green'
-                        ? 'peer-checked:bg-emerald-600'
-                        : 'peer-checked:bg-rose-600'
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isTogglingLiveStream}
+                    onClick={() => void handleQuickToggleLiveStream(true)}
+                    className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl font-black text-xs transition cursor-pointer disabled:opacity-60 ${
+                      liveStreamState.isActive
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30 ring-2 ring-emerald-400/50'
+                        : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-200 hover:text-white border border-emerald-500/50'
                     }`}
-                  ></div>
-                </label>
+                  >
+                    <Radio className="w-4 h-4" />
+                    <span>فتح البث المباشر</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isTogglingLiveStream}
+                    onClick={() => void handleQuickToggleLiveStream(false)}
+                    className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl font-black text-xs transition cursor-pointer disabled:opacity-60 ${
+                      !liveStreamState.isActive
+                        ? 'bg-slate-700 text-white border border-slate-500'
+                        : 'bg-rose-600 hover:bg-rose-500 text-white shadow-md shadow-rose-600/30'
+                    }`}
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>إغلاق البث المباشر</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -9562,7 +9694,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setLiveStreamState({ ...liveStreamState, color: 'red' })}
+                      onClick={() => updateLiveStreamDraft({ color: 'red' })}
                       className={`px-3 py-3 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
                         liveStreamState.color !== 'green'
                           ? 'bg-rose-600/25 border-rose-500 text-rose-200 ring-2 ring-rose-500/40'
@@ -9574,7 +9706,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setLiveStreamState({ ...liveStreamState, color: 'green' })}
+                      onClick={() => updateLiveStreamDraft({ color: 'green' })}
                       className={`px-3 py-3 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 transition cursor-pointer ${
                         liveStreamState.color === 'green'
                           ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200 ring-2 ring-emerald-500/40'
@@ -9595,8 +9727,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       const nextId = e.target.value;
                       const matched =
                         nextId && nextId !== 'all' ? courses.find((c) => c.id === nextId) : undefined;
-                      setLiveStreamState({
-                        ...liveStreamState,
+                      updateLiveStreamDraft({
                         targetCourseId: matched ? matched.id : 'all',
                         targetCourseTitle: matched ? matched.title : '',
                       });
@@ -9618,7 +9749,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <input
                   type="text"
                   value={liveStreamState.title}
-                  onChange={(e) => setLiveStreamState({ ...liveStreamState, title: e.target.value })}
+                  onChange={(e) => updateLiveStreamDraft({ title: e.target.value })}
                   placeholder="مثال: مراجعة ليلة الامتحان الشاملة - بث مباشر للقدرات"
                   className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-purple-500"
                 />
@@ -9629,7 +9760,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <input
                   type="url"
                   value={liveStreamState.streamUrl}
-                  onChange={(e) => setLiveStreamState({ ...liveStreamState, streamUrl: e.target.value })}
+                  onChange={(e) => updateLiveStreamDraft({ streamUrl: e.target.value })}
                   placeholder="https://www.youtube.com/watch?v=..."
                   className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm font-mono focus:outline-none focus:border-purple-500"
                 />
@@ -9640,35 +9771,37 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <input
                   type="text"
                   value={liveStreamState.hostName}
-                  onChange={(e) => setLiveStreamState({ ...liveStreamState, hostName: e.target.value })}
+                  onChange={(e) => updateLiveStreamDraft({ hostName: e.target.value })}
                   placeholder="مثال: أستاذ رعد & فريق منصة أقسام رعد"
                   className="w-full px-4 py-3 rounded-2xl bg-slate-800 border border-slate-700 text-white text-xs md:text-sm focus:outline-none focus:border-purple-500"
                 />
               </div>
 
-              <div className="pt-2 flex items-center justify-between gap-3">
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
                   onClick={() => {
+                    liveStreamDraftDirtyRef.current = false;
                     setDeleteTarget({
                       type: 'live_stream',
                       id: 'live_stream',
                       title: 'بيانات البث المباشر',
-                      subtitle: 'سيتم إيقاف البث المباشر ومسح بياناته نهائياً.',
+                      subtitle: 'سيتم إغلاق البث المباشر ومسح بياناته نهائياً.',
                     });
                   }}
-                  className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition"
+                  className="flex items-center gap-1.5 px-4 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30 font-bold text-xs md:text-sm transition cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                   <span>إيقاف ومسح البث</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={handleSaveLiveStream}
-                  className="flex items-center gap-2 px-6 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs md:text-sm transition shadow-lg shadow-purple-600/25"
+                  className="flex items-center gap-2 px-6 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs md:text-sm transition shadow-lg shadow-purple-600/25 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>حفظ الآن وتفعيل البث المباشر</span>
+                  <span>حفظ بيانات البث</span>
                 </button>
               </div>
             </div>
@@ -14089,10 +14222,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       onNotify={(msg) => notifySave(msg)}
                     />
 
-                    <div className="flex items-center justify-between pt-2">
-                      <span className="text-xs font-bold text-amber-400">
-                        الأسئلة الداخلية ({examQuestions.length})
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-amber-400">
+                          الأسئلة الداخلية ({examQuestions.length})
+                        </span>
+                        {(() => {
+                          const readyImgsCount = examQuestions.filter((q) =>
+                            Boolean(extractQuestionImageUrl(q))
+                          ).length;
+                          if (readyImgsCount === 0) return null;
+                          return (
+                            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 tabular-nums">
+                              {readyImgsCount} صورة جاهزة للحفظ السحابي
+                            </span>
+                          );
+                        })()}
+                      </div>
                       <button
                         type="button"
                         onClick={() =>

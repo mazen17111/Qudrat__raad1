@@ -33,7 +33,6 @@ import {
   isEphemeralDiskImageUrl,
   isLocalOnlyExamImagePackUrl,
   normalizeExamQuestionsList,
-  saveLocalOnlyExamImageData,
 } from './examImagePack';
 
 export const CACHED_COURSES_KEY = 'raad_cached_courses';
@@ -417,25 +416,6 @@ function stripHeavyInlineDataFromContent(
     ) {
       clone.url = '';
       changed = true;
-    }
-    if (aggressive && Array.isArray(clone.questions)) {
-      let questionsChanged = false;
-      const compactedQuestions = clone.questions.map((q) => {
-        if (
-          typeof q?.imageUrl === 'string' &&
-          q.imageUrl.startsWith('data:') &&
-          q.imageUrl.length > 40_000
-        ) {
-          questionsChanged = true;
-          const localPackUrl = saveLocalOnlyExamImageData(q.imageUrl);
-          return { ...q, imageUrl: localPackUrl };
-        }
-        return q;
-      });
-      if (questionsChanged) {
-        clone.questions = compactedQuestions;
-        changed = true;
-      }
     }
 
     return changed ? clone : item;

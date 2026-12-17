@@ -416,7 +416,7 @@ export const PdfExamCropImporter: React.FC<PdfExamCropImporterProps> = ({
         const sw = Math.max(20, Math.round(crop.width * renderCanvas.width));
         const sh = Math.max(20, Math.round(crop.height * renderCanvas.height));
 
-        const maxCropDim = 960;
+        const maxCropDim = 1000;
         const downscale = Math.min(1, maxCropDim / Math.max(sw, sh));
         const targetW = Math.max(20, Math.round(sw * downscale));
         const targetH = Math.max(20, Math.round(sh * downscale));
@@ -427,27 +427,26 @@ export const PdfExamCropImporter: React.FC<PdfExamCropImporterProps> = ({
         cropCtx.fillRect(0, 0, targetW, targetH);
         cropCtx.drawImage(renderCanvas, sx, sy, sw, sh, 0, 0, targetW, targetH);
 
-        let compressed = await canvasToCompressedBlob(cropCanvas, 0.74);
-        if (compressed.blob.size > 320 * 1024) {
-          compressed = await canvasToCompressedBlob(cropCanvas, 0.62);
+        let compressed = await canvasToCompressedBlob(cropCanvas, 0.78);
+        if (compressed.blob.size > 165 * 1024) {
+          compressed = await canvasToCompressedBlob(cropCanvas, 0.64);
         }
         const dataUrl = await blobToDataUrl(compressed.blob);
         croppedItems.push({ pageNumber: pageNum, blob: compressed.blob, ext: compressed.ext, dataUrl });
       }
 
-      // Pack ALL cropped question images permanently into Firestore exam_image_packs (~25 images per doc)
-      // Never rely on ephemeral local container disk paths (/uploads/images/...) that break across deployments/devices.
+      // Pack ALL cropped question images permanently into Firestore exam_image_packs (~12 images / <=240KB per doc)
       const allDataUrls = croppedItems.map((it) => it.dataUrl);
       setProgressInfo({
         current: 0,
         total,
-        stage: `جاري حفظ حزم الصور المضغوطة (${total} صورة) بأقل استهلاك لفايربيس...`,
+        stage: `جاري رفع وحفظ حزم الصور المضغوطة (${total} صورة) في السحابة...`,
       });
       const packResult = await saveCompressedExamImagePacksDetailed(allDataUrls, (done) => {
         setProgressInfo({
           current: done,
           total,
-          stage: `جاري حفظ الصور المضغوطة (${done} من ${total})...`,
+          stage: `جاري رفع وحفظ الصور (${done} من ${total})...`,
         });
       });
 
@@ -464,8 +463,8 @@ export const PdfExamCropImporter: React.FC<PdfExamCropImporterProps> = ({
       onImportQuestions(generatedQuestions, importMode);
       onNotify?.(
         packResult.allSyncedToFirestore
-          ? `تم قص ورفع وحفظ ${generatedQuestions.length} صورة سؤال من PDF بنجاح في السحابة ✓ حدد الإجابة الصحيحة لكل سؤال بالأسفل.`
-          : `تم قص وتجهيز ${generatedQuestions.length} صورة سؤال من PDF وحفظها في قائمة المزامنة (تأكد من الاتصال ليتم رفعها للسحابة).`
+          ? `تم قص ورفع وحفظ ${generatedQuestions.length} صورة سؤال من PDF بنجاح في السحابة ✓ حدد الإجابة الصحيحة لكل سؤال بالأسفل ثم اضغط حفظ الاختبار.`
+          : `تم قص وتجهيز ${generatedQuestions.length} صورة سؤال في المتصفح وجاري استكمال رفع الحزم المتبقية (${packResult.unsyncedPackIds.length}) عند ضغط الحفظ.`
       );
       setProgressInfo(null);
     } catch (err: any) {

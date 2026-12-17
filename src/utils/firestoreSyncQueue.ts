@@ -263,6 +263,62 @@ export function queuePendingExamAttempt(attemptId: string, payload: Record<strin
   writeSyncStore(store);
 }
 
+export function purgeExamAndImagePackQueue(): void {
+  if (typeof window === 'undefined') return;
+  const store = readSyncStore();
+  let changed = false;
+
+  Object.keys(store.catalogDocs).forEach((key) => {
+    const entry = store.catalogDocs[key];
+    if (
+      key.startsWith('exam_image_packs/') ||
+      (entry?.collection === 'content_items' && (entry.payload as any)?.type === 'exam')
+    ) {
+      delete store.catalogDocs[key];
+      changed = true;
+    }
+  });
+
+  if (Object.keys(store.examAttempts).length > 0) {
+    store.examAttempts = {};
+    changed = true;
+  }
+
+  if (changed) {
+    writeSyncStore(store);
+  }
+}
+
+export function purgePendingSyncForUser(candidateIds: Array<string | null | undefined>): void {
+  if (typeof window === 'undefined') return;
+  const cleanSet = new Set(
+    candidateIds.map((id) => String(id || '').trim()).filter(Boolean)
+  );
+  if (cleanSet.size === 0) return;
+
+  const store = readSyncStore();
+  let changed = false;
+
+  cleanSet.forEach((uid) => {
+    if (store.userPatches[uid]) {
+      delete store.userPatches[uid];
+      changed = true;
+    }
+  });
+
+  Object.keys(store.examAttempts).forEach((k) => {
+    const uid = String(store.examAttempts[k]?.payload?.userId || '').trim();
+    if (uid && cleanSet.has(uid)) {
+      delete store.examAttempts[k];
+      changed = true;
+    }
+  });
+
+  if (changed) {
+    writeSyncStore(store);
+  }
+}
+
 export function queuePendingCatalogDoc(
   collectionName: CatalogCollectionName,
   docId: string,

@@ -85,6 +85,11 @@ import {
 } from './utils/studentFoldersStore';
 import { clearExamAttemptsMemoryCache } from './utils/examAttemptsCache';
 import {
+  CURRENT_EXAM_PURGE_VERSION,
+  executeOneTimePlatformExamPurge,
+  stripAllExamsFromLocalStorageOnce,
+} from './utils/examPurgeMigration';
+import {
   getCachedTelegramUser,
   saveCachedTelegramUser,
   markTelegramUserPendingSync,
@@ -635,35 +640,60 @@ export default function App() {
     const pendingPatchTs = parseTimeMs(pendingLocalPatch?.updatedAt);
     const hasNewerPendingSettings =
       Boolean(pendingLocalPatch) && (fetchedTs === 0 || pendingPatchTs >= fetchedTs);
+    const pendingObj = (pendingLocalPatch || {}) as Partial<SystemSettings>;
 
     const effectiveSource: Partial<SystemSettings> & { updatedAt?: string } =
       hasNewerPendingSettings
-        ? { ...(cachedLocal || {}), ...fetched, ...(pendingLocalPatch as Partial<SystemSettings>) }
+        ? { ...(cachedLocal || {}), ...fetched, ...pendingObj }
         : preferLocalOverStaleRemote && cachedLocal
         ? { ...fetched, ...cachedLocal }
         : { ...(cachedLocal || {}), ...fetched };
 
-    if (options.isAuthoritativeRemote === true && !hasNewerPendingSettings) {
-      if (typeof fetched.isPlatformLocked === 'boolean') {
-        effectiveSource.isPlatformLocked = fetched.isPlatformLocked;
+    if (options.isAuthoritativeRemote === true) {
+      if (!hasNewerPendingSettings || pendingObj.isPlatformLocked === undefined) {
+        if (typeof fetched.isPlatformLocked === 'boolean') {
+          effectiveSource.isPlatformLocked = fetched.isPlatformLocked;
+        }
       }
-      if (fetched.lockReason !== undefined) {
-        effectiveSource.lockReason = fetched.lockReason;
+      if (!hasNewerPendingSettings || pendingObj.lockReason === undefined) {
+        if (fetched.lockReason !== undefined) {
+          effectiveSource.lockReason = fetched.lockReason;
+        }
       }
-      if (fetched.maintenanceStyle !== undefined) {
-        effectiveSource.maintenanceStyle = fetched.maintenanceStyle;
+      if (!hasNewerPendingSettings || pendingObj.maintenanceStyle === undefined) {
+        if (fetched.maintenanceStyle !== undefined) {
+          effectiveSource.maintenanceStyle = fetched.maintenanceStyle;
+        }
       }
-      if (fetched.lockMessage !== undefined) {
-        effectiveSource.lockMessage = fetched.lockMessage;
+      if (!hasNewerPendingSettings || pendingObj.lockMessage === undefined) {
+        if (fetched.lockMessage !== undefined) {
+          effectiveSource.lockMessage = fetched.lockMessage;
+        }
       }
-      if (fetched.maintenanceMessage !== undefined) {
-        effectiveSource.maintenanceMessage = fetched.maintenanceMessage;
+      if (!hasNewerPendingSettings || pendingObj.maintenanceMessage === undefined) {
+        if (fetched.maintenanceMessage !== undefined) {
+          effectiveSource.maintenanceMessage = fetched.maintenanceMessage;
+        }
       }
-      if (fetched.subscriptionMessage !== undefined) {
-        effectiveSource.subscriptionMessage = fetched.subscriptionMessage;
+      if (!hasNewerPendingSettings || pendingObj.subscriptionMessage === undefined) {
+        if (fetched.subscriptionMessage !== undefined) {
+          effectiveSource.subscriptionMessage = fetched.subscriptionMessage;
+        }
       }
-      if (fetched.logoUrl !== undefined) {
-        effectiveSource.logoUrl = fetched.logoUrl;
+      if (!hasNewerPendingSettings || pendingObj.logoUrl === undefined) {
+        if (fetched.logoUrl !== undefined) {
+          effectiveSource.logoUrl = fetched.logoUrl;
+        }
+      }
+      if (!hasNewerPendingSettings || pendingObj.liveStream === undefined) {
+        if (fetched.liveStream !== undefined) {
+          effectiveSource.liveStream = fetched.liveStream;
+        }
+      }
+      if (!hasNewerPendingSettings || pendingObj.announcement === undefined) {
+        if (fetched.announcement !== undefined) {
+          effectiveSource.announcement = fetched.announcement;
+        }
       }
     }
 
@@ -839,6 +869,25 @@ export default function App() {
           if (isAuthoritative && applied.notifications && applied.notifications.length > 0) {
             pushServerNotificationsSnapshotSilent({ notifications: applied.notifications });
           }
+          if ((Number(data?.examsPurgedVersion) || 0) < CURRENT_EXAM_PURGE_VERSION) {
+            void executeOneTimePlatformExamPurge({
+              knownRemotePurgedVersion: data?.examsPurgedVersion,
+            }).then((didPurge) => {
+              if (didPurge) {
+                setContentItems((prev) =>
+                  prev
+                    .filter((it) => it && it.type !== 'exam')
+                    .map((it) =>
+                      it.type === 'video' && Array.isArray(it.linkedExamIds) && it.linkedExamIds.length > 0
+                        ? { ...it, linkedExamIds: [] }
+                        : it
+                    )
+                );
+              }
+            });
+          } else {
+            stripAllExamsFromLocalStorageOnce(false);
+          }
           await syncNotificationsFromServerFallback({ emit: true });
           return applied;
         }
@@ -905,8 +954,20 @@ export default function App() {
 
     const startedAt = Date.now();
     const lowEnd = isLowEndDevice();
-    const MIN_SPLASH_MS = hasCachedReady || isAdminOpen ? 0 : lowEnd ? 180 : 280;
-    const MAX_PRELOAD_WAIT_MS = lowEnd ? 1800 : 2400;
+    const MIN_SPLASH_MS = hasCachedReady || isAdminOpen ? 0 : lowEnd ? 140 : 220;
+    const MAX_PRELOAD_WAIT_MS = lowEnd ? 1250 : 1650;
+
+    if (stripAllExamsFromLocalStorageOnce(false)) {
+      setContentItems((prev) =>
+        prev
+          .filter((it) => it && it.type !== 'exam')
+          .map((it) =>
+            it.type === 'video' && Array.isArray(it.linkedExamIds) && it.linkedExamIds.length > 0
+              ? { ...it, linkedExamIds: [] }
+              : it
+          )
+      );
+    }
 
     const preloadWork = async () => {
       // Check server for newest settings, notifications & catalog version without blocking cached opens
@@ -1208,7 +1269,7 @@ export default function App() {
   // Connect to Firestore system_settings ONLY after login/Admin using single forced getDocFromServer check (0 onSnapshot)
   useEffect(() => {
     if (!currentUser?.id && !isAdminOpen) return;
-    void fetchLatestGlobalSettingsFromServer(2400, true);
+    void fetchLatestGlobalSettingsFromServer(3000, true);
   }, [currentUser?.id, isAdminOpen]);
 
   // Smart cached sync for courses, sections, resources & content_items:
@@ -1578,12 +1639,13 @@ export default function App() {
             if (
               lifecycle.status === 'permanently_banned' ||
               (lifecycle.status === 'normal_deleted' &&
-                parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0))
+                (parseIsoTimestampMs(currentUser.createdAt) === 0 ||
+                  parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0)))
             ) {
               const isNormalDeleted = lifecycle.status === 'normal_deleted';
               void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
                 performFullBrowserLogoutCleanup({
-                  redirectTo: isNormalDeleted ? '/' : '/login',
+                  redirectTo: '/',
                   forceLandingOnNextProtectedVisit: isNormalDeleted,
                 })
               );
@@ -1601,8 +1663,10 @@ export default function App() {
               );
               return;
             }
-            // Account is valid and not deleted/banned (e.g. offline/queued registration): keep session active and self-heal Firestore once
-            if (!targetUid.startsWith('tg_') && !isQuotaExceededActive()) {
+            // Only self-heal genuinely brand-new offline-created accounts (<= 15 mins old); older missing docs must never resurrect
+            const isRecentOfflineSignup =
+              currentCreatedMs > 0 && Date.now() - currentCreatedMs < 15 * 60 * 1000;
+            if (!targetUid.startsWith('tg_') && isRecentOfflineSignup && !isQuotaExceededActive()) {
               const cleanUserPayload: Record<string, any> = {};
               for (const [k, v] of Object.entries(currentUser)) {
                 if (v !== undefined) cleanUserPayload[k] = v;
@@ -2335,11 +2399,27 @@ export default function App() {
       setIsDarkMode(true);
     }
 
-    // Cancel any splash overlay and transition immediately to the student main portal
-    splashSequenceIdRef.current += 1;
+    // Preload student avatar immediately so it appears crisp right away
+    const avatarToPreload =
+      syncedUser.photoUrl || syncedUser.avatarUrl || syncedUser.telegramPhotoUrl || '';
+    const avatarPreloadPromise =
+      avatarToPreload && !avatarToPreload.startsWith('raad-avatar:')
+        ? preloadImageUrl(avatarToPreload, 850)
+        : Promise.resolve();
+
+    const hasCatalogReadyNow = getCatalogAvailabilityStatus().hasRealData || courses.length > 0;
+    const loginSplashSeqId = ++splashSequenceIdRef.current;
     clearSplashTimers();
-    setShowSplashScreen(false);
-    setIsSplashFading(false);
+
+    if (hasCatalogReadyNow) {
+      setShowSplashScreen(false);
+      setIsSplashFading(false);
+    } else {
+      // Fresh device/browser with no local catalog yet -> show crisp "دقيقة بنحمل لك المحتوى" briefly while loading
+      setShowSplashScreen(true);
+      setIsSplashFading(false);
+      setSplashProgress(35);
+    }
 
     setCurrentUser(syncedUser);
     setActiveCourseId(null);
@@ -2355,33 +2435,67 @@ export default function App() {
       navigateTo(redirectTarget, { replace: true });
     }
 
-    // Non-blocking background sync for latest settings, notifications, catalog, folders, and theme preference
+    // Parallel load for latest settings, notifications, catalog, folders, and student avatar (capped so splash never hangs)
     const activeEpoch = authEpochRef.current;
     void (async () => {
       try {
-        const [freshSettings] = await Promise.all([
-          fetchLatestGlobalSettingsFromServer(2400, true).catch(() => null),
-          syncNotificationsFromServerFallback({ emit: true }).catch(() => null),
-        ]);
-        if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
+        const syncAllTask = (async () => {
+          const [freshSettings] = await Promise.all([
+            fetchLatestGlobalSettingsFromServer(2400, true).catch(() => null),
+            syncNotificationsFromServerFallback({ emit: true }).catch(() => null),
+            avatarPreloadPromise,
+          ]);
+          if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
 
-        const resolvedCatalogVersion =
-          freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt;
+          if (!hasCatalogReadyNow && loginSplashSeqId === splashSequenceIdRef.current) {
+            setSplashProgress(70);
+          }
 
-        const [catalogSnap] = await Promise.all([
-          syncCatalogFromFirestore({
-            remoteVersion: resolvedCatalogVersion,
-            includeContent: true,
-          }).catch(() => null),
-          ensureStudentFoldersLoaded(syncedUser.id).catch(() => {}),
-        ]);
+          const resolvedCatalogVersion =
+            freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt;
 
-        if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch || !catalogSnap) return;
-        setCourses(hydrateCoursesWithPersistedCovers(catalogSnap.courses));
-        setSections(catalogSnap.sections);
-        setResources(catalogSnap.resources);
-        setContentItems(catalogSnap.contentItems);
-      } catch {}
+          const [catalogSnap] = await Promise.all([
+            syncCatalogFromFirestore({
+              remoteVersion: resolvedCatalogVersion,
+              includeContent: true,
+            }).catch(() => null),
+            ensureStudentFoldersLoaded(syncedUser.id).catch(() => {}),
+          ]);
+
+          if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch || !catalogSnap) return;
+          setCourses(hydrateCoursesWithPersistedCovers(catalogSnap.courses));
+          setSections(catalogSnap.sections);
+          setResources(catalogSnap.resources);
+          setContentItems(catalogSnap.contentItems);
+        })();
+
+        if (!hasCatalogReadyNow) {
+          await Promise.race([
+            syncAllTask,
+            new Promise<void>((resolve) => {
+              const capId = window.setTimeout(resolve, 1400);
+              splashTimersRef.current.push(capId);
+            }),
+          ]);
+        } else {
+          await syncAllTask;
+        }
+      } catch {} finally {
+        if (!hasCatalogReadyNow && loginSplashSeqId === splashSequenceIdRef.current) {
+          setSplashProgress(100);
+          const fadeTimer = window.setTimeout(() => {
+            if (loginSplashSeqId !== splashSequenceIdRef.current) return;
+            setIsSplashFading(true);
+            const hideTimer = window.setTimeout(() => {
+              if (loginSplashSeqId !== splashSequenceIdRef.current) return;
+              setShowSplashScreen(false);
+              setIsSplashFading(false);
+            }, 160);
+            splashTimersRef.current.push(hideTimer);
+          }, 50);
+          splashTimersRef.current.push(fadeTimer);
+        }
+      }
     })();
   };
 

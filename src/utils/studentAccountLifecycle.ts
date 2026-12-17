@@ -1,5 +1,8 @@
+import { doc, getDoc, getDocFromServer, setDoc } from 'firebase/firestore';
+import { db, isQuotaExceededActive, OperationType, runResilientFirestoreWrite } from '../firebase';
 import { clearMistakesFolderMap } from '../mistakesService';
 import { StudentUser } from '../types';
+import { ATTACHMENTS_PLACEMENT_STORAGE_KEY } from './attachmentsPlacement';
 import {
   PORTAL_BACKGROUND_STORAGE_KEY,
   PORTAL_CUSTOM_BG_HEX_KEY,
@@ -7,8 +10,11 @@ import {
 import { BORDER_RADIUS_STORAGE_KEY } from './borderRadiusTheme';
 import { CUSTOM_THEME_HEX_STORAGE_KEY } from './courseThemes';
 import { clearStudentExamAttempts } from './examAttemptsCache';
+import { EXAM_SYSTEM_THEMES_STORAGE_KEY } from './examThemePreference';
+import { purgePendingSyncForUser } from './firestoreSyncQueue';
 import { purgeStudentFoldersCompletely } from './studentFoldersStore';
-import { purgePersistentAccountData } from './studentPersistenceFallback';
+import { purgePersistentAccountData, saveAdminStudentsDirectoryIdb, loadAdminStudentsDirectoryIdb } from './studentPersistenceFallback';
+import { clearStudentActiveSessionOnlyAsync, readStudentSessionSync } from './studentSessionStore';
 import { removeCachedTelegramUser } from './telegramUserCache';
 
 export type StudentLifecycleAction = 'normal_delete' | 'permanent_delete';
@@ -814,6 +820,134 @@ export async function registerStudentLifecycleAction(params: {
   return ts;
 }
 
+export function buildStudentTombstoneDocIds(params: {
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+}): string[] {
+  const ids = new Set<string>();
+  const uid = normalizeUid(params.userId);
+  if (uid) ids.add(uid);
+  const tgId = normalizeTgId(params.telegramId);
+  if (tgId) ids.add(`tg_${tgId}`);
+  const cleanEmail = normalizeEmail(params.email);
+  if (cleanEmail && !cleanEmail.endsWith('@telegram.user') && !cleanEmail.endsWith('@raad.platform')) {
+    ids.add(`email_${cleanEmail.replace(/[@.]/g, '_')}`);
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Writes lightweight cross-device Firestore tombstones (`deleted_students/*`) on Normal or Permanent delete
+ * so deleted accounts never resurrect from another browser/device even without Express backend routes.
+ */
+export async function writeFirestoreStudentTombstones(params: {
+  action: StudentLifecycleAction;
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+  name?: string | null;
+  reason?: string | null;
+  deletedAt?: number;
+}): Promise<void> {
+  if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return;
+  }
+  const tombIds = buildStudentTombstoneDocIds(params);
+  if (tombIds.length === 0) return;
+
+  const ts = params.deletedAt || Date.now();
+  const payload = {
+    action: params.action,
+    mode: params.action,
+    deletedAt: ts,
+    deletedAtIso: new Date(ts).toISOString(),
+    userId: normalizeUid(params.userId) || '',
+    email: normalizeEmail(params.email) || '',
+    telegramId: normalizeTgId(params.telegramId) || '',
+    name: String(params.name || '').trim(),
+    reason: String(params.reason || '').trim(),
+  };
+
+  await Promise.all(
+    tombIds.map((tombId) =>
+      runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'deleted_students', tombId), payload, { merge: true }),
+        OperationType.CREATE,
+        `deleted_students/${tombId}`,
+        2800
+      ).catch(() => null)
+    )
+  );
+}
+
+async function checkRemoteFirestoreTombstones(params: {
+  userId?: string | null;
+  email?: string | null;
+  telegramId?: string | number | null;
+}): Promise<{ status: 'ok' | 'permanently_banned' | 'normal_deleted'; deletedAt?: number }> {
+  if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return { status: 'ok' };
+  }
+  const tombIds = buildStudentTombstoneDocIds(params);
+  if (tombIds.length === 0) return { status: 'ok' };
+
+  try {
+    const snaps = await Promise.all(
+      tombIds.map((tombId) =>
+        Promise.race([
+          getDocFromServer(doc(db, 'deleted_students', tombId)).catch(() =>
+            getDoc(doc(db, 'deleted_students', tombId)).catch(() => null)
+          ),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
+        ])
+      )
+    );
+
+    let maxNormalDeleteTs = 0;
+    let isPermBanned = false;
+    const resetMs = LEGACY_BAN_RESET_CUTOFF_MS;
+
+    for (const snap of snaps) {
+      if (!snap || !snap.exists()) continue;
+      const data = snap.data() as Record<string, any> | undefined;
+      if (!data) continue;
+      const deletedAtMs = Number(data.deletedAt) || parseIsoTimestampMs(data.deletedAtIso) || 0;
+      if (data.action === 'permanent_delete' || data.mode === 'permanent_delete') {
+        if (deletedAtMs === 0 || deletedAtMs > resetMs) {
+          isPermBanned = true;
+          break;
+        }
+      } else if (data.action === 'normal_delete' || data.mode === 'normal_delete') {
+        if (deletedAtMs > maxNormalDeleteTs) {
+          maxNormalDeleteTs = deletedAtMs;
+        }
+      }
+    }
+
+    if (isPermBanned) {
+      const reg = readLocalLifecycle();
+      const ts = Date.now();
+      if (params.userId) reg.permanentBans.userIds[normalizeUid(params.userId)] = ts;
+      if (params.email) reg.permanentBans.emails[normalizeEmail(params.email)] = ts;
+      if (params.telegramId) reg.permanentBans.telegramIds[normalizeTgId(params.telegramId)] = ts;
+      writeLocalLifecycle(reg);
+      return { status: 'permanently_banned' };
+    }
+
+    if (maxNormalDeleteTs > 0) {
+      const reg = readLocalLifecycle();
+      if (params.userId) reg.normalDeletes.userIds[normalizeUid(params.userId)] = maxNormalDeleteTs;
+      if (params.email) reg.normalDeletes.emails[normalizeEmail(params.email)] = maxNormalDeleteTs;
+      if (params.telegramId) reg.normalDeletes.telegramIds[normalizeTgId(params.telegramId)] = maxNormalDeleteTs;
+      writeLocalLifecycle(reg);
+      return { status: 'normal_deleted', deletedAt: maxNormalDeleteTs };
+    }
+  } catch {}
+
+  return { status: 'ok' };
+}
+
 let lifecycleEndpointUnavailable = false;
 
 export async function checkStudentLifecycle(params: {
@@ -825,59 +959,66 @@ export async function checkStudentLifecycle(params: {
   if (local.status === 'permanently_banned') {
     return local;
   }
-  if (lifecycleEndpointUnavailable) {
-    return local;
+
+  let resolved = local;
+
+  if (!lifecycleEndpointUnavailable) {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 1400);
+      const res = await fetch('/api/student-lifecycle/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: normalizeUid(params.userId) || undefined,
+          email: normalizeEmail(params.email) || undefined,
+          telegramId: normalizeTgId(params.telegramId) || undefined,
+        }),
+        signal: controller.signal,
+      }).finally(() => window.clearTimeout(timer));
+
+      if (res.status === 404 || res.status === 405) {
+        lifecycleEndpointUnavailable = true;
+      } else if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          lifecycleEndpointUnavailable = true;
+        } else {
+          const remote = await res.json();
+          if (remote?.status === 'permanently_banned') {
+            const reg = readLocalLifecycle();
+            const ts = Date.now();
+            if (params.userId) reg.permanentBans.userIds[normalizeUid(params.userId)] = ts;
+            if (params.email) reg.permanentBans.emails[normalizeEmail(params.email)] = ts;
+            if (params.telegramId) reg.permanentBans.telegramIds[normalizeTgId(params.telegramId)] = ts;
+            writeLocalLifecycle(reg);
+            return { status: 'permanently_banned' };
+          }
+          if (remote?.status === 'normal_deleted' && remote?.deletedAt) {
+            const mergedDeletedAt = Math.max(resolved.deletedAt || 0, Number(remote.deletedAt) || 0);
+            const reg = readLocalLifecycle();
+            if (params.userId) reg.normalDeletes.userIds[normalizeUid(params.userId)] = mergedDeletedAt;
+            if (params.email) reg.normalDeletes.emails[normalizeEmail(params.email)] = mergedDeletedAt;
+            if (params.telegramId) reg.normalDeletes.telegramIds[normalizeTgId(params.telegramId)] = mergedDeletedAt;
+            writeLocalLifecycle(reg);
+            resolved = { status: 'normal_deleted', deletedAt: mergedDeletedAt };
+          }
+        }
+      }
+    } catch {}
   }
 
-  try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 1600);
-    const res = await fetch('/api/student-lifecycle/check', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId: normalizeUid(params.userId) || undefined,
-        email: normalizeEmail(params.email) || undefined,
-        telegramId: normalizeTgId(params.telegramId) || undefined,
-      }),
-      signal: controller.signal,
-    }).finally(() => window.clearTimeout(timer));
+  // Always consult Firestore `deleted_students/*` tombstones when this check runs so Vercel deployments stay synced cross-device
+  const tombResult = await checkRemoteFirestoreTombstones(params);
+  if (tombResult.status === 'permanently_banned') {
+    return tombResult;
+  }
+  if (tombResult.status === 'normal_deleted') {
+    const maxDel = Math.max(resolved.deletedAt || 0, tombResult.deletedAt || 0);
+    return { status: 'normal_deleted', deletedAt: maxDel };
+  }
 
-    if (res.status === 404 || res.status === 405) {
-      lifecycleEndpointUnavailable = true;
-      return local;
-    }
-
-    if (res.ok) {
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        lifecycleEndpointUnavailable = true;
-        return local;
-      }
-      const remote = await res.json();
-      if (remote?.status === 'permanently_banned') {
-        // Mirror permanent ban into local registry for offline speed
-        const reg = readLocalLifecycle();
-        const ts = Date.now();
-        if (params.userId) reg.permanentBans.userIds[normalizeUid(params.userId)] = ts;
-        if (params.email) reg.permanentBans.emails[normalizeEmail(params.email)] = ts;
-        if (params.telegramId) reg.permanentBans.telegramIds[normalizeTgId(params.telegramId)] = ts;
-        writeLocalLifecycle(reg);
-        return { status: 'permanently_banned' };
-      }
-      if (remote?.status === 'normal_deleted' && remote?.deletedAt) {
-        const mergedDeletedAt = Math.max(local.deletedAt || 0, Number(remote.deletedAt) || 0);
-        const reg = readLocalLifecycle();
-        if (params.userId) reg.normalDeletes.userIds[normalizeUid(params.userId)] = mergedDeletedAt;
-        if (params.email) reg.normalDeletes.emails[normalizeEmail(params.email)] = mergedDeletedAt;
-        if (params.telegramId) reg.normalDeletes.telegramIds[normalizeTgId(params.telegramId)] = mergedDeletedAt;
-        writeLocalLifecycle(reg);
-        return { status: 'normal_deleted', deletedAt: mergedDeletedAt };
-      }
-    }
-  } catch {}
-
-  return local;
+  return resolved;
 }
 
 /**
@@ -897,6 +1038,13 @@ export async function wipeAllClientDataForDeletedStudent(target: {
     new Set([uid, tgId ? `tg_${tgId}` : ''].filter(Boolean))
   );
 
+  // Purge pending offline/retry Firestore sync entries immediately so deleted user patches/attempts never resurrect
+  purgePendingSyncForUser(candidateIds);
+
+  const safeAnnotationPrefixes = candidateIds.map(
+    (cid) => `raad_file_ann_v1_${cid.replace(/[^a-zA-Z0-9_-]/g, '_')}_`
+  );
+
   for (const candidateId of candidateIds) {
     await purgeStudentFoldersCompletely(candidateId);
     clearMistakesFolderMap(candidateId);
@@ -914,8 +1062,78 @@ export async function wipeAllClientDataForDeletedStudent(target: {
         localStorage.removeItem(`${PORTAL_CUSTOM_BG_HEX_KEY}_${candidateId}`);
         localStorage.removeItem(`${BORDER_RADIUS_STORAGE_KEY}_${candidateId}`);
         localStorage.removeItem(`raad_exam_theme_manual_mode_${candidateId}`);
+        localStorage.removeItem(`${EXAM_SYSTEM_THEMES_STORAGE_KEY}_${candidateId}`);
+        localStorage.removeItem(`raad_attachments_placement_user_${candidateId}`);
         localStorage.removeItem(`raad_read_notifications_${candidateId}`);
+        localStorage.removeItem(`raad_user_profile_fetched_at_${candidateId}`);
+        try {
+          sessionStorage.removeItem(`raad_user_profile_tab_synced_${candidateId}`);
+        } catch {}
       } catch {}
+    }
+  }
+
+  // Delete matching file annotations (localStorage + IndexedDB)
+  if (typeof window !== 'undefined' && safeAnnotationPrefixes.length > 0) {
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && safeAnnotationPrefixes.some((pref) => k.startsWith(pref))) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {}
+
+    if ('indexedDB' in window) {
+      await new Promise<void>((resolve) => {
+        try {
+          const req = window.indexedDB.open('raad_file_annotations_db_v1', 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains('annotations')) {
+              req.result.createObjectStore('annotations');
+            }
+          };
+          req.onsuccess = () => {
+            const annDb = req.result;
+            try {
+              if (!annDb.objectStoreNames.contains('annotations')) {
+                annDb.close();
+                resolve();
+                return;
+              }
+              const tx = annDb.transaction('annotations', 'readwrite');
+              const store = tx.objectStore('annotations');
+              const keysReq = store.getAllKeys();
+              keysReq.onsuccess = () => {
+                const allKeys = Array.isArray(keysReq.result) ? keysReq.result : [];
+                allKeys.forEach((keyVal) => {
+                  const s = String(keyVal || '');
+                  if (safeAnnotationPrefixes.some((pref) => s.startsWith(pref))) {
+                    store.delete(keyVal);
+                  }
+                });
+              };
+              tx.oncomplete = () => {
+                annDb.close();
+                resolve();
+              };
+              tx.onerror = () => {
+                annDb.close();
+                resolve();
+              };
+            } catch {
+              try {
+                annDb.close();
+              } catch {}
+              resolve();
+            }
+          };
+          req.onerror = () => resolve();
+          req.onblocked = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
     }
   }
 
@@ -928,7 +1146,26 @@ export async function wipeAllClientDataForDeletedStudent(target: {
 
   if (typeof window !== 'undefined') {
     try {
+      if (tgId) {
+        localStorage.removeItem(`raad_student_exam_date_tg_${tgId}`);
+        localStorage.removeItem(`raad_student_exam_start_tg_${tgId}`);
+      }
+      if (cleanEmail) {
+        localStorage.removeItem(`raad_student_exam_date_email_${cleanEmail}`);
+        localStorage.removeItem(`raad_student_exam_start_email_${cleanEmail}`);
+      }
+
       // Clear any active auth/student session if it belongs to this deleted student
+      const activeIdbSession = readStudentSessionSync();
+      if (activeIdbSession) {
+        const matchesActiveId = Boolean(uid && activeIdbSession.id === uid);
+        const matchesActiveEmail = Boolean(cleanEmail && normalizeEmail(activeIdbSession.email) === cleanEmail);
+        const matchesActiveTg = Boolean(tgId && activeIdbSession.telegramId && String(activeIdbSession.telegramId).trim() === tgId);
+        if (matchesActiveId || matchesActiveEmail || matchesActiveTg) {
+          await clearStudentActiveSessionOnlyAsync();
+        }
+      }
+
       ['raad_student_auth_session', 'raad_student_session'].forEach((key) => {
         const raw = localStorage.getItem(key);
         if (!raw) return;
@@ -943,35 +1180,62 @@ export async function wipeAllClientDataForDeletedStudent(target: {
         } catch {}
       });
 
-      // Also prune from all cached admin students lists if present locally
+      // Prune from cached admin attempts
+      try {
+        const attemptsRaw = localStorage.getItem('raad_cached_admin_exam_attempts');
+        if (attemptsRaw) {
+          const parsedAttempts = JSON.parse(attemptsRaw);
+          if (Array.isArray(parsedAttempts)) {
+            const candidateSet = new Set(candidateIds);
+            const filteredAttempts = parsedAttempts.filter((a: any) => !a?.userId || !candidateSet.has(String(a.userId)));
+            localStorage.setItem('raad_cached_admin_exam_attempts', JSON.stringify(filteredAttempts));
+          }
+        }
+      } catch {}
+
+      // Prune from all cached admin students lists (localStorage + IndexedDB)
+      const isTargetStudent = (s: Partial<StudentUser> | null | undefined): boolean => {
+        if (!s) return false;
+        if (uid && s.id === uid) return true;
+        if (cleanEmail && normalizeEmail(s.email) === cleanEmail) return true;
+        if (tgId && s.telegramId && String(s.telegramId).trim() === tgId) return true;
+        return false;
+      };
+
       ['raad_cached_admin_students', 'raad_persist_admin_students_v1'].forEach((dirKey) => {
         try {
           const adminStudentsRaw = localStorage.getItem(dirKey);
           if (!adminStudentsRaw) return;
           const list = JSON.parse(adminStudentsRaw) as StudentUser[];
           if (Array.isArray(list)) {
-            const filtered = list.filter((s) => {
-              if (!s) return false;
-              if (uid && s.id === uid) return false;
-              if (cleanEmail && normalizeEmail(s.email) === cleanEmail) return false;
-              if (tgId && s.telegramId && String(s.telegramId).trim() === tgId) return false;
-              return true;
-            });
-            localStorage.setItem(dirKey, JSON.stringify(filtered));
+            localStorage.setItem(dirKey, JSON.stringify(list.filter((s) => !isTargetStudent(s))));
           }
         } catch {}
       });
 
-      // Reset global un-scoped fallback keys so a new account never inherits deleted student's colors/preferences
+      try {
+        const idbDir = await loadAdminStudentsDirectoryIdb();
+        if (idbDir.length > 0) {
+          const nextIdbDir = idbDir.filter((s) => !isTargetStudent(s));
+          if (nextIdbDir.length !== idbDir.length) {
+            await saveAdminStudentsDirectoryIdb(nextIdbDir);
+          }
+        }
+      } catch {}
+
+      // Reset global un-scoped fallback keys so a deleted/new account never inherits leftover preferences
       localStorage.removeItem('raad_student_course_theme_color');
       localStorage.removeItem(CUSTOM_THEME_HEX_STORAGE_KEY);
       localStorage.removeItem(PORTAL_BACKGROUND_STORAGE_KEY);
       localStorage.removeItem(PORTAL_CUSTOM_BG_HEX_KEY);
       localStorage.removeItem(BORDER_RADIUS_STORAGE_KEY);
       localStorage.removeItem('raad_exam_theme_manual_mode');
+      localStorage.removeItem(EXAM_SYSTEM_THEMES_STORAGE_KEY);
+      localStorage.removeItem(ATTACHMENTS_PLACEMENT_STORAGE_KEY);
       localStorage.removeItem('raad_exam_date');
       localStorage.removeItem('raad_student_exam_date');
       localStorage.removeItem('raad_student_exam_start');
+      localStorage.removeItem('raad_cached_selected_section_id');
       localStorage.removeItem('raad_cached_selected_resource_id');
     } catch {}
   }
