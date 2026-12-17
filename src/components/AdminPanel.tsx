@@ -136,6 +136,7 @@ import {
   syncCatalogFromFirestore,
 } from '../utils/firestoreCache';
 import { getResourceVisualStyle, normalizeResourceHex } from '../utils/resourceVisuals';
+import { uploadMediaFileToPlatform } from '../utils/firestoreMediaUpload';
 import {
   cacheCourseCoverAssets,
   getFallbackCourseCoverCandidates,
@@ -5661,8 +5662,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // 11. Content Item CRUD & Direct File Upload (Video, PDF, Exam files)
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // 11. Content Item CRUD & Direct File Upload (Video, PDF, Exam files - Dev + Vercel Firestore chunked streaming)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -5670,60 +5671,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
     setItemFileSize(`${sizeMb} MB`);
 
-    // Upload to server / Firebase directly via /api/upload (do NOT inject temporary blob: URL into itemUrl)
-    const formData = new FormData();
-    formData.append('file', file);
-
     setIsUploadingServerFile(true);
     setServerUploadProgress(0);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload');
+    try {
+      const res = await uploadMediaFileToPlatform(file, (pct) => {
+        setServerUploadProgress(pct);
+      });
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) {
-        const percent = Math.round((event.loaded / event.total) * 100);
-        setServerUploadProgress(percent);
-      }
-    };
-
-    xhr.onload = () => {
-      setIsUploadingServerFile(false);
       if (pinnedTitleRef.current) {
         setItemTitle((prev) => prev || pinnedTitleRef.current || itemTitleRef.current);
       }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const res = JSON.parse(xhr.responseText);
-          if (res.success && res.url) {
-            const fallbackUrl =
-              res.localUrl && res.localUrl !== res.url
-                ? res.localUrl
-                : res.mediaId && `/api/media/${res.mediaId}` !== res.url
-                ? `/api/media/${res.mediaId}`
-                : '';
-            setItemUrl(res.url);
-            setItemBackupUrl(fallbackUrl);
-            setItemFileName(res.fileName || file.name);
-            setItemFileSize(res.fileSize || `${sizeMb} MB`);
-            notifySave(
-              res.savedInFirebase
-                ? `تم رفع ومعالجة ${itemType === 'video' ? 'الفيديو' : 'الملف'} (${file.name}) وحفظه في Firebase بنجاح ✓⚡`
-                : `تم رفع ومعالجة ${itemType === 'video' ? 'الفيديو' : 'المستند'} (${file.name}) وحفظه على خادم المنصة بنجاح ⚡`
-            );
-            return;
-          }
-        } catch (e) {}
+
+      if (res.success && res.url) {
+        setItemUrl(res.url);
+        setItemBackupUrl(res.backupUrl || '');
+        if (res.inlineDataUrl) {
+          setItemFileData(res.inlineDataUrl);
+        }
+        setItemFileName(res.fileName || file.name);
+        setItemFileSize(res.fileSize || `${sizeMb} MB`);
+        notifySave(
+          res.savedInFirebase
+            ? `تم رفع ومعالجة ${itemType === 'video' ? 'الفيديو' : 'الملف'} (${file.name}) وحفظه في السحابة بنجاح ✓⚡`
+            : `تم رفع ومعالجة ${itemType === 'video' ? 'الفيديو' : 'المستند'} (${file.name}) وحفظه بنجاح ⚡`
+        );
+        return;
       }
-      notifySave(`تعذر رفع الملف (${file.name}) على الخادم. يرجى المحاولة مرة أخرى أو وضع رابط مباشر.`);
-    };
 
-    xhr.onerror = () => {
+      notifySave(
+        res.error || `تعذر رفع الملف (${file.name}) على الخادم. يرجى المحاولة مرة أخرى أو وضع رابط مباشر.`
+      );
+    } catch {
+      notifySave(`حدث خطأ أثناء رفع (${file.name}). يرجى المحاولة مرة أخرى.`);
+    } finally {
       setIsUploadingServerFile(false);
-      notifySave(`حدث خطأ في الشبكة أثناء رفع (${file.name}). يرجى المحاولة مرة أخرى.`);
-    };
-
-    xhr.send(formData);
+    }
   };
 
   // Dedicated Exam File Upload & Parser (JSON, CSV, Excel/Text)
@@ -6297,7 +6280,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         (linkedVideoPatch && !linkedVideoWriteRes?.synced)
       ) {
         if (!isQuotaExceededActive()) {
-          void flushPendingFirestoreSync();
+          await flushPendingFirestoreSync();
         }
       }
       await bumpCatalogVersion(undefined, { version: catalogVersion });
@@ -9808,15 +9791,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
-        {/* ================= TAB 5: CONTENT MANAGEMENT (FULL CRUD) ================= */}
-        {activeTab === 'content' && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-xl md:text-2xl font-black text-white">إدارة المحتوى الكاملة (إضافة، تعديل، حذف)</h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  يمكنك إضافة وتعديل وحذف أي قسم أو مصدر أو فيديو أو اختبار أو ملف بكل سهولة مع حفظ فوري في Firebase
-                </p>
+        {/* ================= TAB 5: CONTENT MANAGEMENT (2-TIER HIERARCHICAL STUDIO) ================= */}
+        {activeTab === 'content' && (() => {
+          const activeSecObj = courseSections.find((s) => s.id === effectiveSectionId);
+          const activeResObj = currentResources.find((r) => r.id === effectiveResourceId);
+          return (
+          <div className="space-y-4">
+            {/* Compact Top Studio Header & Live Context Breadcrumb */}
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg sm:text-xl font-black text-white">إدارة المحتوى الكاملة</h2>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    حفظ ومزامنة فورية ✓
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-400">
+                  <span className="text-purple-300 truncate max-w-[180px]">{currentCourse?.title || 'اختر الكورس'}</span>
+                  {activeSecObj && (
+                    <>
+                      <span className="text-slate-600">‹</span>
+                      <span className="text-blue-300 truncate max-w-[180px]">{activeSecObj.title}</span>
+                    </>
+                  )}
+                  {activeResObj && (
+                    <>
+                      <span className="text-slate-600">‹</span>
+                      <span className="text-emerald-300 truncate max-w-[180px]">{activeResObj.title}</span>
+                    </>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -9824,11 +9828,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="button"
                   disabled={isAuditingAllExams}
                   onClick={() => void runGlobalExamImageAuditAndMigration({ silentAuto: false })}
-                  className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-black transition cursor-pointer disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-emerald-300 text-xs font-black transition cursor-pointer disabled:opacity-50"
                   title="فحص وترحيل صور جميع الاختبارات عبر كل الأقسام والكورسات"
                 >
                   <ShieldCheck className={`w-4 h-4 ${isAuditingAllExams ? 'animate-pulse' : ''}`} />
-                  <span>{isAuditingAllExams ? 'جاري فحص كل الاختبارات...' : 'فحص وتثبيت صور كل الاختبارات'}</span>
+                  <span>{isAuditingAllExams ? 'جاري الفحص...' : 'فحص صور الاختبارات'}</span>
                 </button>
 
                 <button
@@ -9840,13 +9844,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     }
                     setIsQuickLinkModalOpen(true);
                   }}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 via-orange-600 to-amber-500 hover:from-amber-500 hover:to-orange-500 text-white text-xs font-black transition shadow-lg shadow-amber-600/25 cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition cursor-pointer"
                 >
-                  <LinkIcon className="w-4 h-4" />
-                  <span>ربط اختبار أو ملف باسم الفيديو 🔗</span>
+                  <LinkIcon className="w-3.5 h-3.5" />
+                  <span>ربط اختبار أو ملف بفيديو</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setEditingSection(null);
                     setNewSectionTitle('');
@@ -9854,7 +9859,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     setNewSectionOrder(courseSections.length + 1);
                     setIsAddingSection(true);
                   }}
-                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-md"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black transition cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   <span>إضافة قسم جديد</span>
@@ -9919,16 +9924,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             )}
 
-            {/* Content Structure Navigator (Courses -> Sections -> Resources -> Items) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* Courses Column (before الأقسام الرئيسية) */}
-              <div className="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs font-bold text-slate-400">
-                  <span className="flex items-center gap-1.5 text-white font-black">
-                    <BookOpen className="w-4 h-4 text-purple-400" />
-                    <span>الكورسات ({courses.length})</span>
+            {/* TIER 1: BALANCED 3-COLUMN NAVIGATION DOCK (الكورسات 4 | الأقسام 4 | المصادر 4) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+              {/* 1. Courses Column */}
+              <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs font-bold">
+                  <span className="flex items-center gap-2 text-white font-black">
+                    <span className="w-6 h-6 rounded-lg bg-purple-500/20 text-purple-300 flex items-center justify-center">
+                      <BookOpen className="w-3.5 h-3.5" />
+                    </span>
+                    <span>1. الكورسات</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 tabular-nums">
+                      {courses.length}
+                    </span>
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     {courses.length < 2 && (
                       <button
                         type="button"
@@ -9944,16 +9954,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <button
                       type="button"
                       onClick={handleOpenAddCourse}
-                      className="text-purple-400 hover:text-purple-300 font-bold flex items-center gap-1 text-xs cursor-pointer"
+                      className="px-2 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/35 text-purple-300 font-bold flex items-center gap-1 text-[11px] cursor-pointer"
                       title="إضافة كورس جديد"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-3 h-3" />
                       <span>كورس جديد</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                <div className="raad-sections-scroll max-h-[248px] overflow-y-auto overscroll-contain space-y-2 pl-1 flex-1">
                   {courses.map((crs) => {
                     const isSelected = selectedCourseId === crs.id;
                     const secCount = sections.filter((s) => {
@@ -9984,13 +9994,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             setSelectedResourceId('');
                           }
                         }}
-                        className={`w-full p-2.5 rounded-2xl border text-xs font-bold transition flex items-center justify-between gap-2 cursor-pointer group ${
+                        className={`w-full p-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-between gap-2 cursor-pointer group ${
                           isSelected
-                            ? 'bg-purple-600/20 border-purple-500 text-white shadow-lg shadow-purple-500/20'
-                            : 'bg-slate-800/40 border-slate-700/60 text-slate-300 hover:bg-slate-800'
+                            ? 'bg-purple-600/20 border-purple-500 text-white'
+                            : 'bg-slate-800/45 border-slate-700/60 text-slate-300 hover:bg-slate-800'
                         }`}
                       >
-                        <div className="flex items-center gap-2 truncate flex-1 min-w-0">
+                        <div className="flex items-center gap-2.5 truncate flex-1 min-w-0">
                           {crs.imageUrl ? (
                             <img
                               src={crs.imageUrl}
@@ -10003,65 +10013,69 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </div>
                           )}
                           <div className="truncate text-right min-w-0 flex-1">
-                            <div className="truncate flex items-center gap-1">
+                            <div className="truncate flex items-center gap-1.5">
                               <span className="truncate">{crs.title}</span>
                               {crs.isLocked ? (
-                                <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1 rounded shrink-0">مغلق</span>
+                                <span className="text-[9px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-1.5 rounded shrink-0">مغلق</span>
                               ) : (
-                                <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1 rounded shrink-0">مفتوح</span>
+                                <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1.5 rounded shrink-0">مفتوح</span>
                               )}
                             </div>
-                            <span className="text-[10px] text-slate-400 font-normal">
+                            <span className="text-[10px] text-slate-400 font-normal tabular-nums">
                               {secCount} أقسام
                             </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenEditCourse(crs);
-                            }}
-                            className="p-1 text-slate-400 hover:text-purple-400 transition"
-                            title="تعديل بيانات الكورس"
-                          >
-                            <Edit className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenEditCourse(crs);
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-purple-300 hover:bg-slate-700/60 transition shrink-0"
+                          title="تعديل بيانات الكورس"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Sections Column (الأقسام الرئيسية) */}
-              <div className="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs font-bold text-slate-400">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-white font-bold">الأقسام الرئيسية</span>
-                    <span className="text-slate-400 text-[11px]">({courseSections.length})</span>
-                  </div>
-                  {currentCourse && (
-                    <span className="text-[10px] text-purple-300 font-normal truncate max-w-[100px]" title={currentCourse.title}>
-                      {currentCourse.title}
+              {/* 2. Sections Column */}
+              <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-800 text-xs font-bold">
+                  <span className="flex items-center gap-2 text-white font-black min-w-0">
+                    <span className="w-6 h-6 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center shrink-0">
+                      <Layers className="w-3.5 h-3.5" />
                     </span>
-                  )}
+                    <span className="truncate">2. الأقسام الرئيسية</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 tabular-nums shrink-0">
+                      {courseSections.length}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSection(null);
+                      setNewSectionTitle('');
+                      setNewSectionDesc('');
+                      setNewSectionOrder(courseSections.length + 1);
+                      setIsAddingSection(true);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/35 text-blue-300 font-bold flex items-center gap-1 text-[11px] shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>قسم جديد</span>
+                  </button>
                 </div>
 
-                <div className="raad-sections-scroll max-h-[372px] overflow-y-auto overscroll-contain touch-pan-y space-y-2 pl-1">
+                <div className="raad-sections-scroll max-h-[248px] overflow-y-auto overscroll-contain touch-pan-y space-y-2 pl-1 flex-1">
                   {courseSections.length === 0 ? (
-                    <div className="py-10 px-4 rounded-2xl bg-purple-500/5 border border-dashed border-purple-500/30 text-center space-y-3">
-                      <div className="w-10 h-10 rounded-xl bg-purple-500/10 text-purple-400 mx-auto flex items-center justify-center">
-                        <BookOpen className="w-5 h-5" />
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-xs font-black text-white">ابدأ بإضافة المحتوى المنفصل لهذا الكورس</p>
-                        <p className="text-[10px] text-slate-400 leading-relaxed">
-                          محتويات هذا الكورس منفصلة ومستقلة، أضف قسماً لتبدأ برفع الفيديوهات والاختبارات والملفات.
-                        </p>
-                      </div>
+                    <div className="py-8 px-4 rounded-xl bg-blue-500/5 border border-dashed border-blue-500/30 text-center space-y-2.5">
+                      <p className="text-xs font-black text-white">لا توجد أقسام في هذا الكورس بعد</p>
                       <button
                         type="button"
                         onClick={() => {
@@ -10071,41 +10085,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           setNewSectionOrder(1);
                           setIsAddingSection(true);
                         }}
-                        className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 mx-auto shadow-md shadow-purple-600/30 cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>+ إضافة أول قسم</span>
+                        <span>إضافة أول قسم</span>
                       </button>
                     </div>
                   ) : (
                     courseSections.map((sec, sIdx) => {
                       const isSecSelected = effectiveSectionId === sec.id;
+                      const resCountForSec = resources.filter((r) => r.sectionId === sec.id).length;
                       return (
                         <div
                           key={sec.id}
-                          className={`raad-section-row w-full p-3 rounded-2xl border text-xs font-bold transition flex items-center justify-between gap-2 group ${
+                          className={`raad-section-row w-full p-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-between gap-2 group ${
                             isSecSelected
-                              ? 'text-white shadow-md'
-                              : 'bg-slate-800/40 border-slate-700/60 text-slate-300 hover:bg-slate-800'
+                              ? 'text-white'
+                              : 'bg-slate-800/45 border-slate-700/60 text-slate-300 hover:bg-slate-800'
                           }`}
                           style={
                             isSecSelected
                               ? {
-                                  backgroundColor: `${systemSettings.activeTheme?.primary || '#2563eb'}25`,
+                                  backgroundColor: `${systemSettings.activeTheme?.primary || '#2563eb'}24`,
                                   borderColor: systemSettings.activeTheme?.primary || '#2563eb',
-                                  boxShadow: `0 4px 14px ${systemSettings.activeTheme?.primary || '#2563eb'}30`,
                                 }
-                              : {}
+                              : undefined
                           }
                         >
-                          {/* Order select badge */}
                           <div className="shrink-0 flex items-center gap-1" title="ترتيب هذا القسم">
-                            <span className="text-[10px] text-slate-500 font-normal">#</span>
                             <select
                               value={sec.order || sIdx + 1}
                               onChange={(e) => handleReorderSection(sec.id, Number(e.target.value))}
                               onClick={(e) => e.stopPropagation()}
-                              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-mono font-black text-xs rounded-lg px-1.5 py-0.5 focus:outline-none focus:border-amber-400 cursor-pointer"
+                              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-mono font-black text-[11px] rounded-lg px-1.5 py-0.5 focus:outline-none focus:border-amber-400 cursor-pointer"
                             >
                               {courseSections.map((_, i) => (
                                 <option key={i + 1} value={i + 1}>
@@ -10116,23 +10128,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
 
                           <button
+                            type="button"
                             onClick={() => {
                               setSelectedSectionId(sec.id);
                               const firstRes = resources.filter((r) => r.sectionId === sec.id);
                               if (firstRes.length > 0) setSelectedResourceId(firstRes[0].id);
                               else setSelectedResourceId('');
                             }}
-                            className="flex-1 text-right truncate"
+                            className="flex-1 text-right truncate min-w-0 cursor-pointer"
                           >
                             <div className="truncate">{sec.title}</div>
-                            <span className="text-[10px] text-slate-400 font-normal">
-                              {resources.filter((r) => r.sectionId === sec.id).length} مصادر
+                            <span className="text-[10px] text-slate-400 font-normal tabular-nums">
+                              {resCountForSec} مصادر
                             </span>
                           </button>
 
-                          {/* Edit & Delete Section Buttons */}
-                          <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
+                              type="button"
                               onClick={() => {
                                 setEditingSection(sec);
                                 setNewSectionTitle(sec.title);
@@ -10140,7 +10153,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 setNewSectionOrder(sec.order || sIdx + 1);
                                 setIsAddingSection(true);
                               }}
-                              className="p-1 text-slate-400 hover:text-blue-400 transition"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-700/60 transition"
                               title="تعديل القسم"
                             >
                               <Edit className="w-3.5 h-3.5" />
@@ -10164,12 +10177,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
-              {/* Resources Column */}
-              <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3 flex flex-col">
-                <div className="flex items-center justify-between gap-1.5 pb-2 border-b border-slate-800 text-xs font-bold text-slate-400">
-                  <span className="flex items-center gap-1.5 text-white font-black">
-                    <span>المصادر</span>
-                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">
+              {/* 3. Resources Column (Generous col-span-4) */}
+              <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs font-bold">
+                  <span className="flex items-center gap-2 text-white font-black min-w-0">
+                    <span className="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                      <FolderTree className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="truncate">3. المصادر</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 tabular-nums shrink-0">
                       {currentResources.length}
                     </span>
                   </span>
@@ -10177,30 +10193,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => openCreateResourceModal({ order: currentResources.length + 1 })}
-                      className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold flex items-center gap-1 text-[11px] transition cursor-pointer"
+                      className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-bold flex items-center gap-1 text-[11px] shrink-0 cursor-pointer"
                       title="إضافة مصدر ثانٍ أو أكثر داخل هذا القسم"
                     >
                       <Plus className="w-3 h-3" />
-                      <span>{currentResources.length === 1 ? 'مصدر ثانٍ' : 'إضافة مصدر'}</span>
+                      <span>{currentResources.length === 1 ? 'مصدر ثانٍ' : 'مصدر جديد'}</span>
                     </button>
                   )}
                 </div>
 
-                <div className="space-y-2 flex-1">
+                <div className="raad-sections-scroll max-h-[248px] overflow-y-auto overscroll-contain space-y-2 pl-1 flex-1">
                   {courseSections.length === 0 ? (
-                    <div className="py-8 px-2 text-center text-xs text-slate-500 font-bold">
-                      ابدأ بإضافة المحتوى المنفصل لهذا الكورس
+                    <div className="py-8 px-3 text-center text-xs text-slate-500 font-bold">
+                      اختر أو أضف قسماً أولاً لعرض مصادره
                     </div>
                   ) : currentResources.length === 0 ? (
-                    <div className="py-8 px-2 text-center space-y-2">
-                      <p className="text-xs text-slate-400 font-bold">لا توجد مصادر في هذا القسم بعد</p>
+                    <div className="py-8 px-4 rounded-xl bg-emerald-500/5 border border-dashed border-emerald-500/30 text-center space-y-2.5">
+                      <p className="text-xs text-slate-300 font-bold">لا توجد مصادر في هذا القسم بعد</p>
                       {effectiveSectionId && (
                         <button
                           type="button"
                           onClick={() => openCreateResourceModal({ order: 1 })}
-                          className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Plus className="w-3 h-3" />
+                          <Plus className="w-3.5 h-3.5" />
                           <span>إضافة أول مصدر</span>
                         </button>
                       )}
@@ -10220,33 +10236,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <div
                           key={res.id}
                           data-preserve-colors={resVisual.hasCustomColor ? 'true' : undefined}
-                          className={`w-full p-3 rounded-2xl border text-xs font-bold transition flex items-center justify-between gap-2 group ${
+                          className={`w-full p-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-between gap-2 group ${
                             resVisual.hasCustomColor
                               ? ''
                               : isResSelected
-                              ? 'text-white shadow-md'
-                              : 'bg-slate-800/40 border-slate-700/60 text-slate-300 hover:bg-slate-800'
+                              ? 'text-white'
+                              : 'bg-slate-800/45 border-slate-700/60 text-slate-300 hover:bg-slate-800'
                           }`}
                           style={
                             resVisual.hasCustomColor
                               ? resVisual.style
                               : isResSelected
                               ? {
-                                  backgroundColor: `${systemSettings.activeTheme?.primary || '#059669'}25`,
+                                  backgroundColor: `${systemSettings.activeTheme?.primary || '#059669'}24`,
                                   borderColor: systemSettings.activeTheme?.primary || '#059669',
-                                  boxShadow: `0 4px 14px ${systemSettings.activeTheme?.primary || '#059669'}30`,
                                 }
-                              : {}
+                              : undefined
                           }
                         >
-                          {/* Order select badge */}
                           <div className="shrink-0 flex items-center gap-1" title="ترتيب هذا المصدر">
-                            <span className="text-[10px] opacity-65 font-normal">#</span>
                             <select
                               value={res.order || rIdx + 1}
                               onChange={(e) => handleReorderResource(res.id, Number(e.target.value))}
                               onClick={(e) => e.stopPropagation()}
-                              className="bg-slate-900/80 hover:bg-slate-800 border border-white/15 text-emerald-300 font-mono font-black text-xs rounded-lg px-1.5 py-0.5 focus:outline-none focus:border-emerald-400 cursor-pointer"
+                              className="bg-slate-900/80 hover:bg-slate-800 border border-white/15 text-emerald-300 font-mono font-black text-[11px] rounded-lg px-1.5 py-0.5 focus:outline-none focus:border-emerald-400 cursor-pointer"
                             >
                               {currentResources.map((_, i) => (
                                 <option key={i + 1} value={i + 1}>
@@ -10275,11 +10288,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 </span>
                                 <span className="truncate">{res.title}</span>
                               </div>
-                              {res.description && (
-                                <div className="text-[10px] opacity-75 font-normal mt-0.5 truncate">{res.description}</div>
-                              )}
-                              <span className="text-[9px] opacity-75 mt-1 block font-mono">
-                                🎥 {vCount} | 📝 {eCount} | 📁 {fCount}
+                              <span className="text-[10px] opacity-80 mt-0.5 block tabular-nums">
+                                {vCount} فيديو · {eCount} اختبار · {fCount} ملف
                               </span>
                             </div>
 
@@ -10288,13 +10298,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 src={res.imageUrl}
                                 alt={res.title}
                                 referrerPolicy="no-referrer"
-                                className="w-9 h-9 rounded-xl object-cover shrink-0 border border-white/25 shadow-sm"
+                                className="w-8 h-8 rounded-lg object-cover shrink-0 border border-white/25"
                               />
                             )}
                           </button>
 
-                          {/* Edit & Delete Resource Buttons */}
-                          <div className="flex items-center gap-1 opacity-85 group-hover:opacity-100 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
                               onClick={() => openEditResourceModal(res, rIdx + 1)}
@@ -10320,467 +10329,402 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     })
                   )}
                 </div>
+              </div>
+            </div>
 
-                {effectiveSectionId && currentResources.length > 0 && (
+            {/* TIER 2: FULL-WIDTH CONTENT ITEMS WORKSPACE */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+              {/* Workspace Top Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-black text-white text-base">
+                      {activeResObj ? `محتوى المصدر: ${activeResObj.title}` : 'العناصر التعليمية'}
+                    </span>
+                    <span className="text-[10px] text-amber-300 font-bold bg-amber-500/10 border border-amber-500/30 px-2.5 py-0.5 rounded-full tabular-nums">
+                      {currentItems.length} عنصر · مرتبة من الأقدم للأحدث
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    قسم منفصل لكل من الفيديوهات والاختبارات والملفات مع حفظ وتوفر فوري لجميع الطلاب
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {effectiveResourceId && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddItem('video', effectiveResourceId)}
+                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
+                        title="رفع وإضافة فيديو تعليمي جديد لهذا المصدر"
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        <span>+ فيديو</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddItem('exam', effectiveResourceId)}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
+                        title="إنشاء وإضافة اختبار تفاعلي جديد لهذا المصدر"
+                      >
+                        <Award className="w-3.5 h-3.5" />
+                        <span>+ اختبار</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAddItem('file', effectiveResourceId)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
+                        title="رفع وإضافة ملف أو ملخص جديد لهذا المصدر"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>+ ملف</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstVid = currentItems.find((i) => i.type === 'video') || items.find((i) => i.type === 'video');
+                      if (firstVid) {
+                        handleSelectQuickLinkVideo(firstVid.id);
+                      }
+                      setIsQuickLinkModalOpen(true);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/35 font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
+                    title="ربط اختبار أو ملف باسم الفيديو ليظهر تحته للطلاب"
+                  >
+                    <LinkIcon className="w-3.5 h-3.5" />
+                    <span>ربط بفيديو</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Resource Switcher Bar */}
+              {effectiveSectionId && currentResources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-xl bg-slate-800/45 border border-slate-700/60">
+                  <span className="text-[11px] font-black text-slate-300 px-1.5 shrink-0">
+                    التبديل السريع بين المصادر:
+                  </span>
+                  {currentResources.map((res, rIdx) => {
+                    const isActive = effectiveResourceId === res.id;
+                    const count = items.filter((i) => i.resourceId === res.id).length;
+                    return (
+                      <button
+                        key={res.id}
+                        type="button"
+                        onClick={() => setSelectedResourceId(res.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                          isActive
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-900 text-slate-300 border border-slate-700 hover:border-emerald-500/45 hover:text-white'
+                        }`}
+                      >
+                        <span className="text-[10px] opacity-80 font-mono">({rIdx + 1})</span>
+                        <span className="truncate max-w-[160px]">{res.title}</span>
+                        <span
+                          className={`text-[10px] px-1.5 rounded-full font-mono ${
+                            isActive ? 'bg-black/25 text-white' : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
                   <button
                     type="button"
                     onClick={() => openCreateResourceModal({ order: currentResources.length + 1 })}
-                    className="w-full py-2.5 px-3 rounded-2xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-dashed border-emerald-500/45 text-emerald-300 text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-black flex items-center gap-1 transition cursor-pointer mr-auto"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>{currentResources.length === 1 ? 'إضافة مصدر ثانٍ للقسم' : 'إضافة مصدر جديد للقسم'}</span>
+                    <Plus className="w-3 h-3" />
+                    <span>{currentResources.length === 1 ? 'إضافة مصدر ثانٍ' : 'مصدر جديد'}</span>
                   </button>
-                )}
+                </div>
+              )}
+
+              {/* Segmented Filter Sub-Tabs */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-800/75 border border-slate-700/70 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAdminContentSubTab('all')}
+                  className={`py-2 px-2 rounded-lg transition flex items-center justify-center gap-1.5 font-black text-xs cursor-pointer ${
+                    adminContentSubTab === 'all'
+                      ? 'bg-slate-700 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">الكل ({currentItems.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAdminContentSubTab('video')}
+                  className={`py-2 px-2 rounded-lg transition flex items-center justify-center gap-1.5 font-black text-xs cursor-pointer ${
+                    adminContentSubTab === 'video'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-blue-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">الفيديوهات ({currentVideos.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAdminContentSubTab('exam')}
+                  className={`py-2 px-2 rounded-lg transition flex items-center justify-center gap-1.5 font-black text-xs cursor-pointer ${
+                    adminContentSubTab === 'exam'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-amber-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">الاختبارات ({currentExams.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAdminContentSubTab('file')}
+                  className={`py-2 px-2 rounded-lg transition flex items-center justify-center gap-1.5 font-black text-xs cursor-pointer ${
+                    adminContentSubTab === 'file'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-400 hover:text-emerald-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">الملفات ({currentFiles.length})</span>
+                </button>
               </div>
 
-              {/* Items Column: Partitioned into Videos, Exams, and Files each part completely on its own */}
-              <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-3xl p-4 md:p-5 space-y-4">
-                {/* Column Top Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-black text-white text-base">العناصر التعليمية</span>
-                      <span className="text-[10px] text-amber-400 font-bold bg-amber-500/10 border border-amber-500/30 px-2.5 py-0.5 rounded-full">
-                        مرتبة من الأقدم للأحدث ⏳
-                      </span>
+              {/* ================= CONTENT SECTIONS RENDERER ================= */}
+              <div className="space-y-4">
+                {courseSections.length === 0 ? (
+                  <div className="py-12 px-6 rounded-2xl bg-slate-950/60 border border-dashed border-purple-500/30 text-center space-y-3">
+                    <div className="w-14 h-14 rounded-2xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 mx-auto">
+                      <BookOpen className="w-7 h-7" />
                     </div>
-                    <p className="text-[11px] text-slate-400">
-                      كل جزء مقسم في قسم مخصص: فيديوهات 🎥 | اختبارات 📝 | ملفات ومستندات 📁
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {effectiveResourceId && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAddItem('video', effectiveResourceId)}
-                          className="px-2.5 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-[11px] font-black flex items-center gap-1 transition cursor-pointer"
-                          title="رفع وإضافة فيديو تعليمي جديد لهذا المصدر"
-                        >
-                          <Video className="w-3.5 h-3.5" />
-                          <span>+ فيديو</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAddItem('exam', effectiveResourceId)}
-                          className="px-2.5 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 text-[11px] font-black flex items-center gap-1 transition cursor-pointer"
-                          title="إنشاء وإضافة اختبار تفاعلي جديد لهذا المصدر"
-                        >
-                          <Award className="w-3.5 h-3.5" />
-                          <span>+ اختبار</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAddItem('file', effectiveResourceId)}
-                          className="px-2.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-[11px] font-black flex items-center gap-1 transition cursor-pointer"
-                          title="رفع وإضافة ملف أو ملخص جديد لهذا المصدر"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>+ ملف</span>
-                        </button>
-                      </>
-                    )}
-
+                    <div className="space-y-1 max-w-sm mx-auto">
+                      <h3 className="text-base font-black text-white">ابدأ بإضافة المحتوى المنفصل لهذا الكورس</h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        أضف أول قسم لهذا الكورس لتتمكن من إضافة المصادر والفيديوهات والاختبارات والملفات.
+                      </p>
+                    </div>
                     <button
                       type="button"
                       onClick={() => {
-                        const firstVid = currentItems.find((i) => i.type === 'video') || items.find((i) => i.type === 'video');
-                        if (firstVid) {
-                          handleSelectQuickLinkVideo(firstVid.id);
-                        }
-                        setIsQuickLinkModalOpen(true);
+                        setEditingSection(null);
+                        setNewSectionTitle('');
+                        setNewSectionDesc('');
+                        setNewSectionOrder(1);
+                        setIsAddingSection(true);
                       }}
-                      className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-[11px] shadow-sm flex items-center gap-1 transition cursor-pointer"
-                      title="ربط اختبار أو ملف باسم الفيديو ليظهر تحته للطلاب"
+                      className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-black text-xs transition inline-flex items-center gap-2 cursor-pointer"
                     >
-                      <LinkIcon className="w-3.5 h-3.5" />
-                      <span>ربط 🔗</span>
+                      <Plus className="w-4 h-4" />
+                      <span>إضافة أول قسم لهذا الكورس الآن</span>
                     </button>
                   </div>
-                </div>
-
-                {/* Quick Resource Switcher Bar for Multi-Resource Management */}
-                {effectiveSectionId && currentResources.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-2xl bg-slate-800/50 border border-slate-700/70">
-                    <span className="text-[11px] font-black text-slate-300 px-1.5 shrink-0">
-                      المصدر النشط:
-                    </span>
-                    {currentResources.map((res, rIdx) => {
-                      const isActive = effectiveResourceId === res.id;
-                      const count = items.filter((i) => i.resourceId === res.id).length;
-                      return (
-                        <button
-                          key={res.id}
-                          type="button"
-                          onClick={() => setSelectedResourceId(res.id)}
-                          className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                            isActive
-                              ? 'bg-emerald-600 text-white shadow-sm'
-                              : 'bg-slate-900/80 text-slate-300 border border-slate-700 hover:border-emerald-500/45 hover:text-white'
-                          }`}
-                        >
-                          <span className="text-[10px] opacity-80 font-mono">({rIdx + 1})</span>
-                          <span className="truncate max-w-[140px]">{res.title}</span>
-                          <span
-                            className={`text-[9px] px-1.5 rounded-full font-mono ${
-                              isActive ? 'bg-black/25 text-white' : 'bg-slate-800 text-slate-400'
-                            }`}
-                          >
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
+                ) : currentResources.length === 0 ? (
+                  <div className="py-12 px-6 rounded-2xl bg-slate-950/60 border border-dashed border-slate-700 text-center space-y-3">
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 mx-auto flex items-center justify-center">
+                      <FolderTree className="w-6 h-6" />
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold text-white">هذا القسم لا يحتوي على مصادر تعليمية بعد</p>
+                      <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                        أضف مصدراً تعليمياً لتتمكن من رفع الفيديوهات والاختبارات والملفات التابعة له.
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => openCreateResourceModal({ order: currentResources.length + 1 })}
-                      className="px-2.5 py-1 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-black flex items-center gap-1 transition cursor-pointer mr-auto"
+                      onClick={() => openCreateResourceModal({ order: 1 })}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Plus className="w-3 h-3" />
-                      <span>{currentResources.length === 1 ? 'إضافة مصدر ثانٍ' : 'مصدر جديد'}</span>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة مصدر جديد لهذا القسم</span>
                     </button>
                   </div>
-                )}
-
-                {/* ================= CATEGORY SUB-TABS (فيديوهات، اختبارات، ملفات، أو الأجزاء الثلاثة معاً) ================= */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-800/80 border border-slate-700/80 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setAdminContentSubTab('all')}
-                    className={`py-2 px-1.5 rounded-xl transition flex items-center justify-center gap-1 font-black text-[11px] ${
-                      adminContentSubTab === 'all'
-                        ? 'bg-slate-700 text-white shadow-md'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>الأجزاء الثلاثة معاً ({currentItems.length})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setAdminContentSubTab('video')}
-                    className={`py-2 px-1.5 rounded-xl transition flex items-center justify-center gap-1 font-black text-[11px] ${
-                      adminContentSubTab === 'video'
-                        ? 'bg-blue-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-blue-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <Video className="w-3.5 h-3.5" />
-                    <span>قسم الفيديوهات ({currentVideos.length})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setAdminContentSubTab('exam')}
-                    className={`py-2 px-1.5 rounded-xl transition flex items-center justify-center gap-1 font-black text-[11px] ${
-                      adminContentSubTab === 'exam'
-                        ? 'bg-amber-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-amber-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <Award className="w-3.5 h-3.5" />
-                    <span>قسم الاختبارات ({currentExams.length})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setAdminContentSubTab('file')}
-                    className={`py-2 px-1.5 rounded-xl transition flex items-center justify-center gap-1 font-black text-[11px] ${
-                      adminContentSubTab === 'file'
-                        ? 'bg-emerald-600 text-white shadow-md'
-                        : 'text-slate-400 hover:text-emerald-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>قسم الملفات ({currentFiles.length})</span>
-                  </button>
-                </div>
-
-                {/* Sub-tab Explanatory Banner */}
-                <div className="flex items-center justify-between text-[11px] text-slate-400 px-1 pt-0.5">
-                  <span className="font-bold text-slate-300 flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>
-                      {adminContentSubTab === 'all'
-                        ? 'عرض الأقسام الثلاثة مقسمة كل جزء بمستطيله الخاص'
-                        : adminContentSubTab === 'video'
-                        ? `قسم الفيديوهات لوحده (${currentVideos.length} فيديو)`
-                        : adminContentSubTab === 'exam'
-                        ? `قسم الاختبارات لوحده (${currentExams.length} اختبار)`
-                        : `قسم الملفات والمستندات لوحده (${currentFiles.length} ملف)`}
-                    </span>
-                  </span>
-                  <span className="text-[10px] text-amber-400 font-mono">
-                    ترتيب المحتوى: من الأقدم للأحدث ⏳
-                  </span>
-                </div>
-
-                {/* ================= CONTENT SECTIONS RENDERER ================= */}
-                <div className="space-y-4">
-                  {courseSections.length === 0 ? (
-                    <div className="py-16 px-6 rounded-3xl bg-slate-900 border border-dashed border-purple-500/30 text-center space-y-4 my-auto">
-                      <div className="w-16 h-16 rounded-3xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 mx-auto shadow-lg shadow-purple-500/10">
-                        <BookOpen className="w-8 h-8" />
-                      </div>
-                      <div className="space-y-1.5 max-w-sm mx-auto">
-                        <h3 className="text-base font-black text-white">ابدأ بإضافة المحتوى المنفصل لهذا الكورس</h3>
-                        <p className="text-xs text-slate-400 leading-relaxed">
-                          محتويات هذا الكورس (فيديوهات، اختبارات، ملفات) ستكون مستقلة ومنفصلة تماماً عن محتوى باقي الكورسات. اضغط أدناه لإنشاء أول قسم والبدء برفع المحتوى.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingSection(null);
-                          setNewSectionTitle('');
-                          setNewSectionDesc('');
-                          setNewSectionOrder(1);
-                          setIsAddingSection(true);
-                        }}
-                        className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-black text-xs transition inline-flex items-center gap-2 shadow-lg shadow-purple-600/30 cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>+ إضافة أول قسم لهذا الكورس الآن</span>
-                      </button>
-                    </div>
-                  ) : currentResources.length === 0 ? (
-                    <div className="py-14 px-6 rounded-2xl bg-slate-900 border border-dashed border-slate-700 text-center space-y-3 my-auto">
-                      <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 mx-auto flex items-center justify-center">
-                        <FolderTree className="w-6 h-6" />
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-xs font-bold text-white">هذا القسم لا يحتوي على مصادر تعليمية بعد</p>
-                        <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
-                          أضف مصدراً تعليمياً لتتمكن من رفع الفيديوهات والاختبارات والملفات المنفصلة التابعة له
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => openCreateResourceModal({ order: 1 })}
-                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>إضافة مصدر جديد لهذا القسم</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      {/* ================= 1. قسم الفيديوهات التعليمية (VIDEOS SECTION) ================= */}
-                  {(adminContentSubTab === 'all' || adminContentSubTab === 'video') && (
-                    <div className="rounded-2xl border-2 border-blue-500/30 bg-blue-950/20 p-4 space-y-3 shadow-lg shadow-blue-950/20">
-                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-blue-500/20">
-                        <div className="flex items-center gap-2">
-                          <div className="p-1.5 rounded-xl bg-blue-500/20 text-blue-400">
-                            <Video className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <h4 className="text-xs font-black text-white flex items-center gap-1.5">
-                              <span>قسم الفيديوهات التعليمية</span>
-                              <span className="text-[10px] px-2 py-0.2 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                                {currentVideos.length} فيديو
+                ) : (
+                  <>
+                    {/* 1. قسم الفيديوهات التعليمية */}
+                    {(adminContentSubTab === 'all' || adminContentSubTab === 'video') && (
+                      <div className="rounded-2xl border border-blue-500/30 bg-blue-950/15 p-3.5 sm:p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-blue-500/20">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center shrink-0">
+                              <Video className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-black text-white flex items-center gap-2">
+                                <span>قسم الفيديوهات التعليمية</span>
+                                <span className="text-[11px] px-2 py-0.2 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30 tabular-nums">
+                                  {currentVideos.length} فيديو
+                                </span>
+                              </h4>
+                              <span className="text-[11px] text-blue-300/75">
+                                مرتبة من الأقدم للأحدث وفق تاريخ الإضافة
                               </span>
-                            </h4>
-                            <span className="text-[10px] text-blue-300/70">
-                              مرتبة من الأقدم للأحدث وفق تاريخ الإضافة
-                            </span>
+                            </div>
                           </div>
-                        </div>
 
-                        {effectiveResourceId && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenAddItem('video', effectiveResourceId)}
-                            className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-[11px] flex items-center gap-1 shadow transition cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>رفع فيديو جديد</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {currentVideos.length === 0 ? (
-                        <div className="py-6 px-4 rounded-xl bg-slate-900/60 border border-dashed border-blue-500/30 text-center space-y-2">
-                          <p className="text-xs text-slate-400 font-bold">لا توجد فيديوهات في هذا المصدر حتى الآن</p>
                           {effectiveResourceId && (
                             <button
                               type="button"
                               onClick={() => handleOpenAddItem('video', effectiveResourceId)}
-                              className="px-3.5 py-1.5 rounded-xl bg-blue-600/30 hover:bg-blue-600/40 text-blue-300 border border-blue-500/40 text-[11px] font-black inline-flex items-center gap-1"
+                              className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
-                              <span>إضافة أول فيديو لهذا المصدر</span>
+                              <span>رفع فيديو جديد</span>
                             </button>
                           )}
                         </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {currentVideos.map((v, vIdx) => (
-                            <div
-                              key={v.id}
-                              className="p-3 rounded-xl bg-slate-900/90 border border-blue-500/20 hover:border-blue-500/50 flex flex-wrap items-center justify-between gap-3 text-xs transition"
-                            >
-                              <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
-                                <span
-                                  className="w-5 h-5 rounded-full text-[10px] font-black font-mono flex items-center justify-center shrink-0 bg-blue-500/20 text-blue-300 border border-blue-500/40"
-                                  title={`الفيديو رقم ${vIdx + 1} وفق تاريخ الإضافة (من الأقدم للأحدث)`}
-                                >
-                                  {vIdx + 1}
-                                </span>
-                                <div className="p-2 rounded-xl bg-blue-500/20 text-blue-400 shrink-0">
-                                  <Video className="w-4 h-4" />
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                  <div className="font-bold text-white truncate">{v.title}</div>
-                                  <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
-                                    <span className="font-bold text-blue-300">
-                                      {v.showAsEducationalVideo ? '🎥 فيديو تعليمي' : `🎥 مدة الفيديو: ${v.durationMinutes || 15} دقيقة`}
-                                    </span>
-                                    {v.createdAt && (
-                                      <span className="text-[9px] text-slate-500 font-mono">
-                                        • أضيف: {new Date(v.createdAt).toLocaleDateString('ar-SA')}
+
+                        {currentVideos.length === 0 ? (
+                          <div className="py-5 px-4 rounded-xl bg-slate-950/50 border border-dashed border-blue-500/30 text-center space-y-2">
+                            <p className="text-xs text-slate-400 font-bold">لا توجد فيديوهات في هذا المصدر حتى الآن</p>
+                            {effectiveResourceId && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAddItem('video', effectiveResourceId)}
+                                className="px-3.5 py-1.5 rounded-xl bg-blue-600/25 hover:bg-blue-600/35 text-blue-300 border border-blue-500/40 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>إضافة أول فيديو لهذا المصدر</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {currentVideos.map((v, vIdx) => (
+                              <div
+                                key={v.id}
+                                className="p-3 rounded-xl bg-slate-900/95 border border-blue-500/20 hover:border-blue-500/45 flex flex-wrap items-center justify-between gap-3 text-xs transition"
+                              >
+                                <div className="flex items-center gap-2.5 flex-1 min-w-[220px]">
+                                  <span
+                                    className="w-6 h-6 rounded-lg text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 bg-blue-500/20 text-blue-300 border border-blue-500/35"
+                                    title={`الفيديو رقم ${vIdx + 1}`}
+                                  >
+                                    {vIdx + 1}
+                                  </span>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="font-bold text-white truncate">{v.title}</div>
+                                    <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                                      <span className="font-bold text-blue-300">
+                                        {v.showAsEducationalVideo ? 'فيديو تعليمي' : `المدة: ${v.durationMinutes || 15} دقيقة`}
                                       </span>
-                                    )}
-                                  </div>
-                                  {((v.linkedExamIds?.length || 0) > 0 || (v.linkedFileIds?.length || 0) > 0) && (
-                                    <div className="flex flex-wrap items-center gap-1 mt-1">
+                                      {v.createdAt && (
+                                        <span className="text-[10px] text-slate-500 tabular-nums">
+                                          • {new Date(v.createdAt).toLocaleDateString('ar-SA')}
+                                        </span>
+                                      )}
                                       {v.linkedExamIds && v.linkedExamIds.length > 0 && (
-                                        <span className="text-[9px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded font-bold">
-                                          📝 اختبار مربوط ({v.linkedExamIds.length})
+                                        <span className="text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-1.5 rounded font-bold tabular-nums">
+                                          اختبار مربوط ({v.linkedExamIds.length})
                                         </span>
                                       )}
                                       {v.linkedFileIds && v.linkedFileIds.length > 0 && (
-                                        <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.5 rounded font-bold">
-                                          📁 ملف مربوط ({v.linkedFileIds.length})
+                                        <span className="text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-1.5 rounded font-bold tabular-nums">
+                                          ملف مربوط ({v.linkedFileIds.length})
                                         </span>
                                       )}
                                     </div>
-                                  )}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenTransferModal(v, 'move')}
+                                    className="px-2.5 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/35 transition flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                    title="نقل هذا الفيديو إلى مصدر آخر"
+                                  >
+                                    <ArrowRightLeft className="w-3 h-3" />
+                                    <span>نقل</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenTransferModal(v, 'copy')}
+                                    className="px-2.5 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/35 transition flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                    title="نسخ هذا الفيديو إلى مصدر آخر"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>نسخ</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleSelectQuickLinkVideo(v.id);
+                                      setIsQuickLinkModalOpen(true);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg text-amber-300 hover:bg-amber-500/15 border border-amber-500/30 transition flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                    title="ربط اختبار أو ملف بهذا الفيديو"
+                                  >
+                                    <LinkIcon className="w-3 h-3" />
+                                    <span>ربط</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditItem(v)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800 transition cursor-pointer"
+                                    title="تعديل هذا الفيديو"
+                                  >
+                                    <Edit className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteItem(v.id, v.title, 'video');
+                                    }}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                                    title="حذف هذا الفيديو"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
                                 </div>
                               </div>
-
-                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenTransferModal(v, 'move')}
-                                  className="px-2 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-                                  title="نقل هذا الفيديو (مع ملحقاته أو بدونها) إلى مصدر آخر"
-                                >
-                                  <ArrowRightLeft className="w-3 h-3" />
-                                  <span>نقل إلى</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenTransferModal(v, 'copy')}
-                                  className="px-2 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-                                  title="نسخ هذا الفيديو (مع ملحقاته أو بدونها) إلى مصدر آخر"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                  <span>نسخ إلى</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleSelectQuickLinkVideo(v.id);
-                                    setIsQuickLinkModalOpen(true);
-                                  }}
-                                  className="px-2 py-1 rounded-lg text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 border border-amber-500/30 transition flex items-center gap-1 text-[10px] font-bold"
-                                  title="ربط اختبار أو ملف بهذا الفيديو"
-                                >
-                                  <LinkIcon className="w-3 h-3" />
-                                  <span>ربط</span>
-                                </button>
-                                <button
-                                  onClick={() => handleOpenEditItem(v)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800 transition"
-                                  title="تعديل هذا الفيديو"
-                                >
-                                  <Edit className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteItem(v.id, v.title, 'video');
-                                  }}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                                  title="حذف هذا الفيديو"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* ================= 2. قسم الاختبارات التفاعلية (EXAMS SECTION) ================= */}
-                  {(adminContentSubTab === 'all' || adminContentSubTab === 'exam') && (
-                    <div className="rounded-2xl border-2 border-amber-500/30 bg-amber-950/20 p-4 space-y-3 shadow-lg shadow-amber-950/20">
-                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-amber-500/20">
-                        <div className="flex items-center gap-2">
-                          <div className="p-1.5 rounded-xl bg-amber-500/20 text-amber-400">
-                            <Award className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <h4 className="text-xs font-black text-white flex items-center gap-1.5">
-                              <span>قسم الاختبارات التفاعلية</span>
-                              <span className="text-[10px] px-2 py-0.2 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                                {currentExams.length} اختبار
-                              </span>
-                            </h4>
-                            <span className="text-[10px] text-amber-300/70">
-                              مرتبة من الأقدم للأحدث وفق تاريخ الإضافة
-                            </span>
-                          </div>
-                        </div>
-
-                        {effectiveResourceId && (
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenAddItem('exam', effectiveResourceId)}
-                              className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-black text-[11px] flex items-center gap-1 shadow transition cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>إنشاء اختبار جديد</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleOpenAddItem('exam', effectiveResourceId);
-                                setTimeout(() => {
-                                  const el = document.getElementById('exam-file-input');
-                                  if (el) el.click();
-                                }, 200);
-                              }}
-                              className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/50 font-black text-[11px] flex items-center gap-1 shadow transition cursor-pointer"
-                              title="رفع واستيراد ملف أسئلة اختبار جاهز (JSON / CSV / Excel / TXT)"
-                            >
-                              <Upload className="w-3.5 h-3.5 text-amber-400" />
-                              <span>رفع ملف اختبار 📁</span>
-                            </button>
+                            ))}
                           </div>
                         )}
                       </div>
+                    )}
 
-                      {currentExams.length === 0 ? (
-                        <div className="py-6 px-4 rounded-xl bg-slate-900/60 border border-dashed border-amber-500/30 text-center space-y-2">
-                          <p className="text-xs text-slate-400 font-bold">لا توجد اختبارات في هذا المصدر حتى الآن</p>
+                    {/* 2. قسم الاختبارات التفاعلية */}
+                    {(adminContentSubTab === 'all' || adminContentSubTab === 'exam') && (
+                      <div className="rounded-2xl border border-amber-500/30 bg-amber-950/15 p-3.5 sm:p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-amber-500/20">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                              <Award className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-black text-white flex items-center gap-2">
+                                <span>قسم الاختبارات التفاعلية</span>
+                                <span className="text-[11px] px-2 py-0.2 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 tabular-nums">
+                                  {currentExams.length} اختبار
+                                </span>
+                              </h4>
+                              <span className="text-[11px] text-amber-300/75">
+                                مرتبة من الأقدم للأحدث وفق تاريخ الإضافة
+                              </span>
+                            </div>
+                          </div>
+
                           {effectiveResourceId && (
-                            <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <button
                                 type="button"
                                 onClick={() => handleOpenAddItem('exam', effectiveResourceId)}
-                                className="px-3.5 py-1.5 rounded-xl bg-amber-600/30 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-[11px] font-black inline-flex items-center gap-1"
+                                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
-                                <span>إضافة أول اختبار لهذا المصدر</span>
+                                <span>إنشاء اختبار جديد</span>
                               </button>
                               <button
                                 type="button"
@@ -10791,181 +10735,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     if (el) el.click();
                                   }, 200);
                                 }}
-                                className="px-3.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[11px] font-black inline-flex items-center gap-1"
+                                className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
+                                title="رفع واستيراد ملف أسئلة اختبار جاهز (JSON / CSV / Excel / TXT)"
                               >
                                 <Upload className="w-3.5 h-3.5 text-amber-400" />
-                                <span>رفع ملف اختبار لهذا المصدر 📁</span>
+                                <span>رفع ملف اختبار</span>
                               </button>
                             </div>
                           )}
                         </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {currentExams.map((ex, exIdx) => (
-                            <div
-                              key={ex.id}
-                              className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/20 hover:border-amber-500/50 flex flex-wrap items-center justify-between gap-3 text-xs transition"
-                            >
-                              <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
-                                <span
-                                  className="w-5 h-5 rounded-full text-[10px] font-black font-mono flex items-center justify-center shrink-0 bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                                  title={`الاختبار رقم ${exIdx + 1} وفق تاريخ الإضافة (من الأقدم للأحدث)`}
-                                >
-                                  {exIdx + 1}
-                                </span>
-                                <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400 shrink-0">
-                                  <Award className="w-4 h-4" />
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                  <div className="font-bold text-white truncate">{ex.title}</div>
-                                  <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
-                                    <span className="font-bold text-amber-300">
-                                      📝 {ex.questions?.length || 0} أسئلة
-                                    </span>
-                                    <span className="text-[9px] text-amber-400/90 font-mono bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">
-                                      الهدف: %{ex.targetPercentage || 90}
-                                    </span>
-                                    <span className="text-[9px] text-slate-400 font-mono">
-                                      ⏱️ {ex.durationMinutes || 15} دقيقة
-                                    </span>
-                                    {ex.createdAt && (
-                                      <span className="text-[9px] text-slate-500 font-mono">
-                                        • أضيف: {new Date(ex.createdAt).toLocaleDateString('ar-SA')}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
 
-                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {currentExams.length === 0 ? (
+                          <div className="py-5 px-4 rounded-xl bg-slate-950/50 border border-dashed border-amber-500/30 text-center space-y-2">
+                            <p className="text-xs text-slate-400 font-bold">لا توجد اختبارات في هذا المصدر حتى الآن</p>
+                            {effectiveResourceId && (
+                              <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenTransferModal(ex, 'move')}
-                                  className="px-2 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-                                  title="نقل هذا الاختبار إلى مصدر آخر"
+                                  onClick={() => handleOpenAddItem('exam', effectiveResourceId)}
+                                  className="px-3.5 py-1.5 rounded-xl bg-amber-600/25 hover:bg-amber-600/35 text-amber-300 border border-amber-500/40 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  <ArrowRightLeft className="w-3 h-3" />
-                                  <span>نقل إلى</span>
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>إضافة أول اختبار</span>
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenTransferModal(ex, 'copy')}
-                                  className="px-2 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-                                  title="نسخ هذا الاختبار إلى مصدر آخر"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                  <span>نسخ إلى</span>
-                                </button>
-                                <button
-                                  onClick={() => handleOpenEditItem(ex)}
-                                  className="px-2.5 py-1 rounded-lg text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 border border-amber-500/30 transition text-[10px] font-bold flex items-center gap-1"
-                                  title="تعديل الاختبار والأسئلة"
-                                >
-                                  <Edit className="w-3.5 h-3.5" />
-                                  <span>تعديل الأسئلة</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteItem(ex.id, ex.title, 'exam');
+                                  onClick={() => {
+                                    handleOpenAddItem('exam', effectiveResourceId);
+                                    setTimeout(() => {
+                                      const el = document.getElementById('exam-file-input');
+                                      if (el) el.click();
+                                    }, 200);
                                   }}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                                  title="حذف هذا الاختبار"
+                                  className="px-3.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Upload className="w-3.5 h-3.5 text-amber-400" />
+                                  <span>استيراد ملف اختبار</span>
                                 </button>
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* ================= 3. قسم الملفات والمستندات (FILES SECTION) ================= */}
-                  {(adminContentSubTab === 'all' || adminContentSubTab === 'file') && (
-                    <div className="rounded-2xl border-2 border-emerald-500/30 bg-emerald-950/20 p-4 space-y-3 shadow-lg shadow-emerald-950/20">
-                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-emerald-500/20">
-                        <div className="flex items-center gap-2">
-                          <div className="p-1.5 rounded-xl bg-emerald-500/20 text-emerald-400">
-                            <FileText className="w-4 h-4" />
+                            )}
                           </div>
-                          <div>
-                            <h4 className="text-xs font-black text-white flex items-center gap-1.5">
-                              <span>قسم الملفات والمستندات</span>
-                              <span className="text-[10px] px-2 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                                {currentFiles.length} ملف
-                              </span>
-                            </h4>
-                            <span className="text-[10px] text-emerald-300/70">
-                              مرتبة من الأقدم للأحدث مع الحفاظ التام على الملفات
-                            </span>
-                          </div>
-                        </div>
-
-                        {effectiveResourceId && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenAddItem('file', effectiveResourceId)}
-                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] flex items-center gap-1 shadow transition cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>رفع ملف جديد</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {currentFiles.length === 0 ? (
-                        <div className="py-6 px-4 rounded-xl bg-slate-900/60 border border-dashed border-emerald-500/30 text-center space-y-2">
-                          <p className="text-xs text-slate-400 font-bold">لا توجد ملفات في هذا المصدر حتى الآن</p>
-                          {effectiveResourceId && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenAddItem('file', effectiveResourceId)}
-                              className="px-3.5 py-1.5 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-[11px] font-black inline-flex items-center gap-1"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>رفع أول ملف لهذا المصدر</span>
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {currentFiles.map((fl, fIdx) => {
-                            const fileLink = fl.url || fl.fileData;
-                            return (
+                        ) : (
+                          <div className="space-y-2">
+                            {currentExams.map((ex, exIdx) => (
                               <div
-                                key={fl.id}
-                                className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/20 hover:border-emerald-500/50 flex flex-wrap items-center justify-between gap-3 text-xs transition"
+                                key={ex.id}
+                                className="p-3 rounded-xl bg-slate-900/95 border border-amber-500/20 hover:border-amber-500/45 flex flex-wrap items-center justify-between gap-3 text-xs transition"
                               >
-                                <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
+                                <div className="flex items-center gap-2.5 flex-1 min-w-[220px]">
                                   <span
-                                    className="w-5 h-5 rounded-full text-[10px] font-black font-mono flex items-center justify-center shrink-0 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                                    title={`الملف رقم ${fIdx + 1} وفق تاريخ الإضافة (من الأقدم للأحدث)`}
+                                    className="w-6 h-6 rounded-lg text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                                    title={`الاختبار رقم ${exIdx + 1}`}
                                   >
-                                    {fIdx + 1}
+                                    {exIdx + 1}
                                   </span>
-                                  <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
-                                    <FileText className="w-4 h-4" />
-                                  </div>
                                   <div className="flex-1 min-w-0">
-                                    <div className="font-bold text-white truncate">{fl.title}</div>
-                                    <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
-                                      <span className="font-bold text-emerald-300">
-                                        📁 {fl.fileSize || 'PDF'}
+                                    <div className="font-bold text-white truncate">{ex.title}</div>
+                                    <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5 tabular-nums">
+                                      <span className="font-bold text-amber-300">
+                                        {ex.questions?.length || 0} أسئلة
                                       </span>
-                                      {fl.fileName && (
-                                        <span className="text-[9px] text-slate-400 truncate max-w-[150px]">
-                                          ({fl.fileName})
-                                        </span>
-                                      )}
-                                      <span className="text-[9px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded font-bold border border-emerald-500/20">
-                                        محفوظ عالمنصة ✓
+                                      <span className="text-[10px] text-amber-300/90 bg-amber-500/10 px-1.5 rounded border border-amber-500/20">
+                                        الهدف: %{ex.targetPercentage || 90}
                                       </span>
-                                      {fl.createdAt && (
-                                        <span className="text-[9px] text-slate-500 font-mono">
-                                          • أضيف: {new Date(fl.createdAt).toLocaleDateString('ar-SA')}
+                                      <span className="text-[10px] text-slate-400">
+                                        {ex.durationMinutes || 15} دقيقة
+                                      </span>
+                                      {ex.createdAt && (
+                                        <span className="text-[10px] text-slate-500">
+                                          • {new Date(ex.createdAt).toLocaleDateString('ar-SA')}
                                         </span>
                                       )}
                                     </div>
@@ -10975,68 +10813,202 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
-                                    onClick={() => handleOpenTransferModal(fl, 'move')}
-                                    className="px-2 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-                                    title="نقل هذا الملف إلى مصدر آخر"
+                                    onClick={() => handleOpenTransferModal(ex, 'move')}
+                                    className="px-2.5 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/35 transition flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                    title="نقل هذا الاختبار إلى مصدر آخر"
                                   >
                                     <ArrowRightLeft className="w-3 h-3" />
-                                    <span>نقل إلى</span>
+                                    <span>نقل</span>
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => handleOpenTransferModal(fl, 'copy')}
-                                    className="px-2 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/40 transition flex items-center gap-1 text-[10px] font-bold cursor-pointer"
-                                    title="نسخ هذا الملف إلى مصدر آخر"
+                                    onClick={() => handleOpenTransferModal(ex, 'copy')}
+                                    className="px-2.5 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/35 transition flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                    title="نسخ هذا الاختبار إلى مصدر آخر"
                                   >
                                     <Copy className="w-3 h-3" />
-                                    <span>نسخ إلى</span>
+                                    <span>نسخ</span>
                                   </button>
-                                  {fileLink && (
-                                    <a
-                                      href={fileLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      download={fl.fileName || 'file'}
-                                      className="px-2.5 py-1 rounded-lg text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 border border-emerald-500/30 transition flex items-center gap-1 text-[10px] font-bold"
-                                      title="معاينة وتحميل الملف للتأكد من رفعه بنجاح"
-                                    >
-                                      <Download className="w-3.5 h-3.5" />
-                                      <span>معاينة / تحميل</span>
-                                    </a>
-                                  )}
                                   <button
-                                    onClick={() => handleOpenEditItem(fl)}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-400 hover:bg-slate-800 transition"
-                                    title="تعديل هذا الملف مع الحفاظ التام على الملف الأصلي"
+                                    type="button"
+                                    onClick={() => handleOpenEditItem(ex)}
+                                    className="px-2.5 py-1 rounded-lg text-amber-300 hover:bg-amber-500/15 border border-amber-500/30 transition text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                    title="تعديل الاختبار والأسئلة"
                                   >
                                     <Edit className="w-3.5 h-3.5" />
+                                    <span>تعديل الأسئلة</span>
                                   </button>
                                   <button
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleDeleteItem(fl.id, fl.title, 'file');
+                                      handleDeleteItem(ex.id, ex.title, 'exam');
                                     }}
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                                    title="حذف هذا الملف"
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                                    title="حذف هذا الاختبار"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               </div>
-                            );
-                          })}
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 3. قسم الملفات والمستندات */}
+                    {(adminContentSubTab === 'all' || adminContentSubTab === 'file') && (
+                      <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/15 p-3.5 sm:p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-emerald-500/20">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-black text-white flex items-center gap-2">
+                                <span>قسم الملفات والمستندات</span>
+                                <span className="text-[11px] px-2 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 tabular-nums">
+                                  {currentFiles.length} ملف
+                                </span>
+                              </h4>
+                              <span className="text-[11px] text-emerald-300/75">
+                                مرتبة من الأقدم للأحدث مع حفظ دائم في السحابة
+                              </span>
+                            </div>
+                          </div>
+
+                          {effectiveResourceId && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAddItem('file', effectiveResourceId)}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>رفع ملف جديد</span>
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  )}
-                    </>
-                  )}
-                </div>
+
+                        {currentFiles.length === 0 ? (
+                          <div className="py-5 px-4 rounded-xl bg-slate-950/50 border border-dashed border-emerald-500/30 text-center space-y-2">
+                            <p className="text-xs text-slate-400 font-bold">لا توجد ملفات في هذا المصدر حتى الآن</p>
+                            {effectiveResourceId && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAddItem('file', effectiveResourceId)}
+                                className="px-3.5 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 text-xs font-black inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>رفع أول ملف لهذا المصدر</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {currentFiles.map((fl, fIdx) => {
+                              const fileLink = fl.url || fl.fileData;
+                              return (
+                                <div
+                                  key={fl.id}
+                                  className="p-3 rounded-xl bg-slate-900/95 border border-emerald-500/20 hover:border-emerald-500/45 flex flex-wrap items-center justify-between gap-3 text-xs transition"
+                                >
+                                  <div className="flex items-center gap-2.5 flex-1 min-w-[220px]">
+                                    <span
+                                      className="w-6 h-6 rounded-lg text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 bg-emerald-500/20 text-emerald-300 border border-emerald-500/35"
+                                      title={`الملف رقم ${fIdx + 1}`}
+                                    >
+                                      {fIdx + 1}
+                                    </span>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="font-bold text-white truncate">{fl.title}</div>
+                                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5 tabular-nums">
+                                        <span className="font-bold text-emerald-300">
+                                          {fl.fileSize || 'PDF'}
+                                        </span>
+                                        {fl.fileName && (
+                                          <span className="text-[10px] text-slate-400 truncate max-w-[180px]">
+                                            ({fl.fileName})
+                                          </span>
+                                        )}
+                                        <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 rounded font-bold border border-emerald-500/20">
+                                          محفوظ ✓
+                                        </span>
+                                        {fl.createdAt && (
+                                          <span className="text-[10px] text-slate-500">
+                                            • {new Date(fl.createdAt).toLocaleDateString('ar-SA')}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenTransferModal(fl, 'move')}
+                                      className="px-2.5 py-1 rounded-lg text-indigo-300 hover:text-white hover:bg-indigo-600/30 border border-indigo-500/35 transition flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                      title="نقل هذا الملف إلى مصدر آخر"
+                                    >
+                                      <ArrowRightLeft className="w-3 h-3" />
+                                      <span>نقل</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenTransferModal(fl, 'copy')}
+                                      className="px-2.5 py-1 rounded-lg text-cyan-300 hover:text-white hover:bg-cyan-600/30 border border-cyan-500/35 transition flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                                      title="نسخ هذا الملف إلى مصدر آخر"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                      <span>نسخ</span>
+                                    </button>
+                                    {fileLink && (
+                                      <a
+                                        href={fileLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        download={fl.fileName || 'file'}
+                                        className="px-2.5 py-1 rounded-lg text-emerald-300 hover:bg-emerald-500/15 border border-emerald-500/30 transition flex items-center gap-1 text-[11px] font-bold"
+                                        title="معاينة وتحميل الملف للتأكد من رفعه بنجاح"
+                                      >
+                                        <Download className="w-3.5 h-3.5" />
+                                        <span>معاينة / تحميل</span>
+                                      </a>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditItem(fl)}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-400 hover:bg-slate-800 transition cursor-pointer"
+                                      title="تعديل هذا الملف مع الحفاظ التام على الملف الأصلي"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeleteItem(fl.id, fl.title, 'file');
+                                      }}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                                      title="حذف هذا الملف"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* ================= TAB 5B: STANDALONE RESOURCES ("المصادر") ================= */}
         {activeTab === 'resources' && (() => {

@@ -750,6 +750,11 @@ export default function App() {
     return {
       ...DEFAULT_SETTINGS,
       ...effectiveSource,
+      catalogUpdatedAt:
+        Math.max(
+          Number(effectiveSource.catalogUpdatedAt) || 0,
+          Number(cachedLocal?.catalogUpdatedAt) || 0
+        ) || undefined,
       maintenanceStyle:
         effectiveSource.maintenanceStyle === 'not_found' ? 'not_found' : 'normal',
       logoUrl: resolvePlatformLogoUrl(effectiveSource.logoUrl),
@@ -1266,11 +1271,20 @@ export default function App() {
     });
   }, []);
 
-  // Connect to Firestore system_settings ONLY after login/Admin using single forced getDocFromServer check (0 onSnapshot)
+  // Connect to Firestore system_settings ONLY after login/Admin or course entry using single forced getDocFromServer check (0 onSnapshot)
   useEffect(() => {
     if (!currentUser?.id && !isAdminOpen) return;
     void fetchLatestGlobalSettingsFromServer(3000, true);
   }, [currentUser?.id, isAdminOpen]);
+
+  useEffect(() => {
+    if (!currentUser?.id || route.kind !== 'course') return;
+    if (isQuotaExceededActive()) return;
+    const now = Date.now();
+    if (now - lastStudentFocusSyncAtRef.current < 10_000) return;
+    lastStudentFocusSyncAtRef.current = now;
+    void fetchLatestGlobalSettingsFromServer(2200, true);
+  }, [currentUser?.id, route.kind, route.kind === 'course' ? route.courseId : '']);
 
   // Smart cached sync for courses, sections, resources & content_items:
   // Only reads Firestore when user is logged in AND cache is empty, expired, or admin updated catalogUpdatedAt
@@ -1765,14 +1779,14 @@ export default function App() {
       void fetchAndApplyStudentProfile(uid, true);
     }
 
-    // Lightweight 15s-throttled sync on tab focus/return so global lock & admin actions reflect immediately across tabs & browsers without onSnapshot or setInterval
+    // Lightweight 5s-throttled sync on tab focus/return so global lock & new content reflect immediately across tabs & browsers without onSnapshot or setInterval
     const handleStudentTabFocusSync = () => {
       if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
       if (document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isQuotaExceededActive()) return;
       const now = Date.now();
-      if (now - lastStudentFocusSyncAtRef.current < 15_000) return;
+      if (now - lastStudentFocusSyncAtRef.current < 5_000) return;
       lastStudentFocusSyncAtRef.current = now;
       void fetchLatestGlobalSettingsFromServer(2200, true);
       void fetchAndApplyStudentProfile(uid, true);

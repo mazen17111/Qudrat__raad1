@@ -1727,7 +1727,9 @@ export async function syncCatalogFromFirestore({
           !allRequestedFromServer ||
           isCoursesEmptyOrFromCache;
 
-        const resolvedVersion = Math.max(remoteVersion || 0, localEffectiveVersion || 0) || undefined;
+        const resolvedVersion = allRequestedFromServer
+          ? Math.max(remoteVersion || 0, localEffectiveVersion || 0) || undefined
+          : localEffectiveVersion || undefined;
 
         const savedSnap = saveCatalogToCache(
           {
@@ -1832,6 +1834,17 @@ export async function bumpCatalogVersion(
     emitCatalogAvailabilityStatus();
     pushServerCatalogSnapshotSilent(getCachedCatalogSnapshot(), version);
   }
+  // Ensure all pending catalog docs/deletes commit to Firestore BEFORE advancing global catalogUpdatedAt
+  let pendingState = getPendingCatalogState();
+  if ((pendingState.docs.length > 0 || pendingState.deletes.length > 0) && !isQuotaExceededActive()) {
+    await flushPendingFirestoreSync();
+    pendingState = getPendingCatalogState();
+  }
+  if (pendingState.docs.length > 0 || pendingState.deletes.length > 0) {
+    queueCatalogVersionBump(version);
+    return;
+  }
+
   const res = await runResilientFirestoreWrite(
     () =>
       setDoc(
