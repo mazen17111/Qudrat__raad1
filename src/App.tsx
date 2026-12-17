@@ -820,7 +820,7 @@ export default function App() {
   };
 
   const fetchLatestGlobalSettingsFromServer = async (
-    timeoutMs = 2400,
+    timeoutMs = 4500,
     force = false
   ): Promise<SystemSettings | null> => {
     if (!force && isSettingsCacheFresh()) {
@@ -1274,16 +1274,16 @@ export default function App() {
   // Connect to Firestore system_settings ONLY after login/Admin or course entry using single forced getDocFromServer check (0 onSnapshot)
   useEffect(() => {
     if (!currentUser?.id && !isAdminOpen) return;
-    void fetchLatestGlobalSettingsFromServer(3000, true);
+    void fetchLatestGlobalSettingsFromServer(4500, true);
   }, [currentUser?.id, isAdminOpen]);
 
   useEffect(() => {
     if (!currentUser?.id || route.kind !== 'course') return;
     if (isQuotaExceededActive()) return;
     const now = Date.now();
-    if (now - lastStudentFocusSyncAtRef.current < 10_000) return;
+    if (now - lastStudentFocusSyncAtRef.current < 3_000) return;
     lastStudentFocusSyncAtRef.current = now;
-    void fetchLatestGlobalSettingsFromServer(2200, true);
+    void fetchLatestGlobalSettingsFromServer(4500, true);
   }, [currentUser?.id, route.kind, route.kind === 'course' ? route.courseId : '']);
 
   // Smart cached sync for courses, sections, resources & content_items:
@@ -1343,7 +1343,7 @@ export default function App() {
     setIsRetryingCatalog(true);
     try {
       await prepareFirestoreRetryProbe();
-      const freshSettings = await fetchLatestGlobalSettingsFromServer(2400, true);
+      const freshSettings = await fetchLatestGlobalSettingsFromServer(4500, true);
       const snapshot = await syncCatalogFromFirestore({
         force: true,
         remoteVersion: freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt,
@@ -1360,6 +1360,27 @@ export default function App() {
       setIsCatalogSettled(true);
       setIsRetryingCatalog(false);
     }
+  };
+
+  const lastManualRefreshAtRef = useRef<number>(0);
+  const handleManualRefreshContent = async () => {
+    const now = Date.now();
+    if (now - lastManualRefreshAtRef.current < 2_500) return;
+    lastManualRefreshAtRef.current = now;
+    if (isQuotaExceededActive()) return;
+    const freshSettings = await fetchLatestGlobalSettingsFromServer(4500, true);
+    const snapshot = await syncCatalogFromFirestore({
+      force: true,
+      remoteVersion: freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt,
+      includeContent: true,
+    });
+    if (snapshot) {
+      setCourses(hydrateCoursesWithPersistedCovers(snapshot.courses));
+      setSections(snapshot.sections);
+      setResources(snapshot.resources);
+      setContentItems(snapshot.contentItems);
+    }
+    setCatalogStatus(getCatalogAvailabilityStatus());
   };
 
   const isWaitingForCatalogDueToQuota = Boolean(
@@ -1779,20 +1800,21 @@ export default function App() {
       void fetchAndApplyStudentProfile(uid, true);
     }
 
-    // Lightweight 5s-throttled sync on tab focus/return so global lock & new content reflect immediately across tabs & browsers without onSnapshot or setInterval
+    // Lightweight 3s-throttled sync on tab focus/return/reconnect so live stream & new content reflect rapidly without onSnapshot or setInterval
     const handleStudentTabFocusSync = () => {
       if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
       if (document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isQuotaExceededActive()) return;
       const now = Date.now();
-      if (now - lastStudentFocusSyncAtRef.current < 5_000) return;
+      if (now - lastStudentFocusSyncAtRef.current < 3_000) return;
       lastStudentFocusSyncAtRef.current = now;
-      void fetchLatestGlobalSettingsFromServer(2200, true);
+      void fetchLatestGlobalSettingsFromServer(4500, true);
       void fetchAndApplyStudentProfile(uid, true);
     };
 
     window.addEventListener('focus', handleStudentTabFocusSync);
+    window.addEventListener('online', handleStudentTabFocusSync);
     document.addEventListener('visibilitychange', handleStudentTabFocusSync);
 
     return () => {
@@ -1800,6 +1822,7 @@ export default function App() {
       window.removeEventListener('raad-students-updated', handleLocalStudentUpdate);
       window.removeEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
       window.removeEventListener('focus', handleStudentTabFocusSync);
+      window.removeEventListener('online', handleStudentTabFocusSync);
       document.removeEventListener('visibilitychange', handleStudentTabFocusSync);
     };
   }, [currentUser?.id]);
@@ -1910,9 +1933,9 @@ export default function App() {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isQuotaExceededActive()) return;
       const now = Date.now();
-      if (now - lastStudentFocusSyncAtRef.current < 15_000) return;
+      if (now - lastStudentFocusSyncAtRef.current < 5_000) return;
       lastStudentFocusSyncAtRef.current = now;
-      void fetchLatestGlobalSettingsFromServer(2200, true);
+      void fetchLatestGlobalSettingsFromServer(4500, true);
     };
     window.addEventListener('raad-system-settings-updated', handleLocalSettingsUpdate);
     window.addEventListener('storage', handleStorageSettingsUpdate);
@@ -1929,16 +1952,16 @@ export default function App() {
     };
   }, [currentUser?.id, isAdminOpen]);
 
-  // Verify fresh lock/settings/catalog/code updates when navigating routes (throttled 20s, 0 background loops)
+  // Verify fresh lock/settings/catalog/code updates when navigating routes (throttled 3s, 0 background loops)
   useEffect(() => {
     if (isAdminOpen) return;
     triggerThrottledAppVersionCheck();
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (isQuotaExceededActive()) return;
     const now = Date.now();
-    if (now - lastStudentFocusSyncAtRef.current < 20_000) return;
+    if (now - lastStudentFocusSyncAtRef.current < 3_000) return;
     lastStudentFocusSyncAtRef.current = now;
-    void fetchLatestGlobalSettingsFromServer(2000, true);
+    void fetchLatestGlobalSettingsFromServer(4500, true);
   }, [route.pathname, isAdminOpen]);
 
   // Border Radius Preference (100% localStorage + CSS classes, scoped per user)
@@ -3143,6 +3166,7 @@ export default function App() {
                   isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
                   isRetryingCatalog={isRetryingCatalog}
                   onRetryCatalogSync={handleRetryCatalogSync}
+                  onRefreshContent={handleManualRefreshContent}
                   currentThemeColor={courseThemeColor}
                   onSelectThemeColor={handleSelectCourseThemeColor}
                   customThemeHex={customThemeHex}
@@ -3181,6 +3205,7 @@ export default function App() {
                   isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
                   isRetryingCatalog={isRetryingCatalog}
                   onRetryCatalogSync={handleRetryCatalogSync}
+                  onRefreshContent={handleManualRefreshContent}
                   currentThemeColor={courseThemeColor}
                   onSelectThemeColor={handleSelectCourseThemeColor}
                   customThemeHex={customThemeHex}

@@ -34,6 +34,7 @@ import { StudentUser, CourseItem, SystemSettings, CourseThemeColor, AttachmentsP
 import { BrandLogo } from './BrandLogo';
 import { CertificateModal } from './CertificateModal';
 import { NotificationsBellButton } from './NotificationsBellButton';
+import { PortalRefreshButton } from './PortalRefreshButton';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentAvatar } from './StudentAvatar';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
@@ -116,6 +117,7 @@ interface CoursesPortalProps {
   isWaitingForCatalogDueToQuota?: boolean;
   isRetryingCatalog?: boolean;
   onRetryCatalogSync?: () => void;
+  onRefreshContent?: () => Promise<void> | void;
 }
 
 const CourseCoverImage: React.FC<{
@@ -488,6 +490,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
   isWaitingForCatalogDueToQuota = false,
   isRetryingCatalog = false,
   onRetryCatalogSync,
+  onRefreshContent,
 }) => {
   const { dialect, setDialect, t } = useDialect();
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
@@ -851,6 +854,14 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             isDarkMode={isDarkMode}
             bgSurface={bgSurface}
           />
+
+          {onRefreshContent && (
+            <PortalRefreshButton
+              onRefresh={onRefreshContent}
+              isDarkMode={isDarkMode}
+              bgSurface={bgSurface}
+            />
+          )}
 
           <button
             type="button"

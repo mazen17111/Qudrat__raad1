@@ -342,6 +342,20 @@ export function queuePendingCatalogDoc(
   writeSyncStore(store);
 }
 
+export function removeQueuedCatalogDoc(
+  collectionName: CatalogCollectionName,
+  docId: string
+): void {
+  if (typeof window === 'undefined') return;
+  const cleanId = String(docId || '').trim();
+  if (!cleanId) return;
+  const key = `${collectionName}/${cleanId}`;
+  const store = readSyncStore();
+  if (!store.catalogDocs[key]) return;
+  delete store.catalogDocs[key];
+  writeSyncStore(store);
+}
+
 export function queuePendingCatalogDelete(
   collectionName: CatalogCollectionName,
   docId: string
@@ -552,7 +566,7 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       totalFlushed += 1;
     }
 
-    // 3. Flush ALL queued catalog writes & deletes in batches of 25 (exam_image_packs first)
+    // 3. Flush ALL queued catalog writes & deletes in compact byte-safe batches (exam_image_packs first)
     while (
       (Object.keys(store.catalogDocs).length > 0 || Object.keys(store.catalogDeletes).length > 0) &&
       !isQuotaExceededActive()
@@ -567,22 +581,34 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       const batchedDocKeys: string[] = [];
       const batchedDeleteKeys: string[] = [];
       let opsCount = 0;
+      let batchBytes = 0;
+      const MAX_BATCH_OPS = 10;
+      const MAX_BATCH_BYTES = 380_000;
 
       for (const k of remDocKeys) {
-        if (opsCount >= 25) break;
+        if (opsCount >= MAX_BATCH_OPS) break;
         const entry = store.catalogDocs[k];
         if (!entry) continue;
+        let entryBytes = 1024;
+        try {
+          entryBytes = JSON.stringify(entry.payload).length + 128;
+        } catch {}
+        if (opsCount > 0 && batchBytes + entryBytes > MAX_BATCH_BYTES) {
+          break;
+        }
         batch.set(doc(db, entry.collection, entry.docId), entry.payload, { merge: entry.merge });
         batchedDocKeys.push(k);
         opsCount += 1;
+        batchBytes += entryBytes;
       }
       for (const k of remDeleteKeys) {
-        if (opsCount >= 25) break;
+        if (opsCount >= MAX_BATCH_OPS) break;
         const entry = store.catalogDeletes[k];
         if (!entry) continue;
         batch.delete(doc(db, entry.collection, entry.docId));
         batchedDeleteKeys.push(k);
         opsCount += 1;
+        batchBytes += 128;
       }
 
       if (opsCount === 0) break;
@@ -591,7 +617,7 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
         () => batch.commit(),
         OperationType.WRITE,
         'catalog_sync_queue',
-        10000
+        15000
       );
       if (!res.synced) {
         break;

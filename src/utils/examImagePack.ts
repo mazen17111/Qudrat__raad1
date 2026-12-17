@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { doc, getDoc, getDocFromServer, setDoc } from 'firebase/firestore';
+import { doc, getDoc, getDocFromCache, getDocFromServer, setDoc } from 'firebase/firestore';
 import {
   db,
   isQuotaExceededActive,
@@ -9,7 +9,7 @@ import {
   OperationType,
 } from '../firebase';
 import type { ContentItem, ExamQuestion } from '../types';
-import { queuePendingCatalogDoc } from './firestoreSyncQueue';
+import { queuePendingCatalogDoc, removeQueuedCatalogDoc } from './firestoreSyncQueue';
 
 const PACK_PREFIX = 'fbpack://';
 const CACHE_STORAGE_PREFIX = 'raad_img_pack_v1_';
@@ -19,6 +19,11 @@ const IDB_STORE = 'packs';
 const memoryPackCache = new Map<string, string[]>();
 const inFlightPackLoads = new Map<string, Promise<string[] | null>>();
 const unsyncedPackIdsMemory = new Set<string>();
+const unsyncedPackPayloadsMemory = new Map<
+  string,
+  { id: string; images: string[]; count: number; createdAt: string }
+>();
+const confirmedSyncedPackIdsMemory = new Set<string>();
 
 export function isExamImagePackUrl(url?: string | null): boolean {
   return typeof url === 'string' && url.trim().startsWith(PACK_PREFIX);
@@ -143,6 +148,8 @@ export async function clearExamImageMemoryAndIdb(): Promise<void> {
   memoryPackCache.clear();
   inFlightPackLoads.clear();
   unsyncedPackIdsMemory.clear();
+  unsyncedPackPayloadsMemory.clear();
+  confirmedSyncedPackIdsMemory.clear();
   if (typeof window === 'undefined') return;
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -410,10 +417,10 @@ export function getExternalImageProxyUrl(rawUrl: string): string | null {
 
 export async function loadExamImagePack(packId: string): Promise<string[] | null> {
   const memHit = memoryPackCache.get(packId);
-  if (memHit) return memHit;
+  if (memHit && memHit.length > 0) return memHit;
 
   const lsHit = loadPackFromLocalStorage(packId);
-  if (lsHit) {
+  if (lsHit && lsHit.length > 0) {
     memoryPackCache.set(packId, lsHit);
     return lsHit;
   }
@@ -424,34 +431,59 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
     return idbHit;
   }
 
-  if (packId.startsWith('local_') || isQuotaExceededActive()) {
+  if (packId.startsWith('local_')) {
     return null;
   }
 
   const existingPromise = inFlightPackLoads.get(packId);
   if (existingPromise) return existingPromise;
 
+  const ref = doc(db, 'exam_image_packs', packId);
+
   const promise = (async (): Promise<string[] | null> => {
     try {
-      const ref = doc(db, 'exam_image_packs', packId);
-      const timeoutPromise = new Promise<null>((resolve) =>
-        window.setTimeout(() => resolve(null), 6500)
-      );
-      let snap = (await Promise.race([getDoc(ref), timeoutPromise])) as any;
-      if ((!snap || !snap.exists()) && typeof navigator !== 'undefined' && navigator.onLine !== false) {
-        try {
-          snap = (await Promise.race([
-            getDocFromServer(ref),
-            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 6500)),
-          ])) as any;
-        } catch {}
+      // 1. Always check Firestore IndexedDB cache first (works even offline or during quota backoff, 0 server reads)
+      try {
+        const cachedSnap = await getDocFromCache(ref);
+        if (cachedSnap && cachedSnap.exists()) {
+          const cachedData = cachedSnap.data();
+          const cachedImages = Array.isArray(cachedData?.images)
+            ? cachedData.images.map((s: any) => String(s || ''))
+            : [];
+          if (cachedImages.length > 0) {
+            memoryPackCache.set(packId, cachedImages);
+            savePackToLocalStorage(packId, cachedImages);
+            confirmedSyncedPackIdsMemory.add(packId);
+            return cachedImages;
+          }
+        }
+      } catch {}
+
+      if (isQuotaExceededActive()) {
+        return null;
       }
+
+      const fetchServerPack = async (timeoutMs: number) => {
+        const timerPromise = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs));
+        return Promise.race([
+          getDocFromServer(ref).catch(() => getDoc(ref).catch(() => null)),
+          timerPromise,
+        ]) as Promise<any>;
+      };
+
+      let snap = await fetchServerPack(8500);
+      if ((!snap || !snap.exists()) && typeof navigator !== 'undefined' && navigator.onLine !== false && !isQuotaExceededActive()) {
+        await new Promise((r) => window.setTimeout(r, 350));
+        snap = await fetchServerPack(7500);
+      }
+
       if (!snap || !snap.exists()) return null;
       const data = snap.data();
       const images = Array.isArray(data?.images) ? data.images.map((s: any) => String(s || '')) : [];
       if (images.length > 0) {
         memoryPackCache.set(packId, images);
         savePackToLocalStorage(packId, images);
+        confirmedSyncedPackIdsMemory.add(packId);
       }
       return images;
     } catch (err) {
@@ -495,15 +527,15 @@ export async function saveCompressedExamImagePacksDetailed(
   dataUrls: string[],
   onProgress?: (done: number, total: number) => void
 ): Promise<{ urls: string[]; allSyncedToFirestore: boolean; unsyncedPackIds: string[] }> {
-  // Ensure every image fits safely within compact target budget (~150KB) before batching into Firestore packs
+  // Ensure every image fits safely within compact target budget (~125KB) before batching into Firestore packs
   const compressedDataUrls: string[] = [];
   for (let i = 0; i < dataUrls.length; i++) {
-    const compressed = await compressInlineExamImageDataUrl(dataUrls[i], 150_000);
+    const compressed = await compressInlineExamImageDataUrl(dataUrls[i], 125_000);
     compressedDataUrls.push(compressed);
   }
 
-  const MAX_DOC_BYTES = 240 * 1024; // compact fast writes well below Firestore 1 MiB ceiling
-  const MAX_ITEMS_PER_PACK = 12;
+  const MAX_DOC_BYTES = 160 * 1024; // compact fast writes well below Firestore 1 MiB ceiling & batch caps
+  const MAX_ITEMS_PER_PACK = 8;
 
   const chunks: string[][] = [];
   let current: string[] = [];
@@ -542,6 +574,7 @@ export async function saveCompressedExamImagePacksDetailed(
     };
 
     memoryPackCache.set(packId, packImages);
+    unsyncedPackPayloadsMemory.set(packId, packPayload);
     await savePackToIdb(packId, packImages);
 
     let writeRes = await runResilientFirestoreWrite(
@@ -552,12 +585,22 @@ export async function saveCompressedExamImagePacksDetailed(
     );
 
     if (!writeRes.synced && !writeRes.quotaExceeded && !writeRes.offline) {
-      await new Promise((r) => window.setTimeout(r, 400));
+      await new Promise((r) => window.setTimeout(r, 350));
       writeRes = await runResilientFirestoreWrite(
         () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
         OperationType.WRITE,
         `exam_image_packs/${packId}`,
         16000
+      );
+    }
+
+    if (!writeRes.synced && !writeRes.quotaExceeded && !writeRes.offline) {
+      await new Promise((r) => window.setTimeout(r, 800));
+      writeRes = await runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
+        OperationType.WRITE,
+        `exam_image_packs/${packId}`,
+        18000
       );
     }
 
@@ -567,6 +610,9 @@ export async function saveCompressedExamImagePacksDetailed(
       queuePendingCatalogDoc('exam_image_packs', packId, packPayload, false);
     } else {
       unsyncedPackIdsMemory.delete(packId);
+      unsyncedPackPayloadsMemory.delete(packId);
+      confirmedSyncedPackIdsMemory.add(packId);
+      removeQueuedCatalogDoc('exam_image_packs', packId);
     }
 
     resolvedUrlsByChunk[cIdx] = packImages.map((_, itemIdx) => `${PACK_PREFIX}${packId}/${itemIdx}`);
@@ -598,6 +644,115 @@ export async function saveCompressedExamImagePacks(
 ): Promise<string[]> {
   const res = await saveCompressedExamImagePacksDetailed(dataUrls, onProgress);
   return res.urls;
+}
+
+/**
+ * Verifies and commits any previously-packed or pending `fbpack://` packs referenced in `questions`
+ * so PDF-cropped or manually saved exams NEVER reference an unpersisted Firestore pack doc.
+ */
+export async function ensureExamImagePacksCommitted(
+  questions: ExamQuestion[]
+): Promise<{ allSynced: boolean; missingPackIds: string[] }> {
+  if (!Array.isArray(questions) || questions.length === 0) {
+    return { allSynced: true, missingPackIds: [] };
+  }
+  const uniquePackIds = new Set<string>();
+  for (const q of questions) {
+    const url = extractQuestionImageUrl(q);
+    if (!url) continue;
+    const parsed = parseExamImagePackUrl(url);
+    if (parsed && !parsed.packId.startsWith('local_')) {
+      uniquePackIds.add(parsed.packId);
+    }
+  }
+  if (uniquePackIds.size === 0) {
+    return { allSynced: true, missingPackIds: [] };
+  }
+
+  const missingPackIds: string[] = [];
+  for (const packId of uniquePackIds) {
+    if (confirmedSyncedPackIdsMemory.has(packId) && !unsyncedPackIdsMemory.has(packId)) {
+      continue;
+    }
+
+    const memPayload = unsyncedPackPayloadsMemory.get(packId);
+    const localImages =
+      memPayload?.images || memoryPackCache.get(packId) || (await loadPackFromIdb(packId));
+
+    if (unsyncedPackIdsMemory.has(packId) && localImages && localImages.length > 0) {
+      const payload = memPayload || {
+        id: packId,
+        images: localImages,
+        count: localImages.length,
+        createdAt: new Date().toISOString(),
+      };
+      let res = await runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'exam_image_packs', packId), payload),
+        OperationType.WRITE,
+        `exam_image_packs/${packId}`,
+        14000
+      );
+      if (!res.synced && !res.quotaExceeded && !res.offline) {
+        await new Promise((r) => window.setTimeout(r, 400));
+        res = await runResilientFirestoreWrite(
+          () => setDoc(doc(db, 'exam_image_packs', packId), payload),
+          OperationType.WRITE,
+          `exam_image_packs/${packId}`,
+          16000
+        );
+      }
+      if (res.synced) {
+        unsyncedPackIdsMemory.delete(packId);
+        unsyncedPackPayloadsMemory.delete(packId);
+        confirmedSyncedPackIdsMemory.add(packId);
+        removeQueuedCatalogDoc('exam_image_packs', packId);
+      } else {
+        missingPackIds.push(packId);
+      }
+      continue;
+    }
+
+    if (!isQuotaExceededActive()) {
+      const remoteLoaded = await loadExamImagePack(packId);
+      if (remoteLoaded && remoteLoaded.length > 0) {
+        confirmedSyncedPackIdsMemory.add(packId);
+        unsyncedPackIdsMemory.delete(packId);
+        unsyncedPackPayloadsMemory.delete(packId);
+        removeQueuedCatalogDoc('exam_image_packs', packId);
+        continue;
+      }
+      if (localImages && localImages.length > 0) {
+        const payload = {
+          id: packId,
+          images: localImages,
+          count: localImages.length,
+          createdAt: new Date().toISOString(),
+        };
+        const res = await runResilientFirestoreWrite(
+          () => setDoc(doc(db, 'exam_image_packs', packId), payload),
+          OperationType.WRITE,
+          `exam_image_packs/${packId}`,
+          14000
+        );
+        if (res.synced) {
+          confirmedSyncedPackIdsMemory.add(packId);
+          unsyncedPackIdsMemory.delete(packId);
+          unsyncedPackPayloadsMemory.delete(packId);
+          removeQueuedCatalogDoc('exam_image_packs', packId);
+          continue;
+        }
+      }
+    }
+
+    if (unsyncedPackIdsMemory.has(packId)) {
+      missingPackIds.push(packId);
+    }
+  }
+
+  return {
+    allSynced: missingPackIds.length === 0,
+    missingPackIds,
+  };
 }
 
 /**
@@ -855,6 +1010,15 @@ export async function prepareExamForCloudSave(
     }
   }
 
+  // Verify any pre-packed fbpack:// URLs (e.g. from PDF crop importer or re-saved exams) are committed in Firestore
+  const hasPackUrls = finalQuestions.some((fq) => isExamImagePackUrl(fq.imageUrl));
+  if (hasPackUrls) {
+    const verifyRes = await ensureExamImagePacksCommitted(finalQuestions);
+    if (!verifyRes.allSynced) {
+      allPacksSynced = false;
+    }
+  }
+
   finalQuestions = finalQuestions.map((fq, idx) => ({
     ...fq,
     questionText:
@@ -913,6 +1077,7 @@ export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): 
 
   useEffect(() => {
     let active = true;
+    let retryTimer: number | null = null;
     const sync = getSyncCachedPackImage(normalizedRaw);
     if (sync.hit) {
       setState({
@@ -933,10 +1098,32 @@ export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): 
     });
 
     resolveExamImageUrl(normalizedRaw).then((val) => {
-      if (active) {
+      if (!active) return;
+      if (val) {
         setState({
           sourceRaw: normalizedRaw,
           resolvedUrl: val,
+          isResolving: false,
+        });
+        return;
+      }
+      // Automatic silent single retry after 550ms for non-local packs before showing fallback message
+      if (isExamImagePackUrl(normalizedRaw) && !isLocalOnlyExamImagePackUrl(normalizedRaw)) {
+        retryTimer = window.setTimeout(() => {
+          if (!active) return;
+          resolveExamImageUrl(normalizedRaw).then((retryVal) => {
+            if (!active) return;
+            setState({
+              sourceRaw: normalizedRaw,
+              resolvedUrl: retryVal,
+              isResolving: false,
+            });
+          });
+        }, 550);
+      } else {
+        setState({
+          sourceRaw: normalizedRaw,
+          resolvedUrl: '',
           isResolving: false,
         });
       }
@@ -944,6 +1131,9 @@ export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): 
 
     return () => {
       active = false;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
     };
   }, [normalizedRaw, retryTick]);
 
@@ -964,12 +1154,24 @@ export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): 
 
 interface ExamQuestionImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src?: string;
+  onResolveFailed?: (rawUrl: string) => void;
 }
 
 export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
-  ({ src, alt = 'صورة السؤال', loading = 'eager', decoding = 'async', onError, onLoad, className = '', ...rest }) => {
+  ({
+    src,
+    alt = 'صورة السؤال',
+    loading = 'eager',
+    decoding = 'async',
+    onError,
+    onLoad,
+    onResolveFailed,
+    className = '',
+    ...rest
+  }) => {
     const normalizedSrc = extractQuestionImageUrl(src);
     const [retryTick, setRetryTick] = useState(0);
+    const reportedFailureKeyRef = React.useRef<string>('');
     const [failedState, setFailedState] = useState<{ key: string; useProxy: boolean; failed: boolean }>({
       key: '',
       useProxy: false,
@@ -987,6 +1189,19 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
       }
       return resolvedUrl;
     }, [resolvedUrl, useProxyFallback]);
+
+    useEffect(() => {
+      if (
+        onResolveFailed &&
+        normalizedSrc &&
+        !isResolving &&
+        (!effectiveSrc || loadFailed) &&
+        reportedFailureKeyRef.current !== `${normalizedSrc}::${retryTick}`
+      ) {
+        reportedFailureKeyRef.current = `${normalizedSrc}::${retryTick}`;
+        onResolveFailed(normalizedSrc);
+      }
+    }, [effectiveSrc, isResolving, loadFailed, normalizedSrc, onResolveFailed, retryTick]);
 
     if (isResolving) {
       return React.createElement(

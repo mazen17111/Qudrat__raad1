@@ -92,6 +92,7 @@ import { SmartVideoPlayer } from './SmartVideoPlayer';
 import { PdfExamCropImporter } from './PdfExamCropImporter';
 import {
   ExamQuestionImage,
+  ensureExamImagePacksCommitted,
   examNeedsCloudImageMigration,
   extractQuestionImageUrl,
   normalizeExamQuestionsList,
@@ -6280,6 +6281,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         (linkedVideoPatch && !linkedVideoWriteRes?.synced)
       ) {
         if (!isQuotaExceededActive()) {
+          if (savedType === 'exam' && Array.isArray(sanitizedPayload.questions)) {
+            await ensureExamImagePacksCommitted(sanitizedPayload.questions);
+          }
           await flushPendingFirestoreSync();
         }
       }

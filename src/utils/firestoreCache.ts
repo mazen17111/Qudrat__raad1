@@ -766,18 +766,9 @@ export function isCatalogCacheFresh(remoteVersion?: number, includeContent = tru
   }
 
   // If systemSettings has a catalogUpdatedAt version and our local cache already matches or is newer than it,
-  // NEVER re-fetch stale data or roll back local updates!
+  // NEVER re-fetch stale data or roll back local updates! Conversely, if remoteVersion is newer, ALWAYS refresh.
   if (remoteVersion && remoteVersion > 0) {
-    if (meta.version >= remoteVersion) {
-      return true;
-    }
-    // If we just fetched an unversioned snapshot AFTER the remote catalogUpdatedAt timestamp,
-    // our local data already includes that version — stamp it without re-fetching!
-    if (meta.version === 0 && fetchedAt >= remoteVersion) {
-      writeMeta({ version: remoteVersion });
-      return true;
-    }
-    return false;
+    return meta.version >= remoteVersion;
   }
 
   if (catalogSyncedThisSession) {
@@ -1845,16 +1836,46 @@ export async function bumpCatalogVersion(
     return;
   }
 
+  const updatedIso = new Date(version).toISOString();
+  try {
+    const rawSettings = localStorage.getItem('raad_cached_system_settings');
+    const prevSettings = rawSettings ? JSON.parse(rawSettings) : {};
+    const mergedSettings = {
+      ...prevSettings,
+      catalogUpdatedAt: version,
+      updatedAt: updatedIso,
+    };
+    localStorage.setItem('raad_cached_system_settings', JSON.stringify(mergedSettings));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('raad-system-settings-updated', { detail: mergedSettings })
+      );
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          const bc = new BroadcastChannel('raad_platform_settings_sync_v1');
+          bc.postMessage({ settings: mergedSettings, version });
+          bc.close();
+        } catch {}
+      }
+      fetch('/api/platform-sync/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({ settings: mergedSettings, version }),
+      }).catch(() => {});
+    }
+  } catch {}
+
   const res = await runResilientFirestoreWrite(
     () =>
       setDoc(
         doc(db, 'system_settings', 'global'),
-        { catalogUpdatedAt: version },
+        { catalogUpdatedAt: version, updatedAt: updatedIso },
         { merge: true }
       ),
     OperationType.WRITE,
     'system_settings/global',
-    6000
+    8000
   );
   if (!res.synced) {
     queueCatalogVersionBump(version);

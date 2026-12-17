@@ -51,9 +51,11 @@ import { DefaultExamSystem } from './systems/DefaultExamSystem';
 import { BlueExamSystem } from './systems/BlueExamSystem';
 import {
   ExamQuestionImage,
+  doesQuestionNeedImageCheck,
   extractQuestionImageUrl,
   normalizeExamQuestionsList,
   prewarmExamImagePacks,
+  resolveExamImageUrl,
 } from '../utils/examImagePack';
 import {
   db,
@@ -86,6 +88,8 @@ import {
 import {
   collection,
   doc,
+  getDoc,
+  getDocFromServer,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -117,6 +121,7 @@ interface ExamRunnerProps {
   courseTitle?: string;
   resultDisplayMode?: 'immediate' | 'my_results';
   onOpenMyResults?: () => void;
+  onExamQuestionsRepaired?: (examId: string, repairedQuestions: ExamQuestion[]) => void;
 }
 
 export type StudentLevelKey = 'excellent' | 'very_good' | 'good' | 'acceptable' | 'weak';
@@ -715,12 +720,19 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   courseId,
   courseTitle,
   resultDisplayMode = 'immediate',
+  onExamQuestionsRepaired,
 }) => {
   const currentCourseId = courseId || 'course_default_1';
+  const [repairedQuestionsByExamId, setRepairedQuestionsByExamId] = useState<
+    Record<string, ExamQuestion[]>
+  >({});
+  const healedExamIdsRef = useRef<Set<string>>(new Set());
+
   // Normalize and guard questions to completely eliminate any possibility of an empty or broken screen
   const safeQuestions: ExamQuestion[] = useMemo(() => {
-    if (Array.isArray(questions) && questions.length > 0) {
-      return normalizeExamQuestionsList(questions).map((nq, idx) => ({
+    const sourceList = repairedQuestionsByExamId[examId] || questions;
+    if (Array.isArray(sourceList) && sourceList.length > 0) {
+      return normalizeExamQuestionsList(sourceList).map((nq, idx) => ({
         ...nq,
         questionText: nq.questionText || (nq.imageUrl ? `سؤال رقم ${idx + 1} (انظر الصورة المرفقة)` : `سؤال ${idx + 1}`),
       }));
@@ -751,15 +763,70 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         explanation: 'بجمع المعادلتين: 2س = 14 => س = 7.',
       }
     ];
-  }, [questions]);
-
-  useEffect(() => {
-    if (safeQuestions.length > 0) {
-      void prewarmExamImagePacks(safeQuestions);
-    }
-  }, [safeQuestions]);
+  }, [examId, questions, repairedQuestionsByExamId]);
 
   const [currentIdx, setCurrentIdx] = useState(0);
+
+  // Prewarm all referenced Firestore image packs & self-heal stale local exam questions once per exam if needed
+  useEffect(() => {
+    if (safeQuestions.length === 0) return;
+    let active = true;
+    void (async () => {
+      const packsHealthy = await prewarmExamImagePacks(safeQuestions);
+      if (!active) return;
+      const needsHeal =
+        !isFolderExam &&
+        Boolean(examId) &&
+        !healedExamIdsRef.current.has(examId) &&
+        !isQuotaExceededActive() &&
+        (!packsHealthy || safeQuestions.some((q) => doesQuestionNeedImageCheck(q)));
+      if (!needsHeal) return;
+
+      healedExamIdsRef.current.add(examId);
+      try {
+        const ref = doc(db, 'content_items', examId);
+        const snap = (await Promise.race([
+          getDocFromServer(ref).catch(() => getDoc(ref)),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
+        ])) as any;
+        if (!active || !snap || !snap.exists?.()) return;
+        const data = snap.data();
+        if (!Array.isArray(data?.questions) || data.questions.length === 0) return;
+        const normalizedServerQs = normalizeExamQuestionsList(data.questions);
+        await prewarmExamImagePacks(normalizedServerQs);
+        if (!active) return;
+        setRepairedQuestionsByExamId((prev) => ({
+          ...prev,
+          [examId]: normalizedServerQs,
+        }));
+        onExamQuestionsRepaired?.(examId, normalizedServerQs);
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, [examId, isFolderExam, onExamQuestionsRepaired, safeQuestions]);
+
+  // Eagerly preload current + next 2 questions' resolved images for zero-lag transitions
+  useEffect(() => {
+    let active = true;
+    const targets = [safeQuestions[currentIdx], safeQuestions[currentIdx + 1], safeQuestions[currentIdx + 2]].filter(
+      Boolean
+    ) as ExamQuestion[];
+    targets.forEach((tq) => {
+      const rawUrl = extractQuestionImageUrl(tq);
+      if (!rawUrl) return;
+      void resolveExamImageUrl(rawUrl).then((resolved) => {
+        if (!active || !resolved) return;
+        const preload = new Image();
+        preload.referrerPolicy = 'no-referrer';
+        preload.src = resolved;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentIdx, safeQuestions]);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<number, number>>({});
   const [isFinished, setIsFinished] = useState(false);
   const [examStartTime, setExamStartTime] = useState<number>(() => Date.now());
