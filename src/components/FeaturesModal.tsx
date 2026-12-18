@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Sparkles,
@@ -33,7 +33,7 @@ import {
   extractQuestionImageUrl,
   normalizeExamQuestionsList,
 } from '../utils/examImagePack';
-import { getFeaturesRoutePath, navigateBack, navigateTo, useAppRoute } from '../utils/appRouter';
+import { getFeaturesRoutePath, navigateTo, useAppRoute } from '../utils/appRouter';
 import {
   StudentUser,
   SystemSettings,
@@ -42,6 +42,7 @@ import {
   ResourceItem,
   ContentItem,
   ExamQuestion,
+  ExamSystemType,
   FriendChallengeDoc,
   FriendChallengeParticipant,
   FriendChallengeQuestionRef
@@ -140,6 +141,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   const [challengeExamCount, setChallengeExamCount] = useState<number>(3);
   const [challengeExamSelectionMode, setChallengeExamSelectionMode] = useState<'random' | 'manual'>('random');
   const [challengeManualExamIds, setChallengeManualExamIds] = useState<string[]>([]);
+  const [challengeIsTimed, setChallengeIsTimed] = useState<boolean>(true);
+  const [challengeExamSystem, setChallengeExamSystem] = useState<ExamSystemType>('nimr');
   const [createdChallenge, setCreatedChallenge] = useState<FriendChallengeDoc | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
   const [joinError, setJoinError] = useState<string>('');
@@ -152,12 +155,20 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   const [challengeShuffleCounter, setChallengeShuffleCounter] = useState<number>(0);
   const [challengeShuffleNotice, setChallengeShuffleNotice] = useState<string>('');
   const [challengeActionError, setChallengeActionError] = useState<string>('');
+  const [opponentProgressNotice, setOpponentProgressNotice] = useState<string>('');
   const [diagnosticError, setDiagnosticError] = useState<string>('');
 
   // In-game state for active challenge
   const [challengeCurrentQIdx, setChallengeCurrentQIdx] = useState<number>(0);
   const [challengeAnswers, setChallengeAnswers] = useState<Record<number, number>>({});
   const [isSubmittingChallengeAnswer, setIsSubmittingChallengeAnswer] = useState<boolean>(false);
+  const [challengeSecondsLeft, setChallengeSecondsLeft] = useState<number | null>(null);
+
+  const debouncedChallengeSyncRef = useRef<number | null>(null);
+  const lastSeenOpponentStatsRef = useRef<{ roomId: string; opponentId: string; correct: number } | null>(null);
+  const opponentNoticeTimerRef = useRef<number | null>(null);
+  const activeTimerRoomIdRef = useRef<string | null>(null);
+  const timeoutTriggeredRef = useRef<boolean>(false);
 
   // Clear transient errors whenever modal opens or view changes
   useEffect(() => {
@@ -167,6 +178,17 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       setDiagnosticError('');
     }
   }, [isOpen, activeView]);
+
+  useEffect(() => {
+    return () => {
+      if (debouncedChallengeSyncRef.current) {
+        window.clearTimeout(debouncedChallengeSyncRef.current);
+      }
+      if (opponentNoticeTimerRef.current) {
+        window.clearTimeout(opponentNoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   // Extract all available internal exams from contentItems
   const allPlatformExams = contentItems.filter(
@@ -201,42 +223,347 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     }
   };
 
-  // On-demand challenge room refresh (replaces continuous onSnapshot listener to save Firestore quota)
+  // Resolve challenge questions deterministically from any room object (so both handlers & UI agree 100%)
+  const resolveRoomQuestions = (room: FriendChallengeDoc | null): ExamQuestion[] => {
+    if (!room) return [];
+    if (room.questionRefs && room.questionRefs.length > 0) {
+      const hydrated: ExamQuestion[] = [];
+      room.questionRefs.forEach((ref, idx) => {
+        const exam = contentItems.find((item) => item.id === ref.examId);
+        if (exam && Array.isArray(exam.questions)) {
+          const originalQ = exam.questions[ref.questionIndex] || exam.questions.find((q) => q.id === ref.questionId);
+          if (originalQ) {
+            hydrated.push({
+              ...originalQ,
+              imageUrl: extractQuestionImageUrl(originalQ),
+              id: ref.questionId || `chal_q_${idx}`,
+            });
+            return;
+          }
+        }
+        if (room.questions?.[idx]) {
+          const fallbackQ = room.questions[idx];
+          hydrated.push({
+            ...fallbackQ,
+            imageUrl: extractQuestionImageUrl(fallbackQ),
+          });
+        }
+      });
+      if (hydrated.length > 0) return hydrated;
+    }
+    return normalizeExamQuestionsList(room.questions || []);
+  };
+
+  // Deterministic per-player answer evaluation (eliminates counter drift & score reversal)
+  const computeParticipantStatsFromAnswers = (
+    rawAnswers: Record<number, number> | Record<string, number> | undefined,
+    questions: ExamQuestion[]
+  ): {
+    cleanAnswers: Record<number, number>;
+    correctAnswers: number;
+    wrongAnswers: number;
+    score: number;
+    answeredCount: number;
+  } => {
+    const cleanAnswers: Record<number, number> = {};
+    let correctAnswers = 0;
+    let wrongAnswers = 0;
+
+    if (rawAnswers && typeof rawAnswers === 'object') {
+      for (const [k, v] of Object.entries(rawAnswers)) {
+        const qIdx = Number(k);
+        const optIdx = Number(v);
+        if (!Number.isInteger(qIdx) || qIdx < 0 || !Number.isInteger(optIdx)) continue;
+        cleanAnswers[qIdx] = optIdx;
+        const q = questions[qIdx];
+        if (q) {
+          if (optIdx === q.correctOptionIndex) {
+            correctAnswers += 1;
+          } else {
+            wrongAnswers += 1;
+          }
+        }
+      }
+    }
+
+    const answeredCount = Object.keys(cleanAnswers).length;
+    return {
+      cleanAnswers,
+      correctAnswers,
+      wrongAnswers,
+      score: correctAnswers,
+      answeredCount,
+    };
+  };
+
+  // Normalize a participant record strictly keyed by playerId
+  const buildNormalizedParticipant = (
+    playerId: string,
+    fallbackName: string,
+    incoming: Partial<FriendChallengeParticipant> | undefined,
+    questions: ExamQuestion[]
+  ): FriendChallengeParticipant => {
+    const hasAnswers = incoming?.answers && Object.keys(incoming.answers).length > 0;
+    const stats = computeParticipantStatsFromAnswers(incoming?.answers, questions);
+    const useRecomputed = questions.length > 0 && hasAnswers;
+    const correct = useRecomputed ? stats.correctAnswers : (incoming?.correctAnswers || 0);
+    const wrong = useRecomputed ? stats.wrongAnswers : (incoming?.wrongAnswers || 0);
+    return {
+      userId: playerId,
+      name: incoming?.name || fallbackName,
+      score: correct,
+      correctAnswers: correct,
+      wrongAnswers: wrong,
+      answers: stats.cleanAnswers,
+      isFinished: Boolean(incoming?.isFinished),
+      ...(incoming?.finishedAt ? { finishedAt: incoming.finishedAt } : {}),
+    };
+  };
+
+  // Merge two versions of the SAME player slot without ever mixing or reversing players
+  const mergeSamePlayerSlot = (
+    playerId: string,
+    fallbackName: string,
+    localSlot: Partial<FriendChallengeParticipant> | undefined,
+    remoteSlot: Partial<FriendChallengeParticipant> | undefined,
+    questions: ExamQuestion[],
+    preferLocalOnTie: boolean
+  ): FriendChallengeParticipant => {
+    const localAnswers = localSlot?.answers || {};
+    const remoteAnswers = remoteSlot?.answers || {};
+    const mergedAnswers: Record<number, number> = preferLocalOnTie
+      ? { ...remoteAnswers, ...localAnswers }
+      : { ...localAnswers, ...remoteAnswers };
+
+    const stats = computeParticipantStatsFromAnswers(mergedAnswers, questions);
+    const isFinished = Boolean(localSlot?.isFinished || remoteSlot?.isFinished);
+    const finishedAt = localSlot?.finishedAt || remoteSlot?.finishedAt;
+    const resolvedName =
+      (preferLocalOnTie ? localSlot?.name : remoteSlot?.name) ||
+      remoteSlot?.name ||
+      localSlot?.name ||
+      fallbackName;
+
+    const useRecomputed = questions.length > 0 && stats.answeredCount > 0;
+    const localAnsCount = Object.keys(localAnswers).length;
+    const remoteAnsCount = Object.keys(remoteAnswers).length;
+    const fallbackCorrect =
+      preferLocalOnTie || localAnsCount > remoteAnsCount
+        ? localSlot?.correctAnswers ?? remoteSlot?.correctAnswers ?? 0
+        : remoteSlot?.correctAnswers ?? localSlot?.correctAnswers ?? 0;
+    const fallbackWrong =
+      preferLocalOnTie || localAnsCount > remoteAnsCount
+        ? localSlot?.wrongAnswers ?? remoteSlot?.wrongAnswers ?? 0
+        : remoteSlot?.wrongAnswers ?? localSlot?.wrongAnswers ?? 0;
+
+    return {
+      userId: playerId,
+      name: resolvedName,
+      score: useRecomputed ? stats.correctAnswers : fallbackCorrect,
+      correctAnswers: useRecomputed ? stats.correctAnswers : fallbackCorrect,
+      wrongAnswers: useRecomputed ? stats.wrongAnswers : fallbackWrong,
+      answers: stats.cleanAnswers,
+      isFinished,
+      ...(finishedAt ? { finishedAt } : {}),
+    };
+  };
+
+  // Show an in-arena banner when opponent has newly answered question(s) correctly
+  const notifyIfOpponentAnsweredCorrectly = (
+    room: FriendChallengeDoc,
+    questions: ExamQuestion[]
+  ) => {
+    const participants = room.participants || {};
+    const opponentEntry = Object.entries(participants).find(
+      ([pid, p]) => pid !== currentUser.id && p?.userId !== currentUser.id
+    );
+    if (!opponentEntry) return;
+    const [oppKey, oppVal] = opponentEntry;
+    const opponentId = oppVal?.userId || oppKey;
+    const normalizedOpp = buildNormalizedParticipant(
+      opponentId,
+      oppVal?.name || room.guestName || room.hostName || 'صديقك',
+      oppVal,
+      questions
+    );
+    const currentCorrect = normalizedOpp.correctAnswers || 0;
+    const prev = lastSeenOpponentStatsRef.current;
+
+    if (prev && prev.roomId === room.id && prev.opponentId === opponentId) {
+      if (currentCorrect > prev.correct) {
+        const delta = currentCorrect - prev.correct;
+        const msg = `حلّ ${normalizedOpp.name} ${delta === 1 ? 'سؤالاً صحيحاً' : `${delta} أسئلة صحيحة`}! (مجموعه الآن: ${currentCorrect})`;
+        setOpponentProgressNotice(msg);
+        if (opponentNoticeTimerRef.current) window.clearTimeout(opponentNoticeTimerRef.current);
+        opponentNoticeTimerRef.current = window.setTimeout(() => setOpponentProgressNotice(''), 6000);
+      }
+    } else if (currentCorrect > 0) {
+      const msg = `حلّ ${normalizedOpp.name} ${currentCorrect === 1 ? 'سؤالاً صحيحاً' : `${currentCorrect} أسئلة صحيحة`} حتى الآن!`;
+      setOpponentProgressNotice(msg);
+      if (opponentNoticeTimerRef.current) window.clearTimeout(opponentNoticeTimerRef.current);
+      opponentNoticeTimerRef.current = window.setTimeout(() => setOpponentProgressNotice(''), 6000);
+    }
+
+    lastSeenOpponentStatsRef.current = {
+      roomId: room.id,
+      opponentId,
+      correct: currentCorrect,
+    };
+  };
+
+  // Schedule 1 debounced write of ONLY the current player's own participant slot (never overwrites opponent)
+  const scheduleMyChallengeSlotSync = (roomId: string, myParticipant: FriendChallengeParticipant) => {
+    if (!roomId || !currentUser?.id || isQuotaExceededActive()) return;
+    if (debouncedChallengeSyncRef.current) {
+      window.clearTimeout(debouncedChallengeSyncRef.current);
+    }
+    debouncedChallengeSyncRef.current = window.setTimeout(() => {
+      debouncedChallengeSyncRef.current = null;
+      if (isQuotaExceededActive()) return;
+      void updateDoc(
+        doc(db, 'challenges', roomId),
+        cleanFirestoreObject({
+          [`participants.${currentUser.id}`]: myParticipant,
+          updatedAt: new Date().toISOString(),
+        })
+      ).catch(() => {});
+    }, 2200);
+  };
+
+  // On-demand challenge room refresh (flushes any pending local answers + reads latest server room state)
   const handleRefreshChallengeRoom = async () => {
     const targetRoomId = activeChallengeRoom?.id || createdChallenge?.id;
     if (!targetRoomId || isRefreshingChallenge) return;
     setChallengeActionError('');
     setIsRefreshingChallenge(true);
     try {
-      const docRef = doc(db, 'challenges', targetRoomId);
+      const roomRef = doc(db, 'challenges', targetRoomId);
+      const baseRoom = activeChallengeRoom || createdChallenge;
+      const qs = resolveRoomQuestions(baseRoom || null);
+
+      // Flush pending debounced write immediately before reading server so opponent also sees our latest answers
+      if (debouncedChallengeSyncRef.current) {
+        window.clearTimeout(debouncedChallengeSyncRef.current);
+        debouncedChallengeSyncRef.current = null;
+      }
+      const localMyRaw = baseRoom?.participants?.[currentUser.id];
+      if (!isQuotaExceededActive() && localMyRaw && (Object.keys(challengeAnswers).length > 0 || Object.keys(localMyRaw.answers || {}).length > 0)) {
+        const syncedLocalMy = buildNormalizedParticipant(
+          currentUser.id,
+          currentUser.name || localMyRaw.name || 'طالب رعد',
+          {
+            ...localMyRaw,
+            answers: { ...(localMyRaw.answers || {}), ...challengeAnswers },
+          },
+          qs
+        );
+        await Promise.race([
+          updateDoc(
+            roomRef,
+            cleanFirestoreObject({
+              [`participants.${currentUser.id}`]: syncedLocalMy,
+              updatedAt: new Date().toISOString(),
+            })
+          ),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 4000)),
+        ]).catch(() => {});
+      }
+
       const docSnap = await Promise.race([
-        getDocFromServer(docRef).catch(() => getDoc(docRef)),
+        getDocFromServer(roomRef).catch(() => getDoc(roomRef)),
         new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 7000)),
       ]);
       if (docSnap && docSnap.exists()) {
-        const data = { id: docSnap.id, ...docSnap.data() } as FriendChallengeDoc;
-        const localParticipant = activeChallengeRoom?.participants?.[currentUser.id];
-        if (localParticipant && data.participants) {
-          const remoteParticipant = data.participants[currentUser.id];
-          const localAnsweredCount = Object.keys(localParticipant.answers || {}).length;
-          const remoteAnsweredCount = Object.keys(remoteParticipant?.answers || {}).length;
-          if (localAnsweredCount > remoteAnsweredCount || (localParticipant.isFinished && !remoteParticipant?.isFinished)) {
-            data.participants = {
-              ...data.participants,
-              [currentUser.id]: localParticipant,
-            };
+        const remoteData = { id: docSnap.id, ...docSnap.data() } as FriendChallengeDoc;
+        const resolvedQuestions = resolveRoomQuestions(remoteData);
+        const mergedParticipants: FriendChallengeDoc['participants'] = {};
+
+        const allPlayerIds = new Set<string>([
+          ...(remoteData.hostId ? [remoteData.hostId] : []),
+          ...(remoteData.guestId ? [remoteData.guestId] : []),
+          ...Object.keys(remoteData.participants || {}),
+          ...(baseRoom?.participants?.[currentUser.id] ? [currentUser.id] : []),
+        ]);
+
+        allPlayerIds.forEach((pid) => {
+          const isMe = pid === currentUser.id;
+          const fallbackName =
+            pid === remoteData.hostId
+              ? remoteData.hostName || 'المضيف'
+              : remoteData.guestName || 'المتحدي الثاني';
+          const localSlot = isMe
+            ? {
+                ...(baseRoom?.participants?.[pid] || {}),
+                ...(Object.keys(challengeAnswers).length > 0 ? { answers: challengeAnswers } : {}),
+              }
+            : baseRoom?.participants?.[pid];
+          const remoteSlot = remoteData.participants?.[pid];
+          mergedParticipants[pid] = mergeSamePlayerSlot(
+            pid,
+            fallbackName,
+            localSlot,
+            remoteSlot,
+            resolvedQuestions,
+            isMe
+          );
+        });
+
+        let finalStatus = remoteData.status;
+        let finalWinnerId = remoteData.winnerId;
+        let finalWinnerName = remoteData.winnerName;
+
+        const hostP = remoteData.hostId ? mergedParticipants[remoteData.hostId] : undefined;
+        const resolvedGuestId =
+          remoteData.guestId ||
+          Object.keys(mergedParticipants).find((id) => id !== remoteData.hostId);
+        const guestP = resolvedGuestId ? mergedParticipants[resolvedGuestId] : undefined;
+
+        if (hostP?.isFinished && guestP?.isFinished) {
+          finalStatus = 'finished';
+          if ((hostP.correctAnswers || 0) > (guestP.correctAnswers || 0)) {
+            finalWinnerId = hostP.userId;
+            finalWinnerName = hostP.name;
+          } else if ((guestP.correctAnswers || 0) > (hostP.correctAnswers || 0)) {
+            finalWinnerId = guestP.userId;
+            finalWinnerName = guestP.name;
+          } else {
+            finalWinnerId = 'tie';
+            finalWinnerName = 'تعادل أبطال!';
+          }
+
+          if (remoteData.status !== 'finished' && !isQuotaExceededActive()) {
+            void updateDoc(
+              roomRef,
+              cleanFirestoreObject({
+                status: 'finished',
+                winnerId: finalWinnerId,
+                winnerName: finalWinnerName,
+                updatedAt: new Date().toISOString(),
+              })
+            ).catch(() => {});
           }
         }
-        saveLocalChallengeRoom(data);
+
+        const mergedRoom: FriendChallengeDoc = {
+          ...remoteData,
+          ...(resolvedGuestId ? { guestId: resolvedGuestId } : {}),
+          participants: mergedParticipants,
+          status: finalStatus,
+          ...(finalWinnerId ? { winnerId: finalWinnerId, winnerName: finalWinnerName } : {}),
+        };
+
+        saveLocalChallengeRoom(mergedRoom);
+        notifyIfOpponentAnsweredCorrectly(mergedRoom, resolvedQuestions);
+
         if (createdChallenge && !activeChallengeRoom) {
-          setCreatedChallenge(data);
-          if (data.status === 'active' || (data.guestId && data.status !== 'waiting')) {
-            setActiveChallengeRoom(data);
+          setCreatedChallenge(mergedRoom);
+          if (mergedRoom.status === 'active' || mergedRoom.status === 'finished' || (mergedRoom.guestId && mergedRoom.status !== 'waiting')) {
+            setActiveChallengeRoom(mergedRoom);
           } else {
             setChallengeActionError('لم ينضم صديقك بالكود بعد — يمكنك الانتظار أو البدء فوراً بالضغط على "دخول ساحة التحدي الآن".');
           }
         } else if (activeChallengeRoom) {
-          setActiveChallengeRoom(data);
+          setActiveChallengeRoom(mergedRoom);
         }
       } else {
         setChallengeActionError('تعذر العثور على بيانات الغرفة الآن، حاول مرة أخرى بعد لحظة.');
@@ -254,39 +581,52 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   };
 
   // ================= IN-GAME: Hydrated Challenge Questions Hook (Always called unconditionally at top level) =================
-  const activeQuestions: ExamQuestion[] = React.useMemo(() => {
-    if (!activeChallengeRoom) return [];
+  const activeQuestions: ExamQuestion[] = React.useMemo(
+    () => resolveRoomQuestions(activeChallengeRoom),
+    [activeChallengeRoom, contentItems]
+  );
 
-    // Priority 1: Hydrate from questionRefs using contentItems (preserves original full images without Firestore bloat!)
-    if (activeChallengeRoom.questionRefs && activeChallengeRoom.questionRefs.length > 0) {
-      const hydrated: ExamQuestion[] = [];
-      activeChallengeRoom.questionRefs.forEach((ref, idx) => {
-        const exam = contentItems.find((item) => item.id === ref.examId);
-        if (exam && Array.isArray(exam.questions)) {
-          const originalQ = exam.questions[ref.questionIndex] || exam.questions.find((q) => q.id === ref.questionId);
-          if (originalQ) {
-            hydrated.push({
-              ...originalQ,
-              imageUrl: extractQuestionImageUrl(originalQ),
-              id: ref.questionId || `chal_q_${idx}`,
-            });
-            return;
-          }
-        }
-        // Fallback to lightweight question if original not found
-        if (activeChallengeRoom.questions?.[idx]) {
-          const fallbackQ = activeChallengeRoom.questions[idx];
-          hydrated.push({
-            ...fallbackQ,
-            imageUrl: extractQuestionImageUrl(fallbackQ),
-          });
-        }
-      });
-      if (hydrated.length > 0) return hydrated;
+  // ================= IN-GAME: Local Countdown Timer when Challenge is Timed (0 Firestore ops) =================
+  useEffect(() => {
+    const room = activeChallengeRoom;
+    const isMeFinished = Boolean(room?.participants?.[currentUser.id]?.isFinished);
+    if (!room || room.status === 'finished' || isMeFinished || room.isTimed === false) {
+      activeTimerRoomIdRef.current = null;
+      timeoutTriggeredRef.current = false;
+      setChallengeSecondsLeft(null);
+      return;
     }
 
-    return normalizeExamQuestionsList(activeChallengeRoom.questions || []);
-  }, [activeChallengeRoom, contentItems]);
+    if (activeTimerRoomIdRef.current !== room.id) {
+      activeTimerRoomIdRef.current = room.id;
+      timeoutTriggeredRef.current = false;
+      const totalMins =
+        typeof room.durationMinutes === 'number' && room.durationMinutes > 0
+          ? room.durationMinutes
+          : Math.max(2, Math.ceil((activeQuestions.length || 10) * 1.5));
+      setChallengeSecondsLeft(totalMins * 60);
+    }
+
+    const timerId = window.setInterval(() => {
+      setChallengeSecondsLeft((prev) => {
+        if (prev === null) return prev;
+        if (prev <= 1) return 0;
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [
+    activeChallengeRoom?.id,
+    activeChallengeRoom?.status,
+    activeChallengeRoom?.isTimed,
+    activeChallengeRoom?.durationMinutes,
+    activeChallengeRoom?.participants?.[currentUser.id]?.isFinished,
+    activeQuestions.length,
+    currentUser.id,
+  ]);
 
   // ================= HELPER: True Fisher-Yates (Knuth) Shuffle =================
   function shuffleArray<T>(items: T[]): T[] {
@@ -479,6 +819,10 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     const randomCode = generateCleanCode();
     const challengeRef = doc(collection(db, 'challenges'));
 
+    const totalMinutes = challengeIsTimed
+      ? Math.max(2, Math.ceil(selectedEntries.length * 1.5))
+      : 0;
+
     const initialDoc: FriendChallengeDoc = {
       id: challengeRef.id,
       code: randomCode,
@@ -487,6 +831,9 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       status: 'waiting',
       examCount: challengeExamCount,
       selectedExamIds: chosenExams.map((e) => e.id),
+      isTimed: challengeIsTimed,
+      durationMinutes: totalMinutes,
+      examSystem: challengeExamSystem,
       questionRefs: questionRefs,
       questions: lightweightQuestions,
       participants: {
@@ -503,6 +850,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       createdAt: new Date().toISOString(),
     };
 
+    lastSeenOpponentStatsRef.current = null;
+    setOpponentProgressNotice('');
     setChallengeCurrentQIdx(0);
     setChallengeAnswers({});
     saveLocalChallengeRoom(initialDoc);
@@ -619,11 +968,28 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         return;
       }
 
-      setChallengeCurrentQIdx(0);
-      const existingMyAnswers = data.participants?.[currentUser.id]?.answers || {};
+      const resolvedQuestions = resolveRoomQuestions(data);
+      const existingMyRaw = data.participants?.[currentUser.id];
+      const normalizedMyExisting = buildNormalizedParticipant(
+        currentUser.id,
+        currentUser.name || 'المتحدي الثاني',
+        existingMyRaw,
+        resolvedQuestions
+      );
+      const existingMyAnswers = normalizedMyExisting.answers;
+
+      const answeredIndices = Object.keys(existingMyAnswers).map(Number).filter(Number.isInteger);
+      const nextQIdx =
+        answeredIndices.length > 0 && answeredIndices.length < resolvedQuestions.length
+          ? Math.min(resolvedQuestions.length - 1, Math.max(...answeredIndices) + 1)
+          : 0;
+      setChallengeCurrentQIdx(nextQIdx);
       setChallengeAnswers(existingMyAnswers);
+      lastSeenOpponentStatsRef.current = null;
+      setOpponentProgressNotice('');
 
       if (data.hostId === currentUser.id) {
+        notifyIfOpponentAnsweredCorrectly(data, resolvedQuestions);
         setActiveChallengeRoom(data);
         setIsJoining(false);
         return;
@@ -638,17 +1004,24 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       const guestParticipant: FriendChallengeParticipant = {
         userId: currentUser.id,
         name: currentUser.name || 'المتحدي الثاني',
-        score: data.participants?.[currentUser.id]?.score || 0,
-        correctAnswers: data.participants?.[currentUser.id]?.correctAnswers || 0,
-        wrongAnswers: data.participants?.[currentUser.id]?.wrongAnswers || 0,
+        score: normalizedMyExisting.score,
+        correctAnswers: normalizedMyExisting.correctAnswers,
+        wrongAnswers: normalizedMyExisting.wrongAnswers,
         answers: existingMyAnswers,
-        isFinished: Boolean(data.participants?.[currentUser.id]?.isFinished),
+        isFinished: normalizedMyExisting.isFinished,
+        ...(normalizedMyExisting.finishedAt ? { finishedAt: normalizedMyExisting.finishedAt } : {}),
       };
 
-      const updatedParticipants = {
-        ...(data.participants || {}),
-        [currentUser.id]: guestParticipant,
-      };
+      const normalizedParticipants: FriendChallengeDoc['participants'] = {};
+      Object.entries(data.participants || {}).forEach(([pid, p]) => {
+        normalizedParticipants[pid] = buildNormalizedParticipant(
+          pid,
+          p?.name || (pid === data.hostId ? data.hostName : data.guestName || 'متحدي'),
+          p,
+          resolvedQuestions
+        );
+      });
+      normalizedParticipants[currentUser.id] = guestParticipant;
 
       if (!isQuotaExceededActive()) {
         await Promise.race([
@@ -668,9 +1041,10 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         guestId: currentUser.id,
         guestName: currentUser.name || 'المتحدي الثاني',
         status: 'active',
-        participants: updatedParticipants,
+        participants: normalizedParticipants,
       };
       saveLocalChallengeRoom(updatedRoom);
+      notifyIfOpponentAnsweredCorrectly(updatedRoom, resolvedQuestions);
       setActiveChallengeRoom(updatedRoom);
     } catch (e) {
       if (isQuotaExceededError(e)) {
@@ -693,7 +1067,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  // ================= IN-GAME: Submit Answer in Live Challenge (1 single Firestore write on finish — ultra-frugal) =================
+  // ================= IN-GAME: Submit Answer in Live Challenge (recomputes strictly by playerId from answers) =================
   const handleAnswerChallengeQuestion = async (optIdx: number) => {
     if (!activeChallengeRoom || isSubmittingChallengeAnswer) return;
 
@@ -704,7 +1078,11 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     setIsSubmittingChallengeAnswer(true);
 
     const isCorrect = optIdx === currentQ.correctOptionIndex;
-    const newAnswers = { ...challengeAnswers, [challengeCurrentQIdx]: optIdx };
+    const newAnswers: Record<number, number> = {
+      ...(activeChallengeRoom.participants?.[currentUser.id]?.answers || {}),
+      ...challengeAnswers,
+      [challengeCurrentQIdx]: optIdx,
+    };
     setChallengeAnswers(newAnswers);
 
     if (!isCorrect && currentUser?.id) {
@@ -716,34 +1094,33 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       }).catch(() => {});
     }
 
-    const currentParticipant = (activeChallengeRoom.participants || {})[currentUser.id] || {
-      userId: currentUser.id,
-      name: currentUser.name,
-      score: 0,
-      correctAnswers: 0,
-      wrongAnswers: 0,
-      answers: {},
-      isFinished: false,
-    };
-
-    const newCorrect = (currentParticipant.correctAnswers || 0) + (isCorrect ? 1 : 0);
-    const newWrong = (currentParticipant.wrongAnswers || 0) + (isCorrect ? 0 : 1);
+    const recomputedStats = computeParticipantStatsFromAnswers(newAnswers, activeQuestions);
     const isLastQuestion = challengeCurrentQIdx >= activeQuestions.length - 1;
+    const finishedNowIso = isLastQuestion ? new Date().toISOString() : undefined;
 
     const participantUpdate: FriendChallengeParticipant = {
-      ...currentParticipant,
-      score: newCorrect,
-      correctAnswers: newCorrect,
-      wrongAnswers: newWrong,
-      answers: newAnswers,
+      userId: currentUser.id,
+      name: currentUser.name || activeChallengeRoom.participants?.[currentUser.id]?.name || 'طالب رعد',
+      score: recomputedStats.correctAnswers,
+      correctAnswers: recomputedStats.correctAnswers,
+      wrongAnswers: recomputedStats.wrongAnswers,
+      answers: recomputedStats.cleanAnswers,
       isFinished: isLastQuestion,
-      ...(isLastQuestion ? { finishedAt: new Date().toISOString() } : {}),
+      ...(finishedNowIso ? { finishedAt: finishedNowIso } : {}),
     };
 
-    let latestParticipants: FriendChallengeDoc['participants'] = {
-      ...(activeChallengeRoom.participants || {}),
-      [currentUser.id]: participantUpdate,
-    };
+    let latestParticipants: FriendChallengeDoc['participants'] = {};
+    Object.entries(activeChallengeRoom.participants || {}).forEach(([pid, p]) => {
+      if (pid === currentUser.id) return;
+      latestParticipants[pid] = buildNormalizedParticipant(
+        pid,
+        p?.name || (pid === activeChallengeRoom.hostId ? activeChallengeRoom.hostName : activeChallengeRoom.guestName || 'المتحدي الثاني'),
+        p,
+        activeQuestions
+      );
+    });
+    latestParticipants[currentUser.id] = participantUpdate;
+
     let latestStatus = activeChallengeRoom.status;
     let winnerId = activeChallengeRoom.winnerId;
     let winnerName = activeChallengeRoom.winnerName;
@@ -752,10 +1129,14 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
     try {
       if (isLastQuestion) {
+        if (debouncedChallengeSyncRef.current) {
+          window.clearTimeout(debouncedChallengeSyncRef.current);
+          debouncedChallengeSyncRef.current = null;
+        }
         const roomRef = doc(db, 'challenges', activeChallengeRoom.id);
 
         if (!isQuotaExceededActive()) {
-          // Fetch latest room state first so we accurately see if opponent joined or already finished
+          // Fetch latest room state first so we accurately read opponent's own answers by their userId
           const latestSnap = await Promise.race([
             getDocFromServer(roomRef).catch(() => getDoc(roomRef).catch(() => null)),
             new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
@@ -764,27 +1145,49 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             const remoteData = latestSnap.data() as Partial<FriendChallengeDoc>;
             latestGuestId = remoteData.guestId || latestGuestId;
             latestGuestName = remoteData.guestName || latestGuestName;
-            latestParticipants = {
-              ...(remoteData.participants || {}),
-              ...latestParticipants,
-              [currentUser.id]: participantUpdate,
-            };
+
+            const mergedByPlayer: FriendChallengeDoc['participants'] = {};
+            const allPlayerIds = new Set<string>([
+              ...(activeChallengeRoom.hostId ? [activeChallengeRoom.hostId] : []),
+              ...(latestGuestId ? [latestGuestId] : []),
+              ...Object.keys(remoteData.participants || {}),
+              ...Object.keys(latestParticipants),
+            ]);
+
+            allPlayerIds.forEach((pid) => {
+              const isMe = pid === currentUser.id;
+              const fallbackName =
+                pid === activeChallengeRoom.hostId
+                  ? activeChallengeRoom.hostName || 'المضيف'
+                  : latestGuestName || 'المتحدي الثاني';
+              mergedByPlayer[pid] = mergeSamePlayerSlot(
+                pid,
+                fallbackName,
+                latestParticipants[pid],
+                remoteData.participants?.[pid],
+                activeQuestions,
+                isMe
+              );
+            });
+            latestParticipants = mergedByPlayer;
           }
         }
 
-        const otherParticipantId = Object.keys(latestParticipants).find((id) => id !== currentUser.id);
-        const otherP = otherParticipantId ? latestParticipants[otherParticipantId] : null;
+        const hostId = activeChallengeRoom.hostId;
+        const guestId =
+          latestGuestId ||
+          Object.keys(latestParticipants).find((id) => id !== hostId);
+        const hostP = latestParticipants[hostId];
+        const guestP = guestId ? latestParticipants[guestId] : undefined;
 
-        if (otherP && otherP.isFinished) {
+        if (hostP?.isFinished && guestP?.isFinished) {
           latestStatus = 'finished';
-          const myScore = newCorrect;
-          const otherScore = otherP.correctAnswers || 0;
-          if (myScore > otherScore) {
-            winnerId = currentUser.id;
-            winnerName = currentUser.name || 'طالب رعد';
-          } else if (otherScore > myScore) {
-            winnerId = otherP.userId;
-            winnerName = otherP.name || 'المتحدي الثاني';
+          if ((hostP.correctAnswers || 0) > (guestP.correctAnswers || 0)) {
+            winnerId = hostP.userId;
+            winnerName = hostP.name;
+          } else if ((guestP.correctAnswers || 0) > (hostP.correctAnswers || 0)) {
+            winnerId = guestP.userId;
+            winnerName = guestP.name;
           } else {
             winnerId = 'tie';
             winnerName = 'تعادل أبطال!';
@@ -793,7 +1196,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
         if (!isQuotaExceededActive()) {
           const updatePayload: Record<string, any> = {
-            [`participants.${currentUser.id}`]: participantUpdate,
+            [`participants.${currentUser.id}`]: latestParticipants[currentUser.id] || participantUpdate,
             status: latestStatus,
             updatedAt: new Date().toISOString(),
           };
@@ -810,6 +1213,9 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             }
           });
         }
+      } else {
+        // Lightweight debounced write of ONLY current player's slot so opponent sees live progress on refresh
+        scheduleMyChallengeSlotSync(activeChallengeRoom.id, participantUpdate);
       }
 
       const nextRoomState: FriendChallengeDoc = {
@@ -821,6 +1227,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         ...(winnerId ? { winnerId, winnerName } : {}),
       };
       saveLocalChallengeRoom(nextRoomState);
+      notifyIfOpponentAnsweredCorrectly(nextRoomState, activeQuestions);
       setActiveChallengeRoom(nextRoomState);
 
       if (!isLastQuestion) {
@@ -833,11 +1240,128 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     }
   };
 
+  // Auto-finalize player's attempt when timed challenge countdown reaches 0
+  const handleTimeoutFinishChallenge = async () => {
+    if (!activeChallengeRoom || timeoutTriggeredRef.current) return;
+    timeoutTriggeredRef.current = true;
+    if (debouncedChallengeSyncRef.current) {
+      window.clearTimeout(debouncedChallengeSyncRef.current);
+      debouncedChallengeSyncRef.current = null;
+    }
+
+    const stats = computeParticipantStatsFromAnswers(challengeAnswers, activeQuestions);
+    const participantUpdate: FriendChallengeParticipant = {
+      userId: currentUser.id,
+      name: currentUser.name || 'طالب رعد',
+      score: stats.correctAnswers,
+      correctAnswers: stats.correctAnswers,
+      wrongAnswers: stats.wrongAnswers,
+      answers: stats.cleanAnswers,
+      isFinished: true,
+      finishedAt: new Date().toISOString(),
+    };
+
+    const roomRef = doc(db, 'challenges', activeChallengeRoom.id);
+    let latestParticipants: FriendChallengeDoc['participants'] = {
+      ...(activeChallengeRoom.participants || {}),
+      [currentUser.id]: participantUpdate,
+    };
+    let latestGuestId = activeChallengeRoom.guestId;
+    let latestGuestName = activeChallengeRoom.guestName;
+
+    if (!isQuotaExceededActive()) {
+      const latestSnap = await Promise.race([
+        getDocFromServer(roomRef).catch(() => getDoc(roomRef).catch(() => null)),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
+      ]);
+      if (latestSnap && latestSnap.exists()) {
+        const remoteData = latestSnap.data() as Partial<FriendChallengeDoc>;
+        latestGuestId = remoteData.guestId || latestGuestId;
+        latestGuestName = remoteData.guestName || latestGuestName;
+        const merged: FriendChallengeDoc['participants'] = {};
+        const allIds = new Set<string>([
+          ...(activeChallengeRoom.hostId ? [activeChallengeRoom.hostId] : []),
+          ...(latestGuestId ? [latestGuestId] : []),
+          ...Object.keys(remoteData.participants || {}),
+          ...Object.keys(latestParticipants),
+        ]);
+        allIds.forEach((pid) => {
+          merged[pid] = mergeSamePlayerSlot(
+            pid,
+            pid === activeChallengeRoom.hostId ? activeChallengeRoom.hostName : latestGuestName || 'المتحدي الثاني',
+            latestParticipants[pid],
+            remoteData.participants?.[pid],
+            activeQuestions,
+            pid === currentUser.id
+          );
+        });
+        latestParticipants = merged;
+      }
+    }
+
+    const hostP = latestParticipants[activeChallengeRoom.hostId];
+    const resolvedGuestId = latestGuestId || Object.keys(latestParticipants).find((id) => id !== activeChallengeRoom.hostId);
+    const guestP = resolvedGuestId ? latestParticipants[resolvedGuestId] : undefined;
+    let nextStatus = activeChallengeRoom.status;
+    let winnerId = activeChallengeRoom.winnerId;
+    let winnerName = activeChallengeRoom.winnerName;
+
+    if (hostP?.isFinished && guestP?.isFinished) {
+      nextStatus = 'finished';
+      if ((hostP.correctAnswers || 0) > (guestP.correctAnswers || 0)) {
+        winnerId = hostP.userId;
+        winnerName = hostP.name;
+      } else if ((guestP.correctAnswers || 0) > (hostP.correctAnswers || 0)) {
+        winnerId = guestP.userId;
+        winnerName = guestP.name;
+      } else {
+        winnerId = 'tie';
+        winnerName = 'تعادل أبطال!';
+      }
+    }
+
+    if (!isQuotaExceededActive()) {
+      await Promise.race([
+        updateDoc(
+          roomRef,
+          cleanFirestoreObject({
+            [`participants.${currentUser.id}`]: latestParticipants[currentUser.id] || participantUpdate,
+            status: nextStatus,
+            ...(winnerId ? { winnerId, winnerName } : {}),
+            updatedAt: new Date().toISOString(),
+          })
+        ),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 6000)),
+      ]).catch(() => {});
+    }
+
+    const nextRoom: FriendChallengeDoc = {
+      ...activeChallengeRoom,
+      ...(resolvedGuestId ? { guestId: resolvedGuestId } : {}),
+      ...(latestGuestName ? { guestName: latestGuestName } : {}),
+      participants: latestParticipants,
+      status: nextStatus,
+      ...(winnerId ? { winnerId, winnerName } : {}),
+    };
+    saveLocalChallengeRoom(nextRoom);
+    setActiveChallengeRoom(nextRoom);
+  };
+
+  useEffect(() => {
+    if (challengeSecondsLeft === 0 && activeChallengeRoom && activeChallengeRoom.isTimed !== false) {
+      void handleTimeoutFinishChallenge();
+    }
+  }, [challengeSecondsLeft]);
+
   // Force finish challenge helper (if player is waiting and wishes to wrap up)
   const handleForceFinishChallenge = async () => {
     if (!activeChallengeRoom) return;
     setChallengeActionError('');
     try {
+      if (debouncedChallengeSyncRef.current) {
+        window.clearTimeout(debouncedChallengeSyncRef.current);
+        debouncedChallengeSyncRef.current = null;
+      }
       let currentParticipants = activeChallengeRoom.participants || {};
       const roomRef = doc(db, 'challenges', activeChallengeRoom.id);
 
@@ -848,26 +1372,46 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         ]);
         if (latestSnap && latestSnap.exists()) {
           const remoteParts = (latestSnap.data() as Partial<FriendChallengeDoc>)?.participants || {};
-          currentParticipants = {
-            ...remoteParts,
-            ...currentParticipants,
-            ...(currentParticipants[currentUser.id] ? { [currentUser.id]: currentParticipants[currentUser.id] } : {}),
-          };
+          const merged: FriendChallengeDoc['participants'] = {};
+          const allIds = new Set<string>([
+            ...(activeChallengeRoom.hostId ? [activeChallengeRoom.hostId] : []),
+            ...(activeChallengeRoom.guestId ? [activeChallengeRoom.guestId] : []),
+            ...Object.keys(remoteParts),
+            ...Object.keys(currentParticipants),
+          ]);
+          allIds.forEach((pid) => {
+            merged[pid] = mergeSamePlayerSlot(
+              pid,
+              pid === activeChallengeRoom.hostId ? activeChallengeRoom.hostName : activeChallengeRoom.guestName || 'المتحدي الثاني',
+              currentParticipants[pid],
+              remoteParts[pid],
+              activeQuestions,
+              pid === currentUser.id
+            );
+          });
+          currentParticipants = merged;
         }
       }
 
-      const pList = Object.values(currentParticipants);
+      const hostP = currentParticipants[activeChallengeRoom.hostId];
+      const guestId = activeChallengeRoom.guestId || Object.keys(currentParticipants).find((id) => id !== activeChallengeRoom.hostId);
+      const guestP = guestId ? currentParticipants[guestId] : undefined;
       let winnerId: string | 'tie' = 'tie';
       let winnerName: string = 'تعادل أبطال!';
 
-      if (pList.length === 1) {
-        winnerId = pList[0].userId;
-        winnerName = pList[0].name;
-      } else if (pList.length >= 2) {
-        const sorted = [...pList].sort((a, b) => (b.correctAnswers || 0) - (a.correctAnswers || 0));
-        if ((sorted[0].correctAnswers || 0) > (sorted[1].correctAnswers || 0)) {
-          winnerId = sorted[0].userId;
-          winnerName = sorted[0].name;
+      if (hostP && !guestP) {
+        winnerId = hostP.userId;
+        winnerName = hostP.name;
+      } else if (guestP && !hostP) {
+        winnerId = guestP.userId;
+        winnerName = guestP.name;
+      } else if (hostP && guestP) {
+        if ((hostP.correctAnswers || 0) > (guestP.correctAnswers || 0)) {
+          winnerId = hostP.userId;
+          winnerName = hostP.name;
+        } else if ((guestP.correctAnswers || 0) > (hostP.correctAnswers || 0)) {
+          winnerId = guestP.userId;
+          winnerName = guestP.name;
         }
       }
 
@@ -905,6 +1449,34 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     }
   };
 
+  const resetTransientFeatureState = () => {
+    if (debouncedChallengeSyncRef.current) {
+      window.clearTimeout(debouncedChallengeSyncRef.current);
+      debouncedChallengeSyncRef.current = null;
+    }
+    if (opponentNoticeTimerRef.current) {
+      window.clearTimeout(opponentNoticeTimerRef.current);
+      opponentNoticeTimerRef.current = null;
+    }
+    lastSeenOpponentStatsRef.current = null;
+    setOpponentProgressNotice('');
+    setCreatedChallenge(null);
+    setActiveChallengeRoom(null);
+    setChallengeActionError('');
+    setJoinError('');
+    setDiagnosticError('');
+  };
+
+  const handleBackToFeaturesMain = () => {
+    resetTransientFeatureState();
+    navigateTo('/features');
+  };
+
+  const handleCloseFeaturesModal = () => {
+    resetTransientFeatureState();
+    onClose();
+  };
+
   // Telegram Group URLs from course featuresConfig or systemSettings with fallback
   const effectiveConfig = featuresConfig || systemSettings.features;
   const mainTelegramUrl = effectiveConfig?.telegramMainGroupUrl || systemSettings.features?.telegramMainGroupUrl || 'https://t.me/raad_qiyas_main';
@@ -916,7 +1488,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     return (
       <MyResultsQiyasModal
         isOpen={true}
-        onClose={() => navigateBack('/features')}
+        onClose={handleBackToFeaturesMain}
         currentUser={currentUser}
         isDarkMode={isDarkMode}
         sections={sections}
@@ -1023,11 +1595,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
           {activeView !== 'main' && (
             <button
               type="button"
-              onClick={() => {
-                setCreatedChallenge(null);
-                setActiveChallengeRoom(null);
-                navigateBack('/features');
-              }}
+              onClick={handleBackToFeaturesMain}
               className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
                 isDarkMode
                   ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
@@ -1041,7 +1609,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseFeaturesModal}
             className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
               isDarkMode
                 ? 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700'
@@ -1610,48 +2178,202 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             )}
 
             {/* Active Room Arena Mode */}
-            {activeChallengeRoom ? (
-              <div className="space-y-6">
+            {activeChallengeRoom ? (() => {
+              const arenaHostId = activeChallengeRoom.hostId;
+              const arenaGuestId =
+                activeChallengeRoom.guestId ||
+                Object.keys(activeChallengeRoom.participants || {}).find((id) => id !== arenaHostId);
+
+              const hostSlot = buildNormalizedParticipant(
+                arenaHostId,
+                activeChallengeRoom.hostName || 'المضيف',
+                activeChallengeRoom.participants?.[arenaHostId],
+                activeQuestions
+              );
+              const guestSlot = arenaGuestId
+                ? buildNormalizedParticipant(
+                    arenaGuestId,
+                    activeChallengeRoom.guestName || 'المتحدي الثاني',
+                    activeChallengeRoom.participants?.[arenaGuestId],
+                    activeQuestions
+                  )
+                : null;
+
+              const isMeHost = currentUser.id === arenaHostId;
+              const mySlot = isMeHost
+                ? hostSlot
+                : guestSlot ||
+                  buildNormalizedParticipant(
+                    currentUser.id,
+                    currentUser.name || 'المتحدي الثاني',
+                    activeChallengeRoom.participants?.[currentUser.id],
+                    activeQuestions
+                  );
+
+              const myAnsweredCount = Object.keys(mySlot.answers || {}).length;
+              const hostAnsweredCount = Object.keys(hostSlot.answers || {}).length;
+              const guestAnsweredCount = guestSlot ? Object.keys(guestSlot.answers || {}).length : 0;
+
+              let resolvedWinnerId: string | 'tie' | undefined = activeChallengeRoom.winnerId;
+              let resolvedWinnerName: string | undefined = activeChallengeRoom.winnerName;
+              if (activeChallengeRoom.status === 'finished') {
+                if (hostSlot && guestSlot) {
+                  if (hostSlot.correctAnswers > guestSlot.correctAnswers) {
+                    resolvedWinnerId = hostSlot.userId;
+                    resolvedWinnerName = hostSlot.name;
+                  } else if (guestSlot.correctAnswers > hostSlot.correctAnswers) {
+                    resolvedWinnerId = guestSlot.userId;
+                    resolvedWinnerName = guestSlot.name;
+                  } else {
+                    resolvedWinnerId = 'tie';
+                    resolvedWinnerName = 'تعادل أبطال!';
+                  }
+                } else if (hostSlot) {
+                  resolvedWinnerId = hostSlot.userId;
+                  resolvedWinnerName = hostSlot.name;
+                }
+              }
+
+              const roomExamSystem: ExamSystemType = activeChallengeRoom.examSystem || 'nimr';
+              const roomIsTimed = activeChallengeRoom.isTimed !== false;
+              const systemLabel =
+                roomExamSystem === 'nimr'
+                  ? 'نظام نمر'
+                  : roomExamSystem === 'blue'
+                  ? 'النظام الأزرق'
+                  : 'النظام العادي';
+
+              const formatChallengeTimer = (secs: number) => {
+                const m = Math.floor(Math.max(0, secs) / 60);
+                const s = Math.max(0, secs) % 60;
+                return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+              };
+
+              const orderedFinalPlayers = guestSlot ? [hostSlot, guestSlot] : [hostSlot];
+
+              return (
+              <div className="space-y-5">
                 {/* Live Scoreboard */}
                 <div className={`p-5 rounded-3xl border ${cardSurface}`}>
-                  <div className={`flex items-center justify-between text-xs font-black pb-3 border-b mb-4 ${
+                  <div className={`flex flex-wrap items-center justify-between gap-2 text-xs font-black pb-3 border-b mb-4 ${
                     isDarkMode ? 'border-slate-800' : 'border-slate-200'
                   }`}>
-                    <span className="text-amber-500 flex items-center gap-1.5">
-                      <Flame className="w-4 h-4 fill-amber-500" />
-                      <span>تحدي مباشر الآن</span>
-                    </span>
-                    <span className={`font-mono ${mutedText}`}>
-                      كود التحدي: {activeChallengeRoom.code}
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-amber-500 flex items-center gap-1.5">
+                        <Flame className="w-4 h-4 fill-amber-500" />
+                        <span>تحدي مباشر الآن</span>
+                      </span>
+                      <span className={`text-[11px] px-2.5 py-0.5 rounded-lg border ${
+                        roomExamSystem === 'blue'
+                          ? isDarkMode ? 'bg-sky-500/15 text-sky-300 border-sky-500/35' : 'bg-sky-50 text-sky-800 border-sky-200'
+                          : roomExamSystem === 'nimr'
+                          ? isDarkMode ? 'bg-teal-500/15 text-teal-300 border-teal-500/35' : 'bg-teal-50 text-teal-800 border-teal-200'
+                          : isDarkMode ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35' : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                      }`}>
+                        {systemLabel}
+                      </span>
+                      <span className={`text-[11px] px-2.5 py-0.5 rounded-lg border flex items-center gap-1 tabular-nums ${
+                        roomIsTimed
+                          ? challengeSecondsLeft !== null && challengeSecondsLeft <= 60
+                            ? 'bg-rose-500/20 text-rose-500 border-rose-500/40'
+                            : isDarkMode ? 'bg-amber-500/15 text-amber-300 border-amber-500/35' : 'bg-amber-50 text-amber-800 border-amber-300'
+                          : isDarkMode ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-slate-100 text-slate-700 border-slate-300'
+                      }`}>
+                        <Clock className="w-3 h-3" />
+                        <span>
+                          {roomIsTimed
+                            ? challengeSecondsLeft !== null
+                              ? `الوقت: ${formatChallengeTimer(challengeSecondsLeft)}`
+                              : 'بوقت محدد'
+                            : 'بدون وقت'}
+                        </span>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono ${mutedText}`}>
+                        كود التحدي: {activeChallengeRoom.code}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleRefreshChallengeRoom}
+                        disabled={isRefreshingChallenge}
+                        className={`px-3 py-1.5 rounded-xl border text-[11px] font-black flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 ${
+                          isDarkMode
+                            ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-amber-300'
+                            : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                        }`}
+                        title="مزامنة إجاباتك ومعرفة تقدم صديقك فوراً"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingChallenge ? 'animate-spin' : ''}`} />
+                        <span>{isRefreshingChallenge ? 'جاري المزامنة...' : 'تحديث حالة الصديق'}</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {opponentProgressNotice && (
+                    <div className={`mb-4 p-3 rounded-2xl border text-xs font-black flex items-center justify-between gap-2 animate-in fade-in duration-150 ${
+                      isDarkMode
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    }`}>
+                      <span className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <span>{opponentProgressNotice}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setOpponentProgressNotice('')}
+                        className="p-1 rounded-lg hover:bg-black/10 cursor-pointer"
+                        aria-label="إغلاق التنبيه"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-4">
                     <div className={`p-4 rounded-2xl border text-center ${
-                      activeChallengeRoom.hostId === currentUser.id
+                      isMeHost
                         ? isDarkMode ? 'bg-blue-500/15 border-blue-500/40' : 'bg-blue-50 border-blue-300'
                         : subSurface
                     }`}>
-                      <div className="text-xs sm:text-sm font-black truncate">{activeChallengeRoom.hostName}</div>
+                      <div className="text-xs sm:text-sm font-black truncate flex items-center justify-center gap-1.5">
+                        <span className="truncate">{hostSlot.name}</span>
+                        {isMeHost && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-500 shrink-0">أنت</span>
+                        )}
+                      </div>
                       <div className="text-xl sm:text-2xl font-black text-emerald-500 tabular-nums mt-1">
-                        {activeChallengeRoom.participants[activeChallengeRoom.hostId]?.score || 0} نقطة
+                        {hostSlot.score} نقطة
                       </div>
                       <div className={`text-[11px] font-bold ${mutedText}`}>
-                        {activeChallengeRoom.participants[activeChallengeRoom.hostId]?.isFinished ? 'أنهى الاختبار' : 'جاري الحل...'}
+                        {hostSlot.isFinished
+                          ? 'أنهى الاختبار'
+                          : `حل ${hostAnsweredCount} من ${activeQuestions.length}`}
                       </div>
                     </div>
 
                     <div className={`p-4 rounded-2xl border text-center ${
-                      activeChallengeRoom.guestId === currentUser.id
+                      !isMeHost
                         ? isDarkMode ? 'bg-purple-500/15 border-purple-500/40' : 'bg-purple-50 border-purple-300'
                         : subSurface
                     }`}>
-                      <div className="text-xs sm:text-sm font-black truncate">{activeChallengeRoom.guestName || 'في الانتظار...'}</div>
+                      <div className="text-xs sm:text-sm font-black truncate flex items-center justify-center gap-1.5">
+                        <span className="truncate">{guestSlot ? guestSlot.name : (activeChallengeRoom.guestName || 'في انتظار انضمام الصديق...')}</span>
+                        {!isMeHost && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-500 shrink-0">أنت</span>
+                        )}
+                      </div>
                       <div className="text-xl sm:text-2xl font-black text-emerald-500 tabular-nums mt-1">
-                        {activeChallengeRoom.guestId ? (activeChallengeRoom.participants[activeChallengeRoom.guestId]?.score || 0) : 0} نقطة
+                        {guestSlot ? guestSlot.score : 0} نقطة
                       </div>
                       <div className={`text-[11px] font-bold ${mutedText}`}>
-                        {activeChallengeRoom.guestId && activeChallengeRoom.participants[activeChallengeRoom.guestId]?.isFinished ? 'أنهى الاختبار' : 'جاري الحل...'}
+                        {guestSlot
+                          ? guestSlot.isFinished
+                            ? 'أنهى الاختبار'
+                            : `حل ${guestAnsweredCount} من ${activeQuestions.length}`
+                          : 'لم ينضم بعد'}
                       </div>
                     </div>
                   </div>
@@ -1670,33 +2392,35 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
                     <div className="space-y-2">
                       <h3 className="text-xl md:text-2xl font-black text-amber-500">
-                        {activeChallengeRoom.winnerId === 'tie'
+                        {resolvedWinnerId === 'tie'
                           ? 'تعادل مشرف بين المتنافسين!'
-                          : `الفائز بالمركز الأول: ${activeChallengeRoom.winnerName || 'البطل'}`}
+                          : `الفائز بالمركز الأول: ${resolvedWinnerName || 'البطل'}`}
                       </h3>
                       <p className={`text-xs sm:text-sm ${mutedText}`}>
-                        {activeChallengeRoom.winnerId === currentUser.id
+                        {resolvedWinnerId === currentUser.id
                           ? 'ألف مبروك! حققت انتصاراً رائعاً وتفوقت في سرعة ودقة الإجابات.'
-                          : activeChallengeRoom.winnerId === 'tie'
+                          : resolvedWinnerId === 'tie'
                           ? 'كلاكما قدم أداءً متقارباً، واصلوا التدريب للوصول للـ 100%!'
                           : 'حظاً أوفر في التحدي القادم، راجع أخطاءك وتدرب لجولة جديدة!'}
                       </p>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-xl mx-auto">
-                      {Object.values(activeChallengeRoom.participants).map((p) => (
+                      {orderedFinalPlayers.map((p) => (
                         <div
                           key={p.userId}
                           className={`p-4 rounded-2xl border text-right space-y-2 ${
-                            activeChallengeRoom.winnerId === p.userId
+                            resolvedWinnerId === p.userId
                               ? isDarkMode ? 'bg-amber-500/15 border-amber-500/40' : 'bg-amber-50 border-amber-400'
                               : subSurface
                           }`}
                         >
-                          <div className="font-black text-sm flex items-center justify-between">
-                            <span className="truncate">{p.name}</span>
-                            {activeChallengeRoom.winnerId === p.userId && (
-                              <span className="text-amber-500 text-xs">الفائز</span>
+                          <div className="font-black text-sm flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              {p.name} {p.userId === currentUser.id ? '(أنت)' : ''}
+                            </span>
+                            {resolvedWinnerId === p.userId && (
+                              <span className="text-amber-500 text-xs shrink-0">الفائز</span>
                             )}
                           </div>
                           <div className="text-xs flex items-center justify-between text-emerald-500 font-bold tabular-nums">
@@ -1713,17 +2437,13 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => {
-                        setActiveChallengeRoom(null);
-                        setCreatedChallenge(null);
-                        navigateBack('/features');
-                      }}
+                      onClick={handleBackToFeaturesMain}
                       className="px-8 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs md:text-sm transition cursor-pointer shadow-lg shadow-amber-500/20"
                     >
                       العودة للمميزات الرئيسية
                     </button>
                   </div>
-                ) : activeChallengeRoom.participants[currentUser.id]?.isFinished ? (
+                ) : mySlot.isFinished ? (
                   <div className={`p-7 rounded-3xl border-2 text-center space-y-5 ${
                     isDarkMode ? 'bg-[#101726] border-amber-500/40' : 'bg-amber-50/70 border-amber-300'
                   }`}>
@@ -1736,7 +2456,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                         أحسنت! لقد أنهيت جميع أسئلة التحدي بنجاح
                       </h3>
                       <p className={`text-xs sm:text-sm ${mutedText}`}>
-                        نتيجتك المسجلة: {activeChallengeRoom.participants[currentUser.id]?.correctAnswers || 0} صحيحة و {activeChallengeRoom.participants[currentUser.id]?.wrongAnswers || 0} خاطئة
+                        نتيجتك المسجلة: {mySlot.correctAnswers || 0} صحيحة و {mySlot.wrongAnswers || 0} خاطئة (من أصل {myAnsweredCount} سؤال)
                       </p>
                     </div>
 
@@ -1772,101 +2492,583 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  /* Active Question Card */
-                  <div className={`p-6 sm:p-8 rounded-3xl border space-y-5 ${cardSurface}`}>
-                    <div className={`flex items-center justify-between text-xs pb-3 border-b ${
-                      isDarkMode ? 'border-slate-800' : 'border-slate-200'
-                    }`}>
-                      <span className="font-black text-blue-500 tabular-nums">
-                        سؤال {challengeCurrentQIdx + 1} من {activeQuestions.length}
-                      </span>
-                      <span className={`font-bold ${mutedText}`}>
-                        السؤال مشترك لكلا المتنافسين
-                      </span>
-                    </div>
+                  /* Active Question Card styled identically to actual platform exam systems (NimrExamSystem / BlueExamSystem / DefaultExamSystem) */
+                  (() => {
+                    const currentQ = activeQuestions[challengeCurrentQIdx];
+                    const challengeImg = extractQuestionImageUrl(currentQ);
+                    const isAnswered = challengeAnswers[challengeCurrentQIdx] !== undefined;
+                    const timerDisplay =
+                      roomIsTimed && challengeSecondsLeft !== null
+                        ? formatChallengeTimer(challengeSecondsLeft)
+                        : 'بدون وقت';
 
-                    <div className="text-sm sm:text-lg font-black leading-relaxed">
-                      {activeQuestions[challengeCurrentQIdx]?.questionText}
-                    </div>
-
-                    {(() => {
-                      const challengeImg = extractQuestionImageUrl(activeQuestions[challengeCurrentQIdx]);
-                      if (!challengeImg) return null;
+                    if (roomExamSystem === 'nimr') {
                       return (
-                        <div className={`max-h-72 overflow-hidden rounded-2xl border flex items-center justify-center p-2 ${subSurface}`}>
-                          <ExamQuestionImage
-                            src={challengeImg}
-                            alt="صورة السؤال"
-                            className="max-h-64 object-contain rounded-xl"
-                          />
+                        <div
+                          className={`rounded-2xl border overflow-hidden shadow-sm ${
+                            isDarkMode ? 'bg-[#111827] border-slate-700 text-slate-100' : 'bg-white border-[#CBD5E1] text-slate-800'
+                          }`}
+                        >
+                          {/* Nimr System Top Bar (h-12 #00796B) */}
+                          <header
+                            data-preserve-colors="true"
+                            className="h-12 bg-[#00796B] text-white px-4 flex items-center justify-between text-xs sm:text-sm font-bold gap-2"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="truncate">نظام نمر · تحدي الأصدقاء</span>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0 font-mono tabular-nums text-xs">
+                              <span>
+                                {roomIsTimed && challengeSecondsLeft !== null
+                                  ? `الوقت المتبقي: ${timerDisplay}`
+                                  : 'تدريب حر'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-[#005B4F] border border-white/25">
+                                {challengeCurrentQIdx + 1} / {activeQuestions.length}
+                              </span>
+                            </div>
+                          </header>
+
+                          {/* Nimr Toolbar & Question Number Strip */}
+                          <div
+                            className={`px-4 sm:px-6 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
+                              isDarkMode ? 'border-slate-800 bg-[#0b1120]/50' : 'border-[#E2E8F0] bg-[#F4F7F9]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                data-preserve-colors="true"
+                                className="inline-flex items-center rounded-full bg-[#00796B] text-white font-bold px-3.5 py-1 text-xs tabular-nums"
+                              >
+                                السؤال {challengeCurrentQIdx + 1}
+                              </span>
+                              <span
+                                data-preserve-colors={!isDarkMode ? 'true' : undefined}
+                                className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-bold border ${
+                                  isDarkMode
+                                    ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
+                                    : 'bg-[#E6F4EA] border-[#81C995] text-[#00796B]'
+                                }`}
+                              >
+                                نظام نمر
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {activeQuestions.slice(0, 12).map((_, qIdx) => {
+                                const isCurr = qIdx === challengeCurrentQIdx;
+                                const isAns = challengeAnswers[qIdx] !== undefined;
+                                return (
+                                  <button
+                                    key={qIdx}
+                                    type="button"
+                                    onClick={() => setChallengeCurrentQIdx(qIdx)}
+                                    data-preserve-colors={isCurr || isAns ? 'true' : undefined}
+                                    className={`w-6 h-6 rounded text-[11px] font-bold tabular-nums cursor-pointer flex items-center justify-center border ${
+                                      isCurr
+                                        ? 'bg-[#F97316] border-[#EA580C] text-white'
+                                        : isAns
+                                        ? 'bg-[#16A34A] border-[#15803D] text-white'
+                                        : isDarkMode
+                                        ? 'bg-slate-800 border-slate-600 text-slate-300'
+                                        : 'bg-white border-[#CBD5E1] text-[#64748B]'
+                                    }`}
+                                  >
+                                    {qIdx + 1}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="p-5 sm:p-7 space-y-4">
+                            <h3 className={`text-right font-bold text-base sm:text-lg leading-[1.65] ${
+                              isDarkMode ? 'text-slate-100' : 'text-slate-800'
+                            }`}>
+                              {currentQ?.questionText}
+                            </h3>
+
+                            {challengeImg && (
+                              <div className={`text-center my-2.5 border rounded-lg p-2 ${
+                                isDarkMode ? 'bg-slate-900/80 border-slate-700' : 'bg-white border-[#CBD5E1]'
+                              }`}>
+                                <ExamQuestionImage
+                                  src={challengeImg}
+                                  alt="صورة السؤال"
+                                  className="mx-auto rounded object-contain max-h-64"
+                                />
+                              </div>
+                            )}
+
+                            {/* Nimr Vertical Option Cards with Radio Circle + Letter */}
+                            <div className="space-y-3 my-4">
+                              {currentQ?.options?.map((opt, optIdx) => {
+                                const isSelected = challengeAnswers[challengeCurrentQIdx] === optIdx;
+                                const isCorrectChoice = currentQ?.correctOptionIndex === optIdx;
+                                const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
+
+                                let btnClasses = '';
+                                if (isAnswered) {
+                                  if (isSelected && isCorrectChoice) {
+                                    btnClasses = 'bg-emerald-600 border-emerald-500 text-white shadow-sm';
+                                  } else if (isSelected && !isCorrectChoice) {
+                                    btnClasses = 'bg-rose-600 border-rose-500 text-white shadow-sm';
+                                  } else if (isCorrectChoice) {
+                                    btnClasses = isDarkMode
+                                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
+                                      : 'bg-emerald-50 border-emerald-500 text-emerald-900';
+                                  } else {
+                                    btnClasses = isDarkMode
+                                      ? 'bg-slate-900/60 border-slate-800 text-slate-500 opacity-60'
+                                      : 'bg-slate-50 border-slate-200 text-slate-400 opacity-65';
+                                  }
+                                } else {
+                                  btnClasses = isDarkMode
+                                    ? 'bg-slate-900 border-slate-700 hover:border-teal-400/60 hover:bg-slate-800/80 text-slate-100'
+                                    : 'bg-white border-[#CBD5E1] hover:border-[#00796B] hover:bg-[#F0FDFA] text-slate-800';
+                                }
+
+                                return (
+                                  <button
+                                    key={optIdx}
+                                    type="button"
+                                    disabled={isAnswered || isSubmittingChallengeAnswer}
+                                    onClick={() => handleAnswerChallengeQuestion(optIdx)}
+                                    className={`w-full rounded-lg border min-h-[52px] px-4 py-3 text-right flex items-center gap-3 cursor-pointer transition disabled:cursor-not-allowed ${btnClasses}`}
+                                  >
+                                    <span className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                      isSelected
+                                        ? 'border-white bg-white/30'
+                                        : isDarkMode ? 'border-slate-500 bg-slate-800' : 'border-[#94A3B8] bg-white'
+                                    }`}>
+                                      {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                                    </span>
+                                    <span className="font-black shrink-0">{letter})</span>
+                                    <span className="font-bold leading-snug text-right flex-1 text-xs sm:text-sm">{opt}</span>
+                                    {isAnswered && (
+                                      <span className="font-black text-sm">{isCorrectChoice ? '✓' : isSelected ? '✕' : ''}</span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {isAnswered && currentQ?.explanation && (
+                              <div className={`p-4 rounded-lg border text-xs leading-relaxed ${
+                                isDarkMode ? 'bg-teal-950/30 border-teal-500/30 text-teal-200' : 'bg-[#F0FDFA] border-[#81C995] text-[#005B4F]'
+                              }`}>
+                                <strong>التوضيح: </strong>{currentQ.explanation}
+                              </div>
+                            )}
+
+                            {/* Nimr Bottom Nav */}
+                            <div className={`flex items-center justify-between gap-2 pt-3 border-t ${
+                              isDarkMode ? 'border-slate-800' : 'border-[#E2E8F0]'
+                            }`}>
+                              <button
+                                type="button"
+                                disabled={challengeCurrentQIdx === 0}
+                                onClick={() => setChallengeCurrentQIdx((i) => Math.max(0, i - 1))}
+                                className={`px-4 py-2 rounded-lg text-xs font-bold border disabled:opacity-45 cursor-pointer ${
+                                  isDarkMode ? 'bg-slate-800 text-slate-200 border-slate-700' : 'bg-[#F1F5F9] text-[#64748B] border-[#CBD5E1]'
+                                }`}
+                              >
+                                السؤال السابق
+                              </button>
+                              {challengeCurrentQIdx < activeQuestions.length - 1 ? (
+                                <button
+                                  type="button"
+                                  data-preserve-colors="true"
+                                  onClick={() => setChallengeCurrentQIdx((i) => Math.min(activeQuestions.length - 1, i + 1))}
+                                  className="px-4 py-2 rounded-lg bg-[#00796B] hover:bg-[#00695C] text-white text-xs font-bold cursor-pointer"
+                                >
+                                  التالي ←
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={handleForceFinishChallenge}
+                                  className="px-4 py-2 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold cursor-pointer"
+                                >
+                                  إنهاء التحدي
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       );
-                    })()}
+                    }
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                      {activeQuestions[challengeCurrentQIdx]?.options?.map((opt, optIdx) => {
-                        const isAnswered = challengeAnswers[challengeCurrentQIdx] !== undefined;
-                        const isSelected = challengeAnswers[challengeCurrentQIdx] === optIdx;
-                        const isCorrectChoice = activeQuestions[challengeCurrentQIdx]?.correctOptionIndex === optIdx;
-
-                        let buttonStyle = '';
-                        if (isAnswered) {
-                          if (isSelected && isCorrectChoice) {
-                            buttonStyle = 'bg-emerald-600 text-white border-emerald-500 shadow-md';
-                          } else if (isSelected && !isCorrectChoice) {
-                            buttonStyle = 'bg-rose-600 text-white border-rose-500 shadow-md';
-                          } else if (isCorrectChoice) {
-                            buttonStyle = isDarkMode
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/60'
-                              : 'bg-emerald-100 text-emerald-800 border-emerald-400';
-                          } else {
-                            buttonStyle = isDarkMode
-                              ? 'bg-slate-950/60 border-slate-800 text-slate-500 opacity-60'
-                              : 'bg-slate-100 border-slate-200 text-slate-500 opacity-60';
-                          }
-                        } else {
-                          buttonStyle = isDarkMode
-                            ? 'bg-slate-800/80 hover:bg-slate-800 hover:border-amber-400 border-slate-700 text-slate-100'
-                            : 'bg-slate-50 hover:bg-amber-50/60 hover:border-amber-400 border-slate-200 text-slate-900';
-                        }
-
-                        return (
-                          <button
-                            key={optIdx}
-                            type="button"
-                            disabled={isAnswered || isSubmittingChallengeAnswer}
-                            onClick={() => handleAnswerChallengeQuestion(optIdx)}
-                            className={`p-4 rounded-2xl border text-right text-xs sm:text-sm font-bold transition flex items-center justify-between cursor-pointer disabled:cursor-not-allowed ${buttonStyle}`}
+                    if (roomExamSystem === 'blue') {
+                      return (
+                        <div
+                          className={`rounded-xl border overflow-hidden shadow-sm ${
+                            isDarkMode ? 'bg-[#0f172a] border-[#1b4f72] text-slate-100' : 'bg-white border-[#005A8C] text-slate-900'
+                          }`}
+                        >
+                          {/* Blue System Primary Bar (#005A8C / #0f354f) */}
+                          <header
+                            data-preserve-colors="true"
+                            className={`text-white flex justify-between items-center gap-2 px-4 h-12 border-b border-white/20 ${
+                              isDarkMode ? 'bg-[#0f354f]' : 'bg-[#005A8C]'
+                            }`}
                           >
-                            <div className="flex items-center gap-2.5">
-                              <span className={`w-7 h-7 rounded-lg text-xs flex items-center justify-center font-black ${
-                                isSelected ? 'bg-white/20 text-white' : isDarkMode ? 'bg-slate-700 text-slate-200' : 'bg-slate-200 text-slate-800'
-                              }`}>
-                                {optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د'}
-                              </span>
-                              <span>{opt}</span>
+                            <div className="flex items-center gap-3 text-xs sm:text-sm font-medium font-mono tabular-nums">
+                              <span>⏱ {roomIsTimed ? `الوقت المتبقي ${timerDisplay}` : 'حر'}</span>
+                              <span>{challengeCurrentQIdx + 1} من {activeQuestions.length}</span>
                             </div>
-                            {isAnswered && (
-                              <span className="font-black">
-                                {isCorrectChoice ? '✓' : isSelected ? '✕' : ''}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
+                            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold truncate">
+                              <span className="text-[#ffeb3b]">⚡</span>
+                              <span className="truncate">النظام الأزرق - {currentUser.name}</span>
+                            </div>
+                          </header>
 
-                    {challengeAnswers[challengeCurrentQIdx] !== undefined && activeQuestions[challengeCurrentQIdx]?.explanation && (
-                      <div className={`p-4 rounded-2xl border text-xs leading-relaxed ${
-                        isDarkMode ? 'bg-amber-500/10 border-amber-500/25 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-900'
-                      }`}>
-                        <strong>التوضيح: </strong>{activeQuestions[challengeCurrentQIdx]?.explanation}
+                          {/* Blue System Sub-Bar */}
+                          <div
+                            data-preserve-colors="true"
+                            className={`border-t border-white/20 flex items-center justify-between h-9 px-3 text-xs text-white ${
+                              isDarkMode ? 'bg-[#0c2d44]' : 'bg-[#005A8C]'
+                            }`}
+                          >
+                            <span className="font-bold text-white/90">محاكي القياس — تحدي الأصدقاء</span>
+                            <button
+                              type="button"
+                              onClick={handleForceFinishChallenge}
+                              className="px-2.5 py-1 rounded text-[#ffeb3b] font-bold hover:bg-white/10 cursor-pointer flex items-center gap-1"
+                            >
+                              <span>إنهاء التحدي</span>
+                            </button>
+                          </div>
+
+                          {/* Blue System Split Content */}
+                          <div className={`grid grid-cols-1 md:grid-cols-12 ${isDarkMode ? 'bg-[#111827]' : 'bg-white'}`}>
+                            <div className="md:col-span-9 p-5 sm:p-8 space-y-5">
+                              <h2 className={`font-bold text-base sm:text-xl leading-relaxed ${
+                                isDarkMode ? 'text-sky-300' : 'text-[#4a148c]'
+                              }`}>
+                                {currentQ?.questionText}
+                              </h2>
+
+                              {challengeImg && (
+                                <div className={`border rounded-lg p-2 max-w-md ${
+                                  isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-200'
+                                }`}>
+                                  <ExamQuestionImage
+                                    src={challengeImg}
+                                    alt="صورة السؤال"
+                                    className="mx-auto rounded object-contain max-h-60"
+                                  />
+                                </div>
+                              )}
+
+                              {/* Blue Classic Radio Option Rows */}
+                              <div className="flex flex-col gap-3">
+                                {currentQ?.options?.map((opt, optIdx) => {
+                                  const isSelected = challengeAnswers[challengeCurrentQIdx] === optIdx;
+                                  const isCorrectChoice = currentQ?.correctOptionIndex === optIdx;
+
+                                  let rowStyle = '';
+                                  if (isAnswered) {
+                                    if (isSelected && isCorrectChoice) {
+                                      rowStyle = 'bg-emerald-600 border-emerald-500 text-white';
+                                    } else if (isSelected && !isCorrectChoice) {
+                                      rowStyle = 'bg-rose-600 border-rose-500 text-white';
+                                    } else if (isCorrectChoice) {
+                                      rowStyle = isDarkMode
+                                        ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
+                                        : 'bg-emerald-50 border-emerald-500 text-emerald-900';
+                                    } else {
+                                      rowStyle = isDarkMode
+                                        ? 'bg-slate-900/50 border-slate-800 text-slate-500 opacity-60'
+                                        : 'bg-slate-50 border-slate-200 text-slate-400 opacity-65';
+                                    }
+                                  } else {
+                                    rowStyle = isDarkMode
+                                      ? 'bg-slate-900/70 border-slate-700 hover:border-sky-400 text-slate-100'
+                                      : 'bg-white border-slate-200 hover:bg-[#f0f8ff] hover:border-[#005A8C] text-[#2c2c2c]';
+                                  }
+
+                                  return (
+                                    <button
+                                      key={optIdx}
+                                      type="button"
+                                      disabled={isAnswered || isSubmittingChallengeAnswer}
+                                      onClick={() => handleAnswerChallengeQuestion(optIdx)}
+                                      className={`rounded-xl px-4 py-3 border flex items-center justify-between cursor-pointer text-right transition disabled:cursor-not-allowed ${rowStyle}`}
+                                    >
+                                      <span className="text-sm sm:text-base font-medium leading-relaxed">{opt}</span>
+                                      <div className="flex items-center gap-2 shrink-0 mr-3">
+                                        {isAnswered && (
+                                          <span className="font-black text-sm">
+                                            {isCorrectChoice ? '✓' : isSelected ? '✕' : ''}
+                                          </span>
+                                        )}
+                                        <span className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                                          isSelected
+                                            ? 'border-white bg-[#005A8C]'
+                                            : isDarkMode ? 'border-slate-500' : 'border-[#005A8C]/60'
+                                        }`}>
+                                          {isSelected && <span className="w-2 h-2 rounded-full bg-white" />}
+                                        </span>
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {isAnswered && currentQ?.explanation && (
+                                <div className={`p-4 rounded-xl border text-xs leading-relaxed ${
+                                  isDarkMode ? 'bg-sky-950/30 border-sky-500/30 text-sky-200' : 'bg-[#f0f8ff] border-[#005A8C]/30 text-[#005A8C]'
+                                }`}>
+                                  <strong>التوضيح: </strong>{currentQ.explanation}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Iconic Blue Divider Panel */}
+                            <div className={`hidden md:flex md:col-span-3 flex-col justify-between p-4 border-r-[10px] ${
+                              isDarkMode ? 'bg-[#0f172a] border-[#1b4f72]' : 'bg-slate-50/50 border-[#005A8C]'
+                            }`}>
+                              <div className="space-y-2 text-xs">
+                                <div className="font-black text-sky-500">خريطة التحدي</div>
+                                <div className="grid grid-cols-4 gap-1.5">
+                                  {activeQuestions.map((_, qIdx) => (
+                                    <button
+                                      key={qIdx}
+                                      type="button"
+                                      onClick={() => setChallengeCurrentQIdx(qIdx)}
+                                      className={`h-7 rounded text-[11px] font-bold cursor-pointer border ${
+                                        qIdx === challengeCurrentQIdx
+                                          ? 'bg-[#005A8C] text-white border-[#005A8C]'
+                                          : challengeAnswers[qIdx] !== undefined
+                                          ? 'bg-emerald-600/20 text-emerald-500 border-emerald-500/40'
+                                          : isDarkMode ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-white border-slate-300 text-slate-700'
+                                      }`}
+                                    >
+                                      {qIdx + 1}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Blue Bottom Control Bar */}
+                          <footer
+                            data-preserve-colors="true"
+                            className={`h-11 flex items-center justify-between px-4 text-xs font-bold text-white ${
+                              isDarkMode ? 'bg-[#0f354f] border-t border-sky-500/25' : 'bg-[#005A8C]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={challengeCurrentQIdx === 0}
+                              onClick={() => setChallengeCurrentQIdx((i) => Math.max(0, i - 1))}
+                              className="px-3 py-1.5 rounded hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                            >
+                              → السابق
+                            </button>
+                            {challengeCurrentQIdx < activeQuestions.length - 1 ? (
+                              <button
+                                type="button"
+                                onClick={() => setChallengeCurrentQIdx((i) => Math.min(activeQuestions.length - 1, i + 1))}
+                                className="px-3 py-1.5 rounded hover:bg-white/10 cursor-pointer"
+                              >
+                                التالي ←
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={handleForceFinishChallenge}
+                                className="px-3 py-1.5 rounded text-[#ffeb3b] hover:bg-white/10 cursor-pointer"
+                              >
+                                إنهاء التحدي ✓
+                              </button>
+                            )}
+                          </footer>
+                        </div>
+                      );
+                    }
+
+                    // Default / Standard System ('standard' -> النظام العادي matching DefaultExamSystem)
+                    return (
+                      <div
+                        className={`rounded-2xl border overflow-hidden shadow-sm ${
+                          isDarkMode ? 'bg-[#111927] border-slate-800/90 text-slate-100' : 'bg-white border-slate-200/90 text-slate-900'
+                        }`}
+                      >
+                        {/* Studio Command Header */}
+                        <div
+                          className={`px-4 sm:px-6 py-3 border-b flex items-center justify-between gap-2 flex-wrap ${
+                            isDarkMode ? 'border-slate-800/80 bg-[#0f1624]' : 'border-slate-200 bg-slate-50/80'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-3 py-1 rounded-lg text-xs font-black tabular-nums border ${
+                                isDarkMode
+                                  ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
+                                  : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                              }`}
+                            >
+                              السؤال {challengeCurrentQIdx + 1} من {activeQuestions.length}
+                            </span>
+                            <span className="text-[11px] font-bold text-indigo-500">النظام العادي</span>
+                          </div>
+                          <span className="text-xs font-mono font-black tabular-nums text-indigo-400">
+                            {roomIsTimed && challengeSecondsLeft !== null ? timerDisplay : 'تدريب مفتوح'}
+                          </span>
+                        </div>
+
+                        {/* Hairline Indigo Progress Bar */}
+                        <div className={`h-[3px] w-full ${isDarkMode ? 'bg-slate-800/70' : 'bg-slate-200/70'}`}>
+                          <div
+                            className="h-full bg-indigo-500 transition-all duration-300"
+                            style={{
+                              width: `${Math.round(((challengeCurrentQIdx + 1) / Math.max(1, activeQuestions.length)) * 100)}%`,
+                            }}
+                          />
+                        </div>
+
+                        <div className="p-5 sm:p-8 space-y-6">
+                          {/* Editorial Question Paper Box */}
+                          <div
+                            className={`p-5 sm:p-6 rounded-2xl border ${
+                              isDarkMode ? 'bg-[#161f30] border-slate-800/90 text-white' : 'bg-[#fafbfd] border-slate-200/85 text-slate-950'
+                            }`}
+                          >
+                            <h2 className="text-sm sm:text-lg font-bold leading-[1.85]">
+                              {currentQ?.questionText}
+                            </h2>
+                          </div>
+
+                          {challengeImg && (
+                            <div
+                              className={`rounded-2xl border overflow-hidden text-center p-3 ${
+                                isDarkMode ? 'bg-[#0b101b] border-slate-800' : 'bg-slate-50 border-slate-200'
+                              }`}
+                            >
+                              <ExamQuestionImage
+                                src={challengeImg}
+                                alt="صورة السؤال"
+                                className="mx-auto object-contain rounded-xl max-h-72"
+                              />
+                            </div>
+                          )}
+
+                          {/* Studio Option Cards */}
+                          <div className="space-y-2.5">
+                            {currentQ?.options?.map((opt, optIdx) => {
+                              const isSelected = challengeAnswers[challengeCurrentQIdx] === optIdx;
+                              const isCorrectChoice = currentQ?.correctOptionIndex === optIdx;
+                              const letter = optIdx === 0 ? 'أ' : optIdx === 1 ? 'ب' : optIdx === 2 ? 'ج' : 'د';
+
+                              let studioBtnStyle = '';
+                              if (isAnswered) {
+                                if (isSelected && isCorrectChoice) {
+                                  studioBtnStyle = 'bg-emerald-600 text-white border-emerald-500 shadow-sm';
+                                } else if (isSelected && !isCorrectChoice) {
+                                  studioBtnStyle = 'bg-rose-600 text-white border-rose-500 shadow-sm';
+                                } else if (isCorrectChoice) {
+                                  studioBtnStyle = isDarkMode
+                                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
+                                    : 'bg-emerald-50 border-emerald-500 text-emerald-900';
+                                } else {
+                                  studioBtnStyle = isDarkMode
+                                    ? 'bg-[#161f30]/50 border-slate-800 text-slate-500 opacity-60'
+                                    : 'bg-slate-50 border-slate-200 text-slate-400 opacity-65';
+                                }
+                              } else {
+                                studioBtnStyle = isDarkMode
+                                  ? 'bg-[#161f30]/75 border-slate-800 text-slate-200 hover:bg-[#1c273c] hover:border-indigo-400'
+                                  : 'bg-white border-slate-200/90 text-slate-900 hover:bg-slate-50 hover:border-indigo-300';
+                              }
+
+                              return (
+                                <button
+                                  key={optIdx}
+                                  type="button"
+                                  disabled={isAnswered || isSubmittingChallengeAnswer}
+                                  onClick={() => handleAnswerChallengeQuestion(optIdx)}
+                                  className={`w-full text-right px-4 py-3.5 sm:px-5 sm:py-4 rounded-2xl border flex items-center justify-between gap-3 transition-all duration-150 cursor-pointer disabled:cursor-not-allowed ${studioBtnStyle}`}
+                                >
+                                  <div className="flex items-center gap-3.5 min-w-0">
+                                    <span
+                                      className={`w-9 h-9 rounded-xl flex items-center justify-center text-sm font-black shrink-0 border ${
+                                        isSelected
+                                          ? 'bg-white/20 border-white/30 text-white'
+                                          : isDarkMode
+                                          ? 'bg-[#1e293e] border-slate-700 text-slate-300'
+                                          : 'bg-slate-100 border-slate-200 text-slate-700'
+                                      }`}
+                                    >
+                                      {letter}
+                                    </span>
+                                    <span className="font-semibold leading-relaxed text-xs sm:text-sm">{opt}</span>
+                                  </div>
+                                  {isAnswered && (
+                                    <span className="font-black text-sm shrink-0">
+                                      {isCorrectChoice ? '✓' : isSelected ? '✕' : ''}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {isAnswered && currentQ?.explanation && (
+                            <div
+                              className={`p-4 rounded-2xl border text-xs leading-relaxed ${
+                                isDarkMode
+                                  ? 'bg-indigo-500/10 border-indigo-500/25 text-indigo-200'
+                                  : 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                              }`}
+                            >
+                              <strong>التوضيح: </strong>{currentQ.explanation}
+                            </div>
+                          )}
+
+                          <div
+                            className={`flex items-center justify-between gap-2 pt-3 border-t ${
+                              isDarkMode ? 'border-slate-800/80' : 'border-slate-200'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={challengeCurrentQIdx === 0}
+                              onClick={() => setChallengeCurrentQIdx((i) => Math.max(0, i - 1))}
+                              className={`px-4 py-2 rounded-xl border text-xs font-bold disabled:opacity-40 cursor-pointer ${
+                                isDarkMode ? 'bg-[#172032] border-slate-700 text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-800'
+                              }`}
+                            >
+                              السابق
+                            </button>
+                            {challengeCurrentQIdx < activeQuestions.length - 1 ? (
+                              <button
+                                type="button"
+                                onClick={() => setChallengeCurrentQIdx((i) => Math.min(activeQuestions.length - 1, i + 1))}
+                                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
+                              >
+                                التالي ←
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={handleForceFinishChallenge}
+                                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                              >
+                                إنهاء ومراجعة ✓
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()
                 )}
               </div>
-            ) : createdChallenge ? (
+              );
+            })() : createdChallenge ? (
               /* Waiting Room for Host */
               <div className={`max-w-2xl mx-auto p-7 rounded-3xl border-2 text-center space-y-6 ${
                 isDarkMode ? 'bg-[#101726] border-amber-500/40' : 'bg-white border-amber-300 shadow-sm'
@@ -1878,8 +3080,16 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 <div className="space-y-1.5">
                   <h4 className="text-xl font-black text-amber-500">تم إنشاء غرفة التحدي بنجاح</h4>
                   <p className={`text-xs sm:text-sm ${mutedText}`}>
-                    شارك هذا الرمز مع صديقك، وبمجرد دخوله سيبدأ التحدي بينكما فوراً:
+                    شارك هذا الرمز مع صديقك، وبمجرد دخوله سيبدأ التحدي بينكما فوراً بنفس الإعدادات:
                   </p>
+                  <div className="flex items-center justify-center gap-2 pt-1 flex-wrap text-[11px] font-black">
+                    <span className={`px-3 py-1 rounded-xl border ${subSurface}`}>
+                      الوقت: {createdChallenge.isTimed !== false ? 'بوقت' : 'بدون وقت'}
+                    </span>
+                    <span className={`px-3 py-1 rounded-xl border ${subSurface}`}>
+                      النظام: {createdChallenge.examSystem === 'blue' ? 'النظام الأزرق' : createdChallenge.examSystem === 'standard' ? 'النظام العادي' : 'نظام نمر'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className={`p-5 rounded-3xl border-2 max-w-md mx-auto space-y-4 ${subSurface}`}>
@@ -1944,6 +3154,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        lastSeenOpponentStatsRef.current = null;
+                        setOpponentProgressNotice('');
                         setChallengeCurrentQIdx(0);
                         setChallengeAnswers(createdChallenge.participants?.[currentUser.id]?.answers || {});
                         setActiveChallengeRoom({ ...createdChallenge, status: 'active' });
@@ -2000,12 +3212,157 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                       <div>
                         <h4 className="text-base sm:text-lg font-black text-amber-500">إعدادات إنشاء التحدي</h4>
                         <p className={`text-xs mt-1 ${mutedText}`}>
-                          اختر عدد الاختبارات وطريقة انتقاء الأسئلة لبدء التحدي.
+                          حدّد نظام الوقت ونظام الاختبار وعدد الاختبارات لبدء التحدي بينكما بنفس الإعدادات.
                         </p>
                       </div>
 
+                      {/* 1. Timing Mode: Timed vs Untimed */}
                       <div className="space-y-2.5">
-                        <label className="text-xs font-black block">عدد الاختبارات بالتحدي:</label>
+                        <label className="text-xs font-black block">1. نظام الوقت:</label>
+                        <div className="grid grid-cols-2 gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setChallengeIsTimed(true)}
+                            className={`p-3.5 rounded-2xl border text-right transition cursor-pointer ${
+                              challengeIsTimed
+                                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-md shadow-amber-500/20'
+                                : isDarkMode
+                                ? 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                                : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 text-xs sm:text-sm font-black">
+                              <Clock className="w-4 h-4 shrink-0" />
+                              <span>بوقت</span>
+                            </div>
+                            <p className={`text-[11px] mt-1 font-bold ${challengeIsTimed ? 'text-slate-900/80' : mutedText}`}>
+                              مؤقت تنازلي موحّد لكلا المتنافسين
+                            </p>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setChallengeIsTimed(false)}
+                            className={`p-3.5 rounded-2xl border text-right transition cursor-pointer ${
+                              !challengeIsTimed
+                                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-md shadow-amber-500/20'
+                                : isDarkMode
+                                ? 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                                : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 text-xs sm:text-sm font-black">
+                              <Sparkles className="w-4 h-4 shrink-0" />
+                              <span>بدون وقت</span>
+                            </div>
+                            <p className={`text-[11px] mt-1 font-bold ${!challengeIsTimed ? 'text-slate-900/80' : mutedText}`}>
+                              حل مريح وهادئ بدون عداد وقت
+                            </p>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 2. Exam System: Nimr / Blue / Standard (Actual Platform Systems) */}
+                      <div className={`space-y-2.5 pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                        <label className="text-xs font-black block">2. نظام الاختبار:</label>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setChallengeExamSystem('nimr')}
+                            className={`p-3.5 rounded-2xl border text-right transition cursor-pointer flex flex-col gap-2 ${
+                              challengeExamSystem === 'nimr'
+                                ? 'bg-[#00796B] text-white border-[#00A59A] shadow-md shadow-teal-600/25 ring-2 ring-[#00A59A]/40'
+                                : isDarkMode
+                                ? 'bg-slate-950 text-slate-200 border-slate-800 hover:bg-slate-900 hover:border-[#00796B]/60'
+                                : 'bg-slate-50 text-slate-900 border-slate-300 hover:bg-teal-50/40 hover:border-[#00796B]/60'
+                            }`}
+                          >
+                            <div className="w-full h-12 rounded-lg border border-black/15 overflow-hidden bg-white/95 p-1 flex flex-col gap-1" aria-hidden="true">
+                              <div className="h-2 w-full rounded bg-[#00796B]" />
+                              <div className="flex-1 flex gap-1">
+                                <div className="w-1/3 rounded bg-slate-100 border border-slate-200 grid grid-cols-2 gap-0.5 p-0.5">
+                                  <span className="rounded-[1px] bg-[#F97316]" />
+                                  <span className="rounded-[1px] bg-[#16A34A]" />
+                                </div>
+                                <div className="flex-1 rounded bg-teal-50 border border-[#00796B]/30" />
+                              </div>
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black">
+                                <Award className="w-4 h-4 shrink-0" />
+                                <span>نظام نمر</span>
+                              </div>
+                              <div className={`text-[10px] mt-0.5 font-bold ${challengeExamSystem === 'nimr' ? 'text-teal-50' : mutedText}`}>
+                                محاكي نمر التفاعلي
+                              </div>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setChallengeExamSystem('blue')}
+                            className={`p-3.5 rounded-2xl border text-right transition cursor-pointer flex flex-col gap-2 ${
+                              challengeExamSystem === 'blue'
+                                ? 'bg-[#005A8C] text-white border-sky-400 shadow-md shadow-sky-700/25 ring-2 ring-sky-400/40'
+                                : isDarkMode
+                                ? 'bg-slate-950 text-slate-200 border-slate-800 hover:bg-slate-900 hover:border-[#005A8C]/70'
+                                : 'bg-slate-50 text-slate-900 border-slate-300 hover:bg-sky-50/40 hover:border-[#005A8C]/70'
+                            }`}
+                          >
+                            <div className="w-full h-12 rounded-lg border border-black/15 overflow-hidden bg-white/95 p-1 flex flex-col gap-1" aria-hidden="true">
+                              <div className="h-2 w-full rounded bg-[#005A8C]" />
+                              <div className="flex-1 grid grid-cols-2 rounded border border-[#005A8C]/35 overflow-hidden">
+                                <div className="bg-sky-50/70 p-0.5 space-y-0.5">
+                                  <div className="h-1 w-4/5 rounded bg-[#005A8C]/50" />
+                                  <div className="h-1 w-2/3 rounded bg-slate-300" />
+                                </div>
+                                <div className="border-r-2 border-[#005A8C] bg-white" />
+                              </div>
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black">
+                                <Layers className="w-4 h-4 shrink-0" />
+                                <span>النظام الأزرق</span>
+                              </div>
+                              <div className={`text-[10px] mt-0.5 font-bold ${challengeExamSystem === 'blue' ? 'text-sky-100' : mutedText}`}>
+                                محاكي قياس المحوسب
+                              </div>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setChallengeExamSystem('standard')}
+                            className={`p-3.5 rounded-2xl border text-right transition cursor-pointer flex flex-col gap-2 ${
+                              challengeExamSystem === 'standard'
+                                ? 'bg-indigo-600 text-white border-indigo-400 shadow-md shadow-indigo-600/25 ring-2 ring-indigo-400/40'
+                                : isDarkMode
+                                ? 'bg-slate-950 text-slate-200 border-slate-800 hover:bg-slate-900 hover:border-indigo-500/60'
+                                : 'bg-slate-50 text-slate-900 border-slate-300 hover:bg-indigo-50/40 hover:border-indigo-500/60'
+                            }`}
+                          >
+                            <div className="w-full h-12 rounded-lg border border-black/15 overflow-hidden bg-white/95 p-1 flex flex-col gap-1" aria-hidden="true">
+                              <div className="h-1.5 w-full rounded bg-indigo-500/70" />
+                              <div className="flex-1 flex gap-1">
+                                <div className="flex-1 rounded bg-slate-100 border border-slate-200" />
+                                <div className="w-1/3 rounded bg-indigo-100 border border-indigo-300" />
+                              </div>
+                            </div>
+                            <div>
+                              <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black">
+                                <FileCheck className="w-4 h-4 shrink-0" />
+                                <span>النظام العادي</span>
+                              </div>
+                              <div className={`text-[10px] mt-0.5 font-bold ${challengeExamSystem === 'standard' ? 'text-indigo-100' : mutedText}`}>
+                                استوديو المنصة الافتراضي
+                              </div>
+                            </div>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className={`space-y-2.5 pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
+                        <label className="text-xs font-black block">3. عدد الاختبارات بالتحدي:</label>
                         <div className="grid grid-cols-5 gap-2">
                           {[1, 3, 5, 7, 10].map((num) => (
                             <button
@@ -2025,7 +3382,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                       </div>
 
                       <div className={`space-y-2.5 pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
-                        <label className="text-xs font-black block">طريقة اختيار الاختبارات:</label>
+                        <label className="text-xs font-black block">4. طريقة اختيار الاختبارات:</label>
                         <div className="grid grid-cols-2 gap-3">
                           <button
                             type="button"
@@ -2153,6 +3510,22 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                       </h5>
                       <div className="space-y-3 text-xs">
                         <div className={`p-3.5 rounded-2xl border flex items-center justify-between ${subSurface}`}>
+                          <span className={`font-bold ${mutedText}`}>نظام الوقت:</span>
+                          <span className="font-black text-amber-500">
+                            {challengeIsTimed ? 'بوقت (مؤقت تنازلي)' : 'بدون وقت (مفتوح)'}
+                          </span>
+                        </div>
+                        <div className={`p-3.5 rounded-2xl border flex items-center justify-between ${subSurface}`}>
+                          <span className={`font-bold ${mutedText}`}>نظام الاختبار:</span>
+                          <span className="font-black text-sky-500">
+                            {challengeExamSystem === 'nimr'
+                              ? 'نظام نمر'
+                              : challengeExamSystem === 'blue'
+                              ? 'النظام الأزرق'
+                              : 'النظام العادي'}
+                          </span>
+                        </div>
+                        <div className={`p-3.5 rounded-2xl border flex items-center justify-between ${subSurface}`}>
                           <span className={`font-bold ${mutedText}`}>عدد الاختبارات:</span>
                           <span className="font-black text-amber-500 tabular-nums">{challengeExamCount}</span>
                         </div>
@@ -2237,7 +3610,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             resources={allPlatformResources || resources}
             contentItems={allPlatformContentItems || contentItems}
             courseId={courseId}
-            onBackToFeatures={() => navigateBack('/features')}
+            onBackToFeatures={handleBackToFeaturesMain}
           />
         )}
       </main>
@@ -2251,7 +3624,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         <span>منصة أقسام رعد التعليمية</span>
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleCloseFeaturesModal}
           className={`px-5 py-2 rounded-xl font-bold transition cursor-pointer ${
             isDarkMode ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-slate-900 hover:bg-slate-800 text-white'
           }`}

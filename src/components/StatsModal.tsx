@@ -143,13 +143,14 @@ export const StatsModal: React.FC<StatsModalProps> = ({
     return (propsItems && propsItems.length > 0 ? propsItems : dbItems) || [];
   }, [propsItems, dbItems]);
 
-  // Effective watched video IDs
+  // Effective watched video IDs (explicit watchedVideoStates[id] === false always excluded)
   const effectiveWatchedVideoIds = useMemo(() => {
-    if (propsWatchedVideoIds && propsWatchedVideoIds.length > 0) {
-      return propsWatchedVideoIds;
+    const states = currentUser.watchedVideoStates || {};
+    if (Array.isArray(propsWatchedVideoIds)) {
+      return propsWatchedVideoIds.filter((id) => states[id] !== false);
     }
-    return currentUser.watchedVideoIds || [];
-  }, [propsWatchedVideoIds, currentUser.watchedVideoIds]);
+    return (currentUser.watchedVideoIds || []).filter((id) => states[id] !== false);
+  }, [propsWatchedVideoIds, currentUser.watchedVideoIds, currentUser.watchedVideoStates]);
 
   // 1. Video Statistics Calculation
   const allVideos = useMemo(() => {

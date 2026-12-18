@@ -174,6 +174,10 @@ export default async function handler(req: any, res: any) {
       telegramPhotoUrl: telegramPhotoUrl || user?.telegramPhotoUrl || '',
       chatId: tgIdStr,
       enrolledCourseIds: incomingEnrollments,
+      watchedVideoStates:
+        user?.watchedVideoStates && typeof user.watchedVideoStates === 'object'
+          ? user.watchedVideoStates
+          : undefined,
     });
 
     if (resolved.blocked) {

@@ -411,6 +411,62 @@ function normalizeStringIds(ids: unknown): string[] {
   return Array.from(clean);
 }
 
+function normalizeWatchedStatesMap(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const id = String(k || '').trim();
+    if (!id) continue;
+    if (typeof v === 'boolean') {
+      result[id] = v;
+    }
+  }
+  return result;
+}
+
+/**
+ * Merges watched video IDs and explicit `{ [videoId]: true | false }` watch states.
+ * Explicit `false` entries ALWAYS exclude that videoId from watchedVideoIds, preventing
+ * old backups or arrays from resurrecting unwatched videos.
+ */
+export function mergeWatchedVideoStatesAndIds(params: {
+  primaryIds?: unknown;
+  primaryStates?: unknown;
+  secondaryIds?: unknown;
+  secondaryStates?: unknown;
+  preferPrimary?: boolean;
+}): { watchedVideoStates: Record<string, boolean>; watchedVideoIds: string[] } {
+  const preferPrimary = params.preferPrimary !== false;
+  const pIds = normalizeStringIds(params.primaryIds);
+  const sIds = normalizeStringIds(params.secondaryIds);
+  const pStates = normalizeWatchedStatesMap(params.primaryStates);
+  const sStates = normalizeWatchedStatesMap(params.secondaryStates);
+
+  const mergedStates: Record<string, boolean> = preferPrimary
+    ? { ...sStates, ...pStates }
+    : { ...pStates, ...sStates };
+
+  const idSet = new Set<string>([...sIds, ...pIds]);
+  for (const [vid, state] of Object.entries(mergedStates)) {
+    if (state === true) {
+      idSet.add(vid);
+    } else if (state === false) {
+      idSet.delete(vid);
+    }
+  }
+
+  for (const vid of idSet) {
+    if (mergedStates[vid] !== true) {
+      mergedStates[vid] = true;
+    }
+  }
+
+  return {
+    watchedVideoStates: mergedStates,
+    watchedVideoIds: Array.from(idSet),
+  };
+}
+
 function normalizeCourseIds(ids: unknown): string[] {
   return normalizeStringIds(ids);
 }
@@ -593,10 +649,14 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
   const localUpdatedMs = parseTimestampMs((backup as any).updatedAt);
   const localIsNewer = localUpdatedMs > remoteUpdatedMs;
 
-  const combinedWatched = normalizeStringIds([
-    ...normalizeStringIds(user.watchedVideoIds),
-    ...normalizeStringIds(backup.watchedVideoIds),
-  ]);
+  const { watchedVideoStates: mergedWatchedStates, watchedVideoIds: combinedWatched } =
+    mergeWatchedVideoStatesAndIds({
+      primaryIds: user.watchedVideoIds,
+      primaryStates: user.watchedVideoStates,
+      secondaryIds: backup.watchedVideoIds,
+      secondaryStates: backup.watchedVideoStates,
+      preferPrimary: !localIsNewer,
+    });
   const combinedPassed = normalizeStringIds([
     ...normalizeStringIds(user.passedLessonIds),
     ...normalizeStringIds(backup.passedLessonIds),
@@ -710,6 +770,7 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
     ...user,
     enrolledCourseIds: combinedCourses,
     watchedVideoIds: combinedWatched,
+    watchedVideoStates: mergedWatchedStates,
     passedLessonIds: combinedPassed,
     unlockedLessonIds: combinedUnlocked,
     ...(combinedReadNotifications.length > 0 ? { readNotificationIds: combinedReadNotifications } : {}),
@@ -783,11 +844,21 @@ function dedupeAndSortStudents(list: StudentUser[]): StudentUser[] {
         ...normalizeStringIds(prev.readNotificationIds),
         ...normalizeStringIds(normalized.readNotificationIds),
       ]).slice(-200);
+      const { watchedVideoStates: dedupedWatchedStates, watchedVideoIds: dedupedWatchedIds } =
+        mergeWatchedVideoStatesAndIds({
+          primaryIds: normalized.watchedVideoIds,
+          primaryStates: normalized.watchedVideoStates,
+          secondaryIds: prev.watchedVideoIds,
+          secondaryStates: prev.watchedVideoStates,
+          preferPrimary: true,
+        });
       byId.set(cleanId, {
         ...prev,
         ...normalized,
         id: cleanId,
         enrolledCourseIds: mergedCourses,
+        watchedVideoIds: dedupedWatchedIds,
+        watchedVideoStates: dedupedWatchedStates,
         ...(mergedReadNotifications.length > 0 ? { readNotificationIds: mergedReadNotifications } : {}),
       });
     }
@@ -1110,15 +1181,22 @@ export function savePersistentStudentProfile(user: StudentUser): void {
         ...getAccountEnrolledCourses(user),
       ]);
 
+  const { watchedVideoStates: snapshotWatchedStates, watchedVideoIds: snapshotWatchedIds } =
+    mergeWatchedVideoStatesAndIds({
+      primaryIds: user.watchedVideoIds,
+      primaryStates: user.watchedVideoStates,
+      secondaryIds: existingBackup?.watchedVideoIds,
+      secondaryStates: existingBackup?.watchedVideoStates,
+      preferPrimary: true,
+    });
+
   const snapshot: StudentUser & { updatedAt?: string } = {
     ...(existingBackup || {}),
     ...user,
     authProvider: getStudentAuthMethod(user),
     enrolledCourseIds: mergedEnrollments,
-    watchedVideoIds: normalizeStringIds([
-      ...normalizeStringIds(existingBackup?.watchedVideoIds),
-      ...normalizeStringIds(user.watchedVideoIds),
-    ]),
+    watchedVideoIds: snapshotWatchedIds,
+    watchedVideoStates: snapshotWatchedStates,
     passedLessonIds: normalizeStringIds([
       ...normalizeStringIds(existingBackup?.passedLessonIds),
       ...normalizeStringIds(user.passedLessonIds),

@@ -412,6 +412,7 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
   chatId?: string | number;
   phone?: string;
   enrolledCourseIds?: string[];
+  watchedVideoStates?: Record<string, boolean>;
 }): Promise<{ user: any; blocked?: boolean; permanent?: boolean }> {
   const db = getDb();
   const tgIdStr = String(params.telegramId).trim();
@@ -430,6 +431,15 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
         .filter(Boolean)
     )
   );
+  const incomingWatchedStates: Record<string, boolean> = {};
+  if (params.watchedVideoStates && typeof params.watchedVideoStates === 'object') {
+    for (const [vid, val] of Object.entries(params.watchedVideoStates)) {
+      const cleanVid = String(vid || '').trim();
+      if (cleanVid && typeof val === 'boolean') {
+        incomingWatchedStates[cleanVid] = val;
+      }
+    }
+  }
   const fullName =
     [firstName, lastName].filter(Boolean).join(' ') || username || `طالب_${tgIdStr}`;
   const nowIso = new Date().toISOString();
@@ -502,6 +512,24 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       const nextTgPhotoUrl =
         explicitTgPhoto || photoUrl || String(existingData.telegramPhotoUrl || '').trim();
 
+      const existingWatchedStates: Record<string, boolean> =
+        existingData.watchedVideoStates && typeof existingData.watchedVideoStates === 'object'
+          ? existingData.watchedVideoStates
+          : {};
+      const mergedWatchedStates: Record<string, boolean> = {
+        ...existingWatchedStates,
+        ...incomingWatchedStates,
+      };
+      const existingWatchedIds: string[] = Array.isArray(existingData.watchedVideoIds)
+        ? existingData.watchedVideoIds.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+      const mergedWatchedIdSet = new Set<string>(existingWatchedIds);
+      for (const [vid, val] of Object.entries(mergedWatchedStates)) {
+        if (val === true) mergedWatchedIdSet.add(vid);
+        else if (val === false) mergedWatchedIdSet.delete(vid);
+      }
+      const mergedWatchedIds = Array.from(mergedWatchedIdSet);
+
       const resolvedUser = {
         ...existingData,
         id: userDoc.id,
@@ -512,6 +540,8 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
         photoUrl: nextPhotoUrl,
         ...(nextTgPhotoUrl ? { telegramPhotoUrl: nextTgPhotoUrl } : {}),
         enrolledCourseIds: mergedCourses,
+        watchedVideoStates: mergedWatchedStates,
+        watchedVideoIds: mergedWatchedIds,
         telegramChatId: resolvedChatId || existingData.telegramChatId || '',
         phone: resolvedPhone || existingData.phone || '',
         lastLoginAt: nowIso,
@@ -529,6 +559,10 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       }
       if (mergedCourses.length > existingCourses.length) {
         patch.enrolledCourseIds = mergedCourses;
+      }
+      if (Object.keys(incomingWatchedStates).length > 0) {
+        patch.watchedVideoStates = mergedWatchedStates;
+        patch.watchedVideoIds = mergedWatchedIds;
       }
       if (resolvedChatId && resolvedChatId !== String(existingData.telegramChatId || '')) {
         patch.telegramChatId = resolvedChatId;
@@ -550,6 +584,10 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       return { user: resolvedUser };
     }
 
+    const initialWatchedIds = Object.entries(incomingWatchedStates)
+      .filter(([, val]) => val === true)
+      .map(([vid]) => vid);
+
     const newUserData = {
       name: fullName,
       authProvider: 'telegram',
@@ -565,7 +603,8 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       pausedRemainingDays: 0,
       isIndividuallyBlocked: false,
       isIndividuallyWhitelisted: false,
-      watchedVideoIds: [],
+      watchedVideoIds: initialWatchedIds,
+      watchedVideoStates: incomingWatchedStates,
       totalExamsTaken: 0,
       averageScore: 0,
       enrolledCourseIds: incomingCourses,

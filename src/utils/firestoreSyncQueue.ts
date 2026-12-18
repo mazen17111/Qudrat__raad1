@@ -23,6 +23,7 @@ export interface PendingUserPatchEntry {
   enrolledCourseIds?: string[];
   watchedAdd?: string[];
   watchedRemove?: string[];
+  watchedStates?: Record<string, boolean>;
   updatedAt: number;
 }
 
@@ -179,6 +180,7 @@ export function queuePendingUserPatch(params: {
   enrolledCourseIds?: string[];
   watchedAdd?: string[];
   watchedRemove?: string[];
+  watchedStates?: Record<string, boolean>;
 }): void {
   const uid = String(params.userId || '').trim();
   if (!uid || uid.startsWith('tg_')) return;
@@ -202,14 +204,20 @@ export function queuePendingUserPatch(params: {
 
   const watchedAddSet = new Set<string>(existing.watchedAdd || []);
   const watchedRemoveSet = new Set<string>(existing.watchedRemove || []);
+  const nextWatchedStates: Record<string, boolean> = {
+    ...(existing.watchedStates || {}),
+    ...(params.watchedStates || {}),
+  };
 
   (params.watchedAdd || []).forEach((id) => {
     watchedRemoveSet.delete(id);
     watchedAddSet.add(id);
+    nextWatchedStates[id] = true;
   });
   (params.watchedRemove || []).forEach((id) => {
     watchedAddSet.delete(id);
     watchedRemoveSet.add(id);
+    nextWatchedStates[id] = false;
   });
 
   store.userPatches[uid] = {
@@ -218,6 +226,7 @@ export function queuePendingUserPatch(params: {
     ...(enrollSet.size > 0 ? { enrolledCourseIds: Array.from(enrollSet) } : {}),
     ...(watchedAddSet.size > 0 ? { watchedAdd: Array.from(watchedAddSet) } : {}),
     ...(watchedRemoveSet.size > 0 ? { watchedRemove: Array.from(watchedRemoveSet) } : {}),
+    ...(Object.keys(nextWatchedStates).length > 0 ? { watchedStates: nextWatchedStates } : {}),
     updatedAt: Date.now(),
   };
 
@@ -225,6 +234,24 @@ export function queuePendingUserPatch(params: {
     delete store.userDeletes[uid];
   }
 
+  writeSyncStore(store);
+}
+
+export function clearPendingUserWatchedPatch(userId: string): void {
+  const uid = String(userId || '').trim();
+  if (!uid || typeof window === 'undefined') return;
+  const store = readSyncStore();
+  const entry = store.userPatches[uid];
+  if (!entry) return;
+  delete entry.watchedAdd;
+  delete entry.watchedRemove;
+  delete entry.watchedStates;
+  const hasOtherFields =
+    Object.keys(entry.fields || {}).length > 0 ||
+    (entry.enrolledCourseIds?.length || 0) > 0;
+  if (!hasOtherFields) {
+    delete store.userPatches[uid];
+  }
   writeSyncStore(store);
 }
 
@@ -248,7 +275,8 @@ export function clearPendingUserEnrollments(userId: string): void {
   const hasOtherFields =
     Object.keys(entry.fields || {}).length > 0 ||
     (entry.watchedAdd?.length || 0) > 0 ||
-    (entry.watchedRemove?.length || 0) > 0;
+    (entry.watchedRemove?.length || 0) > 0 ||
+    Object.keys(entry.watchedStates || {}).length > 0;
   if (!hasOtherFields) {
     delete store.userPatches[uid];
   }
@@ -544,6 +572,10 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
 
       if (entry.watchedAdd && entry.watchedAdd.length > 0) {
         payload.watchedVideoIds = arrayUnion(...entry.watchedAdd);
+      }
+
+      if (entry.watchedStates && Object.keys(entry.watchedStates).length > 0) {
+        payload.watchedVideoStates = entry.watchedStates;
       }
 
       if (Object.keys(payload).length > 0) {

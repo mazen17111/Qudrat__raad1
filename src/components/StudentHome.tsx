@@ -81,12 +81,17 @@ import {
   INITIAL_CONTENT_ITEMS,
   resolveVideoUrl,
   isQuotaExceededActive,
+  OperationType,
+  runResilientFirestoreWrite,
 } from '../firebase';
 import {
+  arrayRemove,
+  arrayUnion,
   doc,
   getDoc,
   getDocFromCache,
   getDocFromServer,
+  setDoc,
 } from 'firebase/firestore';
 import {
   doesQuestionNeedImageCheck,
@@ -96,7 +101,12 @@ import {
   normalizeExamQuestionsList,
   prewarmExamImagePacks,
 } from '../utils/examImagePack';
-import { queuePendingUserPatch, flushPendingFirestoreSync } from '../utils/firestoreSyncQueue';
+import {
+  queuePendingUserPatch,
+  clearPendingUserWatchedPatch,
+} from '../utils/firestoreSyncQueue';
+import { mergeWatchedVideoStatesAndIds } from '../utils/studentPersistenceFallback';
+import { saveCachedTelegramUser } from '../utils/telegramUserCache';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SmartVideoPlayer } from './SmartVideoPlayer';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
@@ -1098,16 +1108,32 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   const [secretClickCount, setSecretClickCount] = useState(0);
   const [lastClickTime, setLastClickTime] = useState(0);
 
-  // Optimistic watched video IDs for instantaneous (0ms) feedback
-  const [optimisticWatchedVideoIds, setOptimisticWatchedVideoIds] = useState<string[]>(
-    () => currentUser.watchedVideoIds || []
-  );
+  // Optimistic watched video states & IDs for instantaneous (0ms) feedback and explicit true/false persistence
+  const [optimisticWatchedStates, setOptimisticWatchedStates] = useState<Record<string, boolean>>(() => {
+    return mergeWatchedVideoStatesAndIds({
+      primaryIds: currentUser.watchedVideoIds,
+      primaryStates: currentUser.watchedVideoStates,
+      preferPrimary: true,
+    }).watchedVideoStates;
+  });
+
+  const [optimisticWatchedVideoIds, setOptimisticWatchedVideoIds] = useState<string[]>(() => {
+    return mergeWatchedVideoStatesAndIds({
+      primaryIds: currentUser.watchedVideoIds,
+      primaryStates: currentUser.watchedVideoStates,
+      preferPrimary: true,
+    }).watchedVideoIds;
+  });
 
   useEffect(() => {
-    if (currentUser.watchedVideoIds) {
-      setOptimisticWatchedVideoIds(currentUser.watchedVideoIds);
-    }
-  }, [currentUser.watchedVideoIds]);
+    const synced = mergeWatchedVideoStatesAndIds({
+      primaryIds: currentUser.watchedVideoIds,
+      primaryStates: currentUser.watchedVideoStates,
+      preferPrimary: true,
+    });
+    setOptimisticWatchedStates(synced.watchedVideoStates);
+    setOptimisticWatchedVideoIds(synced.watchedVideoIds);
+  }, [currentUser.watchedVideoIds, currentUser.watchedVideoStates]);
 
   // Keep preloaded course data synchronized when passed from App.tsx
   useEffect(() => {
@@ -1293,50 +1319,123 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     });
   };
 
-  const watchedSyncTimerRef = React.useRef<number | null>(null);
   const checkedEmptyExamIdsRef = React.useRef<Set<string>>(new Set());
   const checkedImageRepairExamIdsRef = React.useRef<Set<string>>(new Set());
 
-  const scheduleWatchedVideoSync = (videoId: string, watched: boolean) => {
-    if (!currentUser.id || currentUser.id.startsWith('tg_')) return;
-    queuePendingUserPatch(
-      watched
-        ? { userId: currentUser.id, watchedAdd: [videoId] }
-        : { userId: currentUser.id, watchedRemove: [videoId] }
-    );
-    if (isQuotaExceededActive()) return;
-    if (watchedSyncTimerRef.current) {
-      window.clearTimeout(watchedSyncTimerRef.current);
-    }
-    watchedSyncTimerRef.current = window.setTimeout(() => {
-      void flushPendingFirestoreSync();
-    }, 8000);
-  };
+  const persistWatchedStateImmediate = async (videoId: string, nextWatched: boolean) => {
+    const cleanVid = String(videoId || '').trim();
+    if (!cleanVid) return;
+    const nowIso = new Date().toISOString();
 
-  // Toggle watch confirmation manually with optimistic 0ms latency + debounced/queued Firestore sync
-  const handleToggleWatchVideo = async (videoId: string) => {
-    const isCurrentlyWatched = optimisticWatchedVideoIds.includes(videoId);
-    const updated = isCurrentlyWatched
-      ? optimisticWatchedVideoIds.filter((id) => id !== videoId)
-      : [...optimisticWatchedVideoIds, videoId];
+    const nextStates: Record<string, boolean> = {
+      ...(currentUser.watchedVideoStates || {}),
+      ...optimisticWatchedStates,
+      [cleanVid]: nextWatched,
+    };
+
+    const { watchedVideoStates: canonicalStates, watchedVideoIds: canonicalIds } =
+      mergeWatchedVideoStatesAndIds({
+        primaryIds: optimisticWatchedVideoIds,
+        primaryStates: nextStates,
+        preferPrimary: true,
+      });
 
     // 1. Instant local optimistic update
-    setOptimisticWatchedVideoIds(updated);
+    setOptimisticWatchedStates(canonicalStates);
+    setOptimisticWatchedVideoIds(canonicalIds);
 
-    // Persist in local student session & persistent account backup immediately
-    saveStudentSessionDurable({ ...currentUser, watchedVideoIds: updated });
+    const updatedUser: StudentUser = {
+      ...currentUser,
+      watchedVideoIds: canonicalIds,
+      watchedVideoStates: canonicalStates,
+      updatedAt: nowIso,
+    };
 
-    // 2. Debounce & queue Firestore sync (prevents spam on rapid toggles and preserves offline/quota changes)
-    scheduleWatchedVideoSync(videoId, !isCurrentlyWatched);
+    // 2. Persist immediately in local session, persistent account backup, IDB, and App state
+    saveStudentSessionDurable(updatedUser);
+    if (updatedUser.telegramId) {
+      saveCachedTelegramUser(updatedUser);
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent('raad-students-updated', {
+            detail: { student: updatedUser },
+          })
+        );
+      } catch {}
+    }
+
+    // 3. Persist immediately with 1 single Firestore write (fallback to offline queue if quota/offline)
+    if (!currentUser.id || currentUser.id.startsWith('tg_')) {
+      if (updatedUser.telegramId) {
+        fetch('/api/telegram/resolve-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({
+            telegramId: updatedUser.telegramId,
+            user: updatedUser,
+          }),
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    queuePendingUserPatch({
+      userId: currentUser.id,
+      fields: { updatedAt: nowIso },
+      watchedStates: { [cleanVid]: nextWatched },
+      ...(nextWatched ? { watchedAdd: [cleanVid] } : { watchedRemove: [cleanVid] }),
+    });
+
+    if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return;
+    }
+
+    const res = await runResilientFirestoreWrite(
+      () =>
+        setDoc(
+          doc(db, 'users', currentUser.id),
+          {
+            watchedVideoStates: { [cleanVid]: nextWatched },
+            watchedVideoIds: nextWatched ? arrayUnion(cleanVid) : arrayRemove(cleanVid),
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        ),
+      OperationType.UPDATE,
+      `users/${currentUser.id}`,
+      1800
+    );
+    if (res.synced) {
+      clearPendingUserWatchedPatch(currentUser.id);
+    }
+  };
+
+  // Toggle watch confirmation manually with optimistic 0ms latency + explicit true/false persistence
+  const handleToggleWatchVideo = async (videoId: string) => {
+    const explicitState = optimisticWatchedStates[videoId];
+    const isCurrentlyWatched =
+      explicitState === false
+        ? false
+        : explicitState === true
+        ? true
+        : optimisticWatchedVideoIds.includes(videoId);
+    await persistWatchedStateImmediate(videoId, !isCurrentlyWatched);
   };
 
   // Automatically activate when video finishes to the end
   const handleVideoEnded = async (videoId: string) => {
-    if (optimisticWatchedVideoIds.includes(videoId)) return;
-    const updated = [...optimisticWatchedVideoIds, videoId];
-    setOptimisticWatchedVideoIds(updated);
-    saveStudentSessionDurable({ ...currentUser, watchedVideoIds: updated });
-    scheduleWatchedVideoSync(videoId, true);
+    const explicitState = optimisticWatchedStates[videoId];
+    const isCurrentlyWatched =
+      explicitState === false
+        ? false
+        : explicitState === true
+        ? true
+        : optimisticWatchedVideoIds.includes(videoId);
+    if (isCurrentlyWatched) return;
+    await persistWatchedStateImmediate(videoId, true);
   };
 
   const [isStartingExam, setIsStartingExam] = useState<boolean>(false);
@@ -4635,7 +4734,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           onClose={() => {
             setExamToStart(null);
             setExamStartStep(1);
-            navigateBack(getCourseRoutePath(resolvedCourseId, 'exams'));
+            navigateTo(getCourseRoutePath(resolvedCourseId, 'exams'));
           }}
         />
       )}
@@ -4644,7 +4743,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {showStatsModal && (
         <StatsModal
           isOpen={showStatsModal}
-          onClose={() => navigateBack(courseFallbackPath)}
+          onClose={() => navigateTo(courseFallbackPath)}
           currentUser={currentUser}
           isDarkMode={isDarkMode}
           items={contentItems}
@@ -4667,11 +4766,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {showFoldersModal && (
         <ErrorBoundary
           fallbackTitle="تعذر عرض نافذة المجلدات"
-          onReset={() => navigateBack(courseFallbackPath)}
+          onReset={() => navigateTo(courseFallbackPath)}
         >
           <FoldersModal
             isOpen={showFoldersModal}
-            onClose={() => navigateBack(courseFallbackPath)}
+            onClose={() => navigateTo(courseFallbackPath)}
             currentUser={currentUser}
             onStartFolderExam={handleStartFolderExam}
             isDarkMode={isDarkMode}
@@ -4686,7 +4785,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {showFeaturesModal && (
         <FeaturesModal
           isOpen={showFeaturesModal}
-          onClose={() => navigateBack(courseFallbackPath)}
+          onClose={() => navigateTo(courseFallbackPath)}
           currentUser={currentUser}
           systemSettings={{
             ...systemSettings,
@@ -4954,7 +5053,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       {currentUser.certificateIssued && showCertificateModal && (
         <CertificateModal
           isOpen={showCertificateModal}
-          onClose={() => navigateBack(courseFallbackPath)}
+          onClose={() => navigateTo(courseFallbackPath)}
           certificate={currentUser.certificateIssued}
           logoUrl={systemSettings.logoUrl}
           primaryColor={activeTheme?.primary || '#2563eb'}

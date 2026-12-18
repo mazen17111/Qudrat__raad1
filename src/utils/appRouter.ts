@@ -293,6 +293,7 @@ export function navigateTo(
     if (options.scrollTop) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+    window.dispatchEvent(new CustomEvent(ROUTE_CHANGE_EVENT));
     return;
   }
 
@@ -332,7 +333,14 @@ export function navigateBack(fallbackPath = '/'): void {
   initRouterHistory();
 
   if (canGoBackInApp()) {
+    const beforePath = normalizePathname(window.location.pathname);
     window.history.back();
+    // Safety net: if browser/iframe ignores history.back(), deterministically navigate to fallbackPath
+    window.setTimeout(() => {
+      if (normalizePathname(window.location.pathname) === beforePath) {
+        navigateTo(fallbackPath, { replace: true });
+      }
+    }, 140);
     return;
   }
 

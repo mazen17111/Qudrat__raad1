@@ -30,6 +30,7 @@ export interface StudentUser {
   blockedCustomMessage?: string;
   isIndividuallyWhitelisted?: boolean;
   watchedVideoIds?: string[];
+  watchedVideoStates?: Record<string, boolean>;
   totalExamsTaken?: number;
   averageScore?: number;
   nationalId?: string;
@@ -321,6 +322,9 @@ export interface FriendChallengeDoc {
   status: 'waiting' | 'active' | 'finished';
   examCount: number;
   selectedExamIds: string[];
+  isTimed?: boolean;
+  durationMinutes?: number;
+  examSystem?: ExamSystemType;
   questionRefs?: FriendChallengeQuestionRef[];
   questions?: ExamQuestion[];
   participants: {
