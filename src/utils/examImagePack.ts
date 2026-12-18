@@ -202,7 +202,7 @@ export function saveLocalOnlyExamImageData(dataUrl: string): string {
 
 export function normalizeRawQuestionImageUrl(rawUrl?: string | null): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
-  const trimmed = rawUrl.trim();
+  let trimmed = rawUrl.trim().replace(/^["']|["']$/g, '').replace(/&amp;/gi, '&');
   if (!trimmed) return '';
   const lower = trimmed.toLowerCase();
   if (lower === 'null' || lower === 'undefined' || lower === 'none' || lower === 'n/a') {
@@ -210,6 +210,22 @@ export function normalizeRawQuestionImageUrl(rawUrl?: string | null): string {
   }
   if (trimmed.startsWith('data:') || trimmed.startsWith('blob:') || trimmed.startsWith(PACK_PREFIX)) {
     return trimmed;
+  }
+  // Detect raw unprefixed base64 payloads (especially `/9j/` JPEG base64 which starts with `/`)
+  if (/^\/9j\//.test(trimmed)) {
+    return `data:image/jpeg;base64,${trimmed}`;
+  }
+  if (/^iVBORw0/.test(trimmed)) {
+    return `data:image/png;base64,${trimmed}`;
+  }
+  if (/^R0lGOD/.test(trimmed)) {
+    return `data:image/gif;base64,${trimmed}`;
+  }
+  if (/^UklGR/.test(trimmed)) {
+    return `data:image/webp;base64,${trimmed}`;
+  }
+  if (/^PHN2Zy/.test(trimmed)) {
+    return `data:image/svg+xml;base64,${trimmed}`;
   }
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/')) {
     return trimmed;
@@ -221,6 +237,10 @@ export function normalizeRawQuestionImageUrl(rawUrl?: string | null): string {
     return `https://${trimmed}`;
   }
   return trimmed;
+}
+
+export async function getExamImagePackImagesFromIdb(packId: string): Promise<string[] | null> {
+  return loadPackFromIdb(packId);
 }
 
 function unwrapImageCandidate(val: unknown): string {
@@ -308,6 +328,13 @@ export function extractQuestionImageUrl(rawQuestion: unknown): string {
     q.photoUrl,
     q.picture,
     q.pictureUrl,
+    q.pic,
+    q.picUrl,
+    q.imgSrc,
+    q.figure,
+    q.figureUrl,
+    q.diagram,
+    q.diagramUrl,
     q.mediaUrl,
     q.fileUrl,
     q.imageLink,
@@ -398,6 +425,31 @@ export function normalizeExamQuestionsList(list: unknown): ExamQuestion[] {
   return list.map((q, idx) => normalizeExamQuestion(q, idx));
 }
 
+function rewriteViewerImageUrl(raw: string): string {
+  const driveFileMatch = /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i.exec(raw);
+  if (driveFileMatch?.[1]) {
+    return `https://drive.google.com/uc?export=view&id=${driveFileMatch[1]}`;
+  }
+  const driveOpenMatch = /drive\.google\.com\/open\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i.exec(raw);
+  if (driveOpenMatch?.[1]) {
+    return `https://drive.google.com/uc?export=view&id=${driveOpenMatch[1]}`;
+  }
+  if (/dropbox\.com\//i.test(raw) && !raw.includes('raw=1')) {
+    return raw.includes('?') ? `${raw.replace(/[?&]dl=0/g, '')}&raw=1` : `${raw}?raw=1`;
+  }
+  return raw;
+}
+
+function shouldPreferImageProxy(url: string): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  if (lower.startsWith('http://')) return true;
+  if (lower.includes('drive.google.com/') || lower.includes('docs.google.com/') || lower.includes('dropbox.com/')) {
+    return true;
+  }
+  return false;
+}
+
 export function getExternalImageProxyUrl(rawUrl: string): string | null {
   const clean = normalizeRawQuestionImageUrl(rawUrl);
   if (!clean) return null;
@@ -410,7 +462,8 @@ export function getExternalImageProxyUrl(rawUrl: string): string | null {
     return null;
   }
   if (clean.startsWith('http://') || clean.startsWith('https://')) {
-    return `/api/proxy?kind=image&url=${encodeURIComponent(clean)}`;
+    const rewritten = rewriteViewerImageUrl(clean);
+    return `/api/proxy?kind=image&url=${encodeURIComponent(rewritten)}`;
   }
   return null;
 }
@@ -812,33 +865,45 @@ export async function compressInlineExamImageDataUrl(dataUrl: string, maxBytes =
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
-        let width = img.naturalWidth || img.width || 800;
-        let height = img.naturalHeight || img.height || 600;
-        const maxDim = 1100;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+        const origWidth = img.naturalWidth || img.width || 800;
+        const origHeight = img.naturalHeight || img.height || 600;
+        const dimSteps = [1100, 900, 720, 560];
+        const qualitySteps = [0.8, 0.68, 0.56, 0.44];
+        let bestOut = '';
+
+        for (let step = 0; step < dimSteps.length; step++) {
+          const maxDim = dimSteps[step];
+          let width = origWidth;
+          let height = origHeight;
+          if (width > maxDim || height > maxDim) {
+            if (width > height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const out = canvas.toDataURL('image/jpeg', qualitySteps[step]);
+          if (!bestOut || out.length < bestOut.length) {
+            bestOut = out;
+          }
+          if (out.length <= maxBytes) {
+            resolve(out);
+            return;
           }
         }
-        canvas.width = Math.max(1, width);
-        canvas.height = Math.max(1, height);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(dataUrl);
-          return;
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        let out = canvas.toDataURL('image/jpeg', 0.8);
-        if (out.length > maxBytes) {
-          out = canvas.toDataURL('image/jpeg', 0.68);
-        }
-        resolve(out.length < dataUrl.length ? out : dataUrl);
+        resolve(bestOut && bestOut.length < dataUrl.length ? bestOut : dataUrl);
       } catch {
         resolve(dataUrl);
       }
@@ -1172,22 +1237,29 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
     const normalizedSrc = extractQuestionImageUrl(src);
     const [retryTick, setRetryTick] = useState(0);
     const reportedFailureKeyRef = React.useRef<string>('');
-    const [failedState, setFailedState] = useState<{ key: string; useProxy: boolean; failed: boolean }>({
+    const [failedState, setFailedState] = useState<{
+      key: string;
+      useProxy: boolean;
+      retriedOnce: boolean;
+      failed: boolean;
+    }>({
       key: '',
       useProxy: false,
+      retriedOnce: false,
       failed: false,
     });
     const { resolvedUrl, isResolving } = useResolvedExamImageUrl(normalizedSrc, retryTick);
     const currentKey = `${normalizedSrc}::${resolvedUrl}::${retryTick}`;
     const useProxyFallback = failedState.key === currentKey ? failedState.useProxy : false;
+    const retriedOnce = failedState.key === currentKey ? failedState.retriedOnce : false;
     const loadFailed = failedState.key === currentKey ? failedState.failed : false;
 
     const effectiveSrc = React.useMemo(() => {
       if (!resolvedUrl) return '';
-      if (useProxyFallback) {
+      if (useProxyFallback || shouldPreferImageProxy(resolvedUrl)) {
         return getExternalImageProxyUrl(resolvedUrl) || resolvedUrl;
       }
-      return resolvedUrl;
+      return rewriteViewerImageUrl(resolvedUrl);
     }, [resolvedUrl, useProxyFallback]);
 
     useEffect(() => {
@@ -1221,7 +1293,7 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
           type: 'button',
           onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
             e.stopPropagation();
-            setFailedState({ key: currentKey, useProxy: false, failed: false });
+            setFailedState({ key: currentKey, useProxy: false, retriedOnce: false, failed: false });
             setRetryTick((t) => t + 1);
           },
           className:
@@ -1241,17 +1313,24 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
       className,
       onLoad: (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
         if (e.currentTarget && e.currentTarget.naturalWidth === 0) {
-          setFailedState({ key: currentKey, useProxy: useProxyFallback, failed: true });
+          setFailedState({ key: currentKey, useProxy: useProxyFallback, retriedOnce, failed: true });
           return;
         }
         onLoad?.(e);
       },
       onError: (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
-        if (!useProxyFallback && getExternalImageProxyUrl(resolvedUrl)) {
-          setFailedState({ key: currentKey, useProxy: true, failed: false });
+        if (!useProxyFallback && !shouldPreferImageProxy(resolvedUrl) && getExternalImageProxyUrl(resolvedUrl)) {
+          setFailedState({ key: currentKey, useProxy: true, retriedOnce, failed: false });
           return;
         }
-        setFailedState({ key: currentKey, useProxy: useProxyFallback, failed: true });
+        if (!retriedOnce && !resolvedUrl.startsWith('data:')) {
+          setFailedState({ key: currentKey, useProxy: useProxyFallback, retriedOnce: true, failed: false });
+          window.setTimeout(() => {
+            setRetryTick((t) => t + 1);
+          }, 450);
+          return;
+        }
+        setFailedState({ key: currentKey, useProxy: useProxyFallback, retriedOnce, failed: true });
         onError?.(e);
       },
       ...rest,

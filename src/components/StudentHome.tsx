@@ -53,7 +53,6 @@ import { ExamCountdownCard } from './ExamCountdownCard';
 import { LessonStudyTimer } from './LessonStudyTimer';
 import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
 import { NotificationsBellButton } from './NotificationsBellButton';
-import { PortalRefreshButton } from './PortalRefreshButton';
 import {
   PortalBackgroundTheme,
   BackgroundSurfacePalette,
@@ -184,7 +183,6 @@ interface StudentHomeProps {
   isWaitingForCatalogDueToQuota?: boolean;
   isRetryingCatalog?: boolean;
   onRetryCatalogSync?: () => void;
-  onRefreshContent?: () => Promise<void> | void;
 }
 
 const MemoSectionButton = React.memo<{
@@ -637,7 +635,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   isWaitingForCatalogDueToQuota = false,
   isRetryingCatalog = false,
   onRetryCatalogSync,
-  onRefreshContent,
 }) => {
   const { t } = useDialect();
   const [curriculumSearchQuery, setCurriculumSearchQuery] = useState('');
@@ -2016,14 +2013,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             isDarkMode={isDarkMode}
             bgSurface={bgSurface}
           />
-
-          {onRefreshContent && (
-            <PortalRefreshButton
-              onRefresh={onRefreshContent}
-              isDarkMode={isDarkMode}
-              bgSurface={bgSurface}
-            />
-          )}
 
           <button
             onClick={toggleDarkMode}

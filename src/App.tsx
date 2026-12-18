@@ -67,6 +67,7 @@ import {
   attachAutoFirestoreSync,
   clearPendingUserEnrollments,
   flushPendingFirestoreSync,
+  getPendingCatalogState,
   getPendingSyncCount,
   getPendingSystemSettingsPatch,
   queuePendingUserPatch,
@@ -336,7 +337,7 @@ function isSessionStaleOrBanned(user: Partial<StudentUser> | null): boolean {
   const resetAt = getCachedStudentsResetAt();
   if (resetAt > 0) {
     const createdMs = parseIsoTimestampMs(user.createdAt);
-    if (createdMs === 0 || createdMs <= resetAt) {
+    if (createdMs > 0 && createdMs <= resetAt) {
       return true;
     }
   }
@@ -402,7 +403,7 @@ export default function App() {
 
   const [isRestoringIdbSession, setIsRestoringIdbSession] = useState<boolean>(() => {
     if (typeof window === 'undefined' || wasExplicitLogoutPerformed()) return false;
-    return !readStudentSessionSync() && hasExpectedActiveSession();
+    return !readStudentSessionSync();
   });
   const isRestoringIdbSessionRef = useRef<boolean>(isRestoringIdbSession);
   isRestoringIdbSessionRef.current = isRestoringIdbSession;
@@ -747,14 +748,25 @@ export default function App() {
         ? chosenAuthImages.loginLogoUrl
         : '';
 
+    const pendingCatalogNow = getPendingCatalogState();
+    const hasPendingCatalogOps =
+      pendingCatalogNow.docs.length > 0 ||
+      pendingCatalogNow.deletes.length > 0 ||
+      getPendingSyncCount() > 0;
+    const resolvedCatalogUpdatedAt =
+      options.isAuthoritativeRemote === true &&
+      !hasPendingCatalogOps &&
+      Number(effectiveSource.catalogUpdatedAt) > 0
+        ? Number(effectiveSource.catalogUpdatedAt)
+        : Math.max(
+            Number(effectiveSource.catalogUpdatedAt) || 0,
+            Number(cachedLocal?.catalogUpdatedAt) || 0
+          ) || undefined;
+
     return {
       ...DEFAULT_SETTINGS,
       ...effectiveSource,
-      catalogUpdatedAt:
-        Math.max(
-          Number(effectiveSource.catalogUpdatedAt) || 0,
-          Number(cachedLocal?.catalogUpdatedAt) || 0
-        ) || undefined,
+      catalogUpdatedAt: resolvedCatalogUpdatedAt,
       maintenanceStyle:
         effectiveSource.maintenanceStyle === 'not_found' ? 'not_found' : 'normal',
       logoUrl: resolvePlatformLogoUrl(effectiveSource.logoUrl),
@@ -977,7 +989,7 @@ export default function App() {
     const preloadWork = async () => {
       // Check server for newest settings, notifications & catalog version without blocking cached opens
       const [freshSettings] = await Promise.all([
-        fetchLatestGlobalSettingsFromServer(2000, true),
+        fetchLatestGlobalSettingsFromServer(5500, true),
         syncNotificationsFromServerFallback({ emit: true }),
         checkAndSyncNewerServerCatalog(false),
       ]);
@@ -1362,27 +1374,6 @@ export default function App() {
     }
   };
 
-  const lastManualRefreshAtRef = useRef<number>(0);
-  const handleManualRefreshContent = async () => {
-    const now = Date.now();
-    if (now - lastManualRefreshAtRef.current < 2_500) return;
-    lastManualRefreshAtRef.current = now;
-    if (isQuotaExceededActive()) return;
-    const freshSettings = await fetchLatestGlobalSettingsFromServer(4500, true);
-    const snapshot = await syncCatalogFromFirestore({
-      force: true,
-      remoteVersion: freshSettings?.catalogUpdatedAt ?? systemSettings.catalogUpdatedAt,
-      includeContent: true,
-    });
-    if (snapshot) {
-      setCourses(hydrateCoursesWithPersistedCovers(snapshot.courses));
-      setSections(snapshot.sections);
-      setResources(snapshot.resources);
-      setContentItems(snapshot.contentItems);
-    }
-    setCatalogStatus(getCatalogAvailabilityStatus());
-  };
-
   const isWaitingForCatalogDueToQuota = Boolean(
     isCatalogSettled &&
       !catalogStatus.hasRealData &&
@@ -1620,12 +1611,27 @@ export default function App() {
             const tgVal = String(currentUser.telegramId || targetUid.replace(/^tg_/, '')).trim();
             if (!tgVal) return;
             const tgQuery = query(collection(db, 'users'), where('telegramId', '==', tgVal));
-            const tgSnap = await Promise.race([
+            let tgSnap = await Promise.race([
               (force
                 ? getDocsFromServer(tgQuery).catch(() => getDocs(tgQuery))
                 : getDocs(tgQuery)),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
             ]);
+            if (tgSnap && tgSnap.empty && /^\d+$/.test(tgVal)) {
+              const tgNumQuery = query(
+                collection(db, 'users'),
+                where('telegramId', '==', Number(tgVal))
+              );
+              const tgNumSnap = await Promise.race([
+                (force
+                  ? getDocsFromServer(tgNumQuery).catch(() => getDocs(tgNumQuery))
+                  : getDocs(tgNumQuery)),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+              ]);
+              if (tgNumSnap && !tgNumSnap.empty) {
+                tgSnap = tgNumSnap;
+              }
+            }
             if (!tgSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
               return;
             }
@@ -1648,7 +1654,7 @@ export default function App() {
               (force
                 ? getDocFromServer(userDocRef).catch(() => getDoc(userDocRef))
                 : getDoc(userDocRef)),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2600)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
             ]);
             if (!docSnap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) {
               return;
@@ -1671,11 +1677,12 @@ export default function App() {
               email: currentUser.email,
               telegramId: currentUser.telegramId,
             });
+            const currentCreatedMs = parseIsoTimestampMs(currentUser.createdAt);
             if (
               lifecycle.status === 'permanently_banned' ||
               (lifecycle.status === 'normal_deleted' &&
-                (parseIsoTimestampMs(currentUser.createdAt) === 0 ||
-                  parseIsoTimestampMs(currentUser.createdAt) <= (lifecycle.deletedAt || 0)))
+                currentCreatedMs > 0 &&
+                currentCreatedMs <= (lifecycle.deletedAt || 0))
             ) {
               const isNormalDeleted = lifecycle.status === 'normal_deleted';
               void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
@@ -1686,13 +1693,12 @@ export default function App() {
               );
               return;
             }
-            const latestSettings = await fetchLatestGlobalSettingsFromServer(2200, true).catch(() => null);
+            const latestSettings = await fetchLatestGlobalSettingsFromServer(3000, true).catch(() => null);
             const activeResetAt = Math.max(
               Number(latestSettings?.studentsResetAt) || 0,
               Number(systemSettings.studentsResetAt) || 0
             );
-            const currentCreatedMs = parseIsoTimestampMs(currentUser.createdAt);
-            if (activeResetAt > 0 && (currentCreatedMs === 0 || currentCreatedMs <= activeResetAt)) {
+            if (activeResetAt > 0 && currentCreatedMs > 0 && currentCreatedMs <= activeResetAt) {
               void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
                 performFullBrowserLogoutCleanup({ redirectTo: '/login' })
               );
@@ -1800,16 +1806,23 @@ export default function App() {
       void fetchAndApplyStudentProfile(uid, true);
     }
 
-    // Lightweight 3s-throttled sync on tab focus/return/reconnect so live stream & new content reflect rapidly without onSnapshot or setInterval
+    // Lightweight 10s-throttled sync on tab focus/return/reconnect so live stream & new content reflect reliably with minimal reads
     const handleStudentTabFocusSync = () => {
       if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
       if (document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (isQuotaExceededActive()) return;
       const now = Date.now();
-      if (now - lastStudentFocusSyncAtRef.current < 3_000) return;
+      if (now - lastStudentFocusSyncAtRef.current < 10_000) return;
       lastStudentFocusSyncAtRef.current = now;
-      void fetchLatestGlobalSettingsFromServer(4500, true);
+      void fetchLatestGlobalSettingsFromServer(5000, true);
+      void checkAndSyncNewerServerCatalog(false).then((snap) => {
+        if (!snap || isLoggingOutRef.current || authEpochRef.current !== activeEpoch) return;
+        setCourses(hydrateCoursesWithPersistedCovers(snap.courses));
+        setSections(snap.sections);
+        setResources(snap.resources);
+        setContentItems(snap.contentItems);
+      });
       void fetchAndApplyStudentProfile(uid, true);
     };
 
@@ -1874,7 +1887,7 @@ export default function App() {
 
     if (currentUser?.id) {
       const createdMs = parseIsoTimestampMs(currentUser.createdAt);
-      if (createdMs === 0 || createdMs <= resetAt) {
+      if (createdMs > 0 && createdMs <= resetAt) {
         void wipeAllClientDataForDeletedStudent(currentUser).then(() =>
           performFullBrowserLogoutCleanup({ redirectTo: '/login' })
         );
@@ -2258,22 +2271,65 @@ export default function App() {
     }
   };
 
-  // Guard Firebase Auth state changes: NEVER auto-login after logout or when no valid active session exists
+  // Keep Firebase Auth sessions alive permanently until explicit logout or admin ban/deletion
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (firebaseUser) => {
       if (!firebaseUser) {
-        // No active Firebase Auth user -> do NOT auto-login
         return;
       }
-      // If a stale Firebase Auth token lingers while the local session was cleared/logged out, revoke it silently (0 Firestore reads)
-      if (
-        isLoggingOutRef.current ||
-        (!hasValidStoredStudentSession() && !isRestoringIdbSessionRef.current && !hasExpectedActiveSession())
-      ) {
+      if (isLoggingOutRef.current || wasExplicitLogoutPerformed()) {
         setCurrentUser(null);
         setActiveCourseId(null);
         void signOut(auth).catch(() => {});
         void clearAuthIndexedDb();
+        return;
+      }
+      if (!hasValidStoredStudentSession() && !isRestoringIdbSessionRef.current) {
+        void restoreStudentSessionFromIdb().then(async (idbUser) => {
+          if (isLoggingOutRef.current || wasExplicitLogoutPerformed()) return;
+          if (idbUser && idbUser.id) {
+            if (!isSessionStaleOrBanned(idbUser)) {
+              const hydrated = mergeUserWithPersistentProfile(idbUser);
+              saveStudentSessionDurable(hydrated);
+              setCurrentUser(hydrated);
+            }
+            return;
+          }
+          if (isQuotaExceededActive() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+            return;
+          }
+          try {
+            const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
+            if (isLoggingOutRef.current || wasExplicitLogoutPerformed()) return;
+            if (snap.exists()) {
+              const remoteData = { id: snap.id, ...snap.data() } as StudentUser;
+              if (
+                remoteData.isDeleted &&
+                isBanDocEffectiveAfterReset({
+                  deletedAt: remoteData.deletedAt,
+                  keptBannedAfterReset: remoteData.keptBannedAfterReset,
+                })
+              ) {
+                await wipeAllClientDataForDeletedStudent(remoteData);
+                await performFullBrowserLogoutCleanup();
+                return;
+              }
+              const normalized = normalizeStudentPostBanReset(remoteData);
+              if (!normalized.createdAt) {
+                normalized.createdAt = new Date().toISOString();
+              }
+              if (isSessionStaleOrBanned(normalized)) {
+                await wipeAllClientDataForDeletedStudent(normalized);
+                await performFullBrowserLogoutCleanup();
+                return;
+              }
+              const hydrated = mergeUserWithPersistentProfile(normalized);
+              saveStudentSessionDurable(hydrated);
+              savePersistentStudentProfile(hydrated);
+              setCurrentUser(hydrated);
+            }
+          } catch {}
+        });
       }
     });
 
@@ -2288,18 +2344,21 @@ export default function App() {
   };
 
   // Student login success: enter Courses Portal immediately while syncing fresh catalog/settings/folders in background
-  const handleStudentLoginSuccess = (user: StudentUser) => {
+  const handleStudentLoginSuccess = (incomingUser: StudentUser) => {
     const resetAt = Math.max(
       Number(systemSettings.studentsResetAt) || 0,
       getCachedStudentsResetAt()
     );
-    const userCreatedMs = parseIsoTimestampMs(user.createdAt);
-    if (resetAt > 0 && (userCreatedMs === 0 || userCreatedMs <= resetAt)) {
-      void wipeAllClientDataForDeletedStudent(user).then(() =>
+    const userCreatedMs = parseIsoTimestampMs(incomingUser.createdAt);
+    if (resetAt > 0 && userCreatedMs > 0 && userCreatedMs <= resetAt) {
+      void wipeAllClientDataForDeletedStudent(incomingUser).then(() =>
         performFullBrowserLogoutCleanup({ redirectTo: '/login' })
       );
       return;
     }
+    const user: StudentUser = incomingUser.createdAt
+      ? incomingUser
+      : { ...incomingUser, createdAt: new Date().toISOString() };
 
     isLoggingOutRef.current = false;
     authEpochRef.current += 1;
@@ -2478,7 +2537,7 @@ export default function App() {
       try {
         const syncAllTask = (async () => {
           const [freshSettings] = await Promise.all([
-            fetchLatestGlobalSettingsFromServer(2400, true).catch(() => null),
+            fetchLatestGlobalSettingsFromServer(5500, true).catch(() => null),
             syncNotificationsFromServerFallback({ emit: true }).catch(() => null),
             avatarPreloadPromise,
           ]);
@@ -3166,7 +3225,6 @@ export default function App() {
                   isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
                   isRetryingCatalog={isRetryingCatalog}
                   onRetryCatalogSync={handleRetryCatalogSync}
-                  onRefreshContent={handleManualRefreshContent}
                   currentThemeColor={courseThemeColor}
                   onSelectThemeColor={handleSelectCourseThemeColor}
                   customThemeHex={customThemeHex}
@@ -3205,7 +3263,6 @@ export default function App() {
                   isWaitingForCatalogDueToQuota={isWaitingForCatalogDueToQuota}
                   isRetryingCatalog={isRetryingCatalog}
                   onRetryCatalogSync={handleRetryCatalogSync}
-                  onRefreshContent={handleManualRefreshContent}
                   currentThemeColor={courseThemeColor}
                   onSelectThemeColor={handleSelectCourseThemeColor}
                   customThemeHex={customThemeHex}

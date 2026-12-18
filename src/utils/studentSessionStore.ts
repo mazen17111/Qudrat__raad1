@@ -6,10 +6,41 @@ export const LEGACY_STUDENT_SESSION_KEY = 'raad_student_session';
 export const STUDENT_SESSION_MIN_KEY = 'raad_student_session_min_v1';
 export const EXPLICIT_LOGOUT_FLAG_KEY = 'raad_student_explicit_logout_v1';
 export const SESSION_EXPECTED_FLAG_KEY = 'raad_session_expected_v1';
+const PERSISTENT_SESSION_COOKIE = 'raad_active_student_uid_v1';
 
 const SESSION_IDB_NAME = 'raad_student_session_db_v1';
 const SESSION_IDB_STORE = 'active_session_v1';
 const SESSION_IDB_KEY = 'current_student';
+
+function setPersistentSessionCookie(userId: string): void {
+  if (typeof document === 'undefined' || !userId) return;
+  try {
+    const encoded = encodeURIComponent(userId);
+    document.cookie = `${PERSISTENT_SESSION_COOKIE}=${encoded}; Max-Age=15552000; Path=/; SameSite=Lax`;
+  } catch {}
+}
+
+function clearPersistentSessionCookie(): void {
+  if (typeof document === 'undefined') return;
+  try {
+    document.cookie = `${PERSISTENT_SESSION_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax`;
+  } catch {}
+}
+
+export function getPersistentSessionCookieUserId(): string {
+  if (typeof document === 'undefined') return '';
+  try {
+    const prefix = `${PERSISTENT_SESSION_COOKIE}=`;
+    const parts = document.cookie.split(';');
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return decodeURIComponent(trimmed.slice(prefix.length)).trim();
+      }
+    }
+  } catch {}
+  return '';
+}
 
 function compactUserForTightLocalStorage(user: StudentUser): StudentUser {
   const clone: StudentUser = { ...user };
@@ -194,6 +225,7 @@ export function writeSessionToLocalStorageSafe(user: StudentUser): void {
     localStorage.removeItem(EXPLICIT_LOGOUT_FLAG_KEY);
     localStorage.setItem(SESSION_EXPECTED_FLAG_KEY, '1');
   } catch {}
+  setPersistentSessionCookie(user.id);
 
   const minimalSerialized = JSON.stringify(buildMinimalSyncSessionUser(user));
   try {
@@ -280,10 +312,9 @@ export function wasExplicitLogoutPerformed(): boolean {
 export function hasExpectedActiveSession(): boolean {
   if (typeof window === 'undefined' || wasExplicitLogoutPerformed()) return false;
   try {
-    return localStorage.getItem(SESSION_EXPECTED_FLAG_KEY) === '1';
-  } catch {
-    return false;
-  }
+    if (localStorage.getItem(SESSION_EXPECTED_FLAG_KEY) === '1') return true;
+  } catch {}
+  return Boolean(getPersistentSessionCookieUserId());
 }
 
 export async function restoreStudentSessionFromIdb(): Promise<StudentUser | null> {
@@ -303,6 +334,7 @@ export async function restoreStudentSessionFromIdb(): Promise<StudentUser | null
  * theme settings, custom avatar, and persistent profile backups for future logins.
  */
 export function clearStudentActiveSessionOnly(): void {
+  clearPersistentSessionCookie();
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(EXPLICIT_LOGOUT_FLAG_KEY, '1');
@@ -317,6 +349,7 @@ export function clearStudentActiveSessionOnly(): void {
 }
 
 export async function clearStudentActiveSessionOnlyAsync(): Promise<void> {
+  clearPersistentSessionCookie();
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(EXPLICIT_LOGOUT_FLAG_KEY, '1');

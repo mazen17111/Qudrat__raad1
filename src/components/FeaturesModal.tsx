@@ -51,7 +51,6 @@ import {
   reportFirestoreListenerError,
   isQuotaExceededError,
   isQuotaExceededActive,
-  isTransientFirestoreError,
   handleFirestoreError
 } from '../firebase';
 import { transferMistakeImmediately } from '../mistakesService';
@@ -60,7 +59,9 @@ import {
   doc,
   setDoc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   updateDoc,
   query,
   where
@@ -170,31 +171,75 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     ? allPlatformExams
     : allPlatformExams.filter((item) => item.resourceId === selectedDiagnosticResource);
 
+  const LOCAL_CHALLENGES_CACHE_KEY = 'raad_local_friend_challenges_v1';
+
+  const saveLocalChallengeRoom = (room: FriendChallengeDoc) => {
+    try {
+      const raw = localStorage.getItem(LOCAL_CHALLENGES_CACHE_KEY);
+      const list: FriendChallengeDoc[] = raw ? JSON.parse(raw) : [];
+      const filtered = Array.isArray(list) ? list.filter((r) => r && r.id !== room.id) : [];
+      const next = [room, ...filtered].slice(0, 8);
+      localStorage.setItem(LOCAL_CHALLENGES_CACHE_KEY, JSON.stringify(next));
+    } catch {}
+  };
+
+  const findLocalChallengeByCode = (code: string): FriendChallengeDoc | null => {
+    try {
+      const raw = localStorage.getItem(LOCAL_CHALLENGES_CACHE_KEY);
+      const list: FriendChallengeDoc[] = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(list)) return null;
+      return list.find((r) => String(r?.code || '').trim().toUpperCase() === code) || null;
+    } catch {
+      return null;
+    }
+  };
+
   // On-demand challenge room refresh (replaces continuous onSnapshot listener to save Firestore quota)
   const handleRefreshChallengeRoom = async () => {
     const targetRoomId = activeChallengeRoom?.id || createdChallenge?.id;
-    if (!targetRoomId || isRefreshingChallenge || isQuotaExceededActive()) return;
+    if (!targetRoomId || isRefreshingChallenge) return;
+    setChallengeActionError('');
     setIsRefreshingChallenge(true);
     try {
+      const docRef = doc(db, 'challenges', targetRoomId);
       const docSnap = await Promise.race([
-        getDoc(doc(db, 'challenges', targetRoomId)),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3000)),
+        getDocFromServer(docRef).catch(() => getDoc(docRef)),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 7000)),
       ]);
       if (docSnap && docSnap.exists()) {
         const data = { id: docSnap.id, ...docSnap.data() } as FriendChallengeDoc;
+        const localParticipant = activeChallengeRoom?.participants?.[currentUser.id];
+        if (localParticipant && data.participants) {
+          const remoteParticipant = data.participants[currentUser.id];
+          const localAnsweredCount = Object.keys(localParticipant.answers || {}).length;
+          const remoteAnsweredCount = Object.keys(remoteParticipant?.answers || {}).length;
+          if (localAnsweredCount > remoteAnsweredCount || (localParticipant.isFinished && !remoteParticipant?.isFinished)) {
+            data.participants = {
+              ...data.participants,
+              [currentUser.id]: localParticipant,
+            };
+          }
+        }
+        saveLocalChallengeRoom(data);
         if (createdChallenge && !activeChallengeRoom) {
           setCreatedChallenge(data);
           if (data.status === 'active' || (data.guestId && data.status !== 'waiting')) {
             setActiveChallengeRoom(data);
+          } else {
+            setChallengeActionError('لم ينضم صديقك بالكود بعد — يمكنك الانتظار أو البدء فوراً بالضغط على "دخول ساحة التحدي الآن".');
           }
         } else if (activeChallengeRoom) {
           setActiveChallengeRoom(data);
         }
+      } else {
+        setChallengeActionError('تعذر العثور على بيانات الغرفة الآن، حاول مرة أخرى بعد لحظة.');
       }
     } catch (error) {
       reportFirestoreListenerError(error, OperationType.GET, `challenges/${targetRoomId}`);
-      if (isQuotaExceededError(error) || isTransientFirestoreError(error)) {
-        setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
+      if (isQuotaExceededError(error)) {
+        setChallengeActionError('يتم استخدام الوضع المحلي مؤقتاً — يمكنك إكمال التحدي وعرض نتيجتك مباشرة.');
+      } else {
+        setChallengeActionError('تعذر تحديث حالة الغرفة، يرجى التحقق من الاتصال والمحاولة مرة أخرى.');
       }
     } finally {
       setIsRefreshingChallenge(false);
@@ -451,8 +496,13 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       createdAt: new Date().toISOString(),
     };
 
+    setChallengeCurrentQIdx(0);
+    setChallengeAnswers({});
+    saveLocalChallengeRoom(initialDoc);
+
     if (isQuotaExceededActive()) {
-      setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
+      setCreatedChallenge(initialDoc);
+      setCodeRegeneratedNotice('');
       return;
     }
 
@@ -460,7 +510,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       const cleanDoc = cleanFirestoreObject(initialDoc);
       await Promise.race([
         setDoc(challengeRef, cleanDoc),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3000)),
+        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 8000)),
       ]);
       setCreatedChallenge(initialDoc);
       setCodeRegeneratedNotice('');
@@ -468,11 +518,9 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       if (isQuotaExceededError(e)) {
         handleFirestoreError(e, OperationType.CREATE, `challenges/${challengeRef.id}`);
       }
-      if (isQuotaExceededError(e) || isTransientFirestoreError(e) || (e as Error)?.message === 'timeout') {
-        setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      } else {
-        setChallengeActionError('حدث خطأ أثناء إنشاء التحدي، يرجى المحاولة ثانية.');
-      }
+      // Keep the room playable immediately even if network/quota hiccups occurred
+      setCreatedChallenge(initialDoc);
+      setCodeRegeneratedNotice('');
     }
   };
 
@@ -481,36 +529,36 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     if (!createdChallenge) return;
     setCodeRegeneratedNotice('');
     setChallengeActionError('');
-
-    if (isQuotaExceededActive()) {
-      setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      return;
-    }
-
     setIsRegeneratingCode(true);
 
     try {
       const newCode = generateCleanCode();
-      const roomRef = doc(db, 'challenges', createdChallenge.id);
+      const updatedRoom: FriendChallengeDoc = {
+        ...createdChallenge,
+        code: newCode,
+      };
+      saveLocalChallengeRoom(updatedRoom);
 
-      await Promise.race([
-        updateDoc(roomRef, cleanFirestoreObject({
-          code: newCode,
-          updatedAt: new Date().toISOString(),
-        })),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3000)),
-      ]);
+      if (!isQuotaExceededActive()) {
+        const roomRef = doc(db, 'challenges', createdChallenge.id);
+        await Promise.race([
+          updateDoc(roomRef, cleanFirestoreObject({
+            code: newCode,
+            updatedAt: new Date().toISOString(),
+          })),
+          new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 8000)),
+        ]);
+      }
 
       setCreatedChallenge((prev) => (prev ? { ...prev, code: newCode } : null));
 
-      // Auto copy
       try {
         await navigator.clipboard.writeText(newCode);
         setCopiedCode(true);
         setTimeout(() => setCopiedCode(false), 2500);
-      } catch (err) {}
+      } catch {}
 
-      setCodeRegeneratedNotice(`تم توليد كود جديد بنجاح: ${newCode} وتم نسخه تلقائياً! ⚡`);
+      setCodeRegeneratedNotice(`تم توليد كود جديد بنجاح: ${newCode} وتم نسخه تلقائياً!`);
       setTimeout(() => setCodeRegeneratedNotice(''), 4000);
     } catch (e) {
       if (isQuotaExceededError(e)) {
@@ -518,11 +566,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       } else if ((e as Error)?.message !== 'timeout') {
         console.error('Error regenerating code:', e);
       }
-      if (isQuotaExceededError(e) || isTransientFirestoreError(e) || (e as Error)?.message === 'timeout') {
-        setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      } else {
-        setChallengeActionError('حدث خطأ أثناء توليد الكود الجديد، يرجى المحاولة ثانية.');
-      }
+      setChallengeActionError('تعذر مزامنة الكود الجديد مع الخادم، يرجى المحاولة مرة أخرى.');
     } finally {
       setIsRegeneratingCode(false);
     }
@@ -536,32 +580,43 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       return;
     }
 
-    if (isQuotaExceededActive()) {
-      setJoinError('عذراً، هذه الميزة حالياً تحت التطوير');
-      return;
-    }
-
     setIsJoining(true);
     setJoinError('');
 
     try {
-      const q = query(collection(db, 'challenges'), where('code', '==', trimmed));
-      const snap = await Promise.race([
-        getDocs(q),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3500)),
-      ]);
+      let data: FriendChallengeDoc | null = null;
+      let targetDocId: string | null = null;
 
-      if (snap.empty) {
+      if (!isQuotaExceededActive()) {
+        const q = query(collection(db, 'challenges'), where('code', '==', trimmed));
+        const snap = await Promise.race([
+          getDocsFromServer(q).catch(() => getDocs(q)),
+          new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 8000)),
+        ]);
+
+        if (!snap.empty) {
+          const targetDoc = snap.docs[0];
+          targetDocId = targetDoc.id;
+          data = { id: targetDoc.id, ...targetDoc.data() } as FriendChallengeDoc;
+        }
+      }
+
+      if (!data) {
+        data = findLocalChallengeByCode(trimmed);
+        if (data) targetDocId = data.id;
+      }
+
+      if (!data || !targetDocId) {
         setJoinError('لم يتم العثور على تحدي بهذا الكود! تأكد من صحة الرمز.');
         setIsJoining(false);
         return;
       }
 
-      const targetDoc = snap.docs[0];
-      const data = { id: targetDoc.id, ...targetDoc.data() } as FriendChallengeDoc;
+      setChallengeCurrentQIdx(0);
+      const existingMyAnswers = data.participants?.[currentUser.id]?.answers || {};
+      setChallengeAnswers(existingMyAnswers);
 
       if (data.hostId === currentUser.id) {
-        // Host joining own room
         setActiveChallengeRoom(data);
         setIsJoining(false);
         return;
@@ -573,30 +628,33 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         return;
       }
 
-      // Add guest to participants and update status to active
-      const updatedParticipants = {
-        ...(data.participants || {}),
-        [currentUser.id]: {
-          userId: currentUser.id,
-          name: currentUser.name || 'المتحدي الثاني',
-          score: 0,
-          correctAnswers: 0,
-          wrongAnswers: 0,
-          answers: {},
-          isFinished: false,
-        },
+      const guestParticipant: FriendChallengeParticipant = {
+        userId: currentUser.id,
+        name: currentUser.name || 'المتحدي الثاني',
+        score: data.participants?.[currentUser.id]?.score || 0,
+        correctAnswers: data.participants?.[currentUser.id]?.correctAnswers || 0,
+        wrongAnswers: data.participants?.[currentUser.id]?.wrongAnswers || 0,
+        answers: existingMyAnswers,
+        isFinished: Boolean(data.participants?.[currentUser.id]?.isFinished),
       };
 
-      await Promise.race([
-        updateDoc(doc(db, 'challenges', targetDoc.id), cleanFirestoreObject({
-          guestId: currentUser.id,
-          guestName: currentUser.name || 'المتحدي الثاني',
-          status: 'active',
-          participants: updatedParticipants,
-          updatedAt: new Date().toISOString(),
-        })),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3000)),
-      ]);
+      const updatedParticipants = {
+        ...(data.participants || {}),
+        [currentUser.id]: guestParticipant,
+      };
+
+      if (!isQuotaExceededActive()) {
+        await Promise.race([
+          updateDoc(doc(db, 'challenges', targetDocId), cleanFirestoreObject({
+            guestId: currentUser.id,
+            guestName: currentUser.name || 'المتحدي الثاني',
+            status: 'active',
+            [`participants.${currentUser.id}`]: guestParticipant,
+            updatedAt: new Date().toISOString(),
+          })),
+          new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 8000)),
+        ]);
+      }
 
       const updatedRoom: FriendChallengeDoc = {
         ...data,
@@ -605,7 +663,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         status: 'active',
         participants: updatedParticipants,
       };
-
+      saveLocalChallengeRoom(updatedRoom);
       setActiveChallengeRoom(updatedRoom);
     } catch (e) {
       if (isQuotaExceededError(e)) {
@@ -613,11 +671,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       } else if ((e as Error)?.message !== 'timeout') {
         console.error('Error joining challenge:', e);
       }
-      if (isQuotaExceededError(e) || isTransientFirestoreError(e) || (e as Error)?.message === 'timeout') {
-        setJoinError('عذراً، هذه الميزة حالياً تحت التطوير');
-      } else {
-        setJoinError('حدث خطأ أثناء الانضمام للتحدي.');
-      }
+      setJoinError('تعذر الاتصال بالخادم للانضمام للتحدي، تأكد من الإنترنت وحاول مجدداً.');
     } finally {
       setIsJoining(false);
     }
@@ -625,30 +679,27 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
   // Copy code helper
   const handleCopyCode = (code: string) => {
-    navigator.clipboard.writeText(code);
+    try {
+      navigator.clipboard.writeText(code);
+    } catch {}
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  // ================= IN-GAME: Submit Answer in Live Challenge =================
+  // ================= IN-GAME: Submit Answer in Live Challenge (1 single Firestore write on finish — ultra-frugal) =================
   const handleAnswerChallengeQuestion = async (optIdx: number) => {
     if (!activeChallengeRoom || isSubmittingChallengeAnswer) return;
 
     const currentQ = activeQuestions[challengeCurrentQIdx];
     if (!currentQ) return;
 
-    if (isQuotaExceededActive()) {
-      setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      return;
-    }
-
+    setChallengeActionError('');
     setIsSubmittingChallengeAnswer(true);
 
     const isCorrect = optIdx === currentQ.correctOptionIndex;
     const newAnswers = { ...challengeAnswers, [challengeCurrentQIdx]: optIdx };
     setChallengeAnswers(newAnswers);
 
-    // Immediately transfer wrong answer to mistakes folder!
     if (!isCorrect && currentUser?.id) {
       transferMistakeImmediately({
         userId: currentUser.id,
@@ -658,7 +709,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
       }).catch(() => {});
     }
 
-    // Calculate updated participant state
     const currentParticipant = (activeChallengeRoom.participants || {})[currentUser.id] || {
       userId: currentUser.id,
       name: currentUser.name,
@@ -673,84 +723,103 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     const newWrong = (currentParticipant.wrongAnswers || 0) + (isCorrect ? 0 : 1);
     const isLastQuestion = challengeCurrentQIdx >= activeQuestions.length - 1;
 
+    const participantUpdate: FriendChallengeParticipant = {
+      ...currentParticipant,
+      score: newCorrect,
+      correctAnswers: newCorrect,
+      wrongAnswers: newWrong,
+      answers: newAnswers,
+      isFinished: isLastQuestion,
+      ...(isLastQuestion ? { finishedAt: new Date().toISOString() } : {}),
+    };
+
+    let latestParticipants: FriendChallengeDoc['participants'] = {
+      ...(activeChallengeRoom.participants || {}),
+      [currentUser.id]: participantUpdate,
+    };
+    let latestStatus = activeChallengeRoom.status;
+    let winnerId = activeChallengeRoom.winnerId;
+    let winnerName = activeChallengeRoom.winnerName;
+    let latestGuestId = activeChallengeRoom.guestId;
+    let latestGuestName = activeChallengeRoom.guestName;
+
     try {
-      const roomRef = doc(db, 'challenges', activeChallengeRoom.id);
-      const participantUpdate: FriendChallengeParticipant = {
-        ...currentParticipant,
-        score: newCorrect,
-        correctAnswers: newCorrect,
-        wrongAnswers: newWrong,
-        answers: newAnswers,
-        isFinished: isLastQuestion,
-        ...(isLastQuestion ? { finishedAt: new Date().toISOString() } : {}),
-      };
+      if (isLastQuestion) {
+        const roomRef = doc(db, 'challenges', activeChallengeRoom.id);
 
-      const updatedParticipants: FriendChallengeDoc['participants'] = {
-        ...activeChallengeRoom.participants,
-        [currentUser.id]: participantUpdate,
-      };
+        if (!isQuotaExceededActive()) {
+          // Fetch latest room state first so we accurately see if opponent joined or already finished
+          const latestSnap = await Promise.race([
+            getDocFromServer(roomRef).catch(() => getDoc(roomRef).catch(() => null)),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
+          ]);
+          if (latestSnap && latestSnap.exists()) {
+            const remoteData = latestSnap.data() as Partial<FriendChallengeDoc>;
+            latestGuestId = remoteData.guestId || latestGuestId;
+            latestGuestName = remoteData.guestName || latestGuestName;
+            latestParticipants = {
+              ...(remoteData.participants || {}),
+              ...latestParticipants,
+              [currentUser.id]: participantUpdate,
+            };
+          }
+        }
 
-      // Check if both participants are finished to declare winner
-      let winnerId: string | undefined = undefined;
-      let winnerName: string | undefined = undefined;
-      let newStatus = activeChallengeRoom.status;
+        const otherParticipantId = Object.keys(latestParticipants).find((id) => id !== currentUser.id);
+        const otherP = otherParticipantId ? latestParticipants[otherParticipantId] : null;
 
-      const otherParticipantId = Object.keys(updatedParticipants).find((id) => id !== currentUser.id);
-      const otherP = otherParticipantId ? updatedParticipants[otherParticipantId] : null;
+        if (otherP && otherP.isFinished) {
+          latestStatus = 'finished';
+          const myScore = newCorrect;
+          const otherScore = otherP.correctAnswers || 0;
+          if (myScore > otherScore) {
+            winnerId = currentUser.id;
+            winnerName = currentUser.name || 'طالب رعد';
+          } else if (otherScore > myScore) {
+            winnerId = otherP.userId;
+            winnerName = otherP.name || 'المتحدي الثاني';
+          } else {
+            winnerId = 'tie';
+            winnerName = 'تعادل أبطال!';
+          }
+        }
 
-      if (isLastQuestion && (!otherP || otherP?.isFinished)) {
-        newStatus = 'finished';
-        const myScore = newCorrect;
-        const otherScore = otherP ? (otherP.correctAnswers || 0) : -1;
-
-        if (myScore > otherScore) {
-          winnerId = currentUser.id;
-          winnerName = currentUser.name || 'طالب رعد';
-        } else if (otherScore > myScore && otherP) {
-          winnerId = otherP.userId;
-          winnerName = otherP.name || 'المتحدي الثاني';
-        } else {
-          winnerId = 'tie';
-          winnerName = 'تعادل أبطال!';
+        if (!isQuotaExceededActive()) {
+          const updatePayload: Record<string, any> = {
+            [`participants.${currentUser.id}`]: participantUpdate,
+            status: latestStatus,
+            updatedAt: new Date().toISOString(),
+          };
+          if (winnerId) {
+            updatePayload.winnerId = winnerId;
+            updatePayload.winnerName = winnerName;
+          }
+          await Promise.race([
+            updateDoc(roomRef, cleanFirestoreObject(updatePayload)),
+            new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 8000)),
+          ]).catch((err) => {
+            if (isQuotaExceededError(err)) {
+              handleFirestoreError(err, OperationType.UPDATE, `challenges/${activeChallengeRoom.id}`);
+            }
+          });
         }
       }
 
-      const updatedChallengePayload = {
-        participants: updatedParticipants,
-        status: newStatus,
+      const nextRoomState: FriendChallengeDoc = {
+        ...activeChallengeRoom,
+        ...(latestGuestId ? { guestId: latestGuestId } : {}),
+        ...(latestGuestName ? { guestName: latestGuestName } : {}),
+        participants: latestParticipants,
+        status: latestStatus,
         ...(winnerId ? { winnerId, winnerName } : {}),
-        updatedAt: new Date().toISOString(),
       };
-
-      await Promise.race([
-        updateDoc(roomRef, cleanFirestoreObject(updatedChallengePayload)),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3000)),
-      ]);
-
-      setActiveChallengeRoom((prev) =>
-        prev
-          ? {
-              ...prev,
-              participants: updatedParticipants,
-              status: newStatus,
-              ...(winnerId ? { winnerId, winnerName } : {}),
-            }
-          : prev
-      );
+      saveLocalChallengeRoom(nextRoomState);
+      setActiveChallengeRoom(nextRoomState);
 
       if (!isLastQuestion) {
         setTimeout(() => {
           setChallengeCurrentQIdx((prev) => prev + 1);
-        }, 500);
-      }
-    } catch (e) {
-      if (isQuotaExceededError(e)) {
-        handleFirestoreError(e, OperationType.UPDATE, `challenges/${activeChallengeRoom.id}`);
-      } else if ((e as Error)?.message !== 'timeout') {
-        console.error('Error updating challenge answer:', e);
-      }
-      if (isQuotaExceededError(e) || isTransientFirestoreError(e) || (e as Error)?.message === 'timeout') {
-        setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
+        }, 420);
       }
     } finally {
       setIsSubmittingChallengeAnswer(false);
@@ -760,13 +829,27 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   // Force finish challenge helper (if player is waiting and wishes to wrap up)
   const handleForceFinishChallenge = async () => {
     if (!activeChallengeRoom) return;
-    if (isQuotaExceededActive()) {
-      setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      return;
-    }
+    setChallengeActionError('');
     try {
-      const parts = activeChallengeRoom.participants || {};
-      const pList = Object.values(parts);
+      let currentParticipants = activeChallengeRoom.participants || {};
+      const roomRef = doc(db, 'challenges', activeChallengeRoom.id);
+
+      if (!isQuotaExceededActive()) {
+        const latestSnap = await Promise.race([
+          getDocFromServer(roomRef).catch(() => getDoc(roomRef).catch(() => null)),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
+        ]);
+        if (latestSnap && latestSnap.exists()) {
+          const remoteParts = (latestSnap.data() as Partial<FriendChallengeDoc>)?.participants || {};
+          currentParticipants = {
+            ...remoteParts,
+            ...currentParticipants,
+            ...(currentParticipants[currentUser.id] ? { [currentUser.id]: currentParticipants[currentUser.id] } : {}),
+          };
+        }
+      }
+
+      const pList = Object.values(currentParticipants);
       let winnerId: string | 'tie' = 'tie';
       let winnerName: string = 'تعادل أبطال!';
 
@@ -774,38 +857,44 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         winnerId = pList[0].userId;
         winnerName = pList[0].name;
       } else if (pList.length >= 2) {
-        const p1 = pList[0];
-        const p2 = pList[1];
-        if ((p1.correctAnswers || 0) > (p2.correctAnswers || 0)) {
-          winnerId = p1.userId;
-          winnerName = p1.name;
-        } else if ((p2.correctAnswers || 0) > (p1.correctAnswers || 0)) {
-          winnerId = p2.userId;
-          winnerName = p2.name;
+        const sorted = [...pList].sort((a, b) => (b.correctAnswers || 0) - (a.correctAnswers || 0));
+        if ((sorted[0].correctAnswers || 0) > (sorted[1].correctAnswers || 0)) {
+          winnerId = sorted[0].userId;
+          winnerName = sorted[0].name;
         }
       }
 
-      await Promise.race([
-        updateDoc(doc(db, 'challenges', activeChallengeRoom.id), cleanFirestoreObject({
-          status: 'finished',
-          winnerId,
-          winnerName,
-          updatedAt: new Date().toISOString(),
-        })),
-        new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 3000)),
-      ]);
-      setActiveChallengeRoom((prev) =>
-        prev ? { ...prev, status: 'finished', winnerId, winnerName } : prev
-      );
+      if (!isQuotaExceededActive()) {
+        await Promise.race([
+          updateDoc(roomRef, cleanFirestoreObject({
+            status: 'finished',
+            winnerId,
+            winnerName,
+            ...(currentParticipants[currentUser.id]
+              ? { [`participants.${currentUser.id}`]: currentParticipants[currentUser.id] }
+              : {}),
+            updatedAt: new Date().toISOString(),
+          })),
+          new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 8000)),
+        ]).catch(() => {});
+      }
+
+      const finishedRoom: FriendChallengeDoc = {
+        ...activeChallengeRoom,
+        participants: currentParticipants,
+        status: 'finished',
+        winnerId,
+        winnerName,
+      };
+      saveLocalChallengeRoom(finishedRoom);
+      setActiveChallengeRoom(finishedRoom);
     } catch (e) {
       if (isQuotaExceededError(e)) {
         handleFirestoreError(e, OperationType.UPDATE, `challenges/${activeChallengeRoom.id}`);
-      } else if ((e as Error)?.message !== 'timeout') {
+      } else {
         console.error('Error force finishing challenge:', e);
       }
-      if (isQuotaExceededError(e) || isTransientFirestoreError(e) || (e as Error)?.message === 'timeout') {
-        setChallengeActionError('عذراً، هذه الميزة حالياً تحت التطوير');
-      }
+      setChallengeActionError('تعذر إنهاء التحدي حالياً، يرجى المحاولة مرة أخرى.');
     }
   };
 
@@ -1786,17 +1875,31 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                   </a>
                 </div>
 
-                <div className={`p-3 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${subSurface} ${mutedText}`}>
-                  <span>شارك الكود مع صديقك، وعند انضمامه اضغط تحديث للدخول فوراً</span>
-                  <button
-                    type="button"
-                    onClick={handleRefreshChallengeRoom}
-                    disabled={isRefreshingChallenge}
-                    className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingChallenge ? 'animate-spin' : ''}`} />
-                    <span>{isRefreshingChallenge ? 'جاري التحقق...' : 'تحديث وبدء التحدي'}</span>
-                  </button>
+                <div className={`p-3.5 rounded-2xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${subSurface} ${mutedText}`}>
+                  <span>شارك الكود مع صديقك، ويمكنك بدء الحل الآن أو التحقق من انضمامه:</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChallengeCurrentQIdx(0);
+                        setChallengeAnswers(createdChallenge.participants?.[currentUser.id]?.answers || {});
+                        setActiveChallengeRoom({ ...createdChallenge, status: 'active' });
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>دخول ساحة التحدي الآن</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRefreshChallengeRoom}
+                      disabled={isRefreshingChallenge}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingChallenge ? 'animate-spin' : ''}`} />
+                      <span>{isRefreshingChallenge ? 'جاري التحقق...' : 'تحديث حالة الصديق'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (

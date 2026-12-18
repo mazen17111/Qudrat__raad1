@@ -201,6 +201,7 @@ interface CatalogCacheMeta {
   coursesFetchedAt: number;
   contentFetchedAt: number;
   version: number;
+  syncedRemoteVersion: number;
 }
 
 export interface CatalogSnapshot {
@@ -212,7 +213,7 @@ export interface CatalogSnapshot {
 
 function readMeta(): CatalogCacheMeta {
   if (typeof window === 'undefined') {
-    return { coursesFetchedAt: 0, contentFetchedAt: 0, version: 0 };
+    return { coursesFetchedAt: 0, contentFetchedAt: 0, version: 0, syncedRemoteVersion: 0 };
   }
   try {
     const raw = localStorage.getItem(CATALOG_META_KEY);
@@ -222,10 +223,11 @@ function readMeta(): CatalogCacheMeta {
         coursesFetchedAt: Number(parsed.coursesFetchedAt) || 0,
         contentFetchedAt: Number(parsed.contentFetchedAt) || 0,
         version: Number(parsed.version) || 0,
+        syncedRemoteVersion: Number(parsed.syncedRemoteVersion) || 0,
       };
     }
   } catch {}
-  return { coursesFetchedAt: 0, contentFetchedAt: 0, version: 0 };
+  return { coursesFetchedAt: 0, contentFetchedAt: 0, version: 0, syncedRemoteVersion: 0 };
 }
 
 function writeMeta(meta: Partial<CatalogCacheMeta>): void {
@@ -765,10 +767,10 @@ export function isCatalogCacheFresh(remoteVersion?: number, includeContent = tru
     return true;
   }
 
-  // If systemSettings has a catalogUpdatedAt version and our local cache already matches or is newer than it,
-  // NEVER re-fetch stale data or roll back local updates! Conversely, if remoteVersion is newer, ALWAYS refresh.
+  // Compare against the exact remote catalogUpdatedAt we last fetched from Firestore,
+  // so client clock skew or local optimistic merges NEVER block genuine admin updates from appearing immediately on all browsers!
   if (remoteVersion && remoteVersion > 0) {
-    return meta.version >= remoteVersion;
+    return meta.syncedRemoteVersion > 0 && meta.syncedRemoteVersion >= remoteVersion;
   }
 
   if (catalogSyncedThisSession) {
@@ -1504,16 +1506,22 @@ export async function syncCatalogFromFirestore({
         Number(localMetaBefore.version) || 0,
         Number(existingUnifiedAtStart?.version) || 0
       );
+      const localSyncedRemoteVersion = Number(localMetaBefore.syncedRemoteVersion) || 0;
       const pendingBeforeSync = getPendingCatalogState();
       const hasNewerLocalState =
         pendingBeforeSync.docs.length > 0 ||
-        pendingBeforeSync.deletes.length > 0 ||
-        Boolean(remoteVersion && localEffectiveVersion > remoteVersion);
+        pendingBeforeSync.deletes.length > 0;
+
+      const remoteVersionMismatch = Boolean(
+        remoteVersion &&
+          remoteVersion > 0 &&
+          localSyncedRemoteVersion !== remoteVersion
+      );
 
       const shouldPreferServerCatalog =
         force ||
         localMetaBefore.coursesFetchedAt === 0 ||
-        Boolean(remoteVersion && remoteVersion > 0 && localEffectiveVersion < remoteVersion);
+        remoteVersionMismatch;
 
       const coursesSnapPromise = getCollectionFreshOrFallback(
         'courses',
@@ -1573,7 +1581,7 @@ export async function syncCatalogFromFirestore({
 
       const isAuthoritativeNewerRemote =
         !hasNewerLocalState &&
-        Boolean(remoteVersion && remoteVersion > 0 && localEffectiveVersion < remoteVersion);
+        Boolean(remoteVersion && remoteVersion > 0 && localSyncedRemoteVersion !== remoteVersion);
 
       const coursesList: CourseItem[] = [];
       coursesSnap.forEach((d) => coursesList.push({ id: d.id, ...d.data() } as CourseItem));
@@ -1737,6 +1745,9 @@ export async function syncCatalogFromFirestore({
             merge: shouldMergeWithExisting,
           }
         );
+        if (allRequestedFromServer && remoteVersion && remoteVersion > 0) {
+          writeMeta({ syncedRemoteVersion: remoteVersion });
+        }
         if (hasSyncedPayload) {
           pushServerCatalogSnapshotSilent(savedSnap, resolvedVersion);
           pushCourseCoversToServerSilent(savedSnap.courses);
@@ -1803,7 +1814,20 @@ export async function bumpCatalogVersion(
   updatedSnapshot?: Partial<CatalogSnapshot>,
   options: { merge?: boolean; version?: number } = {}
 ): Promise<void> {
-  const version = options.version || Date.now();
+  const prevMeta = readMeta();
+  let prevCachedCatalogAt = 0;
+  try {
+    const rawSettings = localStorage.getItem('raad_cached_system_settings');
+    if (rawSettings) {
+      prevCachedCatalogAt = Number(JSON.parse(rawSettings)?.catalogUpdatedAt) || 0;
+    }
+  } catch {}
+  const version = Math.max(
+    options.version || 0,
+    Date.now(),
+    (prevMeta.syncedRemoteVersion || 0) + 1,
+    prevCachedCatalogAt + 1
+  );
   const { merge = true } = options;
   if (updatedSnapshot) {
     if (merge) {
@@ -1877,7 +1901,9 @@ export async function bumpCatalogVersion(
     'system_settings/global',
     8000
   );
-  if (!res.synced) {
+  if (res.synced) {
+    writeMeta({ syncedRemoteVersion: version });
+  } else {
     queueCatalogVersionBump(version);
   }
 }

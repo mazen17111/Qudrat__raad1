@@ -140,6 +140,10 @@ function writeSyncStore(store: PendingSyncStore): void {
       const compactDocs: Record<string, PendingCatalogDocEntry> = {};
       for (const [k, entry] of Object.entries(store.catalogDocs)) {
         const clone: Record<string, unknown> = { ...entry.payload };
+        if (entry.collection === 'exam_image_packs' && Array.isArray(clone.images)) {
+          delete clone.images;
+          clone.idbBacked = true;
+        }
         if (typeof clone.fileData === 'string' && clone.fileData.length > 80_000) {
           delete clone.fileData;
         }
@@ -332,6 +336,10 @@ export function queuePendingCatalogDoc(
   delete store.catalogDeletes[key];
   const existing = store.catalogDocs[key]?.payload || {};
   const normalizedPayload = { ...(payload as Record<string, unknown>) };
+  if (collectionName === 'exam_image_packs') {
+    delete normalizedPayload.images;
+    normalizedPayload.idbBacked = true;
+  }
   store.catalogDocs[key] = {
     collection: collectionName,
     docId: cleanId,
@@ -479,7 +487,8 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       catalogDocKeys.length === 0 &&
       catalogDeleteKeys.length === 0 &&
       !pendingCatalogVersion &&
-      !pendingNotifications
+      !pendingNotifications &&
+      !(store.pendingSettingsPatch && Object.keys(store.pendingSettingsPatch).length > 0)
     ) {
       return;
     }
@@ -589,14 +598,42 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
         if (opsCount >= MAX_BATCH_OPS) break;
         const entry = store.catalogDocs[k];
         if (!entry) continue;
+        let payloadToWrite: Record<string, unknown> = { ...entry.payload };
+        if (entry.collection === 'exam_image_packs') {
+          const hasImages = Array.isArray(payloadToWrite.images) && payloadToWrite.images.length > 0;
+          if (!hasImages) {
+            try {
+              const { getExamImagePackImagesFromIdb } = await import('./examImagePack');
+              const idbImages = await getExamImagePackImagesFromIdb(entry.docId);
+              if (idbImages && idbImages.length > 0) {
+                payloadToWrite = {
+                  id: entry.docId,
+                  images: idbImages,
+                  count: idbImages.length,
+                  createdAt:
+                    typeof payloadToWrite.createdAt === 'string' && payloadToWrite.createdAt
+                      ? payloadToWrite.createdAt
+                      : new Date().toISOString(),
+                };
+              } else {
+                delete store.catalogDocs[k];
+                continue;
+              }
+            } catch {
+              continue;
+            }
+          } else {
+            delete payloadToWrite.idbBacked;
+          }
+        }
         let entryBytes = 1024;
         try {
-          entryBytes = JSON.stringify(entry.payload).length + 128;
+          entryBytes = JSON.stringify(payloadToWrite).length + 128;
         } catch {}
         if (opsCount > 0 && batchBytes + entryBytes > MAX_BATCH_BYTES) {
           break;
         }
-        batch.set(doc(db, entry.collection, entry.docId), entry.payload, { merge: entry.merge });
+        batch.set(doc(db, entry.collection, entry.docId), payloadToWrite, { merge: entry.merge });
         batchedDocKeys.push(k);
         opsCount += 1;
         batchBytes += entryBytes;

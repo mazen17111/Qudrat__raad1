@@ -1035,7 +1035,7 @@ export async function wipeAllClientDataForDeletedStudent(target: {
   const tgId = normalizeTgId(target.telegramId);
 
   const candidateIds = Array.from(
-    new Set([uid, tgId ? `tg_${tgId}` : ''].filter(Boolean))
+    new Set([uid, tgId ? `tg_${tgId}` : '', tgId].filter(Boolean))
   );
 
   // Purge pending offline/retry Firestore sync entries immediately so deleted user patches/attempts never resurrect
@@ -1066,6 +1066,7 @@ export async function wipeAllClientDataForDeletedStudent(target: {
         localStorage.removeItem(`raad_attachments_placement_user_${candidateId}`);
         localStorage.removeItem(`raad_read_notifications_${candidateId}`);
         localStorage.removeItem(`raad_user_profile_fetched_at_${candidateId}`);
+        localStorage.removeItem(`raad_study_bookmark_v2_${candidateId}`);
         try {
           sessionStorage.removeItem(`raad_user_profile_tab_synced_${candidateId}`);
         } catch {}
@@ -1149,11 +1150,16 @@ export async function wipeAllClientDataForDeletedStudent(target: {
       if (tgId) {
         localStorage.removeItem(`raad_student_exam_date_tg_${tgId}`);
         localStorage.removeItem(`raad_student_exam_start_tg_${tgId}`);
+        localStorage.removeItem(`raad_read_notifications_tg_${tgId}`);
+        localStorage.removeItem(`raad_user_profile_fetched_at_tg_${tgId}`);
       }
       if (cleanEmail) {
         localStorage.removeItem(`raad_student_exam_date_email_${cleanEmail}`);
         localStorage.removeItem(`raad_student_exam_start_email_${cleanEmail}`);
+        localStorage.removeItem(`raad_read_notifications_email_${cleanEmail}`);
+        localStorage.removeItem(`raad_user_profile_fetched_at_email_${cleanEmail}`);
       }
+      localStorage.removeItem('raad_study_bookmark_global_v2');
 
       // Clear any active auth/student session if it belongs to this deleted student
       const activeIdbSession = readStudentSessionSync();
@@ -1187,7 +1193,13 @@ export async function wipeAllClientDataForDeletedStudent(target: {
           const parsedAttempts = JSON.parse(attemptsRaw);
           if (Array.isArray(parsedAttempts)) {
             const candidateSet = new Set(candidateIds);
-            const filteredAttempts = parsedAttempts.filter((a: any) => !a?.userId || !candidateSet.has(String(a.userId)));
+            const filteredAttempts = parsedAttempts.filter((a: any) => {
+              if (!a) return false;
+              if (a.userId && candidateSet.has(String(a.userId))) return false;
+              if (cleanEmail && normalizeEmail(a.studentEmail) === cleanEmail) return false;
+              if (tgId && a.telegramId && String(a.telegramId).trim() === tgId) return false;
+              return true;
+            });
             localStorage.setItem('raad_cached_admin_exam_attempts', JSON.stringify(filteredAttempts));
           }
         }

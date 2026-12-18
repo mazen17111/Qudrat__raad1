@@ -3328,8 +3328,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       const firestoreUserIdsToDelete = new Set<string>();
-      if (!targetStudent.id.startsWith('tg_')) {
+      if (targetStudent.id) {
         firestoreUserIdsToDelete.add(targetStudent.id);
+      }
+      if (targetStudent.googleUid) {
+        firestoreUserIdsToDelete.add(String(targetStudent.googleUid).trim());
       }
 
       const isOnlineAndQuotaAvailable =
@@ -3342,7 +3345,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           lookupPromises.push(
             Promise.race([
               getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail))).catch(() => null),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
             ])
           );
         }
@@ -3350,14 +3353,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           lookupPromises.push(
             Promise.race([
               getDocs(query(collection(db, 'users'), where('telegramId', '==', tgIdStr))).catch(() => null),
-              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
             ])
           );
           if (/^\d+$/.test(tgIdStr)) {
             lookupPromises.push(
               Promise.race([
                 getDocs(query(collection(db, 'users'), where('telegramId', '==', Number(tgIdStr)))).catch(() => null),
-                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
               ])
             );
           }
@@ -3373,9 +3376,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const allCandidateRelationIds = Array.from(
         new Set([
           targetStudent.id,
-          ...(tgIdStr ? [`tg_${tgIdStr}`] : []),
+          ...(targetStudent.googleUid ? [String(targetStudent.googleUid).trim()] : []),
+          ...(tgIdStr ? [`tg_${tgIdStr}`, tgIdStr] : []),
           ...Array.from(firestoreUserIdsToDelete),
         ].filter(Boolean))
+      );
+
+      setExamAttempts((prev) =>
+        prev.filter(
+          (a) =>
+            !allCandidateRelationIds.includes(a.userId) &&
+            (!cleanEmail || String((a as any).studentEmail || '').trim().toLowerCase() !== cleanEmail)
+        )
       );
 
       const deletePromises: Promise<any>[] = Array.from(firestoreUserIdsToDelete).map(async (docId) => {
@@ -3385,7 +3397,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           `users/${docId}`,
           4500
         );
-        if (!delRes.synced) {
+        if (!delRes.synced && !docId.startsWith('tg_')) {
           queuePendingUserDelete(docId);
         }
         return delRes;
@@ -3393,35 +3405,82 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const relatedCleanupPromise = (async () => {
         if (!isOnlineAndQuotaAvailable) return;
-        const relatedRefs: any[] = [];
+        const relatedRefsMap = new Map<string, any>();
+        const addRef = (col: string, id: string) => {
+          if (id) relatedRefsMap.set(`${col}/${id}`, doc(db, col, id));
+        };
+
         if (tgIdStr) {
-          relatedRefs.push(doc(db, 'telegram_phone_links', tgIdStr));
+          addRef('telegram_phone_links', tgIdStr);
+          const phoneQueries: Promise<any>[] = [
+            Promise.race([
+              getDocs(query(collection(db, 'telegram_phone_links'), where('telegramId', '==', tgIdStr))).catch(() => null),
+              new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+            ]),
+          ];
+          if (/^\d+$/.test(tgIdStr)) {
+            phoneQueries.push(
+              Promise.race([
+                getDocs(query(collection(db, 'telegram_phone_links'), where('telegramId', '==', Number(tgIdStr)))).catch(() => null),
+                new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+              ])
+            );
+          }
+          const phoneSnaps = await Promise.all(phoneQueries);
+          phoneSnaps.forEach((snap) => {
+            snap?.forEach?.((d: any) => addRef('telegram_phone_links', d.id));
+          });
+        }
+
+        if (targetStudent.phone) {
+          const digits = String(targetStudent.phone).replace(/[^\d+]/g, '');
+          const possiblePhones = new Set<string>([digits]);
+          if (/^05\d{8}$/.test(digits)) possiblePhones.add(`+966${digits.slice(1)}`);
+          if (/^5\d{8}$/.test(digits)) possiblePhones.add(`+966${digits}`);
+          possiblePhones.forEach((ph) => {
+            const docId = ph.replace(/\+/g, 'p_').replace(/[^a-zA-Z0-9_]/g, '_');
+            addRef('telegram_phone_links', docId);
+          });
+        }
+
+        if (cleanEmail && !cleanEmail.endsWith('@telegram.user') && !cleanEmail.endsWith('@raad.platform')) {
+          const emailAttemptsSnap = await Promise.race([
+            getDocs(query(collection(db, 'exam_attempts'), where('studentEmail', '==', cleanEmail))).catch(() => null),
+            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+          ]);
+          emailAttemptsSnap?.forEach?.((d: any) => addRef('exam_attempts', d.id));
         }
 
         await Promise.all(
           allCandidateRelationIds.map(async (relId) => {
             try {
-              const [attemptsSnap, foldersSnap, fqSnap] = await Promise.all([
+              const [attemptsSnap, foldersSnap, fqSnap, linkUserSnap] = await Promise.all([
                 Promise.race([
                   getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', relId))).catch(() => null),
-                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
                 ]),
                 Promise.race([
                   getDocs(query(collection(db, 'folders'), where('userId', '==', relId))).catch(() => null),
-                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
                 ]),
                 Promise.race([
                   getDocs(query(collection(db, 'folder_questions'), where('userId', '==', relId))).catch(() => null),
-                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1800)),
+                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+                ]),
+                Promise.race([
+                  getDocs(query(collection(db, 'telegram_phone_links'), where('userId', '==', relId))).catch(() => null),
+                  new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
                 ]),
               ]);
-              attemptsSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'exam_attempts', d.id)));
-              foldersSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folders', d.id)));
-              fqSnap?.forEach?.((d: any) => relatedRefs.push(doc(db, 'folder_questions', d.id)));
+              attemptsSnap?.forEach?.((d: any) => addRef('exam_attempts', d.id));
+              foldersSnap?.forEach?.((d: any) => addRef('folders', d.id));
+              fqSnap?.forEach?.((d: any) => addRef('folder_questions', d.id));
+              linkUserSnap?.forEach?.((d: any) => addRef('telegram_phone_links', d.id));
             } catch {}
           })
         );
 
+        const relatedRefs = Array.from(relatedRefsMap.values());
         for (let i = 0; i < relatedRefs.length; i += 350) {
           const chunk = relatedRefs.slice(i, i + 350);
           try {
@@ -3431,7 +3490,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               () => batch.commit(),
               OperationType.DELETE,
               `cleanup_${targetStudent.id}_${i}`,
-              4000
+              4500
             );
           } catch {}
         }

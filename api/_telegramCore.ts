@@ -436,8 +436,9 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
 
   try {
     const isNumericTgId = /^\d+$/.test(tgIdStr);
-    const [banSnap, snapStr, snapNum] = await Promise.all([
+    const [banSnap, tombstoneSnap, snapStr, snapNum] = await Promise.all([
       withTimeout(getDoc(doc(db, 'banned_emails', `tg_${tgIdStr}`)), 1400).catch(() => null),
+      withTimeout(getDoc(doc(db, 'deleted_students', `tg_${tgIdStr}`)), 1400).catch(() => null),
       withTimeout(getDocs(query(collection(db, 'users'), where('telegramId', '==', tgIdStr))), 1400).catch(
         () => null
       ),
@@ -453,6 +454,17 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       return { user: { telegramId: tgIdStr, isDeleted: true }, blocked: true, permanent: true };
     }
 
+    let normalDeletedAt = 0;
+    if (tombstoneSnap?.exists()) {
+      const tombData = tombstoneSnap.data();
+      if (tombData?.action === 'permanent_delete') {
+        return { user: { telegramId: tgIdStr, isDeleted: true }, blocked: true, permanent: true };
+      }
+      if (tombData?.action === 'normal_delete') {
+        normalDeletedAt = Number(tombData.deletedAt) || Date.now();
+      }
+    }
+
     const combinedDocs = [...(snapStr?.docs || []), ...(snapNum?.docs || [])];
     const seen = new Set<string>();
     let userDoc: any = null;
@@ -462,6 +474,13 @@ export async function resolveOrCreateTelegramStudentInDb(params: {
       const data = d.data();
       if (data?.isDeleted) {
         return { user: { ...data, id: d.id }, blocked: true, permanent: true };
+      }
+      if (normalDeletedAt > 0) {
+        const createdMs = Date.parse(String(data?.createdAt || '')) || 0;
+        if (createdMs === 0 || createdMs <= normalDeletedAt) {
+          void withTimeout(deleteDoc(doc(db, 'users', d.id)), 1200).catch(() => {});
+          continue;
+        }
       }
       userDoc = d;
       break;
