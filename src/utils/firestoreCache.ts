@@ -358,14 +358,24 @@ function emptyDeletedIds(): CatalogDeletedIds {
   return { courses: [], sections: [], resources: [], contentItems: [] };
 }
 
+let inMemoryUnifiedCatalog: UnifiedCatalogStorage | null = null;
+let inMemoryUnifiedRaw: string | null = null;
+
 function readUnifiedCatalogFromStorage(): UnifiedCatalogStorage | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = localStorage.getItem(UNIFIED_CATALOG_KEY);
-    if (!raw) return null;
+    if (!raw) {
+      inMemoryUnifiedCatalog = null;
+      inMemoryUnifiedRaw = null;
+      return null;
+    }
+    if (inMemoryUnifiedCatalog && inMemoryUnifiedRaw === raw) {
+      return inMemoryUnifiedCatalog;
+    }
     const parsed = JSON.parse(raw) as Partial<UnifiedCatalogStorage>;
     if (!parsed || typeof parsed !== 'object') return null;
-    return {
+    const normalized: UnifiedCatalogStorage = {
       version: Number(parsed.version) || 0,
       updatedAt: Number(parsed.updatedAt) || 0,
       isRealSyncedData: Boolean(parsed.isRealSyncedData),
@@ -383,6 +393,9 @@ function readUnifiedCatalogFromStorage(): UnifiedCatalogStorage | null {
         contentItems: Array.isArray(parsed.deletedIds?.contentItems) ? parsed.deletedIds!.contentItems : [],
       },
     };
+    inMemoryUnifiedCatalog = normalized;
+    inMemoryUnifiedRaw = raw;
+    return normalized;
   } catch {
     return null;
   }
@@ -428,19 +441,31 @@ function persistUnifiedAndLegacyKeys(unified: UnifiedCatalogStorage): void {
   if (typeof window === 'undefined') return;
   unified.courses = hydrateCoursesWithPersistedCovers(unified.courses);
   const serializedUnified = JSON.stringify(unified);
+  let storedUnifiedRaw = serializedUnified;
   if (!safeSetLocalStorage(UNIFIED_CATALOG_KEY, serializedUnified)) {
     const compactUnified: UnifiedCatalogStorage = {
       ...unified,
       contentItems: stripHeavyInlineDataFromContent(unified.contentItems, false),
     };
-    if (!safeSetLocalStorage(UNIFIED_CATALOG_KEY, JSON.stringify(compactUnified))) {
+    const compactStr = JSON.stringify(compactUnified);
+    if (safeSetLocalStorage(UNIFIED_CATALOG_KEY, compactStr)) {
+      storedUnifiedRaw = compactStr;
+    } else {
       const ultraCompactUnified: UnifiedCatalogStorage = {
         ...unified,
         contentItems: stripHeavyInlineDataFromContent(unified.contentItems, true),
       };
-      safeSetLocalStorage(UNIFIED_CATALOG_KEY, JSON.stringify(ultraCompactUnified));
+      const ultraStr = JSON.stringify(ultraCompactUnified);
+      if (safeSetLocalStorage(UNIFIED_CATALOG_KEY, ultraStr)) {
+        storedUnifiedRaw = ultraStr;
+      }
     }
   }
+  inMemoryUnifiedCatalog = {
+    ...unified,
+    contentItems: normalizeContentItems(unified.contentItems),
+  };
+  inMemoryUnifiedRaw = storedUnifiedRaw;
 
   safeSetLocalStorage(CACHED_COURSES_KEY, JSON.stringify(unified.courses));
   if (unified.courses.length > 0 && unified.isRealSyncedData) {

@@ -26,6 +26,7 @@ import {
   ClipboardCheck
 } from 'lucide-react';
 import { MyResultsQiyasModal } from './MyResultsQiyasModal';
+import { RaadTelegramQuiz } from './RaadTelegramQuiz';
 import { useDialect } from '../utils/dialect';
 import {
   ExamQuestionImage,
@@ -79,6 +80,9 @@ interface FeaturesModalProps {
   sections: SectionItem[];
   resources: ResourceItem[];
   contentItems: ContentItem[];
+  allPlatformSections?: SectionItem[];
+  allPlatformResources?: ResourceItem[];
+  allPlatformContentItems?: ContentItem[];
   onStartDiagnosticExam: (examData: {
     title: string;
     questions: ExamQuestion[];
@@ -87,7 +91,7 @@ interface FeaturesModalProps {
     targetPercentage?: number;
   }) => void;
   onSelectExam?: (exam: ContentItem) => void;
-  initialView?: 'main' | 'diagnostic' | 'challenge' | 'results';
+  initialView?: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes';
 }
 
 export const FeaturesModal: React.FC<FeaturesModalProps> = ({
@@ -102,20 +106,23 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   sections,
   resources,
   contentItems,
+  allPlatformSections,
+  allPlatformResources,
+  allPlatformContentItems,
   onStartDiagnosticExam,
   onSelectExam,
   initialView = 'main',
 }) => {
   const { t } = useDialect();
   const route = useAppRoute();
-  // Navigation inside the features modal synced with URL (/features, /features/diagnostic, /features/challenge, /results)
-  const activeView: 'main' | 'diagnostic' | 'challenge' | 'results' =
+  // Navigation inside the features modal synced with URL (/features, /features/diagnostic, /features/challenge, /features/raad-quizzes, /results)
+  const activeView: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' =
     route.kind === 'results'
       ? 'results'
       : route.kind === 'features'
       ? route.featureView
       : initialView || 'main';
-  const setActiveView = (view: 'main' | 'diagnostic' | 'challenge' | 'results') => {
+  const setActiveView = (view: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes') => {
     navigateTo(getFeaturesRoutePath(view));
   };
 
@@ -973,6 +980,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
                 : activeView === 'challenge'
                 ? 'bg-amber-500/15 border-amber-500/35 text-amber-500'
+                : activeView === 'raad_quizzes'
+                ? 'bg-sky-500/15 border-sky-500/35 text-[#2AABEE]'
                 : 'bg-gradient-to-tr from-amber-500/20 to-yellow-500/15 border-amber-400/40 text-amber-500'
             }`}
           >
@@ -980,6 +989,10 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               <Target className="w-5 h-5 sm:w-6 sm:h-6" />
             ) : activeView === 'challenge' ? (
               <Trophy className="w-5 h-5 sm:w-6 sm:h-6" />
+            ) : activeView === 'raad_quizzes' ? (
+              <svg className="w-5 h-5 sm:w-6 sm:h-6 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
+              </svg>
             ) : (
               <Sparkles className="w-5 h-5 sm:w-6 sm:h-6" />
             )}
@@ -990,13 +1003,17 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 ? `المميزات الإضافية ${courseTitle ? `— ${courseTitle}` : ''}`
                 : activeView === 'diagnostic'
                 ? 'اختبار تحديد مستوى الطالب'
+                : activeView === 'raad_quizzes'
+                ? 'كويزات رعد'
                 : 'تحدي الأصدقاء المباشر'}
             </h2>
             <p className={`text-[11px] sm:text-xs truncate ${mutedText}`}>
               {activeView === 'main'
-                ? 'أدوات تفاعلية ذكية، تحديات حية، متابعة النتائج ومجتمع المنصة في شاشة واحدة متكاملة'
+                ? 'أدوات تفاعلية ذكية، كويزات تليجرام سريعة، تحديات حية، ومتابعة النتائج في شاشة واحدة متكاملة'
                 : activeView === 'diagnostic'
                 ? 'قم ببناء اختبار تشخيصي مخصص عبر أي مصدر لقياس مستواك بدقة'
+                : activeView === 'raad_quizzes'
+                ? 'اختر أي اختبار ليظهر لك سؤال بسؤال بوضع كويز تليجرام ومؤقت 20 ثانية لكل سؤال'
                 : 'أنشئ غرفة تحدي خاصة أو انضم بكود لمنافسة أصدقائك مباشرة'}
             </p>
           </div>
@@ -1079,15 +1096,15 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 </div>
                 <div className={`px-4 py-3 rounded-2xl border text-center ${subSurface}`}>
                   <div className="text-lg sm:text-2xl font-black tabular-nums text-sky-500">
-                    5
+                    6
                   </div>
                   <div className={`text-[11px] font-bold ${mutedText}`}>مزايا ذكية</div>
                 </div>
               </div>
             </section>
 
-            {/* Tier 1: Core Interactive Studios (3 Balanced Columns) */}
-            <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {/* Tier 1: Core Interactive Studios (4 Balanced Cards) */}
+            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
               {/* 1. اختبار تحديد مستوى الطالب */}
               <div
                 onClick={() => setActiveView('diagnostic')}
@@ -1201,6 +1218,52 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                   <span className="flex items-center gap-2">
                     <ClipboardCheck className="w-4 h-4" />
                     <span>عرض نتائجي</span>
+                  </span>
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* 4. كويزات رعد (نظام تليجرام السريع) */}
+              <div
+                onClick={() => setActiveView('raad_quizzes')}
+                className={`raad-card-interactive rounded-3xl border p-6 flex flex-col justify-between space-y-6 cursor-pointer relative overflow-hidden group ${cardSurface}`}
+              >
+                <div className="pointer-events-none absolute -top-12 -left-12 w-36 h-36 rounded-full bg-sky-500/12 blur-xl" />
+                <div className="space-y-4 relative z-10">
+                  <div className="flex items-center justify-between">
+                    <div
+                      data-preserve-colors="true"
+                      className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#2AABEE] to-[#229ED9] flex items-center justify-center text-white shadow-lg shadow-sky-500/25"
+                    >
+                      <svg className="w-7 h-7 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
+                      </svg>
+                    </div>
+                    <span className={`text-[11px] font-black ${isDarkMode ? 'text-[#2AABEE]' : 'text-[#0284c7]'}`}>
+                      وضع كويز تليجرام
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    <h4 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                      كويزات رعد
+                    </h4>
+                    <p className={`text-xs sm:text-sm leading-relaxed ${mutedText}`}>
+                      اختر أي اختبار على المنصة ليظهر لك سؤال بسؤال بواجهة تليجرام السريعة مع مؤقت 20 ثانية لكل سؤال.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  data-preserve-colors="true"
+                  className="relative z-10 w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#2AABEE] to-[#229ED9] hover:from-[#38b6f5] hover:to-[#2AABEE] text-white font-black text-xs sm:text-sm flex items-center justify-between shadow-lg shadow-sky-500/20 transition cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
+                    </svg>
+                    <span>فتح كويزات رعد</span>
                   </span>
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -2163,6 +2226,19 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {/* ================= 4. SUB-VIEW: كويزات رعد (نظام تليجرام السريع) ================= */}
+        {activeView === 'raad_quizzes' && (
+          <RaadTelegramQuiz
+            currentUser={currentUser}
+            isDarkMode={isDarkMode}
+            sections={allPlatformSections || sections}
+            resources={allPlatformResources || resources}
+            contentItems={allPlatformContentItems || contentItems}
+            courseId={courseId}
+            onBackToFeatures={() => navigateBack('/features')}
+          />
         )}
       </main>
 

@@ -28,15 +28,23 @@
     font-family: 'Readex Pro', 'IBM Plex Sans Arabic', 'Cairo', system-ui, sans-serif;
   }
 
-  /* Lightweight GPU-composited button tap micro-interaction without expensive global hover scale repaints */
+  /* Instant GPU-composited button tap response (touch & weak devices) without text-selection stalls */
+  button,
+  [role="button"],
+  a[class*="rounded"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
   button:not(:disabled):not([data-no-press="true"]),
   a[class*="px-"][class*="rounded"]:not([data-no-press="true"]) {
-    transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: transform 0.09s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.09s ease, background-color 0.09s ease, border-color 0.09s ease;
   }
   button:not(:disabled):not([data-no-press="true"]):active,
   a[class*="px-"][class*="rounded"]:not([data-no-press="true"]):active {
     transform: scale(0.975);
-    opacity: 0.93;
+    opacity: 0.92;
   }
 }
 
@@ -46,13 +54,14 @@
 }
 
 .transition-all, .transition {
-  transition-duration: 140ms !important;
+  transition-duration: 95ms !important;
   transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 
 /* Architectural hairline interactive card micro-interaction */
 .raad-card-interactive {
-  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: transform 0.11s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.11s ease, box-shadow 0.11s ease;
+  will-change: transform;
 }
 
 @media (hover: hover) {
@@ -69,7 +78,7 @@
 }
 
 .raad-card-interactive:active {
-  transform: scale(0.99);
+  transform: scale(0.985);
 }
 
 .raad-attachment-icon {
@@ -935,5 +944,45 @@ html.raad-low-end [class*="animate-pulse"],
 html.raad-low-end [class*="animate-ping"],
 html.raad-low-end [class*="animate-bounce"] {
   animation: none !important;
+}
+
+/* ========================================================
+   حفظ ألوان واجهة شات تليجرام المظلمة لـ «كويزات رعد» في كل الأوضاع (بما فيها النهاري)
+   ======================================================== */
+html.light [data-tg-quiz-shell="true"],
+html.light [data-tg-quiz-shell="true"] [data-tg-text="primary"],
+html.light [data-tg-quiz-shell="true"] button[data-tg-text="primary"],
+html.light [data-tg-quiz-shell="true"] button[data-tg-text="primary"] span {
+  color: #f5f7fa !important;
+}
+
+html.light [data-tg-quiz-shell="true"] [data-tg-text="white"],
+html.light [data-tg-quiz-shell="true"] button[data-tg-text="white"],
+html.light [data-tg-quiz-shell="true"] button [data-tg-text="white"] {
+  color: #ffffff !important;
+}
+
+html.light [data-tg-quiz-shell="true"] [data-tg-text="muted"] {
+  color: #7f91a4 !important;
+}
+
+html.light [data-tg-quiz-shell="true"] [data-tg-text="subtle"] {
+  color: #8fa3b8 !important;
+}
+
+html.light [data-tg-quiz-shell="true"] [data-tg-text="accent"] {
+  color: #a998f5 !important;
+}
+
+html.light [data-tg-quiz-shell="true"] [data-tg-text="success"] {
+  color: #4ade80 !important;
+}
+
+html.light [data-tg-quiz-shell="true"] [data-tg-text="danger"] {
+  color: #fb7185 !important;
+}
+
+html.light [data-tg-quiz-shell="true"] [data-tg-text="amber"] {
+  color: #fbbf24 !important;
 }
 

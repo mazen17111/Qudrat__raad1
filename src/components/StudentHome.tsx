@@ -1367,12 +1367,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       }, 0);
 
     const stateExam = contentItems.find((i) => i.id === targetExam.id);
-    const localExam = loadCachedContentItems().find((i) => i.id === targetExam.id);
+    const stateQs = Array.isArray(stateExam?.questions) ? normalizeExamQuestionsList(stateExam.questions) : [];
+    const targetQs = Array.isArray(targetExam.questions) ? normalizeExamQuestionsList(targetExam.questions) : [];
+    const needCacheLookup =
+      stateQs.length === 0 || countDurableImages(stateQs) === 0;
+    const localExam = needCacheLookup
+      ? loadCachedContentItems().find((i) => i.id === targetExam.id)
+      : undefined;
 
     const candidates: ExamQuestion[][] = [
-      Array.isArray(stateExam?.questions) ? normalizeExamQuestionsList(stateExam.questions) : [],
+      stateQs,
       Array.isArray(localExam?.questions) ? normalizeExamQuestionsList(localExam.questions) : [],
-      Array.isArray(targetExam.questions) ? normalizeExamQuestionsList(targetExam.questions) : [],
+      targetQs,
     ].filter((arr) => arr.length > 0);
 
     let finalQuestions: ExamQuestion[] = [];
@@ -1394,12 +1400,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       } catch {}
     }
 
-    // 2a. Pre-warm any referenced exam_image_packs so images appear instantaneously across ALL questions
+    // 2a. Pre-warm referenced exam_image_packs quickly without blocking button response
     let packsHealthy = true;
     if (finalQuestions.length > 0) {
       packsHealthy = await Promise.race([
         prewarmExamImagePacks(finalQuestions),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 1800)),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 550)),
       ]);
     }
 
@@ -1595,6 +1601,43 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   const courseContentItems = useMemo(() => {
     return contentItems.filter((i) => courseResourceIds.has(i.resourceId));
   }, [contentItems, courseResourceIds]);
+
+  // All accessible sections/resources/contentItems across the student's active + enrolled courses (used for Raad Quizzes)
+  const enrolledCourseSet = useMemo(() => {
+    const ids = new Set<string>(currentUser.enrolledCourseIds || []);
+    if (activeCourse?.id) ids.add(activeCourse.id);
+    else ids.add('course_default_1');
+    return ids;
+  }, [currentUser.enrolledCourseIds, activeCourse?.id]);
+
+  const accessiblePlatformSections = useMemo(() => {
+    return sections
+      .filter((s) => {
+        const cid = s.courseId || 'course_default_1';
+        return enrolledCourseSet.has(cid);
+      })
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+  }, [sections, enrolledCourseSet]);
+
+  const accessiblePlatformSectionIds = useMemo(
+    () => new Set(accessiblePlatformSections.map((s) => s.id)),
+    [accessiblePlatformSections]
+  );
+
+  const accessiblePlatformResources = useMemo(() => {
+    return resources
+      .filter((r) => accessiblePlatformSectionIds.has(r.sectionId))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+  }, [resources, accessiblePlatformSectionIds]);
+
+  const accessiblePlatformResourceIds = useMemo(
+    () => new Set(accessiblePlatformResources.map((r) => r.id)),
+    [accessiblePlatformResources]
+  );
+
+  const accessiblePlatformContentItems = useMemo(() => {
+    return contentItems.filter((i) => accessiblePlatformResourceIds.has(i.resourceId));
+  }, [contentItems, accessiblePlatformResourceIds]);
 
   // Scoped folders belonging strictly to the active course (or default course for legacy folders)
   const activeCourseId = activeCourse?.id || 'course_default_1';
@@ -2127,7 +2170,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       isDarkMode ? 'text-slate-400' : 'text-slate-500'
                     }`}
                   >
-                    تحدي الأصدقاء، التشخيصي، والقروبات
+                    كويزات رعد، تحدي الأصدقاء، والتشخيصي
                   </div>
                 </div>
               </div>
@@ -4657,6 +4700,9 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           sections={courseSections}
           resources={courseResources}
           contentItems={courseContentItems}
+          allPlatformSections={accessiblePlatformSections}
+          allPlatformResources={accessiblePlatformResources}
+          allPlatformContentItems={accessiblePlatformContentItems}
           initialView={featuresInitialView}
           onStartDiagnosticExam={(examData) => {
             pauseAllVideos();
