@@ -520,7 +520,11 @@ function isDurableExamImageUrl(url: string): boolean {
   return Boolean(url && !isLocalOnlyExamImagePackUrl(url) && !isEphemeralDiskImageUrl(url));
 }
 
-function mergeContentItemRecord(prev: ContentItem, next: ContentItem): ContentItem {
+function mergeContentItemRecord(
+  prev: ContentItem,
+  next: ContentItem,
+  options?: { preferRemote?: boolean }
+): ContentItem {
   const parseTs = (v?: string): number => {
     if (!v) return 0;
     const ms = Date.parse(v);
@@ -528,7 +532,7 @@ function mergeContentItemRecord(prev: ContentItem, next: ContentItem): ContentIt
   };
   const prevTs = Math.max(parseTs(prev.updatedAt), parseTs(prev.createdAt));
   const nextTs = Math.max(parseTs(next.updatedAt), parseTs(next.createdAt));
-  if (prevTs > nextTs && nextTs > 0) {
+  if (!options?.preferRemote && prevTs > nextTs && nextTs > 0) {
     const newerRecord = { ...next, ...prev };
     if (newerRecord.type === 'exam' && Array.isArray(newerRecord.questions) && Array.isArray(next.questions)) {
       const prevQs = normalizeExamQuestionsList(newerRecord.questions);
@@ -1721,7 +1725,10 @@ export async function syncCatalogFromFirestore({
               fromServer: itemsRes.fromServer,
               isAuthoritativeNewerRemote,
               hasNewerLocalState,
-              mergeItem: mergeContentItemRecord,
+              mergeItem: (prev, next) =>
+                mergeContentItemRecord(prev, next, {
+                  preferRemote: isAuthoritativeNewerRemote && itemsRes.fromServer && !pendingItemIds.has(next.id),
+                }),
             })
           );
         }

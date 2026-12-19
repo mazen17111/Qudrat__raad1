@@ -963,7 +963,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     itemTitleRef.current = val;
     pinnedTitleRef.current = val;
     setItemTitle(val);
-    if (isAddingItem) {
+    if (isAddingItem && !editingItem) {
       try {
         localStorage.setItem('admin_draft_item_title', val);
         sessionStorage.setItem('admin_active_item_title', val);
@@ -5977,7 +5977,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       itemTitleRef.current.trim() ||
       pinnedTitleRef.current.trim() ||
       (editingItem ? editingItem.title : '') ||
-      (typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || '') : '')
+      (!editingItem && typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || '') : '')
     ).trim();
 
     if (!resolvedTitle) {
@@ -6054,7 +6054,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       itemTitleRef.current.trim() ||
       pinnedTitleRef.current.trim() ||
       (wasEditingItem ? wasEditingItem.title : '') ||
-      (typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || '') : '')
+      (!wasEditingItem && typeof window !== 'undefined' ? (localStorage.getItem('admin_draft_item_title') || '') : '')
     ).trim();
 
     if (!resolvedTitle || !targetResId) {
@@ -6064,35 +6064,195 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     setIsSavingItem(true);
     try {
+      const nowIso = new Date().toISOString();
       const existingItemIdSet = new Set(knownItems.map((it) => it.id));
       let targetId = wasEditingItem ? wasEditingItem.id : doc(collection(db, 'content_items')).id;
       if (!wasEditingItem && existingItemIdSet.has(targetId)) {
         targetId = `${targetId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       }
+
+      // Fast single-write metadata-only path for existing files/videos/exams (e.g., renaming title/description/duration)
+      // Avoids heavy re-uploads, /api/mirror-video hangs, or re-writing large exam question arrays or fileData blobs
+      const isEditingSameTypeAndRes = Boolean(
+        wasEditingItem &&
+          wasEditingItem.type === itemType &&
+          wasEditingItem.resourceId === targetResId &&
+          !attachToVideoId
+      );
+      const isExplicitUrlEdit = Boolean(
+        wasEditingItem && itemUrl.trim() !== (wasEditingItem.url || '').trim()
+      );
+      const isFileDataChanged = Boolean(
+        wasEditingItem && itemFileData && itemFileData !== (wasEditingItem.fileData || '')
+      );
+      const areListsEqual = (a?: string[], b?: string[]): boolean => {
+        const arrA = Array.isArray(a) ? a : [];
+        const arrB = Array.isArray(b) ? b : [];
+        if (arrA.length !== arrB.length) return false;
+        return arrA.every((v, idx) => v === arrB[idx]);
+      };
+      const areExamQuestionsEqual = (a?: ExamQuestion[], b?: ExamQuestion[]): boolean => {
+        const arrA = normalizeExamQuestionsList(Array.isArray(a) ? a : []);
+        const arrB = normalizeExamQuestionsList(Array.isArray(b) ? b : []);
+        if (arrA.length !== arrB.length) return false;
+        for (let i = 0; i < arrA.length; i++) {
+          const qa = arrA[i];
+          const qb = arrB[i];
+          if (!qa || !qb) return false;
+          if (
+            (qa.id || '') !== (qb.id || '') ||
+            (qa.questionText || '') !== (qb.questionText || '') ||
+            (qa.imageUrl || '') !== (qb.imageUrl || '') ||
+            Number(qa.correctOptionIndex ?? 0) !== Number(qb.correctOptionIndex ?? 0) ||
+            (qa.explanation || '') !== (qb.explanation || '')
+          ) {
+            return false;
+          }
+          const optsA = Array.isArray(qa.options) ? qa.options : [];
+          const optsB = Array.isArray(qb.options) ? qb.options : [];
+          if (optsA.length !== optsB.length) return false;
+          for (let j = 0; j < optsA.length; j++) {
+            if ((optsA[j] || '') !== (optsB[j] || '')) return false;
+          }
+        }
+        return true;
+      };
+
+      const latestExamQuestions =
+        itemType === 'exam' && examQuestionsRef.current && examQuestionsRef.current.length > 0
+          ? examQuestionsRef.current
+          : examQuestions;
+
+      const isMetadataOnlyEdit = Boolean(
+        isEditingSameTypeAndRes &&
+          wasEditingItem &&
+          !isExplicitUrlEdit &&
+          !isFileDataChanged &&
+          (itemType === 'file'
+            ? true
+            : itemType === 'video'
+            ? itemBackupUrl.trim() === (wasEditingItem.backupUrl || '').trim()
+            : Boolean(isExternalExam) === Boolean(wasEditingItem.isExternal) &&
+              (Boolean(isExternalExam) ||
+                areExamQuestionsEqual(latestExamQuestions, wasEditingItem.questions)))
+      );
+
+      if (isMetadataOnlyEdit && wasEditingItem) {
+        const metadataPatch: Record<string, any> = {
+          title: resolvedTitle,
+          description: itemDesc.trim(),
+          updatedAt: nowIso,
+        };
+        if (itemType === 'video') {
+          metadataPatch.durationMinutes = Number(itemDurationMinutes) || wasEditingItem.durationMinutes || 15;
+          metadataPatch.showAsEducationalVideo = Boolean(showAsEducationalVideo);
+          if (!areListsEqual(linkedExamIds, wasEditingItem.linkedExamIds)) {
+            metadataPatch.linkedExamIds = linkedExamIds;
+          }
+          if (!areListsEqual(linkedFileIds, wasEditingItem.linkedFileIds)) {
+            metadataPatch.linkedFileIds = linkedFileIds;
+          }
+          if (itemFileName && itemFileName !== (wasEditingItem.fileName || '')) {
+            metadataPatch.fileName = itemFileName;
+          }
+        } else if (itemType === 'file') {
+          if (itemFileName && itemFileName !== (wasEditingItem.fileName || '')) {
+            metadataPatch.fileName = itemFileName;
+          }
+          if (itemFileSize && itemFileSize !== (wasEditingItem.fileSize || '')) {
+            metadataPatch.fileSize = itemFileSize;
+          }
+        } else if (itemType === 'exam' && !isExternalExam) {
+          metadataPatch.durationMinutes = Number(examDurationMinutes) || wasEditingItem.durationMinutes || 15;
+          metadataPatch.targetPercentage = Number(examTargetPercentage) || wasEditingItem.targetPercentage || 90;
+        }
+
+        const sanitizedPatch: any = sanitizeForFirestoreDeep(metadataPatch);
+        const updatedLocalItem: ContentItem = {
+          ...wasEditingItem,
+          ...sanitizedPatch,
+        };
+
+        const catalogVersion = Date.now();
+        const mergedCatalog = mergeUpsertCatalog(
+          { contentItems: [updatedLocalItem] },
+          { version: catalogVersion }
+        );
+        setItems(mergedCatalog.contentItems);
+        setSelectedResourceId(targetResId);
+        if (adminContentSubTab !== 'all' && adminContentSubTab !== itemType) {
+          setAdminContentSubTab('all');
+        }
+
+        const savedType = itemType;
+        setIsAddingItem(false);
+        clearContentItemModalDraft();
+        const typeAr = savedType === 'video' ? 'الفيديو التعليمي' : savedType === 'exam' ? 'الاختبار التفاعلي' : 'الملف والمستند';
+
+        // Single lightweight Firestore updateDoc write (fallback to merge setDoc only if doc is missing)
+        let writeRes = await runResilientFirestoreWrite(
+          () => updateDoc(doc(db, 'content_items', targetId), sanitizedPatch),
+          OperationType.UPDATE,
+          `content_items/${targetId}`,
+          10000
+        );
+        if (!writeRes.synced && (writeRes.error as any)?.code === 'not-found') {
+          const fallbackPayload: any = sanitizeForFirestoreDeep({
+            ...wasEditingItem,
+            ...sanitizedPatch,
+          });
+          writeRes = await runResilientFirestoreWrite(
+            () => setDoc(doc(db, 'content_items', targetId), fallbackPayload, { merge: true }),
+            OperationType.WRITE,
+            `content_items/${targetId}`,
+            10000
+          );
+        }
+
+        if (!writeRes.synced) {
+          queuePendingCatalogDoc('content_items', targetId, sanitizedPatch, true);
+          notifySave(
+            `تم حفظ اسم ${typeAr} "${resolvedTitle}" محلياً وجاري المزامنة مع السحابة`,
+            {
+              subtitle: 'تعذر الوصول الفوري لقاعدة البيانات، وسيتم تحديث الاسم تلقائياً فور عودة الاتصال.',
+              variant: 'error',
+              durationMs: 6500,
+            }
+          );
+        } else {
+          notifySave(
+            `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
+            {
+              subtitle: 'تم تحديث الاسم في قاعدة البيانات وجميع الشاشات والكويزات فوراً.',
+              variant: 'success',
+              durationMs: 5500,
+            }
+          );
+        }
+        await bumpCatalogVersion(undefined, { version: catalogVersion });
+        return;
+      }
+
       const basePayload: any = {
         id: targetId,
         resourceId: targetResId,
         type: itemType,
         title: resolvedTitle,
         description: itemDesc.trim(),
-        createdAt: wasEditingItem ? (wasEditingItem.createdAt || new Date().toISOString()) : new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: wasEditingItem ? (wasEditingItem.createdAt || nowIso) : nowIso,
+        updatedAt: nowIso,
       };
-
-      const isExplicitUrlEdit = Boolean(
-        itemUrl.trim() && editingItem && itemUrl.trim() !== (editingItem.url || '').trim()
-      );
 
       if (itemType === 'video') {
         const rawInputUrl = itemUrl.trim();
         let finalUrl = resolveVideoUrl(
-          rawInputUrl || itemFileData || (editingItem ? editingItem.url : '') || ''
+          rawInputUrl || itemFileData || (wasEditingItem ? wasEditingItem.url : '') || ''
         );
         if (finalUrl.startsWith('blob:')) {
-          finalUrl = editingItem?.url ? resolveVideoUrl(editingItem.url) : '';
+          finalUrl = wasEditingItem?.url ? resolveVideoUrl(wasEditingItem.url) : '';
         }
         if (finalUrl.startsWith('data:') && finalUrl.length > 750000) {
-          finalUrl = editingItem?.url ? resolveVideoUrl(editingItem.url) : '';
+          finalUrl = wasEditingItem?.url ? resolveVideoUrl(wasEditingItem.url) : '';
         }
         if (!finalUrl) {
           notifySave('يرجى إدخال رابط الفيديو المباشر أو انتظار اكتمال رفع الفيديو قبل الحفظ');
@@ -6106,7 +6266,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         // Preserve full original external URL and mirror +faststart only when applicable (strict 1800ms timeout)
         if (finalUrl.startsWith('http://') || finalUrl.startsWith('https://')) {
           basePayload.backupUrl = finalUrl;
-          if (!isThirdPartyEmbed) {
+          if (!isThirdPartyEmbed && (!wasEditingItem || isExplicitUrlEdit)) {
             try {
               const controller = new AbortController();
               const timer = window.setTimeout(() => controller.abort(), 1800);
@@ -6128,55 +6288,57 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }
         } else if (itemBackupUrl && !isExplicitUrlEdit) {
           basePayload.backupUrl = resolveVideoUrl(itemBackupUrl);
-        } else if (editingItem?.backupUrl && !isExplicitUrlEdit) {
-          basePayload.backupUrl = resolveVideoUrl(editingItem.backupUrl);
+        } else if (wasEditingItem?.backupUrl && !isExplicitUrlEdit) {
+          basePayload.backupUrl = resolveVideoUrl(wasEditingItem.backupUrl);
         } else {
           basePayload.backupUrl = '';
         }
 
-        // Explicitly overwrite legacy video fields so { merge: true } NEVER revives old links
         basePayload.url = finalUrl;
-        basePayload.videoUrl = '';
-        basePayload.mediaId = '';
-        basePayload.fileId = '';
+        if (isExplicitUrlEdit || !wasEditingItem) {
+          // Explicitly overwrite legacy video fields only when setting/changing the URL so { merge: true } NEVER revives old links
+          basePayload.videoUrl = '';
+          basePayload.mediaId = '';
+          basePayload.fileId = '';
+        }
         const candidateFileData =
-          itemFileData || (!isExplicitUrlEdit && editingItem ? editingItem.fileData || '' : '');
+          itemFileData || (!isExplicitUrlEdit && wasEditingItem ? wasEditingItem.fileData || '' : '');
         if (
           candidateFileData &&
           !candidateFileData.startsWith('blob:') &&
           candidateFileData.length < 750000
         ) {
           basePayload.fileData = candidateFileData;
-        } else {
+        } else if (isExplicitUrlEdit || !wasEditingItem) {
           basePayload.fileData = '';
         }
-        basePayload.fileName = itemFileName || (editingItem ? editingItem.fileName : '') || 'video.mp4';
-        basePayload.durationMinutes = Number(itemDurationMinutes) || editingItem?.durationMinutes || 15;
+        basePayload.fileName = itemFileName || (wasEditingItem ? wasEditingItem.fileName : '') || 'video.mp4';
+        basePayload.durationMinutes = Number(itemDurationMinutes) || wasEditingItem?.durationMinutes || 15;
         basePayload.showAsEducationalVideo = Boolean(showAsEducationalVideo);
         basePayload.linkedExamIds = linkedExamIds;
         basePayload.linkedFileIds = linkedFileIds;
       } else if (itemType === 'file') {
-        let finalUrl: string = (itemUrl.trim() || itemFileData || (editingItem ? editingItem.url : '') || '') as string;
+        let finalUrl: string = (itemUrl.trim() || itemFileData || (wasEditingItem ? wasEditingItem.url : '') || '') as string;
         if (finalUrl && finalUrl.startsWith('blob:')) {
-          finalUrl = editingItem?.url || '';
+          finalUrl = wasEditingItem?.url || '';
         }
         if (finalUrl && finalUrl.startsWith('data:') && finalUrl.length > 750000) {
-          finalUrl = editingItem?.url || '';
+          finalUrl = wasEditingItem?.url || '';
         }
         basePayload.url = finalUrl;
         const candidateFileData =
-          itemFileData || (!isExplicitUrlEdit && editingItem ? editingItem.fileData || '' : '');
+          itemFileData || (!isExplicitUrlEdit && wasEditingItem ? wasEditingItem.fileData || '' : '');
         if (
           candidateFileData &&
           !candidateFileData.startsWith('blob:') &&
           candidateFileData.length < 750000
         ) {
           basePayload.fileData = candidateFileData;
-        } else {
+        } else if (isExplicitUrlEdit || !wasEditingItem) {
           basePayload.fileData = '';
         }
-        basePayload.fileName = itemFileName || (editingItem ? editingItem.fileName : '') || 'document.pdf';
-        basePayload.fileSize = itemFileSize || (editingItem ? editingItem.fileSize : '') || '1.5 MB';
+        basePayload.fileName = itemFileName || (wasEditingItem ? wasEditingItem.fileName : '') || 'document.pdf';
+        basePayload.fileSize = itemFileSize || (wasEditingItem ? wasEditingItem.fileSize : '') || '1.5 MB';
       }
       let examSaveWarnings: { brokenCount: number; syncedToCloud: boolean } = {
         brokenCount: 0,
@@ -6187,13 +6349,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (isExternalExam) {
           basePayload.url = itemUrl.trim();
         } else {
-          const latestQuestions =
-            examQuestionsRef.current && examQuestionsRef.current.length > 0
-              ? examQuestionsRef.current
-              : examQuestions;
-
           const prepared = await prepareExamForCloudSave(basePayload as ContentItem, {
-            rawQuestions: latestQuestions,
+            rawQuestions: latestExamQuestions,
           });
           basePayload.questions = prepared.exam.questions;
           basePayload.durationMinutes = Number(examDurationMinutes) || 15;
@@ -6292,22 +6449,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setIsAddingItem(false);
       clearContentItemModalDraft();
       const typeAr = savedType === 'video' ? 'الفيديو التعليمي' : savedType === 'exam' ? 'الاختبار التفاعلي' : 'الملف والمستند';
-      const examWarnSub =
-        examSaveWarnings.brokenCount > 0
-          ? `تنبيه: ${examSaveWarnings.brokenCount} أسئلة تحتوي على رابط صورة قديم مفقود من الخادم؛ يرجى إعادة رفع صورها لضمان ظهورها.`
-          : !examSaveWarnings.syncedToCloud
-          ? 'تم الحفظ محلياً وفي السحابة وجاري استكمال مزامنة حزمة الصور.'
-          : 'تم تثبيت العنصر مع بقاء كافة العناصر السابقة، وأصبح متاحاً للطلاب فوراً.';
-      notifySave(
-        wasEditingItem
-          ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`
-          : `تمت إضافة وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
-        {
-          subtitle: examWarnSub,
-          variant: 'success',
-          durationMs: 6500,
-        }
-      );
 
       // 3. Persist to Firestore reliably (non-hanging; flushes any queued image packs together cleanly)
       const [itemWriteRes, linkedVideoWriteRes] = await Promise.all([
@@ -6345,6 +6486,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           }
           await flushPendingFirestoreSync();
         }
+      }
+      if (!itemWriteRes.synced) {
+        notifySave(
+          wasEditingItem
+            ? `تم حفظ تعديل ${typeAr} "${resolvedTitle}" محلياً وجاري المزامنة`
+            : `تمت إضافة ${typeAr} "${resolvedTitle}" محلياً وجاري المزامنة`,
+          {
+            subtitle: 'سيتم تثبيت التعديل في السحابة فور استقرار الاتصال.',
+            variant: 'error',
+            durationMs: 6500,
+          }
+        );
+      } else {
+        const examWarnSub =
+          examSaveWarnings.brokenCount > 0
+            ? `تنبيه: ${examSaveWarnings.brokenCount} أسئلة تحتوي على رابط صورة قديم مفقود من الخادم؛ يرجى إعادة رفع صورها لضمان ظهورها.`
+            : !examSaveWarnings.syncedToCloud
+            ? 'تم الحفظ محلياً وفي السحابة وجاري استكمال مزامنة حزمة الصور.'
+            : 'تم تثبيت العنصر مع بقاء كافة العناصر السابقة، وأصبح متاحاً للطلاب فوراً.';
+        notifySave(
+          wasEditingItem
+            ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`
+            : `تمت إضافة وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
+          {
+            subtitle: examWarnSub,
+            variant: 'success',
+            durationMs: 6500,
+          }
+        );
       }
       await bumpCatalogVersion(undefined, { version: catalogVersion });
     } catch (err) {
@@ -6460,6 +6630,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleOpenEditItem = (it: ContentItem) => {
+    try {
+      localStorage.removeItem('admin_draft_item_title');
+      localStorage.removeItem('admin_draft_item_desc');
+      sessionStorage.removeItem('admin_active_item_title');
+    } catch {}
     setEditingItem(it);
     userClearedTitleRef.current = false;
     itemTitleRef.current = it.title;
