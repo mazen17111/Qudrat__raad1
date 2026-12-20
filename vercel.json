@@ -7,12 +7,6 @@
       ]
     },
     {
-      "source": "/sitemap.xml",
-      "headers": [
-        { "key": "Content-Type", "value": "application/xml; charset=utf-8" }
-      ]
-    },
-    {
       "source": "/index.html",
       "headers": [
         { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate" }
@@ -47,7 +41,7 @@
       "destination": "/api/proxy?kind=pdf"
     },
     {
-      "source": "/((?!api/|sitemap\\.xml$).*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]
