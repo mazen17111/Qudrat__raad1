@@ -66,8 +66,7 @@ function isQuotaLogString(text: string): boolean {
     lower.includes('quota limit exceeded') ||
     lower.includes('quota exceeded') ||
     lower.includes('free daily write units') ||
-    lower.includes('free daily read units') ||
-    lower.includes('using maximum backoff delay')
+    lower.includes('free daily read units')
   );
 }
 
@@ -231,8 +230,7 @@ export function isQuotaExceededError(error: unknown): boolean {
     msg.includes('free daily read units') ||
     msg.includes('free daily write units') ||
     msg.includes('daily read units') ||
-    msg.includes('daily write units') ||
-    msg.includes('using maximum backoff delay')
+    msg.includes('daily write units')
   );
 }
 
@@ -353,6 +351,151 @@ export interface ResilientWriteResult {
   quotaExceeded?: boolean;
   offline?: boolean;
   error?: unknown;
+  errorCode?: string;
+}
+
+export interface FormattedFirestoreSyncError {
+  code: string;
+  rawMessage: string;
+  userMessage: string;
+  isHardError: boolean;
+}
+
+export function formatFirestoreSyncError(
+  resOrError: ResilientWriteResult | unknown
+): FormattedFirestoreSyncError {
+  if (!resOrError) {
+    return {
+      code: 'unknown',
+      rawMessage: 'Unknown sync failure',
+      userMessage: 'حدث خطأ غير معروف أثناء المزامنة مع السحابة.',
+      isHardError: false,
+    };
+  }
+
+  const maybeRes = resOrError as ResilientWriteResult;
+  const errObj =
+    typeof resOrError === 'object' && resOrError !== null && 'error' in maybeRes
+      ? maybeRes.error
+      : resOrError;
+
+  const rawCode = String(
+    (maybeRes as any)?.errorCode ||
+      (errObj && typeof errObj === 'object' ? (errObj as any).code : '') ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  const rawMessage =
+    errObj instanceof Error
+      ? errObj.message
+      : typeof errObj === 'string'
+      ? errObj
+      : typeof resOrError === 'object' && resOrError !== null && 'message' in (resOrError as any)
+      ? String((resOrError as any).message || '')
+      : '';
+  const lowerMsg = rawMessage.toLowerCase();
+
+  if (maybeRes?.quotaExceeded || isQuotaExceededError(errObj)) {
+    return {
+      code: rawCode || 'resource-exhausted',
+      rawMessage: rawMessage || 'Firestore daily quota exceeded',
+      userMessage:
+        'تم تجاوز حصة الكتابة/القراءة اليومية في Firestore (Quota Exceeded). تم حفظ الاختبار محلياً ولن يُمسح؛ ستعمل المزامنة بعد إعادة تعيين الحصة أو الترقية.',
+      isHardError: true,
+    };
+  }
+
+  if (rawCode === 'permission-denied' || lowerMsg.includes('permission') || lowerMsg.includes('insufficient permissions')) {
+    return {
+      code: rawCode || 'permission-denied',
+      rawMessage: rawMessage || 'Missing or insufficient permissions',
+      userMessage:
+        'رفضت قواعد الصلاحيات (Firestore Rules) حفظ الاختبار (permission-denied). تحقق من صلاحيات الكتابة لمجموعتي content_items و exam_image_packs.',
+      isHardError: true,
+    };
+  }
+
+  if (rawCode === 'unauthenticated' || lowerMsg.includes('unauthenticated')) {
+    return {
+      code: rawCode || 'unauthenticated',
+      rawMessage: rawMessage || 'Unauthenticated request',
+      userMessage:
+        'المصادقة مطلوبة لحفظ الاختبار في السحابة (unauthenticated). يرجى التحقق من إعدادات الدخول والصلاحيات.',
+      isHardError: true,
+    };
+  }
+
+  if (
+    rawCode === 'invalid-argument' ||
+    lowerMsg.includes('exceeds the maximum allowed size') ||
+    lowerMsg.includes('maximum document size') ||
+    lowerMsg.includes('1,048,576') ||
+    lowerMsg.includes('unsupported field value') ||
+    lowerMsg.includes('invalid nested entity')
+  ) {
+    const isTooBig =
+      lowerMsg.includes('size') ||
+      lowerMsg.includes('1,048,576') ||
+      lowerMsg.includes('too large');
+    return {
+      code: rawCode || 'invalid-argument',
+      rawMessage: rawMessage || 'Invalid Firestore document payload',
+      userMessage: isTooBig
+        ? 'حجم بيانات الاختبار أو الصور تجاوز حد المستند في Firestore (1 ميجابايت). تم حفظه محلياً بأمان؛ قلل حجم/عدد الصور المرفقة ثم أعد المحاولة.'
+        : 'توجد قيمة غير صالحة في بيانات الاختبار (invalid-argument). تم حفظه محلياً؛ راجع نص الأسئلة والخيارات ثم أعد المحاولة.',
+      isHardError: true,
+    };
+  }
+
+  if (maybeRes?.offline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return {
+      code: rawCode || 'offline',
+      rawMessage: rawMessage || 'Client is offline',
+      userMessage:
+        'لا يوجد اتصال مستقر بالإنترنت أو بخادم Firestore حالياً. تم حفظ الاختبار محلياً بأمان وسنعيد المحاولة تلقائياً عند عودة الاتصال.',
+      isHardError: false,
+    };
+  }
+
+  if (maybeRes?.timedOut || rawCode === 'deadline-exceeded') {
+    return {
+      code: rawCode || 'deadline-exceeded',
+      rawMessage: rawMessage || 'Firestore write timed out',
+      userMessage:
+        'انتهت مهلة الاتصال بسحابة Firestore أثناء رفع الاختبار (deadline-exceeded). تم حفظ الاختبار محلياً بأمان؛ اضغط «إعادة محاولة المزامنة».',
+      isHardError: false,
+    };
+  }
+
+  if (rawCode === 'unavailable' || lowerMsg.includes('unavailable') || lowerMsg.includes('network')) {
+    return {
+      code: rawCode || 'unavailable',
+      rawMessage: rawMessage || 'Firestore service unavailable',
+      userMessage:
+        'تعذر الوصول لخادم Firestore مؤقتاً (unavailable). تم حفظ الاختبار محلياً بأمان؛ اضغط «إعادة محاولة المزامنة».',
+      isHardError: false,
+    };
+  }
+
+  if (rawCode === 'not-found') {
+    return {
+      code: 'not-found',
+      rawMessage: rawMessage || 'Document or database not found',
+      userMessage:
+        'تعذر العثور على مستند الاختبار أو قاعدة البيانات في Firestore (not-found). تم حفظ الاختبار محلياً بأمان.',
+      isHardError: false,
+    };
+  }
+
+  return {
+    code: rawCode || 'unknown',
+    rawMessage: rawMessage || 'Firestore write failed',
+    userMessage: rawMessage
+      ? `فشلت المزامنة مع السحابة (${rawCode || 'خطأ'}): ${rawMessage.slice(0, 140)}`
+      : 'تعذر إكمال المزامنة مع السحابة حالياً. تم حفظ الاختبار محلياً بأمان.',
+    isHardError: false,
+  };
 }
 
 const DEFAULT_FAST_WRITE_TIMEOUT_MS = 4000;
@@ -403,25 +546,28 @@ export async function runResilientFirestoreWrite(
       .catch((err) => {
         if (isBrowserEnv) window.clearTimeout(timer as number);
         else clearTimeout(timer as any);
+        const errorCode =
+          err && typeof err === 'object' ? String((err as any).code || '').trim() : '';
         if (isQuotaExceededError(err)) {
           handleFirestoreError(err, operationType, path);
           if (!settled) {
             settled = true;
-            resolve({ synced: false, quotaExceeded: true, error: err });
+            resolve({ synced: false, quotaExceeded: true, error: err, errorCode: errorCode || 'resource-exhausted' });
           }
           return;
         }
         if (isTransientFirestoreError(err)) {
+          handleFirestoreError(err, operationType, path);
           if (!settled) {
             settled = true;
-            resolve({ synced: false, offline: true, error: err });
+            resolve({ synced: false, offline: true, error: err, errorCode: errorCode || 'unavailable' });
           }
           return;
         }
         handleFirestoreError(err, operationType, path);
         if (!settled) {
           settled = true;
-          resolve({ synced: false, error: err });
+          resolve({ synced: false, error: err, errorCode });
         }
       });
   });

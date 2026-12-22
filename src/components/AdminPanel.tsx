@@ -123,6 +123,7 @@ import {
   isQuotaExceededError,
   prepareFirestoreRetryProbe,
   runResilientFirestoreWrite,
+  formatFirestoreSyncError,
 } from '../firebase';
 import {
   bumpCatalogVersion,
@@ -160,6 +161,8 @@ import {
   clearPendingNotificationsSync,
   clearPendingSystemSettingsPatch,
   flushPendingFirestoreSync,
+  getLastFirestoreSyncFailure,
+  getPendingCatalogDocIds,
   purgePendingSyncForUser,
   queuePendingCatalogDelete,
   queuePendingCatalogDoc,
@@ -167,6 +170,7 @@ import {
   queuePendingSystemSettingsPatch,
   queuePendingUserDelete,
   queuePendingUserPatch,
+  subscribePendingSyncCount,
 } from '../utils/firestoreSyncQueue';
 import {
   loadCachedNotifications,
@@ -1037,8 +1041,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   } | null>(null);
 
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
-  const [saveToastDetails, setSaveToastDetails] = useState<{ title: string; subtitle?: string; variant?: 'success' | 'error' } | null>(null);
+  const [saveToastDetails, setSaveToastDetails] = useState<{
+    title: string;
+    subtitle?: string;
+    variant?: 'success' | 'warning' | 'error';
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const [pendingCatalogItemIds, setPendingCatalogItemIds] = useState<string[]>(() =>
+    getPendingCatalogDocIds('content_items')
+  );
+  const [lastSyncFailure, setLastSyncFailure] = useState(() => getLastFirestoreSyncFailure());
+  const [isRetryingSync, setIsRetryingSync] = useState(false);
+  const isRetryingSyncRef = useRef(false);
+
+  useEffect(() => {
+    const syncState = () => {
+      setPendingCatalogItemIds(getPendingCatalogDocIds('content_items'));
+      setLastSyncFailure(getLastFirestoreSyncFailure());
+    };
+    syncState();
+    return subscribePendingSyncCount(syncState);
+  }, []);
 
   // Helper to filter out deleted/permanently banned/pre-reset students, normalize legacy flags, and strictly deduplicate by id
   const filterActiveStudentsList = (rawList: StudentUser[]): StudentUser[] => {
@@ -2559,29 +2585,126 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const notifySave = (
     msg = 'تم الحفظ بنجاح!',
-    details?: { subtitle?: string; variant?: 'success' | 'error'; durationMs?: number }
+    details?: {
+      subtitle?: string;
+      variant?: 'success' | 'warning' | 'error';
+      durationMs?: number;
+      actionLabel?: string;
+      onAction?: () => void;
+    }
   ) => {
     if (toastTimerRef.current) {
       window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
     }
-    const isError =
-      details?.variant === 'error' ||
-      msg.includes('خطأ') ||
-      msg.includes('تعذر') ||
-      msg.includes('يرجى');
+    const inferredVariant: 'success' | 'warning' | 'error' = details?.variant
+      ? details.variant
+      : msg.includes('خطأ') || msg.includes('تعذر') || msg.includes('يرجى')
+      ? 'error'
+      : 'success';
     setSaveStatus(msg);
     setSaveToastDetails({
       title: msg,
       subtitle: details?.subtitle,
-      variant: isError ? 'error' : 'success',
+      variant: inferredVariant,
+      actionLabel: details?.actionLabel,
+      onAction: details?.onAction,
     });
-    const timeoutMs = details?.durationMs ?? (details?.subtitle ? 5500 : 3500);
+    const timeoutMs =
+      details?.durationMs ??
+      (details?.actionLabel ? 12000 : details?.subtitle ? 5500 : 3500);
     toastTimerRef.current = window.setTimeout(() => {
       setSaveStatus(null);
       setSaveToastDetails(null);
       toastTimerRef.current = null;
     }, timeoutMs);
+  };
+
+  const handleRetryCloudSync = async (specificItemId?: string) => {
+    if (isRetryingSyncRef.current) return;
+    isRetryingSyncRef.current = true;
+    setIsRetryingSync(true);
+    try {
+      await prepareFirestoreRetryProbe();
+      const pendingIds = specificItemId
+        ? [specificItemId]
+        : getPendingCatalogDocIds('content_items');
+      const catalogSnapshot = getCachedCatalogSnapshot();
+      const knownPool = catalogSnapshot.contentItems.length > 0 ? catalogSnapshot.contentItems : items;
+
+      const packErrors: string[] = [];
+      for (const pid of pendingIds) {
+        const candidate = knownPool.find((it) => it.id === pid) || items.find((it) => it.id === pid);
+        if (candidate && candidate.type === 'exam' && Array.isArray(candidate.questions) && candidate.questions.length > 0) {
+          const packCheck = await ensureExamImagePacksCommitted(candidate.questions);
+          if (!packCheck.allSynced && packCheck.lastErrorUserMessage) {
+            packErrors.push(packCheck.lastErrorUserMessage);
+          }
+        }
+      }
+
+      const flushRes = await flushPendingFirestoreSync({ forceRetry: true });
+      const remainingIds = getPendingCatalogDocIds('content_items');
+      const latestFailure = getLastFirestoreSyncFailure();
+      setPendingCatalogItemIds(remainingIds);
+      setLastSyncFailure(latestFailure);
+
+      const targetStillPending = specificItemId
+        ? remainingIds.includes(specificItemId)
+        : remainingIds.length > 0;
+
+      if (flushRes.failed === 0 && !targetStillPending && packErrors.length === 0) {
+        await bumpCatalogVersion(undefined, { version: Date.now() });
+        notifySave('تمت المزامنة السحابية بنجاح ✓', {
+          subtitle: 'تم رفع وحفظ الاختبار وجميع بياناته في السحابة وأصبح متاحاً للطلاب.',
+          variant: 'success',
+          durationMs: 5500,
+        });
+      } else {
+        const firstErr = flushRes.errors[0];
+        const reasonText =
+          firstErr?.userMessage ||
+          packErrors[0] ||
+          latestFailure?.userMessage ||
+          'لا يزال الاتصال أو السحابة يرفض الحفظ.';
+        const codeSuffix = firstErr?.code
+          ? ` (الرمز: ${firstErr.code})`
+          : latestFailure?.code
+          ? ` (الرمز: ${latestFailure.code})`
+          : '';
+        console.error('[ManualCloudSyncRetryFailed]', {
+          specificItemId,
+          flushRes,
+          packErrors,
+          remainingIds,
+          latestFailure,
+        });
+        notifySave('تعذرت المزامنة مع السحابة — النسخة المحلية محفوظة بأمان', {
+          subtitle: `${reasonText}${codeSuffix}`,
+          variant: firstErr?.code === 'doc-too-large' || firstErr?.code === 'invalid-argument' || firstErr?.code === 'permission-denied' ? 'error' : 'warning',
+          actionLabel: 'إعادة محاولة المزامنة',
+          onAction: () => {
+            void handleRetryCloudSync(specificItemId);
+          },
+          durationMs: 14000,
+        });
+      }
+    } catch (err: any) {
+      const formatted = formatFirestoreSyncError(err);
+      console.error('[ManualCloudSyncRetryException]', { specificItemId, err, formatted });
+      notifySave('حدث خطأ أثناء إعادة محاولة المزامنة', {
+        subtitle: `${formatted.userMessage}${formatted.code ? ` (الرمز: ${formatted.code})` : ''}`,
+        variant: 'error',
+        actionLabel: 'إعادة محاولة المزامنة',
+        onAction: () => {
+          void handleRetryCloudSync(specificItemId);
+        },
+        durationMs: 14000,
+      });
+    } finally {
+      isRetryingSyncRef.current = false;
+      setIsRetryingSync(false);
+    }
   };
 
   // Helper to check if student subscription is unspecified
@@ -6210,13 +6333,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
 
         if (!writeRes.synced) {
+          const formattedErr = formatFirestoreSyncError(writeRes);
+          console.error('[ContentMetadataSaveFailed]', {
+            targetId,
+            title: resolvedTitle,
+            type: savedType,
+            code: formattedErr.code,
+            rawMessage: formattedErr.rawMessage,
+            userMessage: formattedErr.userMessage,
+          });
           queuePendingCatalogDoc('content_items', targetId, sanitizedPatch, true);
           notifySave(
-            `تم حفظ اسم ${typeAr} "${resolvedTitle}" محلياً وجاري المزامنة مع السحابة`,
+            `تم حفظ اسم ${typeAr} "${resolvedTitle}" محلياً ولم تكتمل المزامنة السحابية`,
             {
-              subtitle: 'تعذر الوصول الفوري لقاعدة البيانات، وسيتم تحديث الاسم تلقائياً فور عودة الاتصال.',
-              variant: 'error',
-              durationMs: 6500,
+              subtitle: `${formattedErr.userMessage}${formattedErr.code ? ` (الرمز: ${formattedErr.code})` : ''} — تم الاحتفاظ بالتعديل محلياً.`,
+              variant: formattedErr.isHardError ? 'error' : 'warning',
+              actionLabel: 'إعادة محاولة المزامنة',
+              onAction: () => {
+                void handleRetryCloudSync(targetId);
+              },
+              durationMs: 12000,
             }
           );
         } else {
@@ -6340,7 +6476,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         basePayload.fileName = itemFileName || (wasEditingItem ? wasEditingItem.fileName : '') || 'document.pdf';
         basePayload.fileSize = itemFileSize || (wasEditingItem ? wasEditingItem.fileSize : '') || '1.5 MB';
       }
-      let examSaveWarnings: { brokenCount: number; syncedToCloud: boolean } = {
+      let examSaveWarnings: {
+        brokenCount: number;
+        syncedToCloud: boolean;
+        packErrorCode?: string;
+        packErrorUserMessage?: string;
+      } = {
         brokenCount: 0,
         syncedToCloud: true,
       };
@@ -6358,6 +6499,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           examSaveWarnings = {
             brokenCount: prepared.brokenQuestionNumbers.length,
             syncedToCloud: prepared.allPacksSynced,
+            packErrorCode: prepared.packErrorCode,
+            packErrorUserMessage: prepared.packErrorUserMessage,
           };
         }
       }
@@ -6398,6 +6541,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       // Sanitize all undefined fields deeply so Firestore never rejects the write
       const sanitizedPayload: any = sanitizeForFirestoreDeep(basePayload);
+
+      // Basic schema & payload validation before hitting Firestore
+      const missingFields: string[] = [];
+      if (!sanitizedPayload.id) missingFields.push('id');
+      if (!sanitizedPayload.resourceId) missingFields.push('resourceId');
+      if (!sanitizedPayload.type) missingFields.push('type');
+      if (!sanitizedPayload.title) missingFields.push('title');
+      if (missingFields.length > 0) {
+        console.error('[ExamUploadValidationError]', { missingFields, sanitizedPayload });
+        notifySave('بيانات المحتوى غير مكتملة للحفظ', {
+          subtitle: `الحقول المفقودة: ${missingFields.join('، ')}`,
+          variant: 'error',
+          durationMs: 8000,
+        });
+        setIsSavingItem(false);
+        return;
+      }
+      if (itemType === 'exam' && !isExternalExam && !Array.isArray(sanitizedPayload.questions)) {
+        sanitizedPayload.questions = [];
+      }
+
+      const payloadBytes = (() => {
+        try {
+          return new TextEncoder().encode(JSON.stringify(sanitizedPayload)).length;
+        } catch {
+          return 0;
+        }
+      })();
+      const payloadKB = Math.round(payloadBytes / 1024);
+      const isPayloadTooLarge = payloadBytes > 950_000;
 
       // 1. Immediately switch active selectedResourceId and section so user views all accumulated items right away
       setSelectedResourceId(targetResId);
@@ -6450,13 +6623,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       clearContentItemModalDraft();
       const typeAr = savedType === 'video' ? 'الفيديو التعليمي' : savedType === 'exam' ? 'الاختبار التفاعلي' : 'الملف والمستند';
 
+      // Guard against guaranteed Firestore 1 MiB rejection while keeping the full local copy safe
+      if (isPayloadTooLarge) {
+        const tooLargeReason = examSaveWarnings.packErrorUserMessage
+          ? `فشل ضغط/تجميع صور الاختبار (${examSaveWarnings.packErrorUserMessage}) مما جعل حجمه ${payloadKB} KB وتجاوز حد قاعدة البيانات (1024 KB).`
+          : `حجم بيانات الاختبار (${payloadKB} KB) تجاوز الحد الأقصى للمستند الواحد في Firestore (1024 KB).`;
+        console.error('[ExamUploadPayloadTooLarge]', {
+          targetId,
+          title: resolvedTitle,
+          type: savedType,
+          payloadKB,
+          questionCount: Array.isArray(sanitizedPayload.questions) ? sanitizedPayload.questions.length : 0,
+          packErrorCode: examSaveWarnings.packErrorCode,
+          packErrorUserMessage: examSaveWarnings.packErrorUserMessage,
+        });
+        queuePendingCatalogDoc('content_items', targetId, sanitizedPayload, true);
+        notifySave(
+          `تم حفظ ${typeAr} "${resolvedTitle}" محلياً وتعذر رفعه لتجاوز الحجم`,
+          {
+            subtitle: `${tooLargeReason} — النسخة المحلية محفوظة بأمان ولن تُحذف.`,
+            variant: 'error',
+            actionLabel: 'إعادة محاولة المزامنة',
+            onAction: () => {
+              void handleRetryCloudSync(targetId);
+            },
+            durationMs: 16000,
+          }
+        );
+        await bumpCatalogVersion(undefined, { version: catalogVersion });
+        return;
+      }
+
       // 3. Persist to Firestore reliably (non-hanging; flushes any queued image packs together cleanly)
       const [itemWriteRes, linkedVideoWriteRes] = await Promise.all([
         runResilientFirestoreWrite(
           () => setDoc(doc(db, 'content_items', targetId), sanitizedPayload, { merge: true }),
           OperationType.WRITE,
           `content_items/${targetId}`,
-          10000
+          12000
         ),
         linkedVideoWritePromise ?? Promise.resolve(null),
       ]);
@@ -6475,51 +6679,137 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           true
         );
       }
+
+      const initialFormattedErr = itemWriteRes.synced ? null : formatFirestoreSyncError(itemWriteRes);
+      if (initialFormattedErr) {
+        console.error('[ExamUploadSyncError]', {
+          targetId,
+          title: resolvedTitle,
+          type: savedType,
+          payloadKB,
+          errorCode: initialFormattedErr.code,
+          rawMessage: initialFormattedErr.rawMessage,
+          userMessage: initialFormattedErr.userMessage,
+          isHardError: initialFormattedErr.isHardError,
+          packErrorCode: examSaveWarnings.packErrorCode,
+          packErrorUserMessage: examSaveWarnings.packErrorUserMessage,
+        });
+      }
+
+      // 4. Bounded 1-shot automatic retry when transient error or unsynced image packs occurred
+      let finalItemSynced = itemWriteRes.synced;
+      let finalPacksSynced = examSaveWarnings.syncedToCloud;
+      let finalErrReason = initialFormattedErr?.userMessage || '';
+      let finalErrCode = initialFormattedErr?.code || '';
+      let finalIsHardError = Boolean(initialFormattedErr?.isHardError);
+
       if (
+        (!itemWriteRes.synced && !finalIsHardError) ||
         (savedType === 'exam' && !examSaveWarnings.syncedToCloud) ||
-        !itemWriteRes.synced ||
         (linkedVideoPatch && !linkedVideoWriteRes?.synced)
       ) {
         if (!isQuotaExceededActive()) {
-          if (savedType === 'exam' && Array.isArray(sanitizedPayload.questions)) {
-            await ensureExamImagePacksCommitted(sanitizedPayload.questions);
+          await prepareFirestoreRetryProbe();
+        }
+        if (savedType === 'exam' && Array.isArray(sanitizedPayload.questions)) {
+          const retryPackRes = await ensureExamImagePacksCommitted(sanitizedPayload.questions);
+          finalPacksSynced = retryPackRes.allSynced;
+          if (!retryPackRes.allSynced && retryPackRes.lastErrorUserMessage) {
+            examSaveWarnings.packErrorCode = retryPackRes.lastErrorCode;
+            examSaveWarnings.packErrorUserMessage = retryPackRes.lastErrorUserMessage;
           }
-          await flushPendingFirestoreSync();
+        }
+        const autoFlushRes = await flushPendingFirestoreSync({ forceRetry: true });
+        const itemStillPending = getPendingCatalogDocIds('content_items').includes(targetId);
+        finalItemSynced = !itemStillPending;
+
+        if (!finalItemSynced) {
+          const matchingErr =
+            autoFlushRes.errors.find((e) => e.docId === targetId) || autoFlushRes.errors[0];
+          if (matchingErr) {
+            finalErrReason = matchingErr.userMessage || finalErrReason;
+            finalErrCode = matchingErr.code || finalErrCode;
+            finalIsHardError =
+              matchingErr.code === 'doc-too-large' ||
+              matchingErr.code === 'permission-denied' ||
+              matchingErr.code === 'invalid-argument';
+          }
+          console.error('[ExamUploadAutoRetryFailed]', {
+            targetId,
+            title: resolvedTitle,
+            payloadKB,
+            finalErrCode,
+            finalErrReason,
+            autoFlushRes,
+            packErrorCode: examSaveWarnings.packErrorCode,
+            packErrorUserMessage: examSaveWarnings.packErrorUserMessage,
+          });
         }
       }
-      if (!itemWriteRes.synced) {
+
+      if (!finalItemSynced) {
+        const displayReason =
+          finalErrReason ||
+          'تعذر تأكيد الحفظ في السحابة في الوقت الحالي.';
+        const codeSuffix = finalErrCode ? ` (الرمز: ${finalErrCode})` : '';
         notifySave(
           wasEditingItem
-            ? `تم حفظ تعديل ${typeAr} "${resolvedTitle}" محلياً وجاري المزامنة`
-            : `تمت إضافة ${typeAr} "${resolvedTitle}" محلياً وجاري المزامنة`,
+            ? `تم حفظ تعديل ${typeAr} "${resolvedTitle}" محلياً ولم تكتمل المزامنة`
+            : `تم رفع ${typeAr} "${resolvedTitle}" محلياً ولم تكتمل المزامنة السحابية`,
           {
-            subtitle: 'سيتم تثبيت التعديل في السحابة فور استقرار الاتصال.',
-            variant: 'error',
-            durationMs: 6500,
+            subtitle: `${displayReason}${codeSuffix} — النسخة المحلية محفوظة بالكامل ولن تُحذف.`,
+            variant: finalIsHardError ? 'error' : 'warning',
+            actionLabel: 'إعادة محاولة المزامنة',
+            onAction: () => {
+              void handleRetryCloudSync(targetId);
+            },
+            durationMs: 14000,
+          }
+        );
+      } else if (!finalPacksSynced) {
+        const packReason =
+          examSaveWarnings.packErrorUserMessage ||
+          'تم حفظ بيانات الاختبار في السحابة، لكن بعض حزم الصور لم تُرفع بعد.';
+        const packCodeSuffix = examSaveWarnings.packErrorCode
+          ? ` (الرمز: ${examSaveWarnings.packErrorCode})`
+          : '';
+        notifySave(
+          `تم حفظ ${typeAr} "${resolvedTitle}" لكن لم تكتمل مزامنة الصور`,
+          {
+            subtitle: `${packReason}${packCodeSuffix} — النسخة المحلية محفوظة بأمان.`,
+            variant: 'warning',
+            actionLabel: 'إعادة محاولة المزامنة',
+            onAction: () => {
+              void handleRetryCloudSync(targetId);
+            },
+            durationMs: 14000,
           }
         );
       } else {
         const examWarnSub =
           examSaveWarnings.brokenCount > 0
             ? `تنبيه: ${examSaveWarnings.brokenCount} أسئلة تحتوي على رابط صورة قديم مفقود من الخادم؛ يرجى إعادة رفع صورها لضمان ظهورها.`
-            : !examSaveWarnings.syncedToCloud
-            ? 'تم الحفظ محلياً وفي السحابة وجاري استكمال مزامنة حزمة الصور.'
-            : 'تم تثبيت العنصر مع بقاء كافة العناصر السابقة، وأصبح متاحاً للطلاب فوراً.';
+            : 'تم تثبيت العنصر في السحابة مع بقاء كافة العناصر السابقة، وأصبح متاحاً للطلاب فوراً.';
         notifySave(
           wasEditingItem
             ? `تم تحديث وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`
             : `تمت إضافة وحفظ ${typeAr} "${resolvedTitle}" بنجاح ✓`,
           {
             subtitle: examWarnSub,
-            variant: 'success',
+            variant: examSaveWarnings.brokenCount > 0 ? 'warning' : 'success',
             durationMs: 6500,
           }
         );
       }
       await bumpCatalogVersion(undefined, { version: catalogVersion });
-    } catch (err) {
-      console.error('Error saving to Firebase:', err);
-      notifySave('حدث خطأ أثناء حفظ المحتوى، يرجى المحاولة مرة أخرى');
+    } catch (err: any) {
+      const formatted = formatFirestoreSyncError(err);
+      console.error('[ExamUploadUnexpectedError]', { err, formatted });
+      notifySave('حدث خطأ أثناء حفظ المحتوى', {
+        subtitle: `${formatted.userMessage}${formatted.code ? ` (الرمز: ${formatted.code})` : ''}`,
+        variant: 'error',
+        durationMs: 10000,
+      });
     } finally {
       setIsSavingItem(false);
     }
@@ -7427,6 +7717,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               className={`rounded-2xl px-4 py-3.5 shadow-2xl border flex items-start gap-3 ${
                 saveToastDetails?.variant === 'error'
                   ? 'bg-rose-950 border-rose-500/70 text-rose-100'
+                  : saveToastDetails?.variant === 'warning'
+                  ? 'bg-amber-950/95 border-amber-500/70 text-amber-100'
                   : 'bg-[#0f1623] border-emerald-500/70 text-white'
               }`}
             >
@@ -7434,23 +7726,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className={`p-2 rounded-xl shrink-0 ${
                   saveToastDetails?.variant === 'error'
                     ? 'bg-rose-500/20 text-rose-300'
+                    : saveToastDetails?.variant === 'warning'
+                    ? 'bg-amber-500/20 text-amber-300'
                     : 'bg-emerald-500/20 text-emerald-400'
                 }`}
               >
-                {saveToastDetails?.variant === 'error' ? (
+                {saveToastDetails?.variant === 'error' || saveToastDetails?.variant === 'warning' ? (
                   <AlertTriangle className="w-5 h-5" />
                 ) : (
                   <CheckCircle2 className="w-5 h-5" />
                 )}
               </div>
-              <div className="flex-1 min-w-0 space-y-0.5 text-right">
+              <div className="flex-1 min-w-0 space-y-1.5 text-right">
                 <p className="text-xs md:text-sm font-bold leading-snug">
                   {saveToastDetails?.title || saveStatus}
                 </p>
                 {saveToastDetails?.subtitle && (
-                  <p className="text-[11px] font-medium text-emerald-300/90 leading-relaxed">
+                  <p
+                    className={`text-[11px] font-medium leading-relaxed ${
+                      saveToastDetails?.variant === 'error'
+                        ? 'text-rose-200/90'
+                        : saveToastDetails?.variant === 'warning'
+                        ? 'text-amber-200/90'
+                        : 'text-emerald-300/90'
+                    }`}
+                  >
                     {saveToastDetails.subtitle}
                   </p>
+                )}
+                {saveToastDetails?.actionLabel && saveToastDetails?.onAction && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      disabled={isRetryingSync}
+                      onClick={() => saveToastDetails.onAction?.()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-60 border border-white/25 text-white text-[11px] font-black transition cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRetryingSync ? 'animate-spin' : ''}`} />
+                      <span>{isRetryingSync ? 'جاري إعادة المحاولة...' : saveToastDetails.actionLabel}</span>
+                    </button>
+                  </div>
                 )}
               </div>
               <button
@@ -10641,6 +10956,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
 
+              {/* Pending Cloud Sync Banner */}
+              {pendingCatalogItemIds.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-amber-500/12 border border-amber-500/45 text-amber-100 text-xs">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-black text-amber-200">
+                        يوجد {pendingCatalogItemIds.length} عنصر محفوظ محلياً بانتظار المزامنة مع السحابة
+                      </div>
+                      <div className="text-[11px] text-amber-100/85 leading-relaxed">
+                        {lastSyncFailure?.userMessage || 'تم الاحتفاظ بالنسخة المحلية بالكامل ولن تُحذف حتى يتأكد الحفظ في السحابة.'}
+                        {lastSyncFailure?.code ? ` (الرمز: ${lastSyncFailure.code})` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRetryingSync}
+                    onClick={() => void handleRetryCloudSync()}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRetryingSync ? 'animate-spin' : ''}`} />
+                    <span>{isRetryingSync ? 'جاري المزامنة...' : 'إعادة محاولة المزامنة'}</span>
+                  </button>
+                </div>
+              )}
+
               {/* Quick Resource Switcher Bar */}
               {effectiveSectionId && currentResources.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-xl bg-slate-800/45 border border-slate-700/60">
@@ -11015,10 +11357,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
                         ) : (
                           <div className="space-y-2">
-                            {currentExams.map((ex, exIdx) => (
+                            {currentExams.map((ex, exIdx) => {
+                              const isPendingCloud = pendingCatalogItemIds.includes(ex.id);
+                              return (
                               <div
                                 key={ex.id}
-                                className="p-3 rounded-xl bg-slate-900/95 border border-amber-500/20 hover:border-amber-500/45 flex flex-wrap items-center justify-between gap-3 text-xs transition"
+                                className={`p-3 rounded-xl bg-slate-900/95 border flex flex-wrap items-center justify-between gap-3 text-xs transition ${
+                                  isPendingCloud
+                                    ? 'border-amber-500/60 hover:border-amber-400'
+                                    : 'border-amber-500/20 hover:border-amber-500/45'
+                                }`}
                               >
                                 <div className="flex items-center gap-2.5 flex-1 min-w-[220px]">
                                   <span
@@ -11028,7 +11376,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                     {exIdx + 1}
                                   </span>
                                   <div className="flex-1 min-w-0">
-                                    <div className="font-bold text-white truncate">{ex.title}</div>
+                                    <div className="font-bold text-white truncate flex items-center gap-2">
+                                      <span className="truncate">{ex.title}</span>
+                                      {isPendingCloud && (
+                                        <span
+                                          className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/45 shrink-0"
+                                          title={lastSyncFailure?.userMessage || 'الاختبار محفوظ محلياً وبانتظار المزامنة مع السحابة'}
+                                        >
+                                          محلي • بانتظار المزامنة
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5 tabular-nums">
                                       <span className="font-bold text-amber-300">
                                         {ex.questions?.length || 0} أسئلة
@@ -11049,6 +11407,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  {isPendingCloud && (
+                                    <button
+                                      type="button"
+                                      disabled={isRetryingSync}
+                                      onClick={() => void handleRetryCloudSync(ex.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-60 text-amber-200 border border-amber-500/50 transition flex items-center gap-1 text-[11px] font-black cursor-pointer"
+                                      title="إعادة محاولة رفع ومزامنة هذا الاختبار مع السحابة"
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${isRetryingSync ? 'animate-spin' : ''}`} />
+                                      <span>إعادة المزامنة</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => handleOpenTransferModal(ex, 'move')}
@@ -11089,7 +11459,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   </button>
                                 </div>
                               </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>

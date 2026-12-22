@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { doc, getDoc, getDocFromCache, getDocFromServer, setDoc } from 'firebase/firestore';
 import {
   db,
+  formatFirestoreSyncError,
   isQuotaExceededActive,
   isQuotaExceededError,
   handleFirestoreError,
   runResilientFirestoreWrite,
   OperationType,
+  type ResilientWriteResult,
 } from '../firebase';
 import type { ContentItem, ExamQuestion } from '../types';
 import { queuePendingCatalogDoc, removeQueuedCatalogDoc } from './firestoreSyncQueue';
@@ -579,7 +581,13 @@ export function isExamImagePackUnsynced(url?: string | null): boolean {
 export async function saveCompressedExamImagePacksDetailed(
   dataUrls: string[],
   onProgress?: (done: number, total: number) => void
-): Promise<{ urls: string[]; allSyncedToFirestore: boolean; unsyncedPackIds: string[] }> {
+): Promise<{
+  urls: string[];
+  allSyncedToFirestore: boolean;
+  unsyncedPackIds: string[];
+  lastErrorCode?: string;
+  lastErrorUserMessage?: string;
+}> {
   // Ensure every image fits safely within compact target budget (~125KB) before batching into Firestore packs
   const compressedDataUrls: string[] = [];
   for (let i = 0; i < dataUrls.length; i++) {
@@ -613,6 +621,8 @@ export async function saveCompressedExamImagePacksDetailed(
 
   const resolvedUrlsByChunk: string[][] = new Array(chunks.length);
   const unsyncedPackIds: string[] = [];
+  let lastErrorCode: string | undefined;
+  let lastErrorUserMessage: string | undefined;
   const baseStamp = Date.now();
   let uploadedCount = 0;
 
@@ -630,7 +640,7 @@ export async function saveCompressedExamImagePacksDetailed(
     unsyncedPackPayloadsMemory.set(packId, packPayload);
     await savePackToIdb(packId, packImages);
 
-    let writeRes = await runResilientFirestoreWrite(
+    let writeRes: ResilientWriteResult = await runResilientFirestoreWrite(
       () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
       OperationType.WRITE,
       `exam_image_packs/${packId}`,
@@ -658,6 +668,16 @@ export async function saveCompressedExamImagePacksDetailed(
     }
 
     if (!writeRes.synced) {
+      const formatted = formatFirestoreSyncError(writeRes);
+      lastErrorCode = formatted.code;
+      lastErrorUserMessage = formatted.userMessage;
+      console.error('[ExamImagePack] Failed to upload pack:', {
+        packId,
+        imagesCount: packImages.length,
+        approxKB: Math.round(JSON.stringify(packPayload).length / 1024),
+        code: formatted.code,
+        message: formatted.rawMessage,
+      });
       unsyncedPackIds.push(packId);
       unsyncedPackIdsMemory.add(packId);
       queuePendingCatalogDoc('exam_image_packs', packId, packPayload, false);
@@ -688,6 +708,8 @@ export async function saveCompressedExamImagePacksDetailed(
     urls: resolvedUrls,
     allSyncedToFirestore: unsyncedPackIds.length === 0,
     unsyncedPackIds,
+    ...(lastErrorCode ? { lastErrorCode } : {}),
+    ...(lastErrorUserMessage ? { lastErrorUserMessage } : {}),
   };
 }
 
@@ -705,7 +727,12 @@ export async function saveCompressedExamImagePacks(
  */
 export async function ensureExamImagePacksCommitted(
   questions: ExamQuestion[]
-): Promise<{ allSynced: boolean; missingPackIds: string[] }> {
+): Promise<{
+  allSynced: boolean;
+  missingPackIds: string[];
+  lastErrorCode?: string;
+  lastErrorUserMessage?: string;
+}> {
   if (!Array.isArray(questions) || questions.length === 0) {
     return { allSynced: true, missingPackIds: [] };
   }
@@ -723,6 +750,8 @@ export async function ensureExamImagePacksCommitted(
   }
 
   const missingPackIds: string[] = [];
+  let lastErrorCode: string | undefined;
+  let lastErrorUserMessage: string | undefined;
   for (const packId of uniquePackIds) {
     if (confirmedSyncedPackIdsMemory.has(packId) && !unsyncedPackIdsMemory.has(packId)) {
       continue;
@@ -760,6 +789,14 @@ export async function ensureExamImagePacksCommitted(
         confirmedSyncedPackIdsMemory.add(packId);
         removeQueuedCatalogDoc('exam_image_packs', packId);
       } else {
+        const formatted = formatFirestoreSyncError(res);
+        lastErrorCode = formatted.code;
+        lastErrorUserMessage = formatted.userMessage;
+        console.error('[ExamImagePack] Failed committing pending pack:', {
+          packId,
+          code: formatted.code,
+          message: formatted.rawMessage,
+        });
         missingPackIds.push(packId);
       }
       continue;
@@ -794,6 +831,14 @@ export async function ensureExamImagePacksCommitted(
           removeQueuedCatalogDoc('exam_image_packs', packId);
           continue;
         }
+        const formatted = formatFirestoreSyncError(res);
+        lastErrorCode = formatted.code;
+        lastErrorUserMessage = formatted.userMessage;
+        console.error('[ExamImagePack] Failed restoring missing pack:', {
+          packId,
+          code: formatted.code,
+          message: formatted.rawMessage,
+        });
       }
     }
 
@@ -805,6 +850,8 @@ export async function ensureExamImagePacksCommitted(
   return {
     allSynced: missingPackIds.length === 0,
     missingPackIds,
+    ...(lastErrorCode ? { lastErrorCode } : {}),
+    ...(lastErrorUserMessage ? { lastErrorUserMessage } : {}),
   };
 }
 
@@ -959,6 +1006,9 @@ export interface PreparedExamCloudSaveResult {
   packedImagesCount: number;
   brokenQuestionNumbers: number[];
   allPacksSynced: boolean;
+  packErrorCode?: string;
+  packErrorUserMessage?: string;
+  payloadBytes: number;
 }
 
 /**
@@ -1021,15 +1071,21 @@ export async function prepareExamForCloudSave(
         Array.isArray(nq.options) && nq.options.length > 0
           ? nq.options.map((opt, oIdx) => (opt || '').trim() || `الخيار ${['أ', 'ب', 'ج', 'د'][oIdx] || oIdx + 1}`)
           : ['الخيار أ', 'الخيار ب', 'الخيار ج', 'الخيار د'];
+      const rawCorrectIdx =
+        typeof nq.correctOptionIndex === 'number' && Number.isFinite(nq.correctOptionIndex)
+          ? Math.floor(nq.correctOptionIndex)
+          : 0;
+      const safeCorrectIdx =
+        rawCorrectIdx >= 0 && rawCorrectIdx < opts.length ? rawCorrectIdx : 0;
 
       return {
-        id: String(nq.id || `q_${idx + 1}`),
-        questionText: String(nq.questionText || '').trim(),
+        id: String(nq.id || `q_${idx + 1}`).slice(0, 120),
+        questionText: String(nq.questionText || '').trim().slice(0, 4000),
         imageUrl: String(image || ''),
-        options: opts.map((o) => String(o || '')),
-        correctOptionIndex: typeof nq.correctOptionIndex === 'number' ? nq.correctOptionIndex : 0,
-        explanation: String(nq.explanation || ''),
-        ...(nq.difficulty ? { difficulty: nq.difficulty } : {}),
+        options: opts.map((o) => String(o || '').slice(0, 1000)),
+        correctOptionIndex: safeCorrectIdx,
+        explanation: String(nq.explanation || '').slice(0, 4000),
+        ...(nq.difficulty ? { difficulty: String(nq.difficulty).slice(0, 40) } : {}),
       };
     })
   );
@@ -1059,10 +1115,14 @@ export async function prepareExamForCloudSave(
 
   let packedImagesCount = 0;
   let allPacksSynced = true;
+  let packErrorCode: string | undefined;
+  let packErrorUserMessage: string | undefined;
   if (inlineDataUrls.length > 0) {
     try {
       const packResult = await saveCompressedExamImagePacksDetailed(inlineDataUrls);
       allPacksSynced = packResult.allSyncedToFirestore;
+      if (packResult.lastErrorCode) packErrorCode = packResult.lastErrorCode;
+      if (packResult.lastErrorUserMessage) packErrorUserMessage = packResult.lastErrorUserMessage;
       packedImagesCount = inlineDataUrls.length;
       hasStructuralDiff = true;
       finalQuestions = finalQuestions.map((fq, fIdx) => {
@@ -1071,7 +1131,10 @@ export async function prepareExamForCloudSave(
       });
     } catch (packErr) {
       allPacksSynced = false;
-      console.warn('Exam image pack fallback to inline payload:', packErr);
+      const formatted = formatFirestoreSyncError(packErr);
+      packErrorCode = formatted.code;
+      packErrorUserMessage = formatted.userMessage;
+      console.error('[ExamUpload] Packing inline exam images failed:', formatted);
     }
   }
 
@@ -1081,6 +1144,10 @@ export async function prepareExamForCloudSave(
     const verifyRes = await ensureExamImagePacksCommitted(finalQuestions);
     if (!verifyRes.allSynced) {
       allPacksSynced = false;
+      if (!packErrorCode && verifyRes.lastErrorCode) packErrorCode = verifyRes.lastErrorCode;
+      if (!packErrorUserMessage && verifyRes.lastErrorUserMessage) {
+        packErrorUserMessage = verifyRes.lastErrorUserMessage;
+      }
     }
   }
 
@@ -1096,12 +1163,21 @@ export async function prepareExamForCloudSave(
     ...(hasStructuralDiff ? { updatedAt: new Date().toISOString() } : {}),
   };
 
+  let payloadBytes = 0;
+  try {
+    const json = JSON.stringify(updatedExam);
+    payloadBytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(json).length : json.length * 2;
+  } catch {}
+
   return {
     exam: updatedExam,
     changed: hasStructuralDiff,
     packedImagesCount,
     brokenQuestionNumbers,
     allPacksSynced,
+    ...(packErrorCode ? { packErrorCode } : {}),
+    ...(packErrorUserMessage ? { packErrorUserMessage } : {}),
+    payloadBytes,
   };
 }
 

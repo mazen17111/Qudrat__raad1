@@ -464,7 +464,9 @@ export const PdfExamCropImporter: React.FC<PdfExamCropImporterProps> = ({
       onNotify?.(
         packResult.allSyncedToFirestore
           ? `تم قص ورفع وحفظ ${generatedQuestions.length} صورة سؤال من PDF بنجاح في السحابة ✓ حدد الإجابة الصحيحة لكل سؤال بالأسفل ثم اضغط حفظ الاختبار.`
-          : `تم قص وتجهيز ${generatedQuestions.length} صورة سؤال في المتصفح وجاري استكمال رفع الحزم المتبقية (${packResult.unsyncedPackIds.length}) عند ضغط الحفظ.`
+          : `تم قص وتجهيز ${generatedQuestions.length} صورة سؤال محلياً ولم تكتمل مزامنة ${packResult.unsyncedPackIds.length} حزمة${
+              packResult.lastErrorUserMessage ? ` (${packResult.lastErrorUserMessage})` : ''
+            } — سيُعاد رفعها تلقائياً عند حفظ الاختبار.`
       );
       setProgressInfo(null);
     } catch (err: any) {

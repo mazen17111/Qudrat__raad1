@@ -1,8 +1,10 @@
 import { arrayRemove, arrayUnion, deleteDoc, doc, setDoc, writeBatch } from 'firebase/firestore';
 import {
   db,
+  formatFirestoreSyncError,
   isQuotaExceededActive,
   OperationType,
+  prepareFirestoreRetryProbe,
   runResilientFirestoreWrite,
 } from '../firebase';
 import { PlatformNotification } from '../types';
@@ -39,6 +41,26 @@ export interface PendingCatalogDocEntry {
   payload: Record<string, unknown>;
   merge: boolean;
   updatedAt: number;
+  lastErrorCode?: string;
+  lastErrorMessage?: string;
+  lastErrorUserMessage?: string;
+  attempts?: number;
+}
+
+export interface SyncFailureSummary {
+  key: string;
+  collection: string;
+  docId: string;
+  code: string;
+  rawMessage: string;
+  userMessage: string;
+  at: number;
+}
+
+export interface FlushSyncResult {
+  flushed: number;
+  failed: number;
+  errors: SyncFailureSummary[];
 }
 
 export interface PendingCatalogDeleteEntry {
@@ -71,8 +93,21 @@ interface PendingSyncStore {
 }
 
 const syncListeners = new Set<(count: number) => void>();
-let flushInFlight: Promise<void> | null = null;
+let flushInFlight: Promise<FlushSyncResult> | null = null;
+let lastSyncFailureMemory: SyncFailureSummary | null = null;
 let autoSyncAttached = false;
+
+function estimateDocBytes(obj: unknown): number {
+  try {
+    const json = JSON.stringify(obj);
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(json).length;
+    }
+    return json.length * 2;
+  } catch {
+    return 0;
+  }
+}
 
 function readSyncStore(): PendingSyncStore {
   if (typeof window === 'undefined') {
@@ -427,6 +462,40 @@ export function getPendingCatalogState(): {
   };
 }
 
+export function getPendingCatalogDocIds(collectionName?: CatalogCollectionName): string[] {
+  const store = readSyncStore();
+  return Object.values(store.catalogDocs)
+    .filter((entry) => !collectionName || entry.collection === collectionName)
+    .map((entry) => entry.docId);
+}
+
+export function isCatalogDocPending(
+  collectionName: CatalogCollectionName,
+  docId: string
+): boolean {
+  if (!docId || typeof window === 'undefined') return false;
+  const store = readSyncStore();
+  return Boolean(store.catalogDocs[`${collectionName}/${docId}`]);
+}
+
+export function getLastFirestoreSyncFailure(): SyncFailureSummary | null {
+  if (lastSyncFailureMemory) return lastSyncFailureMemory;
+  const store = readSyncStore();
+  const errored = Object.values(store.catalogDocs)
+    .filter((d) => Boolean(d.lastErrorUserMessage))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  if (!errored) return null;
+  return {
+    key: `${errored.collection}/${errored.docId}`,
+    collection: errored.collection,
+    docId: errored.docId,
+    code: errored.lastErrorCode || 'unknown',
+    rawMessage: errored.lastErrorMessage || '',
+    userMessage: errored.lastErrorUserMessage || 'تعذر المزامنة مع السحابة.',
+    at: errored.updatedAt || Date.now(),
+  };
+}
+
 export function queuePendingNotificationsSync(params: {
   notifications: PlatformNotification[];
   deletedIds?: string[];
@@ -487,19 +556,57 @@ export function getPendingSystemSettingsPatch(): Record<string, unknown> | null 
   return patch && Object.keys(patch).length > 0 ? patch : null;
 }
 
-export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> {
-  if (typeof window === 'undefined') return { flushed: 0 };
-  if (isQuotaExceededActive()) return { flushed: 0 };
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { flushed: 0 };
+export async function flushPendingFirestoreSync(
+  options: { forceRetry?: boolean } = {}
+): Promise<FlushSyncResult> {
+  if (typeof window === 'undefined') return { flushed: 0, failed: 0, errors: [] };
+  if (options.forceRetry) {
+    await prepareFirestoreRetryProbe();
+  }
+  if (isQuotaExceededActive()) {
+    return {
+      flushed: 0,
+      failed: Object.keys(readSyncStore().catalogDocs).length,
+      errors: [
+        {
+          key: 'quota',
+          collection: 'system',
+          docId: 'quota',
+          code: 'resource-exhausted',
+          rawMessage: 'Firestore daily quota exceeded',
+          userMessage:
+            'تم تجاوز حصة الكتابة/القراءة اليومية في Firestore. تم حفظ بياناتك محلياً ولن تُمسح.',
+          at: Date.now(),
+        },
+      ],
+    };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      flushed: 0,
+      failed: Object.keys(readSyncStore().catalogDocs).length,
+      errors: [
+        {
+          key: 'offline',
+          collection: 'system',
+          docId: 'offline',
+          code: 'offline',
+          rawMessage: 'Client is offline',
+          userMessage: 'لا يوجد اتصال بالإنترنت حالياً. تم حفظ بياناتك محلياً بأمان.',
+          at: Date.now(),
+        },
+      ],
+    };
+  }
 
   if (flushInFlight) {
-    await flushInFlight;
-    return { flushed: 0 };
+    return flushInFlight;
   }
 
   let totalFlushed = 0;
+  const collectedErrors: SyncFailureSummary[] = [];
 
-  flushInFlight = (async () => {
+  flushInFlight = (async (): Promise<FlushSyncResult> => {
     const store = readSyncStore();
     const attemptKeys = Object.keys(store.examAttempts);
     const userKeys = Object.keys(store.userPatches);
@@ -518,7 +625,7 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       !pendingNotifications &&
       !(store.pendingSettingsPatch && Object.keys(store.pendingSettingsPatch).length > 0)
     ) {
-      return;
+      return { flushed: 0, failed: 0, errors: [] };
     }
 
     // 0. Flush queued user deletions first so deleted accounts never linger
@@ -607,24 +714,32 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       totalFlushed += 1;
     }
 
-    // 3. Flush ALL queued catalog writes & deletes in compact byte-safe batches (exam_image_packs first)
-    while (
-      (Object.keys(store.catalogDocs).length > 0 || Object.keys(store.catalogDeletes).length > 0) &&
-      !isQuotaExceededActive()
-    ) {
-      const remDocKeys = Object.keys(store.catalogDocs).sort((a, b) => {
-        const aPack = a.startsWith('exam_image_packs/') ? 0 : 1;
-        const bPack = b.startsWith('exam_image_packs/') ? 0 : 1;
-        return aPack - bPack;
-      });
+    // 3. Flush queued catalog writes & deletes in compact byte-safe batches (exam_image_packs first)
+    // Falls back to single-document writes if a batch fails so one rejected doc NEVER blocks other exams!
+    const attemptedDocKeys = new Set<string>();
+    while (!isQuotaExceededActive()) {
+      const remDocKeys = Object.keys(store.catalogDocs)
+        .filter((k) => !attemptedDocKeys.has(k))
+        .sort((a, b) => {
+          const aPack = a.startsWith('exam_image_packs/') ? 0 : 1;
+          const bPack = b.startsWith('exam_image_packs/') ? 0 : 1;
+          return aPack - bPack;
+        });
       const remDeleteKeys = Object.keys(store.catalogDeletes);
+      if (remDocKeys.length === 0 && remDeleteKeys.length === 0) break;
+
       const batch = writeBatch(db);
-      const batchedDocKeys: string[] = [];
+      const batchedDocItems: Array<{
+        key: string;
+        entry: PendingCatalogDocEntry;
+        payload: Record<string, unknown>;
+        bytes: number;
+      }> = [];
       const batchedDeleteKeys: string[] = [];
       let opsCount = 0;
       let batchBytes = 0;
-      const MAX_BATCH_OPS = 10;
-      const MAX_BATCH_BYTES = 380_000;
+      const MAX_BATCH_OPS = 8;
+      const MAX_BATCH_BYTES = 360_000;
 
       for (const k of remDocKeys) {
         if (opsCount >= MAX_BATCH_OPS) break;
@@ -648,25 +763,63 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
                       : new Date().toISOString(),
                 };
               } else {
-                delete store.catalogDocs[k];
+                attemptedDocKeys.add(k);
+                const msg =
+                  'تعذر استرجاع صور الاختبار من تخزين المتصفح المحلي (IndexedDB) لحزمة الصور المعلقة.';
+                entry.lastErrorCode = 'missing-local-pack';
+                entry.lastErrorMessage = `Pack ${entry.docId} has no images in localStorage or IndexedDB`;
+                entry.lastErrorUserMessage = msg;
+                entry.attempts = (entry.attempts || 0) + 1;
+                const failSummary: SyncFailureSummary = {
+                  key: k,
+                  collection: entry.collection,
+                  docId: entry.docId,
+                  code: 'missing-local-pack',
+                  rawMessage: entry.lastErrorMessage,
+                  userMessage: msg,
+                  at: Date.now(),
+                };
+                collectedErrors.push(failSummary);
+                lastSyncFailureMemory = failSummary;
+                console.error('[FirestoreSyncQueue] Missing local image pack:', failSummary);
                 continue;
               }
-            } catch {
+            } catch (idbErr) {
+              attemptedDocKeys.add(k);
+              console.error('[FirestoreSyncQueue] Failed to read pack from IndexedDB:', k, idbErr);
               continue;
             }
           } else {
             delete payloadToWrite.idbBacked;
           }
         }
-        let entryBytes = 1024;
-        try {
-          entryBytes = JSON.stringify(payloadToWrite).length + 128;
-        } catch {}
+        const entryBytes = estimateDocBytes(payloadToWrite) + 128;
+        if (entryBytes > 980_000) {
+          attemptedDocKeys.add(k);
+          const msg = `حجم المستند (${Math.round(entryBytes / 1024)} KB) يتجاوز حد Firestore (1 ميجابايت). تم الاحتفاظ بالنسخة المحلية بأمان.`;
+          entry.lastErrorCode = 'doc-too-large';
+          entry.lastErrorMessage = `Document ${k} estimated ${entryBytes} bytes (> 980KB safe cap)`;
+          entry.lastErrorUserMessage = msg;
+          entry.attempts = (entry.attempts || 0) + 1;
+          const failSummary: SyncFailureSummary = {
+            key: k,
+            collection: entry.collection,
+            docId: entry.docId,
+            code: 'doc-too-large',
+            rawMessage: entry.lastErrorMessage,
+            userMessage: msg,
+            at: Date.now(),
+          };
+          collectedErrors.push(failSummary);
+          lastSyncFailureMemory = failSummary;
+          console.error('[FirestoreSyncQueue] Document exceeds Firestore 1MiB cap:', failSummary);
+          continue;
+        }
         if (opsCount > 0 && batchBytes + entryBytes > MAX_BATCH_BYTES) {
           break;
         }
         batch.set(doc(db, entry.collection, entry.docId), payloadToWrite, { merge: entry.merge });
-        batchedDocKeys.push(k);
+        batchedDocItems.push({ key: k, entry, payload: payloadToWrite, bytes: entryBytes });
         opsCount += 1;
         batchBytes += entryBytes;
       }
@@ -686,19 +839,104 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
         () => batch.commit(),
         OperationType.WRITE,
         'catalog_sync_queue',
-        15000
+        16000
       );
-      if (!res.synced) {
+      if (res.synced) {
+        batchedDocItems.forEach(({ key }) => {
+          delete store.catalogDocs[key];
+          totalFlushed += 1;
+        });
+        batchedDeleteKeys.forEach((k) => {
+          delete store.catalogDeletes[k];
+          totalFlushed += 1;
+        });
+        continue;
+      }
+
+      const formattedBatchErr = formatFirestoreSyncError(res);
+      console.error('[FirestoreSyncQueue] Batch commit failed:', {
+        code: formattedBatchErr.code,
+        message: formattedBatchErr.rawMessage,
+        batchDocs: batchedDocItems.map((b) => ({ key: b.key, kb: Math.round(b.bytes / 1024) })),
+        batchDeletes: batchedDeleteKeys,
+      });
+
+      if (res.quotaExceeded || res.offline) {
+        batchedDocItems.forEach(({ key, entry }) => {
+          attemptedDocKeys.add(key);
+          entry.lastErrorCode = formattedBatchErr.code;
+          entry.lastErrorMessage = formattedBatchErr.rawMessage;
+          entry.lastErrorUserMessage = formattedBatchErr.userMessage;
+          entry.attempts = (entry.attempts || 0) + 1;
+        });
+        const failSummary: SyncFailureSummary = {
+          key: batchedDocItems[0]?.key || 'catalog_sync_queue',
+          collection: batchedDocItems[0]?.entry.collection || 'content_items',
+          docId: batchedDocItems[0]?.entry.docId || '',
+          code: formattedBatchErr.code,
+          rawMessage: formattedBatchErr.rawMessage,
+          userMessage: formattedBatchErr.userMessage,
+          at: Date.now(),
+        };
+        collectedErrors.push(failSummary);
+        lastSyncFailureMemory = failSummary;
         break;
       }
-      batchedDocKeys.forEach((k) => {
-        delete store.catalogDocs[k];
-        totalFlushed += 1;
-      });
-      batchedDeleteKeys.forEach((k) => {
-        delete store.catalogDeletes[k];
-        totalFlushed += 1;
-      });
+
+      // Fallback: try each document individually so one bad/oversized document NEVER blocks other exams!
+      for (const item of batchedDocItems) {
+        attemptedDocKeys.add(item.key);
+        const singleRes = await runResilientFirestoreWrite(
+          () => setDoc(doc(db, item.entry.collection, item.entry.docId), item.payload, { merge: item.entry.merge }),
+          OperationType.WRITE,
+          item.key,
+          16000
+        );
+        if (singleRes.synced) {
+          delete store.catalogDocs[item.key];
+          totalFlushed += 1;
+        } else {
+          const singleErr = formatFirestoreSyncError(singleRes);
+          item.entry.lastErrorCode = singleErr.code;
+          item.entry.lastErrorMessage = singleErr.rawMessage;
+          item.entry.lastErrorUserMessage = singleErr.userMessage;
+          item.entry.attempts = (item.entry.attempts || 0) + 1;
+          const failSummary: SyncFailureSummary = {
+            key: item.key,
+            collection: item.entry.collection,
+            docId: item.entry.docId,
+            code: singleErr.code,
+            rawMessage: singleErr.rawMessage,
+            userMessage: singleErr.userMessage,
+            at: Date.now(),
+          };
+          collectedErrors.push(failSummary);
+          lastSyncFailureMemory = failSummary;
+          console.error('[FirestoreSyncQueue] Single doc retry failed:', {
+            ...failSummary,
+            kb: Math.round(item.bytes / 1024),
+          });
+          if (singleRes.quotaExceeded || singleRes.offline) {
+            break;
+          }
+        }
+      }
+      if (!isQuotaExceededActive()) {
+        for (const k of batchedDeleteKeys) {
+          const delEntry = store.catalogDeletes[k];
+          if (!delEntry) continue;
+          const delRes = await runResilientFirestoreWrite(
+            () => deleteDoc(doc(db, delEntry.collection, delEntry.docId)),
+            OperationType.DELETE,
+            k,
+            10000
+          );
+          if (delRes.synced) {
+            delete store.catalogDeletes[k];
+            totalFlushed += 1;
+          }
+        }
+      }
     }
 
     // 4. Flush pending catalogUpdatedAt version bump if all catalog mutations succeeded
@@ -768,13 +1006,21 @@ export async function flushPendingFirestoreSync(): Promise<{ flushed: number }> 
       }
     }
 
+    if (Object.keys(store.catalogDocs).length === 0 && collectedErrors.length === 0) {
+      lastSyncFailureMemory = null;
+    }
+
     writeSyncStore(store);
+    return {
+      flushed: totalFlushed,
+      failed: Object.keys(store.catalogDocs).length,
+      errors: collectedErrors,
+    };
   })().finally(() => {
     flushInFlight = null;
   });
 
-  await flushInFlight;
-  return { flushed: totalFlushed };
+  return flushInFlight;
 }
 
 export function attachAutoFirestoreSync(): () => void {
