@@ -41,4 +41,5 @@ export interface DefaultExamSystemProps extends BaseExamSystemProps {
   showMobileQuestionsList: boolean;
   progressPercent: number;
   courseTitle?: string;
+  logoUrl?: string;
 }

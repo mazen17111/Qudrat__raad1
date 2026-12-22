@@ -1499,12 +1499,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       } catch {}
     }
 
-    // 2a. Pre-warm referenced exam_image_packs quickly without blocking button response
+    // 2a. Pre-warm referenced exam_image_packs quickly from local cache/IDB without falsely triggering server reads
     let packsHealthy = true;
     if (finalQuestions.length > 0) {
       packsHealthy = await Promise.race([
         prewarmExamImagePacks(finalQuestions),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 550)),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 950)),
       ]);
     }
 
@@ -2020,6 +2020,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             defaultFolders={courseFolders}
             courseId={activeCourse?.id || 'course_default_1'}
             courseTitle={activeCourse?.title}
+            logoUrl={systemSettings.logoUrl}
             isTimedInitial={activeExam.isTimed}
             examSystem={activeExam.examSystem || 'nimr'}
             resultDisplayMode={activeExam.resultDisplayMode || 'immediate'}

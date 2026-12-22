@@ -122,6 +122,7 @@ interface ExamRunnerProps {
   resultDisplayMode?: 'immediate' | 'my_results';
   onOpenMyResults?: () => void;
   onExamQuestionsRepaired?: (examId: string, repairedQuestions: ExamQuestion[]) => void;
+  logoUrl?: string;
 }
 
 export type StudentLevelKey = 'excellent' | 'very_good' | 'good' | 'acceptable' | 'weak';
@@ -721,12 +722,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   courseTitle,
   resultDisplayMode = 'immediate',
   onExamQuestionsRepaired,
+  logoUrl,
 }) => {
   const currentCourseId = courseId || 'course_default_1';
   const [repairedQuestionsByExamId, setRepairedQuestionsByExamId] = useState<
     Record<string, ExamQuestion[]>
   >({});
   const healedExamIdsRef = useRef<Set<string>>(new Set());
+  const prewarmedExamKeyRef = useRef<string>('');
 
   // Normalize and guard questions to completely eliminate any possibility of an empty or broken screen
   const safeQuestions: ExamQuestion[] = useMemo(() => {
@@ -767,9 +770,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const [currentIdx, setCurrentIdx] = useState(0);
 
-  // Prewarm all referenced Firestore image packs & self-heal stale local exam questions once per exam if needed
+  // Prewarm all referenced Firestore image packs & self-heal stale local exam questions AT MOST ONCE per exam load
+  // (Never re-fetch on question navigation or lightbox zoom)
   useEffect(() => {
     if (safeQuestions.length === 0) return;
+    const examKey = `${examId || 'anon'}::${safeQuestions.length}`;
+    if (prewarmedExamKeyRef.current === examKey) return;
+    prewarmedExamKeyRef.current = examKey;
+
     let active = true;
     void (async () => {
       const packsHealthy = await prewarmExamImagePacks(safeQuestions);
@@ -785,6 +793,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       healedExamIdsRef.current.add(examId);
       try {
         const ref = doc(db, 'content_items', examId);
+        // Server check only if truly broken/missing pack and not already healed
         const snap = (await Promise.race([
           getDocFromServer(ref).catch(() => getDoc(ref)),
           new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 5000)),
@@ -793,6 +802,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         const data = snap.data();
         if (!Array.isArray(data?.questions) || data.questions.length === 0) return;
         const normalizedServerQs = normalizeExamQuestionsList(data.questions);
+        // Only update state/cache if question image references actually changed (avoid no-op writes/re-renders)
+        const prevSig = safeQuestions.map((q) => extractQuestionImageUrl(q)).join('|');
+        const nextSig = normalizedServerQs.map((q) => extractQuestionImageUrl(q)).join('|');
+        if (prevSig === nextSig && normalizedServerQs.length === safeQuestions.length) return;
+
         await prewarmExamImagePacks(normalizedServerQs);
         if (!active) return;
         setRepairedQuestionsByExamId((prev) => ({
@@ -807,7 +821,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     };
   }, [examId, isFolderExam, onExamQuestionsRepaired, safeQuestions]);
 
-  // Eagerly preload current + next 2 questions' resolved images for zero-lag transitions
+  // Eagerly preload next 2 questions' cached/resolved images for instant transitions (0 reads for failed/cached packs)
+  const preloadedUrlsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     let active = true;
     const targets = [safeQuestions[currentIdx], safeQuestions[currentIdx + 1], safeQuestions[currentIdx + 2]].filter(
@@ -815,7 +830,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     ) as ExamQuestion[];
     targets.forEach((tq) => {
       const rawUrl = extractQuestionImageUrl(tq);
-      if (!rawUrl) return;
+      if (!rawUrl || preloadedUrlsRef.current.has(rawUrl)) return;
+      preloadedUrlsRef.current.add(rawUrl);
       void resolveExamImageUrl(rawUrl).then((resolved) => {
         if (!active || !resolved) return;
         const preload = new Image();
@@ -2686,6 +2702,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           showMobileQuestionsList={showMobileQuestionsList}
           progressPercent={progressPercent}
           courseTitle={courseTitle}
+          logoUrl={logoUrl}
         />
       )}
 

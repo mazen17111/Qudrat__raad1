@@ -2625,25 +2625,67 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     isRetryingSyncRef.current = true;
     setIsRetryingSync(true);
     try {
-      await prepareFirestoreRetryProbe();
+      const wasQuotaBlocked = isQuotaExceededActive();
       const pendingIds = specificItemId
         ? [specificItemId]
         : getPendingCatalogDocIds('content_items');
+
+      if (pendingIds.length === 0 && !getLastFirestoreSyncFailure()) {
+        notifySave('لا توجد عناصر معلقة للمزامنة حالياً ✓', {
+          subtitle: 'جميع الاختبارات والبيانات محدثة محلياً وسحابياً.',
+          variant: 'success',
+          durationMs: 4000,
+        });
+        return;
+      }
+
+      if (wasQuotaBlocked) {
+        notifySave('تم بلوغ حد القراءة/الكتابة اليومي في Firestore', {
+          subtitle:
+            'تتجدد الحصة اليومية تلقائياً منتصف الليل (بتوقيت المحيط الهادئ). النسخة المحلية محفوظة بالكامل ولن تُحذف.',
+          variant: 'warning',
+          durationMs: 9000,
+        });
+        return;
+      }
+
+      await prepareFirestoreRetryProbe();
       const catalogSnapshot = getCachedCatalogSnapshot();
       const knownPool = catalogSnapshot.contentItems.length > 0 ? catalogSnapshot.contentItems : items;
 
       const packErrors: string[] = [];
+      let hitQuota = false;
       for (const pid of pendingIds) {
+        if (isQuotaExceededActive()) {
+          hitQuota = true;
+          break;
+        }
         const candidate = knownPool.find((it) => it.id === pid) || items.find((it) => it.id === pid);
         if (candidate && candidate.type === 'exam' && Array.isArray(candidate.questions) && candidate.questions.length > 0) {
           const packCheck = await ensureExamImagePacksCommitted(candidate.questions);
           if (!packCheck.allSynced && packCheck.lastErrorUserMessage) {
             packErrors.push(packCheck.lastErrorUserMessage);
           }
+          if (packCheck.lastErrorCode === 'resource-exhausted') {
+            hitQuota = true;
+            break;
+          }
         }
       }
 
-      const flushRes = await flushPendingFirestoreSync({ forceRetry: true });
+      if (hitQuota || isQuotaExceededActive()) {
+        setPendingCatalogItemIds(getPendingCatalogDocIds('content_items'));
+        setLastSyncFailure(getLastFirestoreSyncFailure());
+        notifySave('تم بلوغ حد القراءة/الكتابة اليومي في Firestore', {
+          subtitle:
+            'توقفت المزامنة تلقائياً لحماية الحصة ومنع التكرار. بياناتك المحلية محفوظة بأمان ولن تُحذف.',
+          variant: 'warning',
+          durationMs: 10000,
+        });
+        return;
+      }
+
+      const flushRes = await flushPendingFirestoreSync({ forceRetry: false });
       const remainingIds = getPendingCatalogDocIds('content_items');
       const latestFailure = getLastFirestoreSyncFailure();
       setPendingCatalogItemIds(remainingIds);

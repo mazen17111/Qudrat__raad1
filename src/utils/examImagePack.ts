@@ -15,17 +15,171 @@ import { queuePendingCatalogDoc, removeQueuedCatalogDoc } from './firestoreSyncQ
 
 const PACK_PREFIX = 'fbpack://';
 const CACHE_STORAGE_PREFIX = 'raad_img_pack_v1_';
+const CACHE_STORAGE_BUCKET = 'raad_exam_image_packs_v1';
+const NEGATIVE_CACHE_SESSION_KEY = 'raad_missing_img_packs_v1';
+const MISSING_PACK_COOLDOWN_MS = 10 * 60 * 1000; // 10 min cooldown for confirmed missing packs
+const TRANSIENT_FAIL_COOLDOWN_MS = 60 * 1000; // 60s cooldown for transient network failures
 const IDB_NAME = 'raad_exam_images_db_v1';
 const IDB_STORE = 'packs';
 
+export type ExamImageFailureReason =
+  | 'missing_pack'
+  | 'missing_slot'
+  | 'local_only'
+  | 'quota'
+  | 'offline'
+  | 'permission'
+  | 'external_failed'
+  | 'invalid_url'
+  | 'network';
+
+interface NegativePackCacheEntry {
+  reason: ExamImageFailureReason;
+  expiresAt: number;
+  detail?: string;
+}
+
 const memoryPackCache = new Map<string, string[]>();
 const inFlightPackLoads = new Map<string, Promise<string[] | null>>();
+const negativePackCache = new Map<string, NegativePackCacheEntry>();
+const loggedDiagnosticKeys = new Set<string>();
 const unsyncedPackIdsMemory = new Set<string>();
 const unsyncedPackPayloadsMemory = new Map<
   string,
   { id: string; images: string[]; count: number; createdAt: string }
 >();
 const confirmedSyncedPackIdsMemory = new Set<string>();
+
+function readNegativeCacheStore(): void {
+  if (typeof window === 'undefined' || negativePackCache.size > 0) return;
+  try {
+    const raw = window.sessionStorage.getItem(NEGATIVE_CACHE_SESSION_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, NegativePackCacheEntry>;
+    const now = Date.now();
+    Object.entries(parsed || {}).forEach(([k, v]) => {
+      if (v && typeof v.expiresAt === 'number' && v.expiresAt > now) {
+        negativePackCache.set(k, v);
+      }
+    });
+  } catch {}
+}
+
+function persistNegativeCacheStore(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const now = Date.now();
+    const out: Record<string, NegativePackCacheEntry> = {};
+    negativePackCache.forEach((val, key) => {
+      if (val.expiresAt > now) out[key] = val;
+    });
+    window.sessionStorage.setItem(NEGATIVE_CACHE_SESSION_KEY, JSON.stringify(out));
+  } catch {}
+}
+
+function setNegativePackFailure(
+  packId: string,
+  reason: ExamImageFailureReason,
+  detail?: string
+): void {
+  const ttl =
+    reason === 'missing_pack' || reason === 'missing_slot' || reason === 'local_only' || reason === 'permission'
+      ? MISSING_PACK_COOLDOWN_MS
+      : TRANSIENT_FAIL_COOLDOWN_MS;
+  negativePackCache.set(packId, { reason, expiresAt: Date.now() + ttl, detail });
+  persistNegativeCacheStore();
+}
+
+function getNegativePackFailure(packId: string): NegativePackCacheEntry | null {
+  readNegativeCacheStore();
+  const entry = negativePackCache.get(packId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    negativePackCache.delete(packId);
+    persistNegativeCacheStore();
+    return null;
+  }
+  return entry;
+}
+
+export function clearNegativePackCacheEntry(packIdOrUrl: string): void {
+  const parsed = parseExamImagePackUrl(packIdOrUrl);
+  const packId = parsed?.packId || packIdOrUrl;
+  negativePackCache.delete(packId);
+  persistNegativeCacheStore();
+}
+
+function logExamImageDiagnosticOnce(key: string, payload: Record<string, unknown>): void {
+  if (loggedDiagnosticKeys.has(key)) return;
+  loggedDiagnosticKeys.add(key);
+  console.warn('[ExamImageDiagnostic]', payload);
+}
+
+export function getExamImageFailureLabel(reason?: ExamImageFailureReason | null): string {
+  switch (reason) {
+    case 'missing_pack':
+      return 'حزمة صور هذا السؤال غير موجودة على السحابة (يرجى إعادة رفعها من لوحة التحكم)';
+    case 'missing_slot':
+      return 'صورة هذا السؤال مفقودة أو فارغة داخل الحزمة';
+    case 'local_only':
+      return 'هذه الصورة محفوظة محلياً فقط على جهاز الرفع ولم تُرفع للسحابة';
+    case 'quota':
+      return 'تم بلوغ حد القراءات اليومي لقاعدة البيانات مؤقتاً';
+    case 'offline':
+      return 'لا يوجد اتصال بالإنترنت لتحميل الصورة';
+    case 'permission':
+      return 'تم رفض صلاحية قراءة صورة السؤال من السحابة';
+    case 'invalid_url':
+      return 'صيغة رابط أو بيانات صورة السؤال غير صالحة';
+    case 'external_failed':
+      return 'تعذر جلب صورة السؤال من الرابط الخارجي';
+    default:
+      return 'تعذر تحميل صورة السؤال حالياً';
+  }
+}
+
+export function isValidImageSource(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:image/')) {
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx === -1) return false;
+    return trimmed.length - commaIdx > 32;
+  }
+  if (trimmed.startsWith('blob:')) return trimmed.length > 10;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) return trimmed.length > 10;
+  if (trimmed.startsWith('/')) return trimmed.length > 2;
+  return false;
+}
+
+async function loadPackFromCacheStorage(packId: string): Promise<string[] | null> {
+  if (typeof window === 'undefined' || !('caches' in window)) return null;
+  try {
+    const cache = await window.caches.open(CACHE_STORAGE_BUCKET);
+    const resp = await cache.match(`${CACHE_STORAGE_PREFIX}${encodeURIComponent(packId)}`);
+    if (!resp || !resp.ok) return null;
+    const data = await resp.json();
+    return Array.isArray(data) && data.length > 0 ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function savePackToCacheStorage(packId: string, images: string[]): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window) || !Array.isArray(images) || images.length === 0) {
+    return;
+  }
+  try {
+    const cache = await window.caches.open(CACHE_STORAGE_BUCKET);
+    const payload = JSON.stringify(images);
+    if (payload.length > 980_000) return; // keep individual cached entries compact under 1MB
+    const resp = new Response(payload, {
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+    await cache.put(`${CACHE_STORAGE_PREFIX}${encodeURIComponent(packId)}`, resp);
+  } catch {}
+}
 
 export function isExamImagePackUrl(url?: string | null): boolean {
   return typeof url === 'string' && url.trim().startsWith(PACK_PREFIX);
@@ -142,17 +296,28 @@ function loadPackFromLocalStorage(_packId: string): string[] | null {
 }
 
 function savePackToLocalStorage(packId: string, images: string[]) {
-  // Store large image packs strictly in IndexedDB + memoryCache so localStorage 5MB quota is NEVER starved.
+  // Store large image packs strictly in Cache Storage + IndexedDB + memoryCache so localStorage 5MB quota is NEVER starved.
+  void savePackToCacheStorage(packId, images);
   void savePackToIdb(packId, images);
 }
 
 export async function clearExamImageMemoryAndIdb(): Promise<void> {
   memoryPackCache.clear();
   inFlightPackLoads.clear();
+  negativePackCache.clear();
+  loggedDiagnosticKeys.clear();
   unsyncedPackIdsMemory.clear();
   unsyncedPackPayloadsMemory.clear();
   confirmedSyncedPackIdsMemory.clear();
   if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(NEGATIVE_CACHE_SESSION_KEY);
+  } catch {}
+  try {
+    if ('caches' in window) {
+      await window.caches.delete(CACHE_STORAGE_BUCKET);
+    }
+  } catch {}
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
@@ -470,24 +635,57 @@ export function getExternalImageProxyUrl(rawUrl: string): string | null {
   return null;
 }
 
-export async function loadExamImagePack(packId: string): Promise<string[] | null> {
-  const memHit = memoryPackCache.get(packId);
-  if (memHit && memHit.length > 0) return memHit;
+export async function loadExamImagePack(
+  packId: string,
+  options: { forceRefresh?: boolean } = {}
+): Promise<string[] | null> {
+  const { forceRefresh = false } = options;
 
-  const lsHit = loadPackFromLocalStorage(packId);
-  if (lsHit && lsHit.length > 0) {
-    memoryPackCache.set(packId, lsHit);
-    return lsHit;
-  }
+  if (!forceRefresh) {
+    const memHit = memoryPackCache.get(packId);
+    if (memHit && memHit.length > 0) return memHit;
 
-  const idbHit = await loadPackFromIdb(packId);
-  if (idbHit && idbHit.length > 0) {
-    memoryPackCache.set(packId, idbHit);
-    return idbHit;
-  }
+    const lsHit = loadPackFromLocalStorage(packId);
+    if (lsHit && lsHit.length > 0) {
+      memoryPackCache.set(packId, lsHit);
+      return lsHit;
+    }
 
-  if (packId.startsWith('local_')) {
-    return null;
+    const cacheStorageHit = await loadPackFromCacheStorage(packId);
+    if (cacheStorageHit && cacheStorageHit.length > 0) {
+      memoryPackCache.set(packId, cacheStorageHit);
+      void savePackToIdb(packId, cacheStorageHit);
+      return cacheStorageHit;
+    }
+
+    const idbHit = await loadPackFromIdb(packId);
+    if (idbHit && idbHit.length > 0) {
+      memoryPackCache.set(packId, idbHit);
+      void savePackToCacheStorage(packId, idbHit);
+      return idbHit;
+    }
+
+    if (packId.startsWith('local_')) {
+      setNegativePackFailure(packId, 'local_only');
+      return null;
+    }
+
+    const negHit = getNegativePackFailure(packId);
+    if (negHit) {
+      return null;
+    }
+  } else {
+    negativePackCache.delete(packId);
+    persistNegativeCacheStore();
+    if (packId.startsWith('local_')) {
+      const localIdb = await loadPackFromIdb(packId);
+      if (localIdb && localIdb.length > 0) {
+        memoryPackCache.set(packId, localIdb);
+        return localIdb;
+      }
+      setNegativePackFailure(packId, 'local_only');
+      return null;
+    }
   }
 
   const existingPromise = inFlightPackLoads.get(packId);
@@ -497,55 +695,127 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
 
   const promise = (async (): Promise<string[] | null> => {
     try {
-      // 1. Always check Firestore IndexedDB cache first (works even offline or during quota backoff, 0 server reads)
-      try {
-        const cachedSnap = await getDocFromCache(ref);
-        if (cachedSnap && cachedSnap.exists()) {
-          const cachedData = cachedSnap.data();
-          const cachedImages = Array.isArray(cachedData?.images)
-            ? cachedData.images.map((s: any) => String(s || ''))
-            : [];
-          if (cachedImages.length > 0) {
-            memoryPackCache.set(packId, cachedImages);
-            savePackToLocalStorage(packId, cachedImages);
-            confirmedSyncedPackIdsMemory.add(packId);
-            return cachedImages;
+      // 1. Always check Firestore IndexedDB cache first (0 server reads)
+      if (!forceRefresh) {
+        try {
+          const cachedSnap = await getDocFromCache(ref);
+          if (cachedSnap && cachedSnap.exists()) {
+            const cachedData = cachedSnap.data();
+            const cachedImages = Array.isArray(cachedData?.images)
+              ? cachedData.images.map((s: any) => String(s || ''))
+              : [];
+            if (cachedImages.length > 0) {
+              memoryPackCache.set(packId, cachedImages);
+              savePackToLocalStorage(packId, cachedImages);
+              confirmedSyncedPackIdsMemory.add(packId);
+              return cachedImages;
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
       if (isQuotaExceededActive()) {
+        setNegativePackFailure(packId, 'quota');
         return null;
       }
 
-      const fetchServerPack = async (timeoutMs: number) => {
-        const timerPromise = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs));
-        return Promise.race([
-          getDocFromServer(ref).catch(() => getDoc(ref).catch(() => null)),
-          timerPromise,
-        ]) as Promise<any>;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setNegativePackFailure(packId, 'offline');
+        return null;
+      }
+
+      const fetchServerPack = async (timeoutMs: number): Promise<{ snap: any; err: any }> => {
+        let timerId: number | null = null;
+        try {
+          const timerPromise = new Promise<null>((resolve) => {
+            timerId = window.setTimeout(() => resolve(null), timeoutMs);
+          });
+          const snap = await Promise.race([
+            getDocFromServer(ref),
+            timerPromise,
+          ]);
+          return { snap, err: null };
+        } catch (err) {
+          return { snap: null, err };
+        } finally {
+          if (timerId !== null) window.clearTimeout(timerId);
+        }
       };
 
-      let snap = await fetchServerPack(8500);
-      if ((!snap || !snap.exists()) && typeof navigator !== 'undefined' && navigator.onLine !== false && !isQuotaExceededActive()) {
-        await new Promise((r) => window.setTimeout(r, 350));
-        snap = await fetchServerPack(7500);
+      // Primary server read
+      let attempt = await fetchServerPack(7500);
+      const errCode = String(attempt.err?.code || '').toLowerCase();
+
+      if (isQuotaExceededError(attempt.err) || errCode.includes('resource-exhausted')) {
+        handleFirestoreError(attempt.err, OperationType.GET, `exam_image_packs/${packId}`);
+        setNegativePackFailure(packId, 'quota');
+        return null;
       }
 
-      if (!snap || !snap.exists()) return null;
-      const data = snap.data();
-      const images = Array.isArray(data?.images) ? data.images.map((s: any) => String(s || '')) : [];
-      if (images.length > 0) {
-        memoryPackCache.set(packId, images);
-        savePackToLocalStorage(packId, images);
-        confirmedSyncedPackIdsMemory.add(packId);
+      if (errCode.includes('permission-denied')) {
+        setNegativePackFailure(packId, 'permission');
+        logExamImageDiagnosticOnce(`pack_perm_${packId}`, { packId, reason: 'permission', error: errCode });
+        return null;
       }
+
+      // Single progressive backoff retry (900ms) ONLY for transient network/timeout failure
+      const shouldRetryOnce =
+        !attempt.snap &&
+        !errCode.includes('not-found') &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine !== false &&
+        !isQuotaExceededActive();
+
+      if (shouldRetryOnce) {
+        await new Promise((r) => window.setTimeout(r, 900));
+        attempt = await fetchServerPack(7500);
+        const retryCode = String(attempt.err?.code || '').toLowerCase();
+        if (isQuotaExceededError(attempt.err) || retryCode.includes('resource-exhausted')) {
+          handleFirestoreError(attempt.err, OperationType.GET, `exam_image_packs/${packId}`);
+          setNegativePackFailure(packId, 'quota');
+          return null;
+        }
+      }
+
+      if (!attempt.snap) {
+        const finalCode = String(attempt.err?.code || '').toLowerCase();
+        const reason: ExamImageFailureReason = finalCode.includes('not-found')
+          ? 'missing_pack'
+          : finalCode.includes('permission-denied')
+          ? 'permission'
+          : 'network';
+        setNegativePackFailure(packId, reason, finalCode || 'timeout');
+        logExamImageDiagnosticOnce(`pack_fail_${packId}`, { packId, reason, error: finalCode || 'timeout' });
+        return null;
+      }
+
+      if (!attempt.snap.exists()) {
+        setNegativePackFailure(packId, 'missing_pack', 'doc-not-found');
+        logExamImageDiagnosticOnce(`pack_missing_${packId}`, { packId, reason: 'missing_pack' });
+        return null;
+      }
+
+      const data = attempt.snap.data();
+      const images = Array.isArray(data?.images) ? data.images.map((s: any) => String(s || '')) : [];
+      if (images.length === 0) {
+        setNegativePackFailure(packId, 'missing_slot', 'empty-pack');
+        logExamImageDiagnosticOnce(`pack_empty_${packId}`, { packId, reason: 'missing_slot' });
+        return null;
+      }
+
+      negativePackCache.delete(packId);
+      persistNegativeCacheStore();
+      memoryPackCache.set(packId, images);
+      savePackToLocalStorage(packId, images);
+      confirmedSyncedPackIdsMemory.add(packId);
       return images;
-    } catch (err) {
+    } catch (err: any) {
       if (isQuotaExceededError(err)) {
         handleFirestoreError(err, OperationType.GET, `exam_image_packs/${packId}`);
+        setNegativePackFailure(packId, 'quota');
       } else {
-        console.warn('Could not load exam image pack:', packId, err);
+        setNegativePackFailure(packId, 'network', String(err?.code || err?.message || 'unknown'));
+        logExamImageDiagnosticOnce(`pack_exc_${packId}`, { packId, error: String(err?.code || err?.message || err) });
       }
       return null;
     } finally {
@@ -557,15 +827,54 @@ export async function loadExamImagePack(packId: string): Promise<string[] | null
   return promise;
 }
 
-export async function resolveExamImageUrl(url?: string | null): Promise<string> {
+export async function resolveExamImageDetailed(
+  url?: string | null,
+  options: { forceRefresh?: boolean } = {}
+): Promise<{ resolvedUrl: string; failureReason: ExamImageFailureReason | null }> {
   const clean = normalizeRawQuestionImageUrl(url);
-  if (!clean) return '';
+  if (!clean) return { resolvedUrl: '', failureReason: null };
   const parsed = parseExamImagePackUrl(clean);
-  if (!parsed) return clean;
+  if (!parsed) {
+    return isValidImageSource(clean)
+      ? { resolvedUrl: clean, failureReason: null }
+      : { resolvedUrl: '', failureReason: 'invalid_url' };
+  }
 
-  const images = await loadExamImagePack(parsed.packId);
-  if (!images || parsed.index >= images.length) return '';
-  return images[parsed.index] || '';
+  const images = await loadExamImagePack(parsed.packId, options);
+  if (!images) {
+    const neg = getNegativePackFailure(parsed.packId);
+    return {
+      resolvedUrl: '',
+      failureReason: neg?.reason || (parsed.packId.startsWith('local_') ? 'local_only' : 'missing_pack'),
+    };
+  }
+  const slot = images[parsed.index];
+  if (!slot || !isValidImageSource(slot)) {
+    logExamImageDiagnosticOnce(`slot_${parsed.packId}_${parsed.index}`, {
+      packId: parsed.packId,
+      index: parsed.index,
+      reason: 'missing_slot',
+    });
+    return { resolvedUrl: '', failureReason: 'missing_slot' };
+  }
+  return { resolvedUrl: slot, failureReason: null };
+}
+
+export async function resolveExamImageUrl(
+  url?: string | null,
+  options: { forceRefresh?: boolean } = {}
+): Promise<string> {
+  const res = await resolveExamImageDetailed(url, options);
+  return res.resolvedUrl;
+}
+
+export function getPackFailureReason(url?: string | null): ExamImageFailureReason | null {
+  const parsed = url ? parseExamImagePackUrl(url) : null;
+  if (!parsed) return null;
+  const neg = getNegativePackFailure(parsed.packId);
+  if (neg) return neg.reason;
+  if (parsed.packId.startsWith('local_')) return 'local_only';
+  return null;
 }
 
 export function isExamImagePackUnsynced(url?: string | null): boolean {
@@ -626,6 +935,7 @@ export async function saveCompressedExamImagePacksDetailed(
   const baseStamp = Date.now();
   let uploadedCount = 0;
 
+  let quotaStopped = false;
   const uploadSingleChunk = async (cIdx: number): Promise<void> => {
     const packImages = chunks[cIdx];
     const packId = `pack_${baseStamp}_${cIdx}_${Math.random().toString(36).slice(2, 7)}`;
@@ -638,7 +948,21 @@ export async function saveCompressedExamImagePacksDetailed(
 
     memoryPackCache.set(packId, packImages);
     unsyncedPackPayloadsMemory.set(packId, packPayload);
+    void savePackToCacheStorage(packId, packImages);
     await savePackToIdb(packId, packImages);
+
+    if (quotaStopped || isQuotaExceededActive()) {
+      lastErrorCode = 'resource-exhausted';
+      lastErrorUserMessage =
+        'تم تجاوز حصة الكتابة اليومية في Firestore. تم حفظ الصور محلياً ولن تُمسح.';
+      unsyncedPackIds.push(packId);
+      unsyncedPackIdsMemory.add(packId);
+      queuePendingCatalogDoc('exam_image_packs', packId, packPayload, false);
+      resolvedUrlsByChunk[cIdx] = packImages.map((_, itemIdx) => `${PACK_PREFIX}${packId}/${itemIdx}`);
+      uploadedCount += packImages.length;
+      onProgress?.(uploadedCount, compressedDataUrls.length);
+      return;
+    }
 
     let writeRes: ResilientWriteResult = await runResilientFirestoreWrite(
       () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
@@ -648,7 +972,7 @@ export async function saveCompressedExamImagePacksDetailed(
     );
 
     if (!writeRes.synced && !writeRes.quotaExceeded && !writeRes.offline) {
-      await new Promise((r) => window.setTimeout(r, 350));
+      await new Promise((r) => window.setTimeout(r, 450));
       writeRes = await runResilientFirestoreWrite(
         () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
         OperationType.WRITE,
@@ -657,17 +981,10 @@ export async function saveCompressedExamImagePacksDetailed(
       );
     }
 
-    if (!writeRes.synced && !writeRes.quotaExceeded && !writeRes.offline) {
-      await new Promise((r) => window.setTimeout(r, 800));
-      writeRes = await runResilientFirestoreWrite(
-        () => setDoc(doc(db, 'exam_image_packs', packId), packPayload),
-        OperationType.WRITE,
-        `exam_image_packs/${packId}`,
-        18000
-      );
-    }
-
     if (!writeRes.synced) {
+      if (writeRes.quotaExceeded) {
+        quotaStopped = true;
+      }
       const formatted = formatFirestoreSyncError(writeRes);
       lastErrorCode = formatted.code;
       lastErrorUserMessage = formatted.userMessage;
@@ -756,6 +1073,13 @@ export async function ensureExamImagePacksCommitted(
     if (confirmedSyncedPackIdsMemory.has(packId) && !unsyncedPackIdsMemory.has(packId)) {
       continue;
     }
+    if (isQuotaExceededActive()) {
+      lastErrorCode = 'resource-exhausted';
+      lastErrorUserMessage =
+        'تم تجاوز حصة الكتابة اليومية في Firestore. تم حفظ بيانات الاختبار محلياً ولن تُمسح.';
+      missingPackIds.push(packId);
+      continue;
+    }
 
     const memPayload = unsyncedPackPayloadsMemory.get(packId);
     const localImages =
@@ -775,7 +1099,7 @@ export async function ensureExamImagePacksCommitted(
         14000
       );
       if (!res.synced && !res.quotaExceeded && !res.offline) {
-        await new Promise((r) => window.setTimeout(r, 400));
+        await new Promise((r) => window.setTimeout(r, 450));
         res = await runResilientFirestoreWrite(
           () => setDoc(doc(db, 'exam_image_packs', packId), payload),
           OperationType.WRITE,
@@ -798,47 +1122,50 @@ export async function ensureExamImagePacksCommitted(
           message: formatted.rawMessage,
         });
         missingPackIds.push(packId);
+        if (res.quotaExceeded) break;
       }
       continue;
     }
 
-    if (!isQuotaExceededActive()) {
-      const remoteLoaded = await loadExamImagePack(packId);
-      if (remoteLoaded && remoteLoaded.length > 0) {
+    const remoteLoaded = await loadExamImagePack(packId);
+    if (remoteLoaded && remoteLoaded.length > 0) {
+      confirmedSyncedPackIdsMemory.add(packId);
+      unsyncedPackIdsMemory.delete(packId);
+      unsyncedPackPayloadsMemory.delete(packId);
+      removeQueuedCatalogDoc('exam_image_packs', packId);
+      continue;
+    }
+    if (localImages && localImages.length > 0 && !isQuotaExceededActive()) {
+      const payload = {
+        id: packId,
+        images: localImages,
+        count: localImages.length,
+        createdAt: new Date().toISOString(),
+      };
+      const res = await runResilientFirestoreWrite(
+        () => setDoc(doc(db, 'exam_image_packs', packId), payload),
+        OperationType.WRITE,
+        `exam_image_packs/${packId}`,
+        14000
+      );
+      if (res.synced) {
         confirmedSyncedPackIdsMemory.add(packId);
         unsyncedPackIdsMemory.delete(packId);
         unsyncedPackPayloadsMemory.delete(packId);
         removeQueuedCatalogDoc('exam_image_packs', packId);
         continue;
       }
-      if (localImages && localImages.length > 0) {
-        const payload = {
-          id: packId,
-          images: localImages,
-          count: localImages.length,
-          createdAt: new Date().toISOString(),
-        };
-        const res = await runResilientFirestoreWrite(
-          () => setDoc(doc(db, 'exam_image_packs', packId), payload),
-          OperationType.WRITE,
-          `exam_image_packs/${packId}`,
-          14000
-        );
-        if (res.synced) {
-          confirmedSyncedPackIdsMemory.add(packId);
-          unsyncedPackIdsMemory.delete(packId);
-          unsyncedPackPayloadsMemory.delete(packId);
-          removeQueuedCatalogDoc('exam_image_packs', packId);
-          continue;
-        }
-        const formatted = formatFirestoreSyncError(res);
-        lastErrorCode = formatted.code;
-        lastErrorUserMessage = formatted.userMessage;
-        console.error('[ExamImagePack] Failed restoring missing pack:', {
-          packId,
-          code: formatted.code,
-          message: formatted.rawMessage,
-        });
+      const formatted = formatFirestoreSyncError(res);
+      lastErrorCode = formatted.code;
+      lastErrorUserMessage = formatted.userMessage;
+      console.error('[ExamImagePack] Failed restoring missing pack:', {
+        packId,
+        code: formatted.code,
+        message: formatted.rawMessage,
+      });
+      if (res.quotaExceeded) {
+        missingPackIds.push(packId);
+        break;
       }
     }
 
@@ -1200,6 +1527,7 @@ function getSyncCachedPackImage(normalizedRaw: string): { hit: boolean; resolved
 export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): {
   resolvedUrl: string;
   isResolving: boolean;
+  failureReason: ExamImageFailureReason | null;
 } {
   const normalizedRaw = extractQuestionImageUrl(rawUrl);
 
@@ -1207,24 +1535,30 @@ export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): 
     sourceRaw: string;
     resolvedUrl: string;
     isResolving: boolean;
+    failureReason: ExamImageFailureReason | null;
   }>(() => {
     const sync = getSyncCachedPackImage(normalizedRaw);
+    const valid = !sync.resolvedUrl || isValidImageSource(sync.resolvedUrl);
     return {
       sourceRaw: normalizedRaw,
-      resolvedUrl: sync.hit ? sync.resolvedUrl : '',
+      resolvedUrl: sync.hit && valid ? sync.resolvedUrl : '',
       isResolving: !sync.hit,
+      failureReason: sync.hit && !valid ? 'invalid_url' : null,
     };
   });
 
   useEffect(() => {
     let active = true;
-    let retryTimer: number | null = null;
-    const sync = getSyncCachedPackImage(normalizedRaw);
-    if (sync.hit) {
+    const forceRefresh = retryTick > 0;
+    const sync = forceRefresh ? { hit: false, resolvedUrl: '' } : getSyncCachedPackImage(normalizedRaw);
+
+    if (!forceRefresh && sync.hit) {
+      const valid = !sync.resolvedUrl || isValidImageSource(sync.resolvedUrl);
       setState({
         sourceRaw: normalizedRaw,
-        resolvedUrl: sync.resolvedUrl,
+        resolvedUrl: valid ? sync.resolvedUrl : '',
         isResolving: false,
+        failureReason: valid ? null : 'invalid_url',
       });
       return () => {
         active = false;
@@ -1236,71 +1570,52 @@ export function useResolvedExamImageUrl(rawUrl?: string | null, retryTick = 0): 
       sourceRaw: normalizedRaw,
       resolvedUrl: '',
       isResolving: true,
+      failureReason: null,
     });
 
-    resolveExamImageUrl(normalizedRaw).then((val) => {
+    resolveExamImageDetailed(normalizedRaw, { forceRefresh }).then(({ resolvedUrl, failureReason }) => {
       if (!active) return;
-      if (val) {
-        setState({
-          sourceRaw: normalizedRaw,
-          resolvedUrl: val,
-          isResolving: false,
-        });
-        return;
-      }
-      // Automatic silent single retry after 550ms for non-local packs before showing fallback message
-      if (isExamImagePackUrl(normalizedRaw) && !isLocalOnlyExamImagePackUrl(normalizedRaw)) {
-        retryTimer = window.setTimeout(() => {
-          if (!active) return;
-          resolveExamImageUrl(normalizedRaw).then((retryVal) => {
-            if (!active) return;
-            setState({
-              sourceRaw: normalizedRaw,
-              resolvedUrl: retryVal,
-              isResolving: false,
-            });
-          });
-        }, 550);
-      } else {
-        setState({
-          sourceRaw: normalizedRaw,
-          resolvedUrl: '',
-          isResolving: false,
-        });
-      }
+      setState({
+        sourceRaw: normalizedRaw,
+        resolvedUrl,
+        isResolving: false,
+        failureReason,
+      });
     });
 
     return () => {
       active = false;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-      }
     };
   }, [normalizedRaw, retryTick]);
 
   // Synchronous protection on render frame before useEffect runs when switching questions
   if (state.sourceRaw !== normalizedRaw) {
     const sync = getSyncCachedPackImage(normalizedRaw);
+    const valid = !sync.resolvedUrl || isValidImageSource(sync.resolvedUrl);
     return {
-      resolvedUrl: sync.hit ? sync.resolvedUrl : '',
+      resolvedUrl: sync.hit && valid ? sync.resolvedUrl : '',
       isResolving: !sync.hit,
+      failureReason: sync.hit && !valid ? 'invalid_url' : null,
     };
   }
 
   return {
     resolvedUrl: state.resolvedUrl,
     isResolving: state.isResolving,
+    failureReason: state.failureReason,
   };
 }
 
 interface ExamQuestionImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src?: string;
-  onResolveFailed?: (rawUrl: string) => void;
+  fallbackSrc?: string;
+  onResolveFailed?: (rawUrl: string, reason?: ExamImageFailureReason) => void;
 }
 
 export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
   ({
     src,
+    fallbackSrc,
     alt = 'صورة السؤال',
     loading = 'eager',
     decoding = 'async',
@@ -1311,32 +1626,59 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
     ...rest
   }) => {
     const normalizedSrc = extractQuestionImageUrl(src);
+    const normalizedFallback = extractQuestionImageUrl(fallbackSrc);
     const [retryTick, setRetryTick] = useState(0);
     const reportedFailureKeyRef = React.useRef<string>('');
+    const retryTimerRef = React.useRef<number | null>(null);
     const [failedState, setFailedState] = useState<{
       key: string;
       useProxy: boolean;
+      useFallback: boolean;
       retriedOnce: boolean;
       failed: boolean;
+      reason: ExamImageFailureReason | null;
     }>({
       key: '',
       useProxy: false,
+      useFallback: false,
       retriedOnce: false,
       failed: false,
+      reason: null,
     });
-    const { resolvedUrl, isResolving } = useResolvedExamImageUrl(normalizedSrc, retryTick);
+
+    useEffect(() => {
+      return () => {
+        if (retryTimerRef.current !== null) {
+          window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = null;
+        }
+      };
+    }, []);
+
+    const { resolvedUrl, isResolving, failureReason } = useResolvedExamImageUrl(normalizedSrc, retryTick);
     const currentKey = `${normalizedSrc}::${resolvedUrl}::${retryTick}`;
-    const useProxyFallback = failedState.key === currentKey ? failedState.useProxy : false;
-    const retriedOnce = failedState.key === currentKey ? failedState.retriedOnce : false;
-    const loadFailed = failedState.key === currentKey ? failedState.failed : false;
+    const stateMatch = failedState.key === currentKey;
+    const useProxyFallback = stateMatch ? failedState.useProxy : false;
+    const useFallbackSrc = stateMatch ? failedState.useFallback : false;
+    const retriedOnce = stateMatch ? failedState.retriedOnce : false;
+    const loadFailed = stateMatch ? failedState.failed : false;
 
     const effectiveSrc = React.useMemo(() => {
+      if (useFallbackSrc && normalizedFallback && isValidImageSource(normalizedFallback)) {
+        return rewriteViewerImageUrl(normalizedFallback);
+      }
       if (!resolvedUrl) return '';
       if (useProxyFallback || shouldPreferImageProxy(resolvedUrl)) {
         return getExternalImageProxyUrl(resolvedUrl) || resolvedUrl;
       }
       return rewriteViewerImageUrl(resolvedUrl);
-    }, [resolvedUrl, useProxyFallback]);
+    }, [resolvedUrl, useProxyFallback, useFallbackSrc, normalizedFallback]);
+
+    const resolvedFailureReason: ExamImageFailureReason =
+      (stateMatch && failedState.reason) ||
+      failureReason ||
+      getPackFailureReason(normalizedSrc) ||
+      (normalizedSrc && !isExamImagePackUrl(normalizedSrc) ? 'external_failed' : 'missing_pack');
 
     useEffect(() => {
       if (
@@ -1347,15 +1689,15 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
         reportedFailureKeyRef.current !== `${normalizedSrc}::${retryTick}`
       ) {
         reportedFailureKeyRef.current = `${normalizedSrc}::${retryTick}`;
-        onResolveFailed(normalizedSrc);
+        onResolveFailed(normalizedSrc, resolvedFailureReason);
       }
-    }, [effectiveSrc, isResolving, loadFailed, normalizedSrc, onResolveFailed, retryTick]);
+    }, [effectiveSrc, isResolving, loadFailed, normalizedSrc, onResolveFailed, retryTick, resolvedFailureReason]);
 
     if (isResolving) {
       return React.createElement(
         'div',
         {
-          className: `w-full min-h-[120px] rounded-xl border border-slate-300/30 bg-slate-500/10 flex items-center justify-center text-xs font-bold text-slate-400 p-4 ${className}`,
+          className: `w-full min-h-[140px] rounded-xl border border-amber-500/15 bg-amber-500/[0.04] flex items-center justify-center text-xs font-bold text-amber-200/75 p-4 ${className}`,
         },
         'جاري تحميل صورة السؤال...'
       );
@@ -1363,20 +1705,58 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
 
     if (!effectiveSrc || loadFailed) {
       if (!normalizedSrc) return null;
+      const reasonText = getExamImageFailureLabel(resolvedFailureReason);
+      const parsedPack = parseExamImagePackUrl(normalizedSrc);
+      const diagCode = parsedPack
+        ? `حزمة: ${parsedPack.packId.slice(-8)} · شريحة #${parsedPack.index + 1}`
+        : '';
+
       return React.createElement(
-        'button',
+        'div',
         {
-          type: 'button',
-          onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
-            e.stopPropagation();
-            setFailedState({ key: currentKey, useProxy: false, retriedOnce: false, failed: false });
-            setRetryTick((t) => t + 1);
-          },
           className:
-            'w-full py-4 px-4 rounded-xl border border-dashed border-amber-500/40 bg-amber-500/10 text-amber-500 text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer hover:bg-amber-500/15 transition',
+            'w-full py-5 px-4 rounded-xl border border-dashed border-amber-500/35 bg-amber-500/[0.07] text-center flex flex-col items-center justify-center gap-2',
+          role: 'alert',
         },
-        React.createElement('span', null, 'تعذر عرض صورة السؤال مؤقتاً'),
-        React.createElement('span', { className: 'text-[11px] opacity-85 underline' }, 'اضغط هنا لإعادة محاولة تحميل الصورة')
+        React.createElement(
+          'span',
+          { className: 'text-xs sm:text-sm font-black text-amber-300' },
+          'لم تُعرض صورة هذا السؤال'
+        ),
+        React.createElement(
+          'span',
+          { className: 'text-[11px] sm:text-xs font-semibold text-amber-100/80 max-w-md leading-relaxed' },
+          reasonText
+        ),
+        diagCode
+          ? React.createElement(
+              'span',
+              { className: 'text-[10px] font-mono text-amber-200/55', dir: 'ltr' },
+              diagCode
+            )
+          : null,
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+              e.stopPropagation();
+              clearNegativePackCacheEntry(normalizedSrc);
+              setFailedState({
+                key: currentKey,
+                useProxy: false,
+                useFallback: false,
+                retriedOnce: false,
+                failed: false,
+                reason: null,
+              });
+              setRetryTick((t) => t + 1);
+            },
+            className:
+              'mt-1 px-3.5 py-2 rounded-lg border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-black cursor-pointer transition',
+          },
+          'إعادة تحميل الصورة'
+        )
       );
     }
 
@@ -1389,24 +1769,85 @@ export const ExamQuestionImage: React.FC<ExamQuestionImageProps> = React.memo(
       className,
       onLoad: (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
         if (e.currentTarget && e.currentTarget.naturalWidth === 0) {
-          setFailedState({ key: currentKey, useProxy: useProxyFallback, retriedOnce, failed: true });
+          setFailedState({
+            key: currentKey,
+            useProxy: useProxyFallback,
+            useFallback: useFallbackSrc,
+            retriedOnce,
+            failed: true,
+            reason: isExamImagePackUrl(normalizedSrc) ? 'missing_slot' : 'invalid_url',
+          });
           return;
         }
         onLoad?.(e);
       },
       onError: (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
-        if (!useProxyFallback && !shouldPreferImageProxy(resolvedUrl) && getExternalImageProxyUrl(resolvedUrl)) {
-          setFailedState({ key: currentKey, useProxy: true, retriedOnce, failed: false });
+        // 1. Try explicit fallbackSrc once if available
+        if (
+          !useFallbackSrc &&
+          normalizedFallback &&
+          normalizedFallback !== resolvedUrl &&
+          isValidImageSource(normalizedFallback)
+        ) {
+          setFailedState({
+            key: currentKey,
+            useProxy: false,
+            useFallback: true,
+            retriedOnce,
+            failed: false,
+            reason: null,
+          });
           return;
         }
-        if (!retriedOnce && !resolvedUrl.startsWith('data:')) {
-          setFailedState({ key: currentKey, useProxy: useProxyFallback, retriedOnce: true, failed: false });
-          window.setTimeout(() => {
+        // 2. Try same-origin image proxy once for external HTTP(S) URLs
+        if (
+          !useProxyFallback &&
+          !shouldPreferImageProxy(resolvedUrl) &&
+          getExternalImageProxyUrl(resolvedUrl)
+        ) {
+          setFailedState({
+            key: currentKey,
+            useProxy: true,
+            useFallback: useFallbackSrc,
+            retriedOnce,
+            failed: false,
+            reason: null,
+          });
+          return;
+        }
+        // 3. Single progressive backoff retry ONLY for external non-data, non-pack transient failures
+        if (!retriedOnce && !resolvedUrl.startsWith('data:') && !isExamImagePackUrl(normalizedSrc)) {
+          setFailedState({
+            key: currentKey,
+            useProxy: useProxyFallback,
+            useFallback: useFallbackSrc,
+            retriedOnce: true,
+            failed: false,
+            reason: null,
+          });
+          if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = window.setTimeout(() => {
             setRetryTick((t) => t + 1);
-          }, 450);
+          }, 850);
           return;
         }
-        setFailedState({ key: currentKey, useProxy: useProxyFallback, retriedOnce, failed: true });
+        // 4. Terminal failure state — never loop!
+        const finalReason: ExamImageFailureReason = isExamImagePackUrl(normalizedSrc)
+          ? 'missing_slot'
+          : 'external_failed';
+        logExamImageDiagnosticOnce(`img_err_${normalizedSrc}`, {
+          src: normalizedSrc.slice(0, 120),
+          reason: finalReason,
+          usedProxy: useProxyFallback,
+        });
+        setFailedState({
+          key: currentKey,
+          useProxy: useProxyFallback,
+          useFallback: useFallbackSrc,
+          retriedOnce: true,
+          failed: true,
+          reason: finalReason,
+        });
         onError?.(e);
       },
       ...rest,

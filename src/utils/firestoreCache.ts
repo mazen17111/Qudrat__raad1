@@ -1922,6 +1922,20 @@ export async function bumpCatalogVersion(
     }
   } catch {}
 
+  if (
+    !updatedSnapshot &&
+    prevMeta.syncedRemoteVersion > 0 &&
+    !options.version &&
+    version <= prevMeta.syncedRemoteVersion
+  ) {
+    return;
+  }
+
+  if (isQuotaExceededActive()) {
+    queueCatalogVersionBump(version);
+    return;
+  }
+
   const res = await runResilientFirestoreWrite(
     () =>
       setDoc(

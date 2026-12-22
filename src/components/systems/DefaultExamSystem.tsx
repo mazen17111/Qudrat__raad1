@@ -26,7 +26,12 @@ import {
 } from 'lucide-react';
 import { DefaultExamSystemProps } from './examSystemTypes';
 import { Whiteboard } from '../Whiteboard';
-import { ExamQuestionImage, extractQuestionImageUrl } from '../../utils/examImagePack';
+import {
+  ExamQuestionImage,
+  extractQuestionImageUrl,
+  type ExamImageFailureReason,
+} from '../../utils/examImagePack';
+import { DEFAULT_PLATFORM_LOGO_URL, resolvePlatformLogoUrl } from '../../firebase';
 import { ExamPenMenuButton, ExamPenOverlay, ExamPenMode } from '../ExamPenOverlay';
 
 const DEFAULT_FONT_SIZE_KEY = 'default_exam_font_size_v1';
@@ -60,24 +65,26 @@ const StudioQuestionMatrix = React.memo<{
           type="button"
           onClick={() => onSelectIndex(i)}
           aria-current={isCurrent ? 'step' : undefined}
-          className={`relative h-9 rounded-xl text-xs font-black tabular-nums transition-all duration-150 flex items-center justify-center cursor-pointer border ${
+          className={`relative h-9 rounded-lg text-xs font-black tabular-nums transition-colors duration-150 flex items-center justify-center cursor-pointer border ${
             isCurrent
-              ? 'bg-indigo-600 text-white border-indigo-500 shadow-md shadow-indigo-600/30 ring-2 ring-indigo-400/50 scale-[1.03]'
+              ? isDarkMode
+                ? 'bg-[#D4AF37] text-[#0A0B0E] border-[#E2C15A] shadow-sm'
+                : 'bg-[#9A7418] text-white border-[#826112] shadow-sm'
               : isAnswered
               ? isDarkMode
-                ? 'bg-emerald-500/14 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/24'
+                ? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
                 : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
               : isDarkMode
-              ? 'bg-[#172032] text-slate-300 border-slate-700/70 hover:bg-[#1e293e] hover:text-white'
-              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+              ? 'bg-[#171A21] text-[#C9C4BA] border-white/[0.08] hover:bg-[#1E222B] hover:text-[#F8F5EE]'
+              : 'bg-[#F8F6F1] text-stone-700 border-stone-200 hover:bg-stone-100 hover:border-stone-300'
           }`}
           title={`السؤال ${i + 1}`}
         >
           <span>{i + 1}</span>
           {isMarked && (
             <span
-              className={`absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ${
-                isDarkMode ? 'ring-[#0f1623]' : 'ring-white'
+              className={`absolute -top-1 -right-1 w-2 h-2 rounded-full bg-[#D4AF37] ring-2 ${
+                isDarkMode ? 'ring-[#111318]' : 'ring-white'
               }`}
               title="مميز للمراجعة"
             />
@@ -119,6 +126,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
   setShowMobileQuestionsList,
   showMobileQuestionsList,
   progressPercent,
+  logoUrl,
 }) => {
   const currentQ = safeQuestions[currentIdx] || safeQuestions[0];
   const safeOptions =
@@ -140,6 +148,22 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
   const [reviewToast, setReviewToast] = useState<string | null>(null);
   const [penMode, setPenMode] = useState<ExamPenMode>(null);
   const [questionFontSize, setQuestionFontSize] = useState<number>(loadInitialDefaultFontSize);
+  const [brokenImageByIdx, setBrokenImageByIdx] = useState<Record<number, ExamImageFailureReason | true>>({});
+  const [watermarkFailed, setWatermarkFailed] = useState(false);
+
+  const watermarkLogoSrc = useMemo(() => {
+    const resolved = resolvePlatformLogoUrl(logoUrl);
+    return resolved || DEFAULT_PLATFORM_LOGO_URL;
+  }, [logoUrl]);
+
+  const brokenImageNumbers = useMemo(
+    () =>
+      Object.keys(brokenImageByIdx)
+        .map((k) => Number(k) + 1)
+        .filter((n) => Number.isFinite(n) && n > 0 && n <= safeQuestions.length)
+        .sort((a, b) => a - b),
+    [brokenImageByIdx, safeQuestions.length]
+  );
 
   const stepFontSize = useCallback((delta: number) => {
     setQuestionFontSize((prev) => {
@@ -185,15 +209,17 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
         data-exam-root="true"
         data-exam-dark={isDarkMode ? 'true' : 'false'}
         className={`min-h-screen flex flex-col ${
-          isDarkMode ? 'bg-[#0b101b] text-slate-100' : 'bg-[#f4f6fa] text-slate-900'
+          isDarkMode
+            ? 'bg-[#0A0B0E] text-[#F8F5EE] bg-[radial-gradient(ellipse_at_top,rgba(212,175,55,0.06),transparent_55%)]'
+            : 'bg-[#F8F6F1] text-stone-900'
         }`}
       >
         {/* Top Command Header */}
         <header
           className={`sticky top-0 z-30 border-b backdrop-blur-md px-3.5 sm:px-6 lg:px-10 h-16 flex items-center justify-between gap-3 ${
             isDarkMode
-              ? 'bg-[#0f1624]/92 border-slate-800/80'
-              : 'bg-white/92 border-slate-200/90'
+              ? 'bg-[#111318]/95 border-[#D4AF37]/15'
+              : 'bg-white/95 border-stone-200/90'
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -202,8 +228,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               onClick={() => setShowFinalReview(false)}
               className={`h-10 px-3.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
                 isDarkMode
-                  ? 'bg-[#172032] border-slate-700/80 text-slate-100 hover:bg-[#1e2940]'
-                  : 'bg-slate-100 border-slate-200 text-slate-900 hover:bg-slate-200'
+                  ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#F4EFE6] hover:bg-[#1E222B]'
+                  : 'bg-stone-100 border-stone-200 text-stone-900 hover:bg-stone-200'
               }`}
             >
               <ArrowRight className="w-4 h-4" />
@@ -211,10 +237,10 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
             </button>
 
             <div className="min-w-0">
-              <h2 className={`text-sm sm:text-base font-black truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+              <h2 className={`text-sm sm:text-base font-black truncate ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
                 {examTitle}
               </h2>
-              <p className={`text-[11px] font-semibold truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+              <p className={`text-[11px] font-semibold truncate ${isDarkMode ? 'text-[#A6A095]' : 'text-stone-600'}`}>
                 المراجعة النهائية قبل التسليم
               </p>
             </div>
@@ -229,8 +255,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                       ? 'bg-rose-500/15 border-rose-500/50 text-rose-300'
                       : 'bg-rose-50 border-rose-300 text-rose-700'
                     : isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-indigo-300'
-                    : 'bg-slate-50 border-slate-200 text-slate-900'
+                    ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A]'
+                    : 'bg-stone-50 border-stone-200 text-stone-900'
                 }`}
               >
                 <Clock className="w-3.5 h-3.5" />
@@ -256,8 +282,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 aria-label={isDarkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
                 className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-amber-300 hover:bg-[#1e2940]'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#E2C15A] hover:bg-[#1E222B]'
+                    : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
                 }`}
               >
                 {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -285,8 +311,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               <div
                 className={`w-11 h-11 rounded-2xl border flex items-center justify-center ${
                   isDarkMode
-                    ? 'bg-indigo-500/12 border-indigo-500/30 text-indigo-300'
-                    : 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                    ? 'bg-[#D4AF37]/12 border-[#D4AF37]/30 text-[#E2C15A]'
+                    : 'bg-amber-50 border-amber-200 text-[#9A7418]'
                 }`}
               >
                 <ListChecks className="w-5 h-5" />
@@ -369,7 +395,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           {/* Collapsible Instructions */}
           <div
             className={`rounded-2xl border overflow-hidden ${
-              isDarkMode ? 'bg-[#111927] border-slate-800/90' : 'bg-white border-slate-200/90 shadow-sm'
+              isDarkMode ? 'bg-[#111318] border-[#D4AF37]/15' : 'bg-white border-stone-200/90 shadow-sm'
             }`}
           >
             <button
@@ -378,7 +404,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               className="w-full px-5 py-3.5 flex items-center justify-between text-right cursor-pointer"
             >
               <span className="text-xs sm:text-sm font-black flex items-center gap-2">
-                <Compass className="w-4 h-4 text-indigo-500" />
+                <Compass className={`w-4 h-4 ${isDarkMode ? 'text-[#D4AF37]' : 'text-[#9A7418]'}`} />
                 <span>إرشادات المراجعة السريعة قبل التسليم</span>
               </span>
               <ChevronDown
@@ -390,7 +416,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
             {isInstructionsOpen && (
               <div
                 className={`px-5 pb-4 pt-1 border-t text-xs sm:text-sm leading-relaxed space-y-1.5 ${
-                  isDarkMode ? 'border-slate-800/80 text-slate-300' : 'border-slate-100 text-slate-700'
+                  isDarkMode ? 'border-[#D4AF37]/12 text-[#D6CFC2]' : 'border-stone-100 text-stone-700'
                 }`}
               >
                 <p>اضغط على أي سؤال في القائمة أدناه للعودة إليه مباشرة وتعديل إجابتك، أو استخدم أزرار التصفية السريعة في الأسفل.</p>
@@ -487,7 +513,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           {/* Bottom Bar */}
           <div
             className={`rounded-2xl border p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 ${
-              isDarkMode ? 'bg-[#111927] border-slate-800/90' : 'bg-white border-slate-200/90 shadow-sm'
+              isDarkMode ? 'bg-[#111318] border-[#D4AF37]/15' : 'bg-white border-stone-200/90 shadow-sm'
             }`}
           >
             <div className="flex flex-wrap items-center gap-2">
@@ -499,8 +525,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 }}
                 className={`px-4 py-2.5 rounded-xl border text-xs font-black transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-700 text-slate-200 hover:bg-[#1e2940]'
-                    : 'bg-slate-100 border-slate-200 text-slate-900 hover:bg-slate-200'
+                    ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#F4EFE6] hover:bg-[#1E222B]'
+                    : 'bg-stone-100 border-stone-200 text-stone-900 hover:bg-stone-200'
                 }`}
               >
                 مراجعة الكل
@@ -521,7 +547,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 onClick={handleJumpFirstMarked}
                 className={`px-4 py-2.5 rounded-xl border text-xs font-black transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-amber-500/12 border-amber-500/35 text-amber-300 hover:bg-amber-500/20'
+                    ? 'bg-[#D4AF37]/14 border-[#D4AF37]/35 text-[#E2C15A] hover:bg-[#D4AF37]/22'
                     : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
                 }`}
               >
@@ -544,19 +570,23 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
         {reviewToast && (
           <div
             data-preserve-colors="true"
-            className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 bg-indigo-600 text-white px-5 py-2.5 rounded-xl shadow-2xl text-xs sm:text-sm font-black"
+            className={`fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-xl shadow-2xl text-xs sm:text-sm font-black border ${
+              isDarkMode
+                ? 'bg-[#171A21] border-[#D4AF37]/45 text-[#E2C15A]'
+                : 'bg-[#9A7418] border-[#826112] text-white'
+            }`}
           >
             {reviewToast}
           </div>
         )}
 
         {showConfirmFinishModal && (
-          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
             <div
               className={`rounded-3xl border max-w-md w-full overflow-hidden shadow-2xl text-right ${
                 isDarkMode
-                  ? 'bg-[#111927] border-slate-800 text-white'
-                  : 'bg-white border-slate-200 text-slate-900'
+                  ? 'bg-[#111318] border-[#D4AF37]/20 text-[#F8F5EE]'
+                  : 'bg-white border-stone-200 text-stone-900'
               }`}
               dir="rtl"
             >
@@ -619,22 +649,24 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
     );
   }
 
-  // ================= الواجهة الرئيسية الفاخرة الجديدة (النظام الافتراضي للمنصة) =================
+  // ================= الواجهة الرئيسية الفاخرة (Obsidian & Calm Gold - النظام الافتراضي) =================
   return (
     <div
       dir="rtl"
       data-exam-root="true"
       data-exam-dark={isDarkMode ? 'true' : 'false'}
       className={`min-h-screen lg:h-screen flex flex-col overflow-x-hidden lg:overflow-hidden ${
-        isDarkMode ? 'bg-[#0b101b] text-slate-100' : 'bg-[#f4f6fa] text-slate-900'
+        isDarkMode
+          ? 'bg-[#0A0B0E] text-[#F8F5EE] bg-[radial-gradient(ellipse_at_top,rgba(212,175,55,0.065),transparent_58%)]'
+          : 'bg-[#F8F6F1] text-stone-900'
       }`}
     >
-      {/* 1. Ultra-Sleek Sticky Command Ribbon */}
+      {/* 1. Calm Luxury Command Ribbon */}
       <header
         className={`relative shrink-0 border-b backdrop-blur-md z-30 ${
           isDarkMode
-            ? 'bg-[#0f1624]/95 border-slate-800/90'
-            : 'bg-white/95 border-slate-200/90'
+            ? 'bg-[#111318]/95 border-[#D4AF37]/15'
+            : 'bg-white/95 border-stone-200/90'
         }`}
       >
         <div className="max-w-[1860px] mx-auto px-3 sm:px-5 lg:px-7 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
@@ -643,10 +675,10 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
             <button
               type="button"
               onClick={handleRequestExit}
-              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+              className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                 isDarkMode
-                  ? 'bg-[#172032] border-slate-700/80 text-slate-200 hover:bg-[#1e2940]'
-                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                  ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#E2C15A] hover:bg-[#1E222B]'
+                  : 'bg-[#F8F6F1] border-stone-200 text-stone-800 hover:bg-stone-100'
               }`}
               title="الخروج من الاختبار"
               aria-label="الخروج من الاختبار"
@@ -701,8 +733,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                       ? 'bg-amber-500/12 border-amber-500/40 text-amber-300'
                       : 'bg-amber-50 border-amber-300 text-amber-800'
                     : isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-indigo-200'
-                    : 'bg-slate-50 border-slate-200 text-slate-900'
+                    ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#E2C15A]'
+                    : 'bg-stone-50 border-stone-200 text-stone-900'
                 }`}
               >
                 <Clock className="w-3.5 h-3.5 opacity-80" />
@@ -731,8 +763,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                       ? 'bg-rose-500/15 border-rose-500/50 text-rose-300'
                       : 'bg-rose-50 border-rose-300 text-rose-700'
                     : isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-indigo-200'
-                    : 'bg-slate-50 border-slate-200 text-slate-900'
+                    ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A]'
+                    : 'bg-stone-50 border-stone-200 text-stone-900'
                 }`}
               >
                 <Clock className="w-3 h-3" />
@@ -746,10 +778,12 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               onClick={() => setShowMobileQuestionsList(!showMobileQuestionsList)}
               className={`lg:hidden h-9 px-2.5 rounded-xl border text-xs font-bold flex items-center gap-1 cursor-pointer transition ${
                 showMobileQuestionsList
-                  ? 'bg-indigo-600 border-indigo-500 text-white'
+                  ? isDarkMode
+                    ? 'bg-[#D4AF37] border-[#E2C15A] text-[#0A0B0E]'
+                    : 'bg-[#9A7418] border-[#826112] text-white'
                   : isDarkMode
-                  ? 'bg-[#172032] border-slate-700/80 text-slate-200'
-                  : 'bg-slate-50 border-slate-200 text-slate-800'
+                  ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#F4EFE6]'
+                  : 'bg-stone-50 border-stone-200 text-stone-800'
               }`}
               title="خريطة الأسئلة"
               aria-label="خريطة الأسئلة"
@@ -774,15 +808,15 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                     ? 'bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25'
                     : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
                   : isDarkMode
-                  ? 'bg-[#172032] border-slate-700/80 text-slate-200 hover:bg-[#1e2940]'
-                  : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                  ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#F4EFE6] hover:bg-[#1E222B]'
+                  : 'bg-stone-50 border-stone-200 text-stone-800 hover:bg-stone-100'
               }`}
               title={isWhiteboardOpen ? 'إخفاء السبورة' : 'فتح السبورة'}
             >
               {isWhiteboardOpen ? (
                 <PanelLeftClose className="w-4 h-4" />
               ) : (
-                <PenTool className="w-4 h-4 text-indigo-500" />
+                <PenTool className={`w-4 h-4 ${isDarkMode ? 'text-[#D4AF37]' : 'text-[#9A7418]'}`} />
               )}
               <span className="hidden md:inline">
                 {isWhiteboardOpen ? 'إخفاء السبورة' : 'السبورة'}
@@ -798,8 +832,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 aria-label={isDarkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
                 className={`w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-amber-300 hover:bg-[#1e2940]'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#E2C15A] hover:bg-[#1E222B]'
+                    : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
                 }`}
               >
                 {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -815,8 +849,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 aria-label="تبديل نظام الاختبار"
                 className={`group w-9 h-9 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-indigo-300 hover:bg-[#1e2940]'
-                    : 'bg-slate-50 border-slate-200 text-indigo-700 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#E2C15A] hover:bg-[#1E222B]'
+                    : 'bg-stone-50 border-stone-200 text-[#9A7418] hover:bg-stone-100'
                 }`}
               >
                 <RefreshCw className="w-4 h-4 transition-transform duration-300 group-hover:rotate-180" />
@@ -837,10 +871,12 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           </div>
         </div>
 
-        {/* Continuous Hairline Progress Track along Bottom of Header */}
-        <div className={`h-[2px] w-full ${isDarkMode ? 'bg-slate-800/70' : 'bg-slate-200/70'}`}>
+        {/* Continuous Hairline Champagne-Gold Progress Track */}
+        <div className={`h-[2px] w-full ${isDarkMode ? 'bg-white/[0.06]' : 'bg-stone-200/80'}`}>
           <div
-            className="h-full bg-indigo-500 transition-all duration-300"
+            className={`h-full transition-all duration-300 ${
+              isDarkMode ? 'bg-gradient-to-l from-[#E2C15A] to-[#B8922A]' : 'bg-[#9A7418]'
+            }`}
             style={{ width: `${progressPercent}%` }}
           />
         </div>
@@ -850,7 +886,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
       {showMobileQuestionsList && (
         <div
           className={`lg:hidden border-b px-3.5 py-3 space-y-3 shrink-0 ${
-            isDarkMode ? 'bg-[#0f1624] border-slate-800' : 'bg-white border-slate-200 shadow-sm'
+            isDarkMode ? 'bg-[#111318] border-[#D4AF37]/15' : 'bg-white border-stone-200 shadow-sm'
           }`}
         >
           <div className="flex items-center justify-between text-xs font-bold">
@@ -860,7 +896,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
             <button
               type="button"
               onClick={() => setShowMobileQuestionsList(false)}
-              className="text-indigo-500 font-black cursor-pointer"
+              className={`font-black cursor-pointer ${isDarkMode ? 'text-[#E2C15A]' : 'text-[#9A7418]'}`}
             >
               إغلاق
             </button>
@@ -876,6 +912,22 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               setShowMobileQuestionsList(false);
             }}
           />
+          {brokenImageNumbers.length > 0 && (
+            <div
+              className={`rounded-xl border p-2 text-[11px] leading-relaxed ${
+                isDarkMode
+                  ? 'bg-amber-500/[0.08] border-[#D4AF37]/30 text-amber-200/90'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <div className="font-black flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#D4AF37]" />
+                <span>
+                  صور تحتاج إعادة رفع: {brokenImageNumbers.map((n) => `س${n}`).join('، ')}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -883,36 +935,45 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
       <div className="flex-1 min-h-0 max-w-[1860px] w-full mx-auto flex flex-col lg:flex-row gap-4 p-3 sm:p-5 lg:p-6">
         {/* Docked Side Question Navigator (Desktop lg+) */}
         <aside
-          className={`hidden lg:flex w-[270px] xl:w-[290px] shrink-0 rounded-2xl border p-4 flex-col gap-4 overflow-y-auto ${
+          className={`hidden lg:flex w-[272px] xl:w-[292px] shrink-0 rounded-2xl border p-4 flex-col gap-4 overflow-y-auto ${
             isDarkMode
-              ? 'bg-[#111927] border-slate-800/90'
-              : 'bg-white border-slate-200/90 shadow-sm'
+              ? 'bg-[#111318] border-[#D4AF37]/15'
+              : 'bg-white border-stone-200/90 shadow-sm'
           }`}
         >
           {/* Completion Telemetry */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-black">خريطة الأسئلة</span>
-              <span className="text-xs font-black text-indigo-500 tabular-nums" dir="ltr">
+              <span className={`text-xs font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-900'}`}>
+                خريطة الأسئلة
+              </span>
+              <span
+                className={`text-xs font-black tabular-nums ${
+                  isDarkMode ? 'text-[#E2C15A]' : 'text-[#9A7418]'
+                }`}
+                dir="ltr"
+              >
                 {completionPct}%
               </span>
             </div>
 
-            <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDarkMode ? 'bg-slate-800' : 'bg-slate-100'}`}>
+            <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDarkMode ? 'bg-white/[0.08]' : 'bg-stone-200/80'}`}>
               <div
-                className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                className={`h-full rounded-full transition-all duration-300 ${
+                  isDarkMode ? 'bg-[#D4AF37]' : 'bg-[#9A7418]'
+                }`}
                 style={{ width: `${completionPct}%` }}
               />
             </div>
 
             <div
               className={`grid grid-cols-3 gap-1.5 pt-1 text-center text-[11px] font-bold ${
-                isDarkMode ? 'text-slate-300' : 'text-slate-700'
+                isDarkMode ? 'text-[#D6CFC2]' : 'text-stone-700'
               }`}
             >
               <div
                 className={`py-1.5 rounded-xl border ${
-                  isDarkMode ? 'bg-[#172032] border-slate-800' : 'bg-slate-50 border-slate-200/80'
+                  isDarkMode ? 'bg-[#171A21] border-[#D4AF37]/12' : 'bg-stone-50 border-stone-200/80'
                 }`}
               >
                 <div className="text-emerald-500 font-black text-sm tabular-nums">{answeredCount}</div>
@@ -920,7 +981,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               </div>
               <div
                 className={`py-1.5 rounded-xl border ${
-                  isDarkMode ? 'bg-[#172032] border-slate-800' : 'bg-slate-50 border-slate-200/80'
+                  isDarkMode ? 'bg-[#171A21] border-[#D4AF37]/12' : 'bg-stone-50 border-stone-200/80'
                 }`}
               >
                 <div className="text-rose-500 font-black text-sm tabular-nums">{remainingCount}</div>
@@ -928,7 +989,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               </div>
               <div
                 className={`py-1.5 rounded-xl border ${
-                  isDarkMode ? 'bg-[#172032] border-slate-800' : 'bg-slate-50 border-slate-200/80'
+                  isDarkMode ? 'bg-[#171A21] border-[#D4AF37]/12' : 'bg-stone-50 border-stone-200/80'
                 }`}
               >
                 <div className="text-amber-500 font-black text-sm tabular-nums">{markedCount}</div>
@@ -938,7 +999,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           </div>
 
           {/* Number Grid */}
-          <div className="flex-1 min-h-0 overflow-y-auto pl-0.5">
+          <div className="flex-1 min-h-0 overflow-y-auto pl-0.5 space-y-3">
             <StudioQuestionMatrix
               totalQuestions={safeQuestions.length}
               currentIdx={currentIdx}
@@ -947,12 +1008,29 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               isDarkMode={isDarkMode}
               onSelectIndex={setCurrentIdx}
             />
+            {brokenImageNumbers.length > 0 && (
+              <div
+                className={`rounded-xl border p-2.5 text-[11px] leading-relaxed ${
+                  isDarkMode
+                    ? 'bg-amber-500/[0.08] border-[#D4AF37]/30 text-amber-200/90'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="font-black flex items-center gap-1.5 mb-0.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#D4AF37]" />
+                  <span>صور تحتاج إعادة رفع:</span>
+                </div>
+                <div className="font-semibold tabular-nums">
+                  {brokenImageNumbers.map((n) => `س${n}`).join('، ')}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Quick Helpers */}
           <div
             className={`pt-3 border-t space-y-2 ${
-              isDarkMode ? 'border-slate-800/80' : 'border-slate-100'
+              isDarkMode ? 'border-[#D4AF37]/12' : 'border-stone-100'
             }`}
           >
             <div className="grid grid-cols-2 gap-1.5">
@@ -961,8 +1039,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 onClick={handleJumpFirstUnanswered}
                 className={`py-2 px-2.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-800 text-slate-200 hover:bg-[#1e2940]'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/15 text-[#F4EFE6] hover:bg-[#1E222B]'
+                    : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
                 }`}
               >
                 التالي غير مجاب
@@ -972,7 +1050,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 onClick={handleJumpFirstMarked}
                 className={`py-2 px-2.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-800 text-amber-300 hover:bg-[#1e2940]'
+                    ? 'bg-[#171A21] border-[#D4AF37]/15 text-[#E2C15A] hover:bg-[#1E222B]'
                     : 'bg-amber-50/70 border-amber-200 text-amber-800 hover:bg-amber-100'
                 }`}
               >
@@ -986,11 +1064,11 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 onClick={() => setShowEquationsModal(true)}
                 className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-800 text-slate-300 hover:bg-[#1e2940]'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/15 text-[#E4DEC9] hover:bg-[#1E222B]'
+                    : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
                 }`}
               >
-                <Calculator className="w-3.5 h-3.5 text-indigo-500" />
+                <Calculator className={`w-3.5 h-3.5 ${isDarkMode ? 'text-[#D4AF37]' : 'text-[#9A7418]'}`} />
                 <span>القوانين</span>
               </button>
               <button
@@ -998,8 +1076,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 onClick={() => setShowSectionModal(true)}
                 className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-800 text-slate-300 hover:bg-[#1e2940]'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/15 text-[#E4DEC9] hover:bg-[#1E222B]'
+                    : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5 text-emerald-500" />
@@ -1009,28 +1087,26 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
           </div>
         </aside>
 
-        {/* Focal Editorial Question Stage */}
+        {/* Focal Luxury Question Stage with Subtle Transparent Logo Watermark */}
         <main
-          className={`flex-1 min-w-0 rounded-2xl border flex flex-col overflow-hidden ${
+          className={`relative flex-1 min-w-0 rounded-2xl border flex flex-col overflow-hidden ${
             mobileViewMode === 'whiteboard' && isWhiteboardOpen ? 'hidden lg:flex' : 'flex'
           } ${
             isDarkMode
-              ? 'bg-[#111927] border-slate-800/90'
-              : 'bg-white border-slate-200/90 shadow-sm'
+              ? 'bg-[#111318] border-[#D4AF37]/18 shadow-[0_18px_50px_rgba(0,0,0,0.45)]'
+              : 'bg-white border-stone-200/90 shadow-sm'
           }`}
         >
           {/* Question Stage Toolbar */}
           <div
-            className={`px-4 sm:px-6 py-3 border-b flex items-center justify-between gap-2 flex-wrap shrink-0 ${
-              isDarkMode ? 'border-slate-800/80 bg-[#0f1624]/60' : 'border-slate-100 bg-slate-50/70'
+            className={`relative z-20 px-4 sm:px-6 py-3 border-b flex items-center justify-between gap-2 flex-wrap shrink-0 ${
+              isDarkMode ? 'border-[#D4AF37]/12 bg-[#0D0F13]/80' : 'border-stone-100 bg-[#FAF8F4]'
             }`}
           >
             <div className="flex items-center gap-2 flex-wrap">
               <span
-                className={`px-3 py-1 rounded-lg text-xs font-black tabular-nums border ${
-                  isDarkMode
-                    ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300'
-                    : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                className={`text-xs font-black tabular-nums ${
+                  isDarkMode ? 'text-[#E2C15A]' : 'text-[#826112]'
                 }`}
               >
                 السؤال {currentIdx + 1} من {safeQuestions.length}
@@ -1054,7 +1130,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               {/* Font Size Stepper */}
               <div
                 className={`flex items-center rounded-xl border overflow-hidden ${
-                  isDarkMode ? 'bg-[#172032] border-slate-700/80' : 'bg-white border-slate-200'
+                  isDarkMode ? 'bg-[#171A21] border-[#D4AF37]/20' : 'bg-white border-stone-200'
                 }`}
               >
                 <button
@@ -1062,17 +1138,17 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                   onClick={() => stepFontSize(-2)}
                   disabled={questionFontSize <= 15}
                   title="تصغير الخط"
-                  className="px-2.5 py-1.5 text-[11px] font-black hover:bg-slate-500/10 disabled:opacity-35 cursor-pointer"
+                  className="px-2.5 py-1.5 text-[11px] font-black hover:bg-[#D4AF37]/10 disabled:opacity-35 cursor-pointer"
                 >
                   -A
                 </button>
-                <span className={`w-px h-4 ${isDarkMode ? 'bg-slate-700' : 'bg-slate-200'}`} />
+                <span className={`w-px h-4 ${isDarkMode ? 'bg-[#D4AF37]/20' : 'bg-stone-200'}`} />
                 <button
                   type="button"
                   onClick={() => stepFontSize(2)}
                   disabled={questionFontSize >= 26}
                   title="تكبير الخط"
-                  className="px-2.5 py-1.5 text-[11px] font-black hover:bg-slate-500/10 disabled:opacity-35 cursor-pointer"
+                  className="px-2.5 py-1.5 text-[11px] font-black hover:bg-[#D4AF37]/10 disabled:opacity-35 cursor-pointer"
                 >
                   +A
                 </button>
@@ -1083,12 +1159,12 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 onClick={() => setShowFolderModalForQ(currentQ)}
                 className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-slate-200 hover:bg-[#1e2940]'
-                    : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#F4EFE6] hover:bg-[#1E222B]'
+                    : 'bg-white border-stone-200 text-stone-800 hover:bg-stone-100'
                 }`}
                 title="حفظ السؤال في مجلد"
               >
-                <FolderPlus className="w-3.5 h-3.5 text-amber-500" />
+                <FolderPlus className="w-3.5 h-3.5 text-[#D4AF37]" />
                 <span className="hidden sm:inline">مجلداتي</span>
               </button>
 
@@ -1110,11 +1186,11 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   markedForReview[currentIdx]
                     ? isDarkMode
-                      ? 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                      ? 'bg-[#D4AF37]/18 border-[#D4AF37]/55 text-[#E2C15A]'
                       : 'bg-amber-100 border-amber-400 text-amber-950'
                     : isDarkMode
-                    ? 'bg-[#172032] border-slate-700/80 text-slate-300 hover:text-white'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#E4DEC9] hover:text-white'
+                    : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-100'
                 }`}
                 title="تمييز السؤال للمراجعة"
               >
@@ -1124,9 +1200,28 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
             </div>
           </div>
 
-          {/* Scrollable Editorial Paper Content */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-7 lg:p-9">
-            <div className="max-w-3xl mx-auto">
+          {/* Scrollable Editorial Paper Content with Subtle Transparent Platform Logo Watermark */}
+          <div className="relative flex-1 min-h-0 overflow-y-auto p-4 sm:p-7 lg:p-9">
+            {!watermarkFailed && watermarkLogoSrc && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none fixed lg:absolute inset-0 flex items-center justify-center z-0 overflow-hidden"
+              >
+                <img
+                  src={watermarkLogoSrc}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => setWatermarkFailed(true)}
+                  className={`w-[240px] sm:w-[320px] lg:w-[360px] max-w-[60%] h-auto object-contain transition-opacity ${
+                    isDarkMode ? 'opacity-[0.045] grayscale-[20%]' : 'opacity-[0.035] grayscale-[30%]'
+                  }`}
+                />
+              </div>
+            )}
+
+            <div className="relative z-10 max-w-3xl mx-auto">
               <ExamPenOverlay
                 mode={penMode}
                 questionKey={currentQ?.id || currentIdx}
@@ -1139,8 +1234,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                     <div
                       className={`p-5 sm:p-6 rounded-2xl border ${
                         isDarkMode
-                          ? 'bg-[#161f30] border-slate-800/90 text-white'
-                          : 'bg-[#fafbfd] border-slate-200/85 text-slate-950'
+                          ? 'bg-[#171A21]/90 border-white/[0.07] text-[#F8F5EE]'
+                          : 'bg-[#FAF8F4]/92 border-stone-200/85 text-stone-950'
                       }`}
                     >
                       <h2
@@ -1160,18 +1255,33 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                     if (currentImageUrl) {
                       return (
                         <div
-                          className={`relative rounded-2xl border overflow-hidden text-center transition-all ${
+                          className={`relative rounded-2xl border overflow-hidden text-center transition-colors ${
                             penMode === 'overlay' ? 'p-4 sm:p-6 w-full' : 'p-3'
                           } ${
                             isDarkMode
-                              ? 'bg-[#0b101b] border-slate-800'
-                              : 'bg-slate-50 border-slate-200'
+                              ? 'bg-[#0E1015]/95 border-[#D4AF37]/20'
+                              : 'bg-stone-50/95 border-stone-200'
                           }`}
                         >
                           <ExamQuestionImage
                             key={`${currentQ.id || currentIdx}::${currentImageUrl}`}
                             src={currentImageUrl}
-                            alt="صورة السؤال"
+                            alt={`صورة السؤال ${currentIdx + 1}`}
+                            onLoad={() => {
+                              setBrokenImageByIdx((prev) => {
+                                if (!(currentIdx in prev)) return prev;
+                                const next = { ...prev };
+                                delete next[currentIdx];
+                                return next;
+                              });
+                            }}
+                            onResolveFailed={(_raw, reason) => {
+                              setBrokenImageByIdx((prev) =>
+                                prev[currentIdx] === (reason || true)
+                                  ? prev
+                                  : { ...prev, [currentIdx]: reason || true }
+                              );
+                            }}
                             className={`mx-auto object-contain rounded-xl cursor-pointer transition-all ${
                               penMode === 'overlay'
                                 ? 'w-full max-h-[460px] sm:max-h-[580px]'
@@ -1189,7 +1299,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                               setZoomedImageUrl(currentImageUrl);
                               setImageZoomScale(1);
                             }}
-                            className="absolute top-3 left-3 px-2.5 py-1.5 rounded-xl bg-slate-950/80 hover:bg-slate-950 text-amber-300 text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer"
+                            className="relative sm:absolute sm:top-3 sm:left-3 z-20 mt-2 sm:mt-0 inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-[#0A0B0E]/88 hover:bg-[#0A0B0E] border border-[#D4AF37]/40 text-[#E2C15A] text-xs font-black shadow cursor-pointer transition-colors"
                           >
                             <ZoomIn className="w-3.5 h-3.5" />
                             <span>تكبير</span>
@@ -1200,13 +1310,13 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                     if (/الصورة\s*المرفقة|انظر\s*الصورة|الشكل\s*المقابل/i.test(currentQ.questionText || '')) {
                       return (
                         <div
-                          className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold flex items-center gap-2 ${
+                          className={`rounded-xl border px-3.5 py-3 text-xs font-bold flex items-center gap-2 ${
                             isDarkMode
-                              ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                              ? 'bg-amber-500/[0.08] border-[#D4AF37]/35 text-amber-200'
                               : 'bg-amber-50 border-amber-300 text-amber-900'
                           }`}
                         >
-                          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+                          <AlertTriangle className="w-4 h-4 shrink-0 text-[#D4AF37]" />
                           <span>الصورة المرفقة لهذا السؤال غير محفوظة في بياناته الحالية — يرجى إبلاغ مشرف المنصة لإعادة إرفاقها.</span>
                         </div>
                       );
@@ -1226,24 +1336,26 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                           key={optIdx}
                           type="button"
                           onClick={() => handleSelectOption(currentIdx, optIdx)}
-                          className={`raad-option-interactive w-full text-right px-4 py-3.5 sm:px-5 sm:py-4 rounded-2xl border flex items-center justify-between gap-3 transition-all duration-150 cursor-pointer ${
+                          className={`raad-option-interactive w-full min-h-[52px] text-right px-4 py-3.5 sm:px-5 sm:py-4 rounded-xl border flex items-center justify-between gap-3 transition-colors duration-150 cursor-pointer ${
                             isSelected
                               ? isDarkMode
-                                ? 'bg-indigo-500/16 border-indigo-400 text-white shadow-sm ring-1 ring-indigo-400/35'
-                                : 'bg-indigo-50/90 border-indigo-600 text-slate-950 shadow-sm ring-1 ring-indigo-500/20'
+                                ? 'bg-[#D4AF37]/14 border-[#D4AF37] text-[#F8F5EE] shadow-sm'
+                                : 'bg-[#9A7418]/10 border-[#9A7418] text-stone-950 shadow-sm'
                               : isDarkMode
-                              ? 'bg-[#161f30]/75 border-slate-800 text-slate-200 hover:bg-[#1c273c] hover:border-slate-700'
-                              : 'bg-white border-slate-200/90 text-slate-900 hover:bg-slate-50 hover:border-indigo-300'
+                              ? 'bg-[#171A21]/85 border-white/[0.07] text-[#E6E2DA] hover:bg-[#1E222B] hover:border-[#D4AF37]/35'
+                              : 'bg-white/92 border-stone-200/90 text-stone-900 hover:bg-[#FAF8F4] hover:border-[#9A7418]/40'
                           }`}
                         >
                           <div className="flex items-center gap-3.5 min-w-0">
                             <span
-                              className={`w-9 h-9 rounded-xl flex items-center justify-center text-sm font-black shrink-0 border transition ${
+                              className={`w-9 h-9 rounded-lg flex items-center justify-center text-sm font-black shrink-0 border transition-colors ${
                                 isSelected
-                                  ? 'bg-indigo-600 border-indigo-500 text-white'
+                                  ? isDarkMode
+                                    ? 'bg-[#D4AF37] border-[#E2C15A] text-[#0A0B0E]'
+                                    : 'bg-[#9A7418] border-[#826112] text-white'
                                   : isDarkMode
-                                  ? 'bg-[#1e293e] border-slate-700 text-slate-300'
-                                  : 'bg-slate-100 border-slate-200 text-slate-700'
+                                  ? 'bg-[#1E222B] border-white/[0.08] text-[#C9C4BA]'
+                                  : 'bg-[#F8F6F1] border-stone-200 text-stone-700'
                               }`}
                             >
                               {letter}
@@ -1257,12 +1369,14 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                           </div>
 
                           <div
-                            className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border transition ${
+                            className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
                               isSelected
-                                ? 'bg-indigo-600 border-indigo-500 text-white'
+                                ? isDarkMode
+                                  ? 'bg-[#D4AF37] border-[#E2C15A] text-[#0A0B0E]'
+                                  : 'bg-[#9A7418] border-[#826112] text-white'
                                 : isDarkMode
-                                ? 'border-slate-700'
-                                : 'border-slate-300'
+                                ? 'border-white/15'
+                                : 'border-stone-300'
                             }`}
                           >
                             {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
@@ -1278,8 +1392,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
 
           {/* Minimalist Footer Dock */}
           <footer
-            className={`px-4 sm:px-6 py-3.5 border-t flex items-center justify-between gap-3 shrink-0 ${
-              isDarkMode ? 'border-slate-800/80 bg-[#0f1624]/70' : 'border-slate-100 bg-slate-50/70'
+            className={`relative z-20 px-4 sm:px-6 py-3.5 border-t flex items-center justify-between gap-3 shrink-0 ${
+              isDarkMode ? 'border-[#D4AF37]/12 bg-[#0D0F13]/85' : 'border-stone-100 bg-[#FAF8F4]'
             }`}
           >
             <button
@@ -1288,8 +1402,8 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
               className={`h-10 px-4 sm:px-6 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                 isDarkMode
-                  ? 'bg-[#172032] border-slate-700/80 text-slate-200 hover:bg-[#1e2940]'
-                  : 'bg-white border-slate-300 text-slate-900 hover:bg-slate-100'
+                  ? 'bg-[#171A21] border-[#D4AF37]/20 text-[#F4EFE6] hover:bg-[#1E222B]'
+                  : 'bg-white border-stone-300 text-stone-900 hover:bg-stone-100'
               }`}
             >
               <ArrowRight className="w-4 h-4" />
@@ -1314,7 +1428,11 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                   setShowFinalReview(true);
                 }
               }}
-              className="h-10 px-5 sm:px-8 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition shadow-md shadow-indigo-600/20 cursor-pointer"
+              className={`h-11 px-5 sm:px-8 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer ${
+                isDarkMode
+                  ? 'bg-[#D4AF37] hover:bg-[#E2C15A] text-[#0A0B0E]'
+                  : 'bg-[#9A7418] hover:bg-[#826112] text-white'
+              }`}
             >
               <span>{currentIdx < safeQuestions.length - 1 ? 'حفظ والتالي' : 'مراجعة وتسليم'}</span>
               <ArrowLeft className="w-4 h-4" />
@@ -1329,16 +1447,16 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
               mobileViewMode === 'question' ? 'hidden lg:flex' : 'flex'
             } ${
               isDarkMode
-                ? 'bg-[#111927] border-slate-800/90'
-                : 'bg-white border-slate-200/90 shadow-sm'
+                ? 'bg-[#111318] border-[#D4AF37]/15'
+                : 'bg-white border-stone-200/90 shadow-sm'
             }`}
           >
             <div
               className={`flex items-center justify-between pb-2.5 px-1 border-b ${
-                isDarkMode ? 'border-slate-800' : 'border-slate-100'
+                isDarkMode ? 'border-[#D4AF37]/12' : 'border-stone-100'
               }`}
             >
-              <span className="text-xs font-black text-indigo-500 flex items-center gap-1.5">
+              <span className={`text-xs font-black flex items-center gap-1.5 ${isDarkMode ? 'text-[#E2C15A]' : 'text-[#9A7418]'}`}>
                 <PenTool className="w-4 h-4" />
                 <span>السبورة الجانبية</span>
               </span>
@@ -1348,13 +1466,13 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                   setIsWhiteboardOpen(false);
                   setMobileViewMode('question');
                 }}
-                className="p-1 rounded-lg hover:bg-slate-500/15 cursor-pointer"
+                className="p-1 rounded-lg hover:bg-[#D4AF37]/12 cursor-pointer"
                 title="إغلاق السبورة"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 min-h-[380px] mt-2.5 rounded-xl overflow-hidden border border-slate-700/25">
+            <div className={`flex-1 min-h-[380px] mt-2.5 rounded-xl overflow-hidden border ${isDarkMode ? 'border-[#D4AF37]/15' : 'border-stone-200'}`}>
               <Whiteboard isDark={isDarkMode} />
             </div>
           </aside>
@@ -1364,7 +1482,11 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
       {reviewToast && (
         <div
           data-preserve-colors="true"
-          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 bg-indigo-600 text-white px-5 py-2.5 rounded-xl shadow-2xl text-xs sm:text-sm font-black"
+          className={`fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-xl shadow-2xl text-xs sm:text-sm font-black border ${
+            isDarkMode
+              ? 'bg-[#171A21] border-[#D4AF37]/45 text-[#E2C15A]'
+              : 'bg-[#9A7418] border-[#826112] text-white'
+          }`}
         >
           {reviewToast}
         </div>
