@@ -4911,7 +4911,7 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('/{*splat}', (_req, res) => {
       applyNoStoreHtmlHeaders(res);
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
@@ -4924,4 +4924,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[Server] Fatal startup error:', err);
+  process.exit(1);
+});

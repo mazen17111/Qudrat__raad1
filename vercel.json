@@ -27,6 +27,32 @@
       ]
     },
     {
+      "source": "/site.webmanifest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }
+      ]
+    },
+    {
+      "source": "/manifest.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }
+      ]
+    },
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/(.*\\.(?:png|jpe?g|webp|svg|ico|woff2?)$)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=604800, stale-while-revalidate=2592000" }
+      ]
+    },
+    {
       "source": "/((?!api/|assets/|.*\\..*).*)",
       "headers": [
         { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate" }
@@ -55,7 +81,7 @@
       "destination": "/api/proxy?kind=pdf"
     },
     {
-      "source": "/((?!api/|sitemap\\.xml$|robots\\.txt$).*)",
+      "source": "/((?!api/|sitemap\\.xml$|robots\\.txt$|site\\.webmanifest$|manifest\\.json$).*)",
       "destination": "/index.html"
     }
   ]
