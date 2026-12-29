@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 
 export type CoursesListView = 'paid' | 'available' | 'steps' | 'contact';
 export type CourseViewTab = 'videos' | 'exams' | 'files';
-export type FeatureSubView = 'main' | 'diagnostic' | 'challenge' | 'raad_quizzes';
+export type FeatureSubView = 'main' | 'diagnostic' | 'challenge' | 'raad_quizzes' | 'question_search';
 export type AdminViewTab =
   | 'courses'
   | 'students'
@@ -109,6 +109,7 @@ export function getFeaturesRoutePath(view: FeatureSubView | 'results' = 'main'):
   if (view === 'diagnostic') return '/features/diagnostic';
   if (view === 'challenge') return '/features/challenge';
   if (view === 'raad_quizzes') return '/features/raad-quizzes';
+  if (view === 'question_search') return '/features/question-search';
   if (view === 'results') return '/results';
   return '/features';
 }
@@ -166,6 +167,9 @@ export function parseRoute(rawPathname?: string): AppRoute {
   }
   if (pathname === '/features/raad-quizzes') {
     return { kind: 'features', featureView: 'raad_quizzes', pathname: '/features/raad-quizzes' };
+  }
+  if (pathname === '/features/question-search') {
+    return { kind: 'features', featureView: 'question_search', pathname: '/features/question-search' };
   }
   if (pathname === '/results') {
     return { kind: 'results', pathname: '/results' };

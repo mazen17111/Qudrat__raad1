@@ -410,6 +410,48 @@ export async function getExamImagePackImagesFromIdb(packId: string): Promise<str
   return loadPackFromIdb(packId);
 }
 
+/**
+ * Strictly local-only image URL resolver (0 Firestore reads).
+ * Checks Memory -> Cache Storage -> IndexedDB for fbpack:// references.
+ * Returns null if a pack is not yet cached locally.
+ */
+export async function getCachedExamImageUrlLocalOnly(rawUrl?: string | null): Promise<string | null> {
+  const normalized = normalizeRawQuestionImageUrl(rawUrl);
+  if (!normalized) return null;
+
+  if (normalized.startsWith('data:image/')) {
+    return normalized;
+  }
+
+  const parsed = parseExamImagePackUrl(normalized);
+  if (parsed) {
+    const memHit = memoryPackCache.get(parsed.packId);
+    if (memHit && memHit[parsed.index] && isValidImageSource(memHit[parsed.index])) {
+      return memHit[parsed.index];
+    }
+
+    const cacheStorageHit = await loadPackFromCacheStorage(parsed.packId);
+    if (cacheStorageHit && cacheStorageHit.length > 0) {
+      memoryPackCache.set(parsed.packId, cacheStorageHit);
+      const slot = cacheStorageHit[parsed.index];
+      if (slot && isValidImageSource(slot)) return slot;
+      return null;
+    }
+
+    const idbHit = await loadPackFromIdb(parsed.packId);
+    if (idbHit && idbHit.length > 0) {
+      memoryPackCache.set(parsed.packId, idbHit);
+      const slot = idbHit[parsed.index];
+      if (slot && isValidImageSource(slot)) return slot;
+      return null;
+    }
+
+    return null;
+  }
+
+  return isValidImageSource(normalized) ? normalized : null;
+}
+
 function unwrapImageCandidate(val: unknown): string {
   if (!val) return '';
   if (typeof val === 'string') {

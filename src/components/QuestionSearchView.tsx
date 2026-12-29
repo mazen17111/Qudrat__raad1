@@ -1,0 +1,1113 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Camera,
+  ClipboardPaste,
+  ExternalLink,
+  FileText,
+  Image as ImageIcon,
+  Maximize2,
+  PlayCircle,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { ContentItem, ResourceItem, SectionItem } from '../types';
+import { ExamQuestionImage } from '../utils/examImagePack';
+import { subscribeCatalogUpdated } from '../utils/firestoreCache';
+import {
+  buildLocalQuestionIndex,
+  getVisualIndexStatsSnapshot,
+  hydrateCatalogFromFirestoreCacheLocalOnly,
+  IndexedQuestionRecord,
+  indexLocalQuestionImages,
+  NO_MATCH_MESSAGE,
+  preloadVisualFingerprintsFromIdb,
+  QuestionSearchResult,
+  searchQuestionsByImageDataUrl,
+  searchQuestionsByText,
+  UnifiedLocalCatalog,
+  VisualIndexStats,
+} from '../utils/questionSearchEngine';
+
+interface QuestionSearchViewProps {
+  isDarkMode: boolean;
+  sections: SectionItem[];
+  resources: ResourceItem[];
+  contentItems: ContentItem[];
+  onSelectExam?: (exam: ContentItem) => void;
+}
+
+type SearchTab = 'text' | 'image';
+
+const EMPTY_INDEX_STATS: VisualIndexStats = {
+  totalItems: 0,
+  totalExams: 0,
+  totalQuestions: 0,
+  totalMediaItems: 0,
+  totalWithImages: 0,
+  indexedImages: 0,
+  uncachedPacks: 0,
+  failedImages: 0,
+};
+
+function mergeCatalogArrays<T extends { id?: string }>(primary: T[], secondary: T[]): T[] {
+  if (secondary.length === 0) return primary;
+  if (primary.length === 0) return secondary;
+  const map = new Map<string, T>();
+  for (const item of secondary) {
+    if (item && typeof item.id === 'string' && item.id) {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of primary) {
+    if (item && typeof item.id === 'string' && item.id) {
+      const prev = map.get(item.id);
+      if (!prev) {
+        map.set(item.id, item);
+      } else {
+        const prevQ = Array.isArray((prev as unknown as ContentItem).questions)
+          ? (prev as unknown as ContentItem).questions!.length
+          : 0;
+        const nextQ = Array.isArray((item as unknown as ContentItem).questions)
+          ? (item as unknown as ContentItem).questions!.length
+          : 0;
+        map.set(item.id, prevQ > nextQ ? { ...item, ...prev } : { ...prev, ...item });
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
+export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
+  isDarkMode,
+  sections,
+  resources,
+  contentItems,
+  onSelectExam,
+}) => {
+  const [activeTab, setActiveTab] = useState<SearchTab>('text');
+  const [rawQuery, setRawQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('all');
+
+  // Offline Firestore cache snapshot (strictly local IndexedDB, 0 server reads)
+  const [offlineCatalog, setOfflineCatalog] = useState<UnifiedLocalCatalog | null>(null);
+  const [catalogVersionTick, setCatalogVersionTick] = useState(0);
+
+  // Image search state
+  const [queryImageUrl, setQueryImageUrl] = useState<string | null>(null);
+  const [queryImageName, setQueryImageName] = useState<string>('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [isMatchingImage, setIsMatchingImage] = useState(false);
+  const [imageResults, setImageResults] = useState<QuestionSearchResult[]>([]);
+  const [hasRunImageSearch, setHasRunImageSearch] = useState(false);
+  const [imageNotice, setImageNotice] = useState<string>('');
+
+  // Local visual index state (100% client-side, 0 Firestore server reads)
+  const [indexStats, setIndexStats] = useState<VisualIndexStats>(EMPTY_INDEX_STATS);
+  const [isIndexing, setIsIndexing] = useState(false);
+  const [indexProgress, setIndexProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // Lightbox zoom modal
+  const [zoomedResult, setZoomedResult] = useState<QuestionSearchResult | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const indexAbortRef = useRef<AbortController | null>(null);
+  const isIndexingRef = useRef(false);
+  const lastAutoIndexedKeyRef = useRef<string>('');
+
+  // Hydrate strictly from Firestore offline IndexedDB cache once on mount (0 network/server reads)
+  useEffect(() => {
+    let active = true;
+    void hydrateCatalogFromFirestoreCacheLocalOnly().then((cached) => {
+      if (active && cached) {
+        setOfflineCatalog(cached);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-refresh in-memory index whenever the local platform catalog updates
+  useEffect(() => {
+    const unsubscribe = subscribeCatalogUpdated(() => {
+      setCatalogVersionTick((v) => v + 1);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const buildFreshRecords = useCallback(
+    (extraOffline?: UnifiedLocalCatalog | null): IndexedQuestionRecord[] => {
+      const offline = extraOffline ?? offlineCatalog;
+      return buildLocalQuestionIndex({
+        sections: offline ? mergeCatalogArrays(sections, offline.sections) : sections,
+        resources: offline ? mergeCatalogArrays(resources, offline.resources) : resources,
+        contentItems: offline ? mergeCatalogArrays(contentItems, offline.contentItems) : contentItems,
+      });
+    },
+    [sections, resources, contentItems, offlineCatalog]
+  );
+
+  // Build unified index strictly from props + ALL localStorage caches + offline IndexedDB (0 server reads)
+  const records = useMemo(() => {
+    void catalogVersionTick;
+    return buildFreshRecords();
+  }, [buildFreshRecords, catalogVersionTick]);
+
+  // Distinct platform sections present in indexed records for clean filtering
+  const availableSections = useMemo(() => {
+    const map = new Map<string, string>();
+    records.forEach((r) => {
+      if (r.sectionId && r.sectionTitle && !map.has(r.sectionId)) {
+        map.set(r.sectionId, r.sectionTitle);
+      }
+    });
+    return Array.from(map.entries()).map(([id, title]) => ({ id, title }));
+  }, [records]);
+
+  // Debounce text input locally (0 Firestore ops)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(rawQuery.trim());
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [rawQuery]);
+
+  // Local-only visual fingerprinting helper (never calls Firestore server)
+  const runLocalVisualIndexing = useCallback(
+    async (targetRecords: IndexedQuestionRecord[], forceRebuild = false): Promise<VisualIndexStats> => {
+      indexAbortRef.current?.abort();
+      const controller = new AbortController();
+      indexAbortRef.current = controller;
+
+      isIndexingRef.current = true;
+      setIsIndexing(true);
+      setIndexProgress({ done: 0, total: 0 });
+      try {
+        const stats = await indexLocalQuestionImages(targetRecords, {
+          forceRebuild,
+          signal: controller.signal,
+          onProgress: (p) => {
+            setIndexStats({
+              totalItems: p.totalItems,
+              totalExams: p.totalExams,
+              totalQuestions: p.totalQuestions,
+              totalMediaItems: p.totalMediaItems,
+              totalWithImages: p.totalWithImages,
+              indexedImages: p.indexedImages,
+              uncachedPacks: p.uncachedPacks,
+              failedImages: p.failedImages,
+            });
+            setIndexProgress({ done: p.done, total: p.total });
+          },
+        });
+        setIndexStats(stats);
+        return stats;
+      } finally {
+        if (indexAbortRef.current === controller) {
+          isIndexingRef.current = false;
+          setIsIndexing(false);
+          setIndexProgress(null);
+        }
+      }
+    },
+    []
+  );
+
+  // Sync saved IndexedDB fingerprints and auto-index newly cached local images once per catalog version
+  useEffect(() => {
+    let active = true;
+    void preloadVisualFingerprintsFromIdb().then(() => {
+      if (!active) return;
+      const snapshot = getVisualIndexStatsSnapshot(records);
+      setIndexStats(snapshot);
+      const stateKey = `${catalogVersionTick}:${records.length}:${snapshot.totalWithImages}`;
+      if (
+        snapshot.indexedImages < snapshot.totalWithImages &&
+        !isIndexingRef.current &&
+        lastAutoIndexedKeyRef.current !== stateKey
+      ) {
+        lastAutoIndexedKeyRef.current = stateKey;
+        void runLocalVisualIndexing(records, false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [records, catalogVersionTick, runLocalVisualIndexing]);
+
+  // Abort any running indexing loop cleanly on unmount
+  useEffect(() => {
+    return () => {
+      indexAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Close lightbox on Escape key
+  useEffect(() => {
+    if (!zoomedResult) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomedResult(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedResult]);
+
+  // Run visual comparison against local IndexedDB fingerprints (returns top 5 closest matches)
+  const runImageMatch = useCallback(
+    async (dataUrl: string, overrideRecords?: IndexedQuestionRecord[]) => {
+      const targetRecords = overrideRecords ?? records;
+      setIsMatchingImage(true);
+      setHasRunImageSearch(false);
+      setImageNotice('');
+      try {
+        // Ensure any newly cached local images are fingerprinted first (0 Firestore server reads)
+        const preStats = getVisualIndexStatsSnapshot(targetRecords);
+        if (preStats.indexedImages === 0 && preStats.totalWithImages > 0 && !isIndexingRef.current) {
+          await runLocalVisualIndexing(targetRecords, false);
+        }
+        const res = await searchQuestionsByImageDataUrl(dataUrl, targetRecords, {
+          sectionId: selectedSectionId,
+          topK: 5,
+        });
+        setImageResults(res.results);
+        setHasRunImageSearch(true);
+        if (res.comparedCount === 0) {
+          if (selectedSectionId !== 'all') {
+            setImageNotice(
+              'لا توجد صور مفهرسة محلياً في هذا القسم حالياً. جرّب اختيار «جميع الأقسام» أو افتح اختبارات القسم مرة واحدة.'
+            );
+          } else if (res.uncachedPacks > 0) {
+            setImageNotice(
+              'صور الاختبارات لم تُحفظ محلياً على هذا الجهاز بعد؛ افتح الاختبار مرة واحدة لتُخزّن صوره محلياً وتظهر فوراً في البحث بالصورة.'
+            );
+          } else {
+            setImageNotice(
+              'تعذّر قراءة بصمة الصورة المرفوعة أو لا توجد صور محلية جاهزة للمقارنة. اضغط «تحديث الفهرس» ثم أعد المحاولة.'
+            );
+          }
+        }
+      } catch {
+        setImageResults([]);
+        setHasRunImageSearch(true);
+        setImageNotice('تعذّر تحليل الصورة المرفوعة، جرّب اختيار صورة أخرى بصيغة PNG أو JPG.');
+      } finally {
+        setIsMatchingImage(false);
+      }
+    },
+    [records, selectedSectionId, runLocalVisualIndexing]
+  );
+
+  // Re-run image matching if user changes the section filter while an image is loaded
+  useEffect(() => {
+    if (activeTab === 'image' && queryImageUrl && hasRunImageSearch) {
+      void runImageMatch(queryImageUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSectionId]);
+
+  const handleImageFile = useCallback(
+    (file: File | null | undefined) => {
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        setImageNotice('يرجى اختيار ملف صورة صالح (PNG / JPG / WebP).');
+        return;
+      }
+      setImageNotice('');
+      setActiveTab('image');
+      setQueryImageName(file.name || 'صورة ملصقة');
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        if (!result) return;
+        setQueryImageUrl(result);
+        void runImageMatch(result);
+      };
+      reader.onerror = () => {
+        setImageNotice('تعذّرت قراءة ملف الصورة، حاول مجدداً.');
+      };
+      reader.readAsDataURL(file);
+    },
+    [runImageMatch]
+  );
+
+  // Global paste handler (Ctrl+V / Paste) while this view is open
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            handleImageFile(blob);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [handleImageFile]);
+
+  const handleClipboardPasteButton = async () => {
+    setImageNotice('');
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+        setImageNotice('اضغط Ctrl+V (أو لصق من لوحة المفاتيح) مباشرة بعد نسخ الصورة.');
+        return;
+      }
+      const clipboardItems = await navigator.clipboard.read();
+      for (const item of clipboardItems) {
+        const imageType = item.types.find((t) => t.startsWith('image/'));
+        if (imageType) {
+          const blob = await item.getType(imageType);
+          handleImageFile(new File([blob], 'clipboard-image.png', { type: imageType }));
+          return;
+        }
+      }
+      setImageNotice('لا توجد صورة في الحافظة حالياً. انسخ صورة السؤال ثم اضغط Ctrl+V.');
+    } catch {
+      setImageNotice('تعذّر الوصول للحافظة تلقائياً؛ يمكنك لصق الصورة مباشرة بالضغط على Ctrl+V.');
+    }
+  };
+
+  const handleClearQueryImage = () => {
+    setQueryImageUrl(null);
+    setQueryImageName('');
+    setImageResults([]);
+    setHasRunImageSearch(false);
+    setImageNotice('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+  };
+
+  const handleManualRefreshIndex = async () => {
+    setImageNotice('');
+    const cached = await hydrateCatalogFromFirestoreCacheLocalOnly();
+    if (cached) {
+      setOfflineCatalog(cached);
+    }
+    setCatalogVersionTick((c) => c + 1);
+    const freshRecords = buildFreshRecords(cached ?? offlineCatalog);
+    lastAutoIndexedKeyRef.current = '';
+    const stats = await runLocalVisualIndexing(freshRecords, true);
+    if (queryImageUrl) {
+      await runImageMatch(queryImageUrl, freshRecords);
+    } else if (stats.indexedImages > 0 || stats.totalQuestions > 0) {
+      setImageNotice(
+        `تم تحديث الفهرس المحلي بنجاح: ${stats.totalQuestions} سؤال و ${stats.indexedImages} صورة جاهزة للمطابقة الفورية.`
+      );
+    }
+  };
+
+  // Client-side instant text search results
+  const textResults = useMemo(() => {
+    if (!debouncedQuery) return [];
+    return searchQuestionsByText(debouncedQuery, records, {
+      sectionId: selectedSectionId,
+      maxResults: 60,
+    });
+  }, [debouncedQuery, records, selectedSectionId]);
+
+  const activeResults = activeTab === 'text' ? textResults : imageResults;
+  const showNoMatchState =
+    activeTab === 'text'
+      ? debouncedQuery.length > 0 && textResults.length === 0
+      : hasRunImageSearch && !isMatchingImage && imageResults.length === 0;
+
+  // Live summary counts calculated directly from current unified index (zero stale zero-frames)
+  const liveQuestionCount = useMemo(
+    () => records.filter((r) => r.kind === 'exam_question').length,
+    [records]
+  );
+  const liveExamCount = useMemo(
+    () =>
+      new Set(
+        records
+          .filter((r) => r.kind === 'exam_question' || r.kind === 'exam')
+          .map((r) => r.examId)
+      ).size,
+    [records]
+  );
+  const liveMediaCount = useMemo(
+    () => records.filter((r) => r.kind === 'file' || r.kind === 'video').length,
+    [records]
+  );
+  const liveWithImagesCount = useMemo(
+    () => records.filter((r) => Boolean(r.imageUrl)).length,
+    [records]
+  );
+
+  // Theme tokens matching the Obsidian & Champagne Gold identity
+  const shellPanel = isDarkMode
+    ? 'bg-[#111318] border-[#D4AF37]/18 text-[#F8F5EE]'
+    : 'bg-white border-stone-200 text-stone-900 shadow-sm';
+  const surfaceElevated = isDarkMode
+    ? 'bg-[#171A21] border-[#D4AF37]/15 text-[#F4EFE6]'
+    : 'bg-[#FAF8F4] border-stone-200 text-stone-900';
+  const mutedCopy = isDarkMode ? 'text-[#A6A095]' : 'text-stone-600';
+  const goldText = isDarkMode ? 'text-[#E2C15A]' : 'text-[#8F6B12]';
+  const goldButton = isDarkMode
+    ? 'bg-[#D4AF37] hover:bg-[#E2C15A] text-[#0A0B0E]'
+    : 'bg-[#9A7418] hover:bg-[#826112] text-white';
+
+  const progressPct =
+    indexProgress && indexProgress.total > 0
+      ? Math.min(100, Math.round((indexProgress.done / indexProgress.total) * 100))
+      : 0;
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-6 pb-8">
+      {/* Control Workspace */}
+      <section className={`rounded-3xl border p-5 sm:p-7 space-y-5 ${shellPanel}`}>
+        {/* Prominent Unified Index Counter Banner */}
+        <div
+          className={`rounded-2xl border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${surfaceElevated}`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <p className={`text-sm font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+              تم فهرسة{' '}
+              <span className={`tabular-nums ${goldText}`}>{liveQuestionCount}</span> سؤال و{' '}
+              <span className={`tabular-nums ${goldText}`}>{indexStats.indexedImages}</span> صورة من
+              المنصة
+            </p>
+            <p className={`text-[11px] font-semibold tabular-nums ${mutedCopy}`}>
+              {liveExamCount} اختبار
+              <span aria-hidden="true" className="mx-1.5 opacity-50">
+                ·
+              </span>
+              {liveMediaCount} ملف وفيديو
+              <span aria-hidden="true" className="mx-1.5 opacity-50">
+                ·
+              </span>
+              {liveWithImagesCount} صورة متاحة
+              {indexStats.uncachedPacks > 0 && (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 opacity-50">
+                    ·
+                  </span>
+                  <span>{indexStats.uncachedPacks} حزمة صور لم تُحفظ محلياً بعد</span>
+                </>
+              )}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleManualRefreshIndex}
+            disabled={isIndexing}
+            className={`min-h-[40px] px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+              isDarkMode
+                ? 'bg-[#111318] border-[#D4AF37]/25 text-[#E2C15A] hover:bg-[#1E222B]'
+                : 'bg-white border-stone-300 text-[#826112] hover:bg-stone-100'
+            }`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isIndexing ? 'animate-spin' : ''}`} />
+            <span>{isIndexing ? 'جاري الفهرسة...' : 'تحديث الفهرس'}</span>
+          </button>
+        </div>
+
+        {/* Top Row: Segmented Tabs */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div
+            role="tablist"
+            aria-label="طريقة البحث عن الأسئلة"
+            className={`inline-flex items-center p-1 rounded-2xl border self-start ${
+              isDarkMode ? 'bg-[#0A0B0E] border-[#D4AF37]/18' : 'bg-stone-100 border-stone-200'
+            }`}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'text'}
+              onClick={() => setActiveTab('text')}
+              className={`min-h-[40px] px-4 sm:px-5 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'text'
+                  ? goldButton
+                  : isDarkMode
+                  ? 'text-[#C8C1B4] hover:text-[#F8F5EE]'
+                  : 'text-stone-600 hover:text-stone-950'
+              }`}
+            >
+              <Search className="w-4 h-4 shrink-0" />
+              <span>البحث بالكتابة</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'image'}
+              onClick={() => setActiveTab('image')}
+              className={`min-h-[40px] px-4 sm:px-5 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'image'
+                  ? goldButton
+                  : isDarkMode
+                  ? 'text-[#C8C1B4] hover:text-[#F8F5EE]'
+                  : 'text-stone-600 hover:text-stone-950'
+              }`}
+            >
+              <ImageIcon className="w-4 h-4 shrink-0" />
+              <span>البحث بالصورة</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Thin Local Indexing Progress Bar */}
+        {isIndexing && indexProgress && indexProgress.total > 0 && (
+          <div className="space-y-1.5">
+            <div className={`flex items-center justify-between text-[11px] font-bold tabular-nums ${mutedCopy}`}>
+              <span>جاري بناء بصمات الصور محلياً على جهازك</span>
+              <span dir="ltr">
+                {indexProgress.done} / {indexProgress.total} ({progressPct}%)
+              </span>
+            </div>
+            <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDarkMode ? 'bg-white/[0.08]' : 'bg-stone-200'}`}>
+              <div
+                className={`h-full rounded-full transition-all duration-200 ${
+                  isDarkMode ? 'bg-[#D4AF37]' : 'bg-[#9A7418]'
+                }`}
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Section Filter Bar */}
+        {availableSections.length > 1 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setSelectedSectionId('all')}
+              className={`min-h-[36px] px-3.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedSectionId === 'all'
+                  ? isDarkMode
+                    ? 'bg-[#D4AF37]/16 border-[#D4AF37]/50 text-[#E2C15A]'
+                    : 'bg-amber-50 border-amber-400 text-[#826112]'
+                  : isDarkMode
+                  ? 'bg-[#0A0B0E]/60 border-white/10 text-[#C8C1B4] hover:text-white'
+                  : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
+              }`}
+            >
+              جميع الأقسام
+            </button>
+            {availableSections.map((sec) => (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => setSelectedSectionId(sec.id)}
+                className={`min-h-[36px] px-3.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedSectionId === sec.id
+                    ? isDarkMode
+                      ? 'bg-[#D4AF37]/16 border-[#D4AF37]/50 text-[#E2C15A]'
+                      : 'bg-amber-50 border-amber-400 text-[#826112]'
+                    : isDarkMode
+                    ? 'bg-[#0A0B0E]/60 border-white/10 text-[#C8C1B4] hover:text-white'
+                    : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
+                }`}
+              >
+                {sec.title}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* TAB 1: TEXT SEARCH */}
+        {activeTab === 'text' && (
+          <div className="space-y-3">
+            <div className="relative">
+              <Search
+                className={`w-5 h-5 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none ${
+                  isDarkMode ? 'text-[#D4AF37]' : 'text-[#9A7418]'
+                }`}
+              />
+              <input
+                type="text"
+                value={rawQuery}
+                onChange={(e) => setRawQuery(e.target.value)}
+                placeholder="ابحث بنص السؤال، اسم الاختبار، القسم، الملف، الفيديو، أو رقم السؤال..."
+                aria-label="ابحث عن سؤال"
+                className={`w-full min-h-[52px] pr-12 pl-12 rounded-2xl border text-sm sm:text-base font-medium outline-none transition-colors ${
+                  isDarkMode
+                    ? 'bg-[#0A0B0E] border-[#D4AF37]/25 text-[#F8F5EE] placeholder:text-[#7C766C] focus:border-[#D4AF37]'
+                    : 'bg-[#FAF8F4] border-stone-300 text-stone-950 placeholder:text-stone-400 focus:border-[#9A7418]'
+                }`}
+              />
+              {rawQuery && (
+                <button
+                  type="button"
+                  onClick={() => setRawQuery('')}
+                  aria-label="مسح البحث"
+                  className={`absolute left-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                    isDarkMode
+                      ? 'text-[#A6A095] hover:text-white hover:bg-white/10'
+                      : 'text-stone-500 hover:text-stone-900 hover:bg-stone-200'
+                  }`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <p className={`text-xs leading-relaxed ${mutedCopy}`}>
+              يدعم البحث تطبيع الحروف العربية تلقائياً (أ/إ/آ، ة/ه، ى/ي)، تجاهل التشكيل والشرطة السفلية «_» و«ال» التعريف، والأرقام العربية والإنجليزية.
+            </p>
+          </div>
+        )}
+
+        {/* TAB 2: IMAGE SEARCH */}
+        {activeTab === 'image' && (
+          <div className="space-y-4">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => handleImageFile(e.target.files?.[0])}
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => handleImageFile(e.target.files?.[0])}
+            />
+
+            {!queryImageUrl ? (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  handleImageFile(e.dataTransfer.files?.[0]);
+                }}
+                className={`rounded-2xl border border-dashed p-6 sm:p-9 text-center space-y-5 transition-colors ${
+                  isDragging
+                    ? isDarkMode
+                      ? 'border-[#D4AF37] bg-[#D4AF37]/10'
+                      : 'border-[#9A7418] bg-amber-50'
+                    : isDarkMode
+                    ? 'border-[#D4AF37]/30 bg-[#0A0B0E]/70'
+                    : 'border-stone-300 bg-[#FAF8F4]'
+                }`}
+              >
+                <div
+                  className={`w-14 h-14 mx-auto rounded-2xl border flex items-center justify-center ${
+                    isDarkMode
+                      ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A]'
+                      : 'bg-white border-stone-200 text-[#9A7418]'
+                  }`}
+                >
+                  <Upload className="w-6 h-6" />
+                </div>
+
+                <div className="space-y-1.5 max-w-md mx-auto">
+                  <h4 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+                    ارفع صورة السؤال أو الصقها مباشرة
+                  </h4>
+                  <p className={`text-xs leading-relaxed ${mutedCopy}`}>
+                    اسحب الصورة هنا أو اضغط Ctrl+V للصق لقطة شاشة. يعرض البحث أعلى 5 نتائج مطابقة مرتبة بنسبة التشابه.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`min-h-[44px] px-5 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${goldButton}`}
+                  >
+                    <Upload className="w-4 h-4 shrink-0" />
+                    <span>رفع صورة</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => cameraInputRef.current?.click()}
+                    className={`min-h-[44px] px-4 rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isDarkMode
+                        ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#F4EFE6] hover:bg-[#1E222B]'
+                        : 'bg-white border-stone-300 text-stone-800 hover:bg-stone-100'
+                    }`}
+                  >
+                    <Camera className="w-4 h-4 shrink-0" />
+                    <span>التقاط بالكاميرا</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleClipboardPasteButton}
+                    className={`min-h-[44px] px-4 rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isDarkMode
+                        ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A] hover:bg-[#1E222B]'
+                        : 'bg-white border-stone-300 text-[#826112] hover:bg-stone-100'
+                    }`}
+                  >
+                    <ClipboardPaste className="w-4 h-4 shrink-0" />
+                    <span>لصق من الحافظة</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className={`rounded-2xl border p-4 sm:p-5 flex flex-col md:flex-row items-center gap-5 ${surfaceElevated}`}>
+                <div
+                  className={`w-full md:w-64 h-44 rounded-xl overflow-hidden border flex items-center justify-center shrink-0 ${
+                    isDarkMode ? 'bg-[#0A0B0E] border-[#D4AF37]/20' : 'bg-white border-stone-200'
+                  }`}
+                >
+                  <img
+                    src={queryImageUrl}
+                    alt="معاينة الصورة المرفوعة"
+                    className="w-full h-full object-contain"
+                    referrerPolicy="no-referrer"
+                  />
+                </div>
+
+                <div className="flex-1 w-full space-y-3 text-right">
+                  <div className="space-y-1">
+                    <div className={`text-sm font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+                      {isMatchingImage
+                        ? 'جاري مقارنة الصورة بصور المنصة المفهرسة...'
+                        : hasRunImageSearch
+                        ? imageResults.length > 0
+                          ? `أقرب ${imageResults.length} نتائج مطابقة لصورتك`
+                          : 'لا توجد صور مفهرسة جاهزة للمقارنة حالياً'
+                        : 'الصورة جاهزة للمطابقة'}
+                    </div>
+                    <p className={`text-xs truncate ${mutedCopy}`}>
+                      {queryImageName || 'صورة السؤال المرفوعة'}
+                      <span aria-hidden="true" className="mx-1.5 opacity-50">
+                        ·
+                      </span>
+                      مطابقة بصرية محلية متعددة المعايير (بصمة الحواف والإضاءة والشبكة)
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className={`min-h-[40px] px-4 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${goldButton}`}
+                    >
+                      <Upload className="w-3.5 h-3.5 shrink-0" />
+                      <span>استبدال الصورة</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void runImageMatch(queryImageUrl)}
+                      disabled={isMatchingImage}
+                      className={`min-h-[40px] px-4 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                        isDarkMode
+                          ? 'bg-[#111318] border-[#D4AF37]/25 text-[#E2C15A] hover:bg-[#1E222B]'
+                          : 'bg-white border-stone-300 text-[#826112] hover:bg-stone-100'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isMatchingImage ? 'animate-spin' : ''}`} />
+                      <span>إعادة الفحص</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearQueryImage}
+                      className={`min-h-[40px] px-4 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isDarkMode
+                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20'
+                          : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>إزالة</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {imageNotice && (
+              <p
+                role="status"
+                className={`text-xs font-semibold leading-relaxed px-1 ${goldText}`}
+              >
+                {imageNotice}
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Results Header */}
+      {activeResults.length > 0 && (
+        <div className="flex items-center justify-between px-1">
+          <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+            النتائج المطابقة ({activeResults.length})
+          </h3>
+          <span className={`text-xs ${mutedCopy}`}>مرتبة حسب أعلى نسبة تطابق</span>
+        </div>
+      )}
+
+      {/* Results Grid */}
+      {activeResults.length > 0 && (
+        <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {activeResults.map((res) => {
+            const { record, score, matchLabel } = res;
+            const snippet =
+              record.questionText && record.questionText.length > 1
+                ? record.questionText.slice(0, 140)
+                : '';
+
+            const isExamKind = record.kind === 'exam_question' || record.kind === 'exam';
+            const kindLabel =
+              record.kind === 'exam_question'
+                ? `السؤال ${record.questionNumber}`
+                : record.kind === 'exam'
+                ? 'اختبار'
+                : record.kind === 'file'
+                ? 'ملف PDF'
+                : 'فيديو شرح';
+
+            const mediaUrl = !isExamKind ? record.exam.url || '' : '';
+
+            return (
+              <article
+                key={record.key}
+                className={`rounded-2xl border overflow-hidden flex flex-col justify-between transition-colors ${
+                  isDarkMode
+                    ? 'bg-[#111318] border-[#D4AF37]/16 hover:border-[#D4AF37]/40'
+                    : 'bg-white border-stone-200 hover:border-[#9A7418]/50 shadow-sm'
+                }`}
+              >
+                <div className="flex flex-col">
+                  {/* Image or Type Preview Header */}
+                  {record.imageUrl ? (
+                    <div
+                      className={`relative h-52 w-full border-b flex items-center justify-center overflow-hidden ${
+                        isDarkMode ? 'bg-[#0A0B0E] border-[#D4AF37]/12' : 'bg-[#FAF8F4] border-stone-100'
+                      }`}
+                    >
+                      <ExamQuestionImage
+                        src={record.imageUrl}
+                        alt={`صورة السؤال ${record.questionNumber} من ${record.examTitle}`}
+                        loading="lazy"
+                        className="max-h-full max-w-full object-contain p-2"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      className={`h-32 w-full border-b px-4 flex flex-col items-center justify-center text-center gap-1.5 ${
+                        isDarkMode ? 'bg-[#0A0B0E] border-[#D4AF37]/12 text-[#A6A095]' : 'bg-[#FAF8F4] border-stone-100 text-stone-500'
+                      }`}
+                    >
+                      {record.kind === 'file' ? (
+                        <>
+                          <FileText className="w-6 h-6 opacity-75" />
+                          <span className="text-xs font-semibold">ملف PDF تعليمي</span>
+                        </>
+                      ) : record.kind === 'video' ? (
+                        <>
+                          <PlayCircle className="w-6 h-6 opacity-75" />
+                          <span className="text-xs font-semibold">فيديو شرح</span>
+                        </>
+                      ) : record.kind === 'exam' ? (
+                        <>
+                          <BookOpen className="w-6 h-6 opacity-75" />
+                          <span className="text-xs font-semibold">اختبار في المنصة</span>
+                        </>
+                      ) : (
+                        <>
+                          <Search className="w-5 h-5 opacity-60" />
+                          <span className="text-xs font-semibold">سؤال نصي بدون صورة مرفقة</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Clean Unboxed Metadata & Content */}
+                  <div className="p-4 sm:p-5 space-y-3">
+                    <div className={`text-[11px] font-semibold flex flex-wrap items-center gap-x-1.5 gap-y-0.5 ${mutedCopy}`}>
+                      <span>{record.sectionTitle}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{record.resourceTitle}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{kindLabel}</span>
+                    </div>
+
+                    <h4 className={`text-sm sm:text-[15px] font-black leading-snug ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+                      {record.examTitle}
+                    </h4>
+
+                    {snippet && (
+                      <p className={`text-xs leading-relaxed line-clamp-2 ${mutedCopy}`}>
+                        {snippet}
+                      </p>
+                    )}
+
+                    {/* Match Score Row (dual-coded: text label + numeric percent + subtle bar) */}
+                    <div className="pt-1 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs font-bold">
+                        <span className={goldText}>{matchLabel}</span>
+                        <span className={`tabular-nums ${goldText}`} dir="ltr">
+                          {score}%
+                        </span>
+                      </div>
+                      <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDarkMode ? 'bg-white/[0.08]' : 'bg-stone-200'}`}>
+                        <div
+                          className={`h-full rounded-full ${isDarkMode ? 'bg-[#D4AF37]' : 'bg-[#9A7418]'}`}
+                          style={{ width: `${Math.max(8, Math.min(100, score))}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Action Buttons */}
+                <div
+                  className={`px-4 sm:px-5 pb-4 sm:pb-5 pt-2 flex items-center gap-2 ${
+                    record.imageUrl && isExamKind && onSelectExam ? 'grid grid-cols-2' : 'flex'
+                  }`}
+                >
+                  {record.imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setZoomedResult(res)}
+                      className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isExamKind && onSelectExam ? '' : 'w-full'
+                      } ${
+                        isDarkMode
+                          ? 'bg-[#171A21] border-[#D4AF37]/22 text-[#F4EFE6] hover:bg-[#1E222B]'
+                          : 'bg-stone-50 border-stone-300 text-stone-800 hover:bg-stone-100'
+                      }`}
+                    >
+                      <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>تكبير الصورة</span>
+                    </button>
+                  )}
+
+                  {isExamKind && onSelectExam ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectExam(record.exam)}
+                      className={`min-h-[42px] px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        record.imageUrl ? '' : 'w-full'
+                      } ${goldButton}`}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>{record.kind === 'exam' ? 'فتح الاختبار' : 'الانتقال إلى الاختبار'}</span>
+                    </button>
+                  ) : !isExamKind && mediaUrl ? (
+                    <a
+                      href={mediaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`min-h-[42px] px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 w-full ${goldButton}`}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>{record.kind === 'file' ? 'فتح الملف' : 'فتح الفيديو'}</span>
+                    </a>
+                  ) : null}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Polite Empty / No Match State */}
+      {showNoMatchState && (
+        <section
+          className={`rounded-3xl border px-6 py-12 text-center space-y-3 ${shellPanel}`}
+        >
+          <div
+            className={`w-12 h-12 mx-auto rounded-2xl border flex items-center justify-center ${
+              isDarkMode
+                ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A]'
+                : 'bg-stone-50 border-stone-200 text-[#9A7418]'
+            }`}
+          >
+            <Search className="w-5 h-5" />
+          </div>
+          <p className={`text-sm sm:text-base font-bold max-w-xl mx-auto leading-relaxed ${isDarkMode ? 'text-[#F4EFE6]' : 'text-stone-900'}`}>
+            {NO_MATCH_MESSAGE}
+          </p>
+        </section>
+      )}
+
+      {/* Subtle Initial Guidance State */}
+      {activeTab === 'text' && !debouncedQuery && (
+        <section className={`rounded-3xl border px-6 py-10 text-center space-y-2 ${shellPanel}`}>
+          <p className={`text-sm font-bold ${isDarkMode ? 'text-[#F4EFE6]' : 'text-stone-900'}`}>
+            اكتب أي كلمة من السؤال أو اسم الاختبار أو الملف أو القسم لتظهر النتائج فوراً
+          </p>
+          <p className={`text-xs ${mutedCopy}`}>
+            أمثلة: «البطارية»، «أقسام لم تشرح»، «سؤال 5»، أو أي عبارة رياضية.
+          </p>
+        </section>
+      )}
+
+      {/* Lightbox Image Zoom Modal */}
+      {zoomedResult && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="تكبير صورة السؤال"
+          onClick={() => setZoomedResult(null)}
+          className="fixed inset-0 z-[70] bg-black/88 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl max-h-[92vh] rounded-3xl border border-[#D4AF37]/25 bg-[#111318] text-[#F8F5EE] overflow-hidden flex flex-col shadow-2xl"
+          >
+            <div className="px-4 sm:px-6 py-3.5 border-b border-[#D4AF37]/15 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-black truncate">{zoomedResult.record.examTitle}</div>
+                <div className="text-[11px] text-[#A6A095] truncate">
+                  {zoomedResult.record.sectionTitle} · {zoomedResult.record.resourceTitle} · السؤال {zoomedResult.record.questionNumber} · تطابق {zoomedResult.score}%
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setZoomedResult(null)}
+                aria-label="إغلاق المعاينة"
+                className="min-h-[40px] min-w-[40px] rounded-xl border border-[#D4AF37]/25 bg-[#171A21] hover:bg-[#1E222B] text-[#E2C15A] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-auto p-3 sm:p-6 flex items-center justify-center bg-[#0A0B0E]">
+              <ExamQuestionImage
+                src={zoomedResult.record.imageUrl}
+                alt={`صورة مكبرة للسؤال ${zoomedResult.record.questionNumber}`}
+                className="max-w-full max-h-[68vh] object-contain rounded-xl"
+              />
+            </div>
+
+            {onSelectExam && (
+              <div className="px-4 sm:px-6 py-3.5 border-t border-[#D4AF37]/15 flex items-center justify-end gap-3 bg-[#111318]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetExam = zoomedResult.record.exam;
+                    setZoomedResult(null);
+                    onSelectExam(targetExam);
+                  }}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#D4AF37] hover:bg-[#E2C15A] text-[#0A0B0E] text-xs sm:text-sm font-black flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  <span>الانتقال إلى الاختبار</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
