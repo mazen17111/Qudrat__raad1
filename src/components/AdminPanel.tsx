@@ -182,6 +182,7 @@ import {
 } from '../utils/notificationsCache';
 import { getCachedExamAttempts } from '../utils/examAttemptsCache';
 import { removeCachedTelegramUser, saveCachedTelegramUser } from '../utils/telegramUserCache';
+import { exportOcrIndexAsJsonFile } from '../utils/questionOcrEngine';
 import {
   BannedAccountMetaEntry,
   CACHED_BANNED_ACCOUNTS_SYNCED_AT_KEY,
@@ -7872,6 +7873,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span className="hidden md:inline">{isDarkMode ? 'الوضع الفاتح' : 'الوضع الداكن'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              void exportOcrIndexAsJsonFile()
+                .then(({ count, sizeKb }) => {
+                  if (count === 0) {
+                    notifySave(
+                      'لا توجد نصوص OCR محفوظة محلياً بعد — افتح «البحث عن الأسئلة» واضغط «فهرسة النصوص محلياً» أولاً ثم صدّر الملف.'
+                    );
+                  } else {
+                    notifySave(
+                      `تم تصدير فهرس النصوص بنجاح (${count} سؤال · ${sizeKb}KB). ضعه باسم public/questions-ocr-index.json لبحث لحظي لكل الطلاب.`
+                    );
+                  }
+                })
+                .catch(() => {
+                  notifySave('تعذّر تصدير فهرس النصوص، حاول مرة أخرى.');
+                });
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#101726] hover:bg-slate-800 text-amber-300 border border-amber-500/30 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+            title="تصدير نصوص الصور المستخرجة (OCR) كملف JSON ثابت لرفعه في public/questions-ocr-index.json"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">تصدير فهرس النصوص (JSON)</span>
+          </button>
 
           <button
             onClick={handleSaveAllGlobalChanges}

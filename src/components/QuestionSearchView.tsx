@@ -24,6 +24,7 @@ import {
   clearAllOcrCache,
   extractOcrTextFromQueryImage,
   getOcrStatsForItems,
+  loadStaticOcrIndexIfAvailable,
   OcrProgressSnapshot,
   preloadOcrCacheFromIdb,
   runLocalOcrBatch,
@@ -80,6 +81,7 @@ const EMPTY_OCR_PROGRESS: OcrProgressSnapshot = {
   okCount: 0,
   emptyCount: 0,
   failedCount: 0,
+  timedOutCount: 0,
   skippedCount: 0,
   uncachedCount: 0,
   stageMessage: '',
@@ -257,14 +259,19 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     return buildFreshRecords();
   }, [buildFreshRecords, catalogVersionTick, ocrVersionTick]);
 
-  // Preload cached OCR entries from IndexedDB once on mount (NEVER auto-runs Tesseract!)
+  // Preload cached OCR entries + optional static `/questions-ocr-index.json` once on mount (NEVER auto-runs Tesseract!)
   useEffect(() => {
     let active = true;
-    void preloadOcrCacheFromIdb().then(() => {
-      if (active) {
-        setOcrVersionTick((v) => v + 1);
-      }
-    });
+    void preloadOcrCacheFromIdb()
+      .then(() => {
+        if (active) setOcrVersionTick((v) => v + 1);
+        return loadStaticOcrIndexIfAvailable();
+      })
+      .then((mergedCount) => {
+        if (active && mergedCount > 0) {
+          setOcrVersionTick((v) => v + 1);
+        }
+      });
     return () => {
       active = false;
     };
@@ -395,12 +402,12 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         shouldCancel: () => ocrCancelRef.current,
         onProgress: (snap) => {
           setOcrProgress(snap);
-          // Refresh search records every 3 newly read images and on terminal states so text search finds them live
+          // Refresh search index immediately on EVERY completed image so results appear live during indexing
           if (
             snap.status === 'completed' ||
             snap.status === 'paused' ||
             snap.status === 'error' ||
-            snap.done - lastSyncedDone >= 3
+            snap.done !== lastSyncedDone
           ) {
             lastSyncedDone = snap.done;
             setOcrVersionTick((v) => v + 1);
@@ -502,7 +509,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           const extractedText = await extractOcrTextFromQueryImage(
             dataUrl,
             loadReadableImageElement,
-            { timeoutMs: 20000 }
+            { timeoutMs: 8000 }
           );
           if (activeImageMatchIdRef.current !== matchId) return;
           setIsQueryOcrRunning(false);
@@ -905,8 +912,12 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                     : ocrProgress.status === 'paused'
                     ? ocrProgress.stageMessage
                     : ocrCacheStats.okCount > 0
-                    ? `${ocrCacheStats.okCount} صورة تحتوي على نص مقروء جاهز للبحث الفوري بالكلمات (محفوظ محلياً في IndexedDB بدون أي ضغط على السيرفر)`
-                    : 'تعمل عند الطلب فقط داخل المتصفح (Web Worker) لتفعيل البحث بالكلمات مثل «أوجد قيمة س» داخل صور الأسئلة.'}
+                    ? `${ocrCacheStats.okCount} صورة تحتوي على نص مقروء جاهز للبحث الفوري بالكلمات${
+                        ocrCacheStats.unreadCount > 0
+                          ? ` · ${ocrCacheStats.unreadCount} لم تُقرأ بعد`
+                          : ''
+                      } (محفوظ محلياً بدون أي ضغط على السيرفر)`
+                    : 'تعمل عند الطلب فقط داخل المتصفح (بحد أقصى 8 ثوانٍ للصورة) أو تلقائياً عبر ملف الفهرس الثابت إن وُجد.'}
                 </p>
               </div>
 
@@ -922,7 +933,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                     }`}
                   >
                     <Pause className="w-3.5 h-3.5 shrink-0" />
-                    <span>إيقاف مؤقت</span>
+                    <span>إيقاف القراءة</span>
                   </button>
                 ) : (
                   <button

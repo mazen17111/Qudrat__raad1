@@ -21,7 +21,7 @@ export interface OcrCacheEntry {
   normalizedText: string;
   stemText: string;
   confidence: number;
-  status: 'ok' | 'empty' | 'error';
+  status: 'ok' | 'empty' | 'error' | 'unread';
   updatedAt: number;
 }
 
@@ -40,6 +40,7 @@ export interface OcrProgressSnapshot {
   okCount: number;
   emptyCount: number;
   failedCount: number;
+  timedOutCount: number;
   skippedCount: number;
   uncachedCount: number;
   stageMessage: string;
@@ -59,7 +60,29 @@ export interface OcrCacheStats {
   okCount: number;
   emptyCount: number;
   errorCount: number;
+  unreadCount: number;
 }
+
+export interface StaticOcrIndexFile {
+  version: number;
+  updatedAt: number;
+  count?: number;
+  entries: Array<{
+    key: string;
+    urlKey?: string;
+    normalizedUrl?: string;
+    rawText: string;
+    normalizedText?: string;
+    stemText?: string;
+    confidence?: number;
+    updatedAt?: number;
+  }>;
+}
+
+const STATIC_OCR_INDEX_URL = '/questions-ocr-index.json';
+const PER_IMAGE_OCR_TIMEOUT_MS = 8000;
+let staticIndexAttempted = false;
+let staticIndexLoadedCount = 0;
 
 const OCR_IDB_NAME = 'raad_question_ocr_index_v1';
 const OCR_IDB_STORE = 'ocr_entries';
@@ -301,19 +324,152 @@ export function getOcrStatsForItems(items: Array<{ key: string; imageUrl: string
   let okCount = 0;
   let emptyCount = 0;
   let errorCount = 0;
+  let unreadCount = 0;
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item.imageUrl) continue;
     const entry = getCachedOcrEntryLocalOnly(item.key, item.imageUrl);
     if (!entry) continue;
+    if (entry.status === 'unread') {
+      unreadCount += 1;
+      continue;
+    }
     totalCached += 1;
     if (entry.status === 'ok' && entry.rawText.length > 0) okCount += 1;
     else if (entry.status === 'empty') emptyCount += 1;
     else errorCount += 1;
   }
 
-  return { totalCached, okCount, emptyCount, errorCount };
+  return { totalCached, okCount, emptyCount, errorCount, unreadCount };
+}
+
+export function getStaticOcrIndexLoadedCount(): number {
+  return staticIndexLoadedCount;
+}
+
+/**
+ * Loads the prebuilt static `/questions-ocr-index.json` file once per session (0 Firestore reads).
+ * Gracefully ignores missing files or SPA HTML fallback responses.
+ */
+export async function loadStaticOcrIndexIfAvailable(force = false): Promise<number> {
+  if (staticIndexAttempted && !force) return staticIndexLoadedCount;
+  staticIndexAttempted = true;
+
+  await preloadOcrCacheFromIdb();
+
+  try {
+    const res = await fetch(STATIC_OCR_INDEX_URL, { cache: 'force-cache' });
+    if (!res.ok) return 0;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('json')) {
+      return 0;
+    }
+    const payload = (await res.json()) as Partial<StaticOcrIndexFile>;
+    const entries = Array.isArray(payload?.entries) ? payload.entries : [];
+    if (entries.length === 0) return 0;
+
+    const toSave: OcrCacheEntry[] = [];
+    let merged = 0;
+
+    for (let i = 0; i < entries.length; i++) {
+      const raw = entries[i];
+      if (!raw || typeof raw.key !== 'string' || !raw.key || typeof raw.rawText !== 'string') {
+        continue;
+      }
+      const cleanedRaw = cleanOcrRawText(raw.rawText);
+      if (!cleanedRaw) continue;
+
+      const existing = memoryOcrCache.get(raw.key);
+      if (
+        existing &&
+        existing.status === 'ok' &&
+        (existing.updatedAt || 0) >= (raw.updatedAt || 0)
+      ) {
+        continue;
+      }
+
+      const norm = raw.normalizedText
+        ? raw.normalizedText
+        : normalizeOcrTextInternal(cleanedRaw);
+      const entry: OcrCacheEntry = {
+        key: raw.key,
+        urlKey: raw.urlKey || '',
+        normalizedUrl: raw.normalizedUrl || '',
+        rawText: cleanedRaw,
+        normalizedText: norm,
+        stemText: raw.stemText || buildOcrStemPhrase(norm),
+        confidence: typeof raw.confidence === 'number' ? raw.confidence : 80,
+        status: 'ok',
+        updatedAt: raw.updatedAt || payload.updatedAt || Date.now(),
+      };
+      memoryOcrCache.set(entry.key, entry);
+      toSave.push(entry);
+      merged += 1;
+    }
+
+    if (toSave.length > 0) {
+      await saveOcrBatchToIdb(toSave);
+    }
+    staticIndexLoadedCount = entries.length;
+    return merged;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Exports all locally extracted OCR entries as `questions-ocr-index.json`
+ * so an admin can upload it once to `public/questions-ocr-index.json` for instant zero-wait student search.
+ */
+export async function exportOcrIndexAsJsonFile(): Promise<{
+  count: number;
+  sizeKb: number;
+}> {
+  await preloadOcrCacheFromIdb();
+
+  const exportedEntries: StaticOcrIndexFile['entries'] = [];
+  memoryOcrCache.forEach((entry) => {
+    if (entry.status !== 'ok' || !entry.rawText) return;
+    exportedEntries.push({
+      key: entry.key,
+      urlKey: entry.urlKey,
+      normalizedUrl: entry.normalizedUrl,
+      rawText: entry.rawText,
+      normalizedText: entry.normalizedText,
+      stemText: entry.stemText,
+      confidence: entry.confidence,
+      updatedAt: entry.updatedAt,
+    });
+  });
+
+  exportedEntries.sort((a, b) => a.key.localeCompare(b.key));
+
+  if (exportedEntries.length === 0) {
+    return { count: 0, sizeKb: 0 };
+  }
+
+  const payload: StaticOcrIndexFile = {
+    version: 1,
+    updatedAt: Date.now(),
+    count: exportedEntries.length,
+    entries: exportedEntries,
+  };
+
+  const jsonString = JSON.stringify(payload, null, 2);
+  const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
+  const sizeKb = Math.max(1, Math.round(blob.size / 1024));
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'questions-ocr-index.json';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+  return { count: exportedEntries.length, sizeKb };
 }
 
 export async function saveManualOcrEntry(params: {
@@ -347,16 +503,18 @@ function prepareCanvasForOcr(img: HTMLImageElement): HTMLCanvasElement | null {
     const natH = img.naturalHeight || img.height;
     if (natW < 8 || natH < 8) return null;
 
-    // Scale to a sweet spot for Arabic math glyph clarity & speed
-    const maxDim = Math.max(natW, natH);
+    // Fast low-RAM sizing: cap strictly at 900px max width/dimension (cuts pixel load ~3x on 4GB RAM devices)
+    const maxWidth = 900;
     let scale = 1;
-    if (maxDim < 820) {
-      scale = Math.min(2.2, 1000 / maxDim);
-    } else if (maxDim > 1400) {
-      scale = 1400 / maxDim;
+    if (natW > maxWidth) {
+      scale = maxWidth / natW;
+    } else if (natH > 900) {
+      scale = 900 / natH;
+    } else if (Math.max(natW, natH) < 420) {
+      scale = Math.min(1.6, 640 / Math.max(natW, natH));
     }
 
-    const pad = 16;
+    const pad = 12;
     const drawW = Math.max(16, Math.round(natW * scale));
     const drawH = Math.max(16, Math.round(natH * scale));
     const canvas = document.createElement('canvas');
@@ -369,33 +527,34 @@ function prepareCanvasForOcr(img: HTMLImageElement): HTMLCanvasElement | null {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = 'medium';
     ctx.drawImage(img, pad, pad, drawW, drawH);
 
-    // Measure average luminance to handle dark-mode screenshots cleanly
+    // Measure average luminance to auto-invert dark-background question screenshots
     const imgData = ctx.getImageData(pad, pad, drawW, drawH);
     const data = imgData.data;
     let sumLum = 0;
-    const step = 16;
+    const step = 20;
     let samples = 0;
     for (let i = 0; i < data.length; i += 4 * step) {
       sumLum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
       samples += 1;
     }
-    const meanLum = samples > 0 ? sumLum / samples : 255;
-    const shouldInvert = meanLum < 118;
+    const rawMean = samples > 0 ? sumLum / samples : 255;
+    const shouldInvert = rawMean < 120;
+    const effectiveMean = shouldInvert ? 255 - rawMean : rawMean;
 
-    // High-contrast grayscale stretch boosts Arabic dot & math symbol recognition
+    // Pure high-contrast black & white binarization dramatically accelerates Tesseract & sharpens Arabic letters
+    const threshold = Math.max(132, Math.min(198, effectiveMean - 26));
     for (let i = 0; i < data.length; i += 4) {
       let lum = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
       if (shouldInvert) {
         lum = 255 - lum;
       }
-      // Mild S-curve contrast boost
-      const stretched = Math.max(0, Math.min(255, (lum - 128) * 1.38 + 132));
-      data[i] = stretched;
-      data[i + 1] = stretched;
-      data[i + 2] = stretched;
+      const bw = lum < threshold ? 0 : 255;
+      data[i] = bw;
+      data[i + 1] = bw;
+      data[i + 2] = bw;
       data[i + 3] = 255;
     }
     ctx.putImageData(imgData, pad, pad);
@@ -405,14 +564,14 @@ function prepareCanvasForOcr(img: HTMLImageElement): HTMLCanvasElement | null {
   }
 }
 
-// ================= MANAGED TESSERACT.JS WEB WORKER =================
+// ================= MANAGED TESSERACT.JS WEB WORKER (SINGLE LIGHTWEIGHT WORKER) =================
 
 function mapTesseractStatusArabic(status: string): string {
   if (!status) return 'جاري تجهيز محرك القراءة المحلي...';
   const s = status.toLowerCase();
-  if (s.includes('loading tesseract core')) return 'جاري تحميل نواة OCR داخل المتصفح...';
+  if (s.includes('loading tesseract core')) return 'جاري تحميل نواة OCR الخفيفة...';
   if (s.includes('initializing tesseract')) return 'جاري تهيئة محرك القراءة...';
-  if (s.includes('loading language')) return 'جاري تحميل بيانات اللغة العربية (تُحفظ محلياً)...';
+  if (s.includes('loading language')) return 'جاري تحميل بيانات اللغة العربية (مرة واحدة فقط)...';
   if (s.includes('initializing api')) return 'جاري تفعيل قارئ النصوص العربية...';
   if (s.includes('recognizing text')) return 'جاري قراءة النص من الصورة...';
   return 'جاري معالجة الصورة محلياً...';
@@ -433,7 +592,8 @@ async function getOrCreateOcrWorker(
 
   sharedWorkerPromise = (async () => {
     try {
-      const worker = await createWorker('ara+eng', 1, {
+      // Single lightweight Arabic LSTM model (~2x faster and far less RAM than ara+eng)
+      const worker = await createWorker('ara', 1, {
         logger: (msg) => {
           if (!activeWorkerLogger) return;
           const pct =
@@ -444,7 +604,8 @@ async function getOrCreateOcrWorker(
         },
       });
       await worker.setParameters({
-        tessedit_pageseg_mode: PSM.AUTO,
+        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+        tessedit_do_invert: '0',
         preserve_interword_spaces: '1',
       });
       sharedWorker = worker;
@@ -473,24 +634,55 @@ export async function terminateOcrWorker(): Promise<void> {
 }
 
 /**
- * Recognizes text from a single HTMLImageElement (already readable on canvas) using the Web Worker.
+ * Recognizes text from a single HTMLImageElement inside the Web Worker with a hard timeout.
+ * If an image hangs past timeoutMs, the worker is recycled so the batch counter never freezes.
  */
 async function recognizeFromImageElement(
   img: HTMLImageElement,
-  onStatus?: (stageMessage: string, progressPct: number) => void
-): Promise<{ rawText: string; confidence: number }> {
+  onStatus?: (stageMessage: string, progressPct: number) => void,
+  timeoutMs: number = PER_IMAGE_OCR_TIMEOUT_MS
+): Promise<{ rawText: string; confidence: number; timedOut: boolean }> {
   const canvas = prepareCanvasForOcr(img);
   if (!canvas) {
-    return { rawText: '', confidence: 0 };
+    return { rawText: '', confidence: 0, timedOut: false };
   }
   const worker = await getOrCreateOcrWorker(onStatus);
-  const res = await worker.recognize(canvas);
-  const rawText = cleanOcrRawText(res?.data?.text || '');
-  const confidence =
-    typeof res?.data?.confidence === 'number'
-      ? Math.max(0, Math.min(100, Math.round(res.data.confidence)))
-      : 0;
-  return { rawText, confidence };
+
+  let timerId: number | null = null;
+  const recognitionTask = worker
+    .recognize(canvas)
+    .then((res) => ({
+      rawText: cleanOcrRawText(res?.data?.text || ''),
+      confidence:
+        typeof res?.data?.confidence === 'number'
+          ? Math.max(0, Math.min(100, Math.round(res.data.confidence)))
+          : 0,
+      timedOut: false,
+    }));
+
+  const timeoutTask = new Promise<{ rawText: string; confidence: number; timedOut: boolean }>(
+    (resolve) => {
+      timerId = window.setTimeout(() => {
+        resolve({ rawText: '', confidence: 0, timedOut: true });
+      }, timeoutMs);
+    }
+  );
+
+  try {
+    const result = await Promise.race([recognitionTask, timeoutTask]);
+    if (result.timedOut) {
+      // Release stuck worker so subsequent images process immediately instead of queueing forever
+      await terminateOcrWorker();
+    }
+    return result;
+  } finally {
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+    }
+    // Promptly free canvas backing memory on low-RAM devices
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 /**
@@ -506,26 +698,23 @@ export async function extractOcrTextFromQueryImage(
   } = {}
 ): Promise<string> {
   if (!dataUrl) return '';
-  const timeoutMs = options.timeoutMs ?? 18000;
+  const timeoutMs = options.timeoutMs ?? PER_IMAGE_OCR_TIMEOUT_MS;
 
   try {
     const img = await loadReadableImg(dataUrl);
     if (!img) return '';
-
-    const run = recognizeFromImageElement(img, options.onStatus).then((r) => r.rawText);
-    const timeoutPromise = new Promise<string>((resolve) => {
-      window.setTimeout(() => resolve(''), timeoutMs);
-    });
-    return await Promise.race([run, timeoutPromise]);
+    const res = await recognizeFromImageElement(img, options.onStatus, timeoutMs);
+    return res.rawText;
   } catch {
     return '';
   }
 }
 
 /**
- * Batch OCR indexing controller:
- * - Processes strictly one image at a time in the Web Worker with short yields between images.
- * - Persists to IndexedDB every 3 images so Pause/Resume never loses work.
+ * Fast low-RAM batch OCR indexing controller:
+ * - Processes strictly one image at a time in a single lightweight Arabic Web Worker.
+ * - Enforces an 8s timeout per image; timed-out images are skipped as "unread" ("لم تُقرأ بعد").
+ * - Persists every completed image to IndexedDB immediately so Pause/Stop never loses progress.
  * - Skips images that already have a cached OCR entry (status ok/empty) unless forceRebuild=true.
  */
 export async function runLocalOcrBatch(params: {
@@ -548,6 +737,7 @@ export async function runLocalOcrBatch(params: {
   let okCount = 0;
   let emptyCount = 0;
   let failedCount = 0;
+  let timedOutCount = 0;
   let skippedCount = 0;
   let uncachedCount = 0;
   let done = 0;
@@ -576,6 +766,7 @@ export async function runLocalOcrBatch(params: {
     okCount,
     emptyCount,
     failedCount,
+    timedOutCount,
     skippedCount,
     uncachedCount,
     stageMessage: '',
@@ -599,7 +790,7 @@ export async function runLocalOcrBatch(params: {
 
   params.onProgress(
     makeSnapshot('initializing', {
-      stageMessage: 'جاري تجهيز محرك OCR العربي داخل Web Worker...',
+      stageMessage: 'جاري تجهيز محرك OCR الخفيف (مرة واحدة فقط)...',
       stageProgress: 5,
     })
   );
@@ -628,26 +819,10 @@ export async function runLocalOcrBatch(params: {
     return failSnap;
   }
 
-  const pendingWrites: OcrCacheEntry[] = [];
-
   for (let i = 0; i < toProcess.length; i++) {
-    if (params.shouldCancel()) {
-      if (pendingWrites.length > 0) {
-        await saveOcrBatchToIdb(pendingWrites.splice(0, pendingWrites.length));
-      }
-      const cancelledSnap = makeSnapshot('paused', {
-        stageMessage: `تم إيقاف القراءة مؤقتاً عند ${done} من ${total} صورة.`,
-      });
-      params.onProgress(cancelledSnap);
-      return cancelledSnap;
-    }
-
-    if (params.shouldPause()) {
-      if (pendingWrites.length > 0) {
-        await saveOcrBatchToIdb(pendingWrites.splice(0, pendingWrites.length));
-      }
+    if (params.shouldCancel() || params.shouldPause()) {
       const pausedSnap = makeSnapshot('paused', {
-        stageMessage: `تم إيقاف الفهرسة مؤقتاً — يمكنك الاستئناف من الصورة ${done + 1} من ${total}.`,
+        stageMessage: `تم إيقاف القراءة وحفظ ${okCount} نص مقروء محلياً — يمكنك الاستئناف من الصورة ${done + 1} من ${total}.`,
       });
       params.onProgress(pausedSnap);
       return pausedSnap;
@@ -687,27 +862,50 @@ export async function runLocalOcrBatch(params: {
         continue;
       }
 
-      const { rawText, confidence } = await recognizeFromImageElement(img);
-      const normalizedText = normalizeOcrTextInternal(rawText);
-      const entry: OcrCacheEntry = {
-        key: item.key,
-        urlKey: getOcrUrlKey(item.imageUrl),
-        normalizedUrl: normalizeUrlForOcr(item.imageUrl),
-        rawText,
-        normalizedText,
-        stemText: buildOcrStemPhrase(normalizedText),
-        confidence,
-        status: rawText.length > 0 ? 'ok' : 'empty',
-        updatedAt: Date.now(),
-      };
+      const { rawText, confidence, timedOut } = await recognizeFromImageElement(
+        img,
+        undefined,
+        PER_IMAGE_OCR_TIMEOUT_MS
+      );
 
-      memoryOcrCache.set(entry.key, entry);
-      pendingWrites.push(entry);
-
-      if (entry.status === 'ok') {
-        okCount += 1;
+      if (timedOut) {
+        timedOutCount += 1;
+        const unreadEntry: OcrCacheEntry = {
+          key: item.key,
+          urlKey: getOcrUrlKey(item.imageUrl),
+          normalizedUrl: normalizeUrlForOcr(item.imageUrl),
+          rawText: '',
+          normalizedText: '',
+          stemText: '',
+          confidence: 0,
+          status: 'unread',
+          updatedAt: Date.now(),
+        };
+        memoryOcrCache.set(unreadEntry.key, unreadEntry);
+        await saveOcrBatchToIdb([unreadEntry]);
       } else {
-        emptyCount += 1;
+        const normalizedText = normalizeOcrTextInternal(rawText);
+        const entry: OcrCacheEntry = {
+          key: item.key,
+          urlKey: getOcrUrlKey(item.imageUrl),
+          normalizedUrl: normalizeUrlForOcr(item.imageUrl),
+          rawText,
+          normalizedText,
+          stemText: buildOcrStemPhrase(normalizedText),
+          confidence,
+          status: rawText.length > 0 ? 'ok' : 'empty',
+          updatedAt: Date.now(),
+        };
+
+        memoryOcrCache.set(entry.key, entry);
+        // Save EVERY completed image immediately to IndexedDB so stopping never loses work
+        await saveOcrBatchToIdb([entry]);
+
+        if (entry.status === 'ok') {
+          okCount += 1;
+        } else {
+          emptyCount += 1;
+        }
       }
     } catch {
       failedCount += 1;
@@ -715,29 +913,26 @@ export async function runLocalOcrBatch(params: {
 
     done += 1;
 
-    // Persist in small batches of 3 so progress is safe on pause/refresh
-    if (pendingWrites.length >= 3) {
-      await saveOcrBatchToIdb(pendingWrites.splice(0, pendingWrites.length));
-    }
-
     params.onProgress(
       makeSnapshot('running', {
         currentLabel: item.label,
-        stageMessage: `تم قراءة نص ${done} من ${total} صورة`,
+        stageMessage:
+          timedOutCount > 0
+            ? `تم فحص ${done} من ${total} (${okCount} نص مقروء · ${timedOutCount} لم تُقرأ بعد)`
+            : `تم قراءة نص ${done} من ${total} صورة`,
         stageProgress: Math.round((done / Math.max(1, total)) * 100),
       })
     );
 
-    // Yield briefly to keep UI scrolling/interactions buttery smooth on low-end phones
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 45));
-  }
-
-  if (pendingWrites.length > 0) {
-    await saveOcrBatchToIdb(pendingWrites.splice(0, pendingWrites.length));
+    // Yield briefly to keep UI silky smooth on 4GB RAM devices
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
   }
 
   const finalSnap = makeSnapshot('completed', {
-    stageMessage: `اكتملت قراءة النصوص محلياً: ${okCount} صورة تحتوي على نص مقروء من أصل ${total}.`,
+    stageMessage:
+      timedOutCount > 0
+        ? `انتهت القراءة: ${okCount} نص مقروء · ${timedOutCount} صورة تجاوزت المهلة (لم تُقرأ بعد).`
+        : `اكتملت قراءة النصوص محلياً: ${okCount} صورة تحتوي على نص مقروء من أصل ${total}.`,
     stageProgress: 100,
   });
   params.onProgress(finalSnap);
