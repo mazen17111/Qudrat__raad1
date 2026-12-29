@@ -62,6 +62,8 @@ export interface IndexedQuestionRecord {
   resourceStemTokens: Set<string>;
   sectionTokens: Set<string>;
   sectionStemTokens: Set<string>;
+  descTokens: Set<string>;
+  descStemTokens: Set<string>;
   allTokens: Set<string>;
   allStemTokens: Set<string>;
 }
@@ -74,6 +76,9 @@ export interface QuestionSearchResult {
   matchLabel: string;
   matchReason: string;
   hammingDistance?: number; // Lower is better (0..64 for dHash)
+  aHashDistance?: number; // Lower is better (0..64 for aHash)
+  vHashDistance?: number; // Lower is better (0..64 for vHash)
+  isLowConfidence?: boolean;
 }
 
 export interface VisualFingerprint {
@@ -91,6 +96,8 @@ export interface VisualIndexStats {
   totalItems: number;
   totalExams: number;
   totalQuestions: number;
+  questionsWithText: number;
+  imageOnlyQuestions: number;
   totalMediaItems: number;
   totalWithImages: number;
   indexedImages: number;
@@ -454,6 +461,8 @@ function createIndexedRecord(params: {
     resourceStemTokens: rSets.stem,
     sectionTokens: sSets.raw,
     sectionStemTokens: sSets.stem,
+    descTokens: dSets.raw,
+    descStemTokens: dSets.stem,
     allTokens,
     allStemTokens,
   };
@@ -722,6 +731,10 @@ export function searchQuestionsByText(
       rankScore += 240;
       reasons.push('اسم القسم');
     }
+    if (phraseMatchesField(rec.normalizedDesc, rec.stemDesc, normalizedQuery, queryStemmed)) {
+      rankScore += 300;
+      reasons.push('وصف الاختبار');
+    }
 
     // -------- PRIORITY 2 (+500) & PRIORITY 3 (Exact per-token match — NO random/bigram fallback) --------
     let matchedTokenCount = 0;
@@ -781,8 +794,16 @@ export function searchQuestionsByText(
         tok,
         stem
       );
+      const hitD = tokenMatchesField(
+        rec.normalizedDesc,
+        rec.stemDesc,
+        rec.descTokens,
+        rec.descStemTokens,
+        tok,
+        stem
+      );
 
-      if (hitQ || hitT || hitO || hitE || hitR || hitS) {
+      if (hitQ || hitT || hitO || hitE || hitR || hitS || hitD) {
         matchedTokenCount += 1;
         if (stem.length >= 2 || queryTokens.length === 1) {
           meaningfulTokenHit = true;
@@ -804,6 +825,10 @@ export function searchQuestionsByText(
         if (hitE) {
           rankScore += hitE === 'exact' ? 65 : 40;
           reasons.push('الشرح');
+        }
+        if (hitD) {
+          rankScore += hitD === 'exact' ? 60 : 35;
+          reasons.push('وصف الاختبار');
         }
         if (hitR) {
           rankScore += hitR === 'exact' ? 45 : 30;
@@ -1382,6 +1407,8 @@ async function computeFingerprintsForImageUrl(
 function compareSinglePair(a: VisualFingerprint, b: VisualFingerprint): {
   score: number;
   dHashDist: number;
+  aHashDist: number;
+  vHashDist: number;
 } {
   // Lower Hamming distance = CLOSER match (0 = exact)
   const d = hammingSimilarityFromHex(a.dHash, b.dHash);
@@ -1394,15 +1421,19 @@ function compareSinglePair(a: VisualFingerprint, b: VisualFingerprint): {
   return {
     score: Math.max(0, Math.min(100, Math.round(rawScore * 100))),
     dHashDist: d.distance,
+    aHashDist: ah.distance,
+    vHashDist: v.distance,
   };
 }
 
 function compareQueryVariantsToIndexed(
   variants: VisualFingerprint[],
   indexed: VisualFingerprint
-): { score: number; dHashDist: number } {
+): { score: number; dHashDist: number; aHashDist: number; vHashDist: number } {
   let bestScore = -1;
   let bestDist = 64;
+  let bestADist = 64;
+  let bestVDist = 64;
 
   for (let i = 0; i < variants.length; i++) {
     const v = variants[i];
@@ -1416,34 +1447,48 @@ function compareQueryVariantsToIndexed(
     ) {
       bestScore = adjustedScore;
       bestDist = cmp.dHashDist;
+      bestADist = cmp.aHashDist;
+      bestVDist = cmp.vHashDist;
     }
   }
 
   return {
     score: Math.max(0, bestScore),
     dHashDist: bestDist,
+    aHashDist: bestADist,
+    vHashDist: bestVDist,
   };
 }
 
-function imageMatchLabelAndReason(score: number, dHashDist: number): {
+function imageMatchLabelAndReason(
+  score: number,
+  dHashDist: number,
+  aHashDist: number
+): {
   label: string;
   reason: string;
 } {
   if (score >= 88 || dHashDist <= 6) {
     return {
       label: 'تطابق بصري مباشر',
-      reason: `تطابق بصري مباشر (مسافة dHash: ${dHashDist}/64)`,
+      reason: `تطابق بصري مباشر (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
     };
   }
   if (score >= 72 || dHashDist <= 14) {
     return {
       label: 'تطابق بصري قوي',
-      reason: `تطابق بصري قوي (مسافة dHash: ${dHashDist}/64)`,
+      reason: `تطابق بصري قوي (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
+    };
+  }
+  if (score >= MIN_IMAGE_MATCH_SCORE) {
+    return {
+      label: 'تشابه بصري قريب',
+      reason: `تشابه بصري قريب (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
     };
   }
   return {
-    label: 'تشابه بصري قريب',
-    reason: `تشابه بصري قريب (مسافة dHash: ${dHashDist}/64)`,
+    label: 'تشابه ضعيف (معاينة تشخيصية)',
+    reason: `أقرب صورة في الفهرس (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
   };
 }
 
@@ -1469,7 +1514,12 @@ export async function indexLocalQuestionImages(
       .filter((r) => r.kind === 'exam_question' || r.kind === 'exam')
       .map((r) => r.examId)
   ).size;
-  const totalQuestions = records.filter((r) => r.kind === 'exam_question').length;
+  const examQuestionRecords = records.filter((r) => r.kind === 'exam_question');
+  const totalQuestions = examQuestionRecords.length;
+  const questionsWithText = examQuestionRecords.filter((r) => r.normalizedQuestion.length > 0).length;
+  const imageOnlyQuestions = examQuestionRecords.filter(
+    (r) => r.normalizedQuestion.length === 0 && Boolean(r.imageUrl)
+  ).length;
   const totalMediaItems = records.filter((r) => r.kind === 'file' || r.kind === 'video').length;
 
   let uncachedPacks = 0;
@@ -1500,6 +1550,8 @@ export async function indexLocalQuestionImages(
     totalItems: records.length,
     totalExams,
     totalQuestions,
+    questionsWithText,
+    imageOnlyQuestions,
     totalMediaItems,
     totalWithImages: withImages.length,
     indexedImages,
@@ -1581,7 +1633,9 @@ export async function searchQuestionsByImageDataUrl(
   options: { sectionId?: string; topK?: number; minScore?: number } = {}
 ): Promise<{
   results: QuestionSearchResult[];
+  topDiagnosticResults: QuestionSearchResult[];
   comparedCount: number;
+  totalIndexedCount: number;
   corsBlockedCount: number;
   uncachedPacks: number;
   bestScore: number;
@@ -1589,11 +1643,18 @@ export async function searchQuestionsByImageDataUrl(
 }> {
   await preloadVisualFingerprintsFromIdb();
 
+  const totalIndexedCount = records.reduce(
+    (acc, r) => (r.imageUrl && memoryFingerprintCache.has(r.key) ? acc + 1 : acc),
+    0
+  );
+
   const queryRes = await computeFingerprintsForImageUrl('__query__', queryDataUrl, true);
   if (queryRes.status !== 'ok' || !queryRes.fingerprints || queryRes.fingerprints.length === 0) {
     return {
       results: [],
+      topDiagnosticResults: [],
       comparedCount: 0,
+      totalIndexedCount,
       corsBlockedCount: 0,
       uncachedPacks: 0,
       bestScore: 0,
@@ -1611,7 +1672,7 @@ export async function searchQuestionsByImageDataUrl(
   let uncachedPacks = 0;
   let bestScore = 0;
   let bestDistance: number | null = null;
-  const scored: QuestionSearchResult[] = [];
+  const allScored: QuestionSearchResult[] = [];
 
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
@@ -1639,30 +1700,37 @@ export async function searchQuestionsByImageDataUrl(
       bestDistance = cmp.dHashDist;
     }
 
-    // Do NOT flood results with weak unrelated images below minimum real visual similarity
-    if (cmp.score >= minScore) {
-      const meta = imageMatchLabelAndReason(cmp.score, cmp.dHashDist);
-      scored.push({
-        record: rec,
-        score: cmp.score,
-        rankScore: cmp.score * 10 + (64 - cmp.dHashDist),
-        matchType: 'image',
-        matchLabel: meta.label,
-        matchReason: meta.reason,
-        hammingDistance: cmp.dHashDist,
-      });
-    }
+    const meta = imageMatchLabelAndReason(cmp.score, cmp.dHashDist, cmp.aHashDist);
+    allScored.push({
+      record: rec,
+      score: cmp.score,
+      rankScore: cmp.score * 10 + (64 - cmp.dHashDist),
+      matchType: 'image',
+      matchLabel: meta.label,
+      matchReason: meta.reason,
+      hammingDistance: cmp.dHashDist,
+      aHashDistance: cmp.aHashDist,
+      vHashDistance: cmp.vHashDist,
+      isLowConfidence: cmp.score < minScore,
+    });
   }
 
   // Strictly highest similarity first, lowest Hamming distance first on ties!
-  scored.sort((a, b) => {
+  allScored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return (a.hammingDistance ?? 64) - (b.hammingDistance ?? 64);
+    if ((a.hammingDistance ?? 64) !== (b.hammingDistance ?? 64)) {
+      return (a.hammingDistance ?? 64) - (b.hammingDistance ?? 64);
+    }
+    return (a.aHashDistance ?? 64) - (b.aHashDistance ?? 64);
   });
 
+  const strongMatches = allScored.filter((item) => !item.isLowConfidence);
+
   return {
-    results: scored.slice(0, maxResults),
+    results: strongMatches.slice(0, maxResults),
+    topDiagnosticResults: allScored.slice(0, 5),
     comparedCount,
+    totalIndexedCount,
     corsBlockedCount,
     uncachedPacks,
     bestScore,
@@ -1677,7 +1745,12 @@ export function getVisualIndexStatsSnapshot(records: IndexedQuestionRecord[]): V
       .filter((r) => r.kind === 'exam_question' || r.kind === 'exam')
       .map((r) => r.examId)
   ).size;
-  const totalQuestions = records.filter((r) => r.kind === 'exam_question').length;
+  const examQuestionRecords = records.filter((r) => r.kind === 'exam_question');
+  const totalQuestions = examQuestionRecords.length;
+  const questionsWithText = examQuestionRecords.filter((r) => r.normalizedQuestion.length > 0).length;
+  const imageOnlyQuestions = examQuestionRecords.filter(
+    (r) => r.normalizedQuestion.length === 0 && Boolean(r.imageUrl)
+  ).length;
   const totalMediaItems = records.filter((r) => r.kind === 'file' || r.kind === 'video').length;
 
   let indexedImages = 0;
@@ -1703,11 +1776,43 @@ export function getVisualIndexStatsSnapshot(records: IndexedQuestionRecord[]): V
     totalItems: records.length,
     totalExams,
     totalQuestions,
+    questionsWithText,
+    imageOnlyQuestions,
     totalMediaItems,
     totalWithImages: withImages.length,
     indexedImages,
     corsBlockedImages,
     uncachedPacks,
     failedImages,
+  };
+}
+
+export function getCatalogScopeBreakdown(
+  records: IndexedQuestionRecord[],
+  sectionId?: string
+): {
+  totalItems: number;
+  questions: number;
+  withTextQuestions: number;
+  imageOnlyQuestions: number;
+  exams: number;
+  media: number;
+} {
+  const filterId = sectionId && sectionId !== 'all' ? sectionId : null;
+  const scoped = filterId ? records.filter((r) => r.sectionId === filterId) : records;
+  const questionRecs = scoped.filter((r) => r.kind === 'exam_question');
+  return {
+    totalItems: scoped.length,
+    questions: questionRecs.length,
+    withTextQuestions: questionRecs.filter((r) => r.normalizedQuestion.length > 0).length,
+    imageOnlyQuestions: questionRecs.filter(
+      (r) => r.normalizedQuestion.length === 0 && Boolean(r.imageUrl)
+    ).length,
+    exams: new Set(
+      scoped
+        .filter((r) => r.kind === 'exam_question' || r.kind === 'exam')
+        .map((r) => r.examId)
+    ).size,
+    media: scoped.filter((r) => r.kind === 'file' || r.kind === 'video').length,
   };
 }

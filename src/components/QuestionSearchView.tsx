@@ -19,12 +19,12 @@ import { ExamQuestionImage } from '../utils/examImagePack';
 import { subscribeCatalogUpdated } from '../utils/firestoreCache';
 import {
   buildLocalQuestionIndex,
+  getCatalogScopeBreakdown,
   getVisualIndexStatsSnapshot,
   hydrateCatalogFromFirestoreCacheLocalOnly,
   IndexedQuestionRecord,
   indexLocalQuestionImages,
   NO_IMAGE_MATCH_MESSAGE,
-  NO_MATCH_MESSAGE,
   preloadVisualFingerprintsFromIdb,
   QuestionSearchResult,
   searchQuestionsByImageDataUrl,
@@ -47,6 +47,8 @@ const EMPTY_INDEX_STATS: VisualIndexStats = {
   totalItems: 0,
   totalExams: 0,
   totalQuestions: 0,
+  questionsWithText: 0,
+  imageOnlyQuestions: 0,
   totalMediaItems: 0,
   totalWithImages: 0,
   indexedImages: 0,
@@ -105,6 +107,9 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [isMatchingImage, setIsMatchingImage] = useState(false);
   const [imageResults, setImageResults] = useState<QuestionSearchResult[]>([]);
+  const [diagnosticImageResults, setDiagnosticImageResults] = useState<QuestionSearchResult[]>([]);
+  const [imageComparedCount, setImageComparedCount] = useState<number>(0);
+  const [imageTotalIndexedCount, setImageTotalIndexedCount] = useState<number>(0);
   const [hasRunImageSearch, setHasRunImageSearch] = useState(false);
   const [imageNotice, setImageNotice] = useState<string>('');
   const [imageBestScore, setImageBestScore] = useState<number>(0);
@@ -201,6 +206,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               totalItems: p.totalItems,
               totalExams: p.totalExams,
               totalQuestions: p.totalQuestions,
+              questionsWithText: p.questionsWithText,
+              imageOnlyQuestions: p.imageOnlyQuestions,
               totalMediaItems: p.totalMediaItems,
               totalWithImages: p.totalWithImages,
               indexedImages: p.indexedImages,
@@ -263,10 +270,10 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [zoomedResult]);
 
-  // Run visual comparison against local IndexedDB fingerprints (returns top 5 closest matches)
+  // Run visual comparison against the exact same unified indexed image pool (always captures top 5 diagnostic preview)
   const runImageMatch = useCallback(
     async (dataUrl: string, overrideRecords?: IndexedQuestionRecord[]) => {
-      const targetRecords = overrideRecords ?? records;
+      const targetRecords = overrideRecords ?? buildFreshRecords();
       setIsMatchingImage(true);
       setHasRunImageSearch(false);
       setImageNotice('');
@@ -281,13 +288,16 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           topK: 12,
         });
         setImageResults(res.results);
+        setDiagnosticImageResults(res.topDiagnosticResults);
+        setImageComparedCount(res.comparedCount);
+        setImageTotalIndexedCount(res.totalIndexedCount);
         setImageBestScore(res.bestScore);
         setImageBestDistance(res.bestDistance);
         setHasRunImageSearch(true);
         if (res.comparedCount === 0) {
           if (selectedSectionId !== 'all') {
             setImageNotice(
-              'لا توجد صور مفهرسة محلياً في هذا القسم حالياً. جرّب اختيار «جميع الأقسام» أو افتح اختبارات القسم مرة واحدة.'
+              'لا توجد صور مفهرسة محلياً في هذا القسم حالياً. اضغط «مقارنة مع جميع الأقسام» للبحث في كل الصور المفهرسة.'
             );
           } else if (res.corsBlockedCount > 0) {
             setImageNotice(
@@ -304,13 +314,15 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           }
         } else if (res.results.length === 0) {
           setImageNotice(
-            `اكتملت مقارنة ${res.comparedCount} صورة ولم توجد مطابقة واضحة (أعلى تشابه فعلي: ${res.bestScore}%${
-              res.bestDistance !== null ? ` — أقل مسافة dHash: ${res.bestDistance}/64` : ''
+            `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم تصل أي صورة لحد التطابق القوي (55%)، لذا تُعرض أدناه أقرب 5 صور تشخيصياً (أعلى تشابه فعلي: ${res.bestScore}%${
+              res.bestDistance !== null ? ` · أقل مسافة dHash: ${res.bestDistance}/64` : ''
             }).`
           );
         }
       } catch {
         setImageResults([]);
+        setDiagnosticImageResults([]);
+        setImageComparedCount(0);
         setImageBestScore(0);
         setImageBestDistance(null);
         setHasRunImageSearch(true);
@@ -319,7 +331,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         setIsMatchingImage(false);
       }
     },
-    [records, selectedSectionId, runLocalVisualIndexing]
+    [buildFreshRecords, selectedSectionId, runLocalVisualIndexing]
   );
 
   // Re-run image matching if user changes the section filter while an image is loaded
@@ -402,6 +414,9 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     setQueryImageUrl(null);
     setQueryImageName('');
     setImageResults([]);
+    setDiagnosticImageResults([]);
+    setImageComparedCount(0);
+    setImageTotalIndexedCount(0);
     setImageBestScore(0);
     setImageBestDistance(null);
     setHasRunImageSearch(false);
@@ -438,15 +453,48 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     });
   }, [debouncedQuery, records, selectedSectionId]);
 
-  const activeResults = activeTab === 'text' ? textResults : imageResults;
+  const scopeBreakdown = useMemo(
+    () => getCatalogScopeBreakdown(records, selectedSectionId),
+    [records, selectedSectionId]
+  );
+
+  // In image mode, always show diagnostic top 5 closest matches when no image reached the 55% strong threshold
+  const showingDiagnosticPreview =
+    activeTab === 'image' &&
+    hasRunImageSearch &&
+    !isMatchingImage &&
+    imageResults.length === 0 &&
+    diagnosticImageResults.length > 0;
+
+  const activeResults =
+    activeTab === 'text'
+      ? textResults
+      : imageResults.length > 0
+      ? imageResults
+      : diagnosticImageResults;
+
   const showNoMatchState =
     activeTab === 'text'
       ? debouncedQuery.length > 0 && textResults.length === 0
-      : hasRunImageSearch && !isMatchingImage && imageResults.length === 0;
+      : hasRunImageSearch &&
+        !isMatchingImage &&
+        imageResults.length === 0 &&
+        diagnosticImageResults.length === 0;
 
   // Live summary counts calculated directly from current unified index (zero stale zero-frames)
   const liveQuestionCount = useMemo(
     () => records.filter((r) => r.kind === 'exam_question').length,
+    [records]
+  );
+  const liveQuestionsWithText = useMemo(
+    () => records.filter((r) => r.kind === 'exam_question' && r.normalizedQuestion.length > 0).length,
+    [records]
+  );
+  const liveImageOnlyQuestions = useMemo(
+    () =>
+      records.filter(
+        (r) => r.kind === 'exam_question' && r.normalizedQuestion.length === 0 && Boolean(r.imageUrl)
+      ).length,
     [records]
   );
   const liveExamCount = useMemo(
@@ -530,6 +578,10 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                 ·
               </span>
               {liveWithImagesCount} صورة متاحة
+              <span aria-hidden="true" className="mx-1.5 opacity-50">
+                ·
+              </span>
+              {liveQuestionsWithText} بنص مكتوب / {liveImageOnlyQuestions} صورة فقط
               {indexStats.uncachedPacks > 0 && (
                 <>
                   <span aria-hidden="true" className="mx-1.5 opacity-50">
@@ -894,11 +946,35 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
 
       {/* Results Header */}
       {activeResults.length > 0 && (
-        <div className="flex items-center justify-between px-1">
-          <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
-            النتائج المطابقة ({activeResults.length})
-          </h3>
-          <span className={`text-xs ${mutedCopy}`}>مرتبة حسب أعلى نسبة تطابق</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
+          <div className="space-y-0.5">
+            <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+              {showingDiagnosticPreview
+                ? `معاينة تشخيصية — أقرب ${activeResults.length} صور من الفهرس`
+                : `النتائج المطابقة (${activeResults.length})`}
+            </h3>
+            {activeTab === 'image' && imageComparedCount > 0 && (
+              <p className={`text-[11px] font-semibold tabular-nums ${mutedCopy}`}>
+                تمت مقارنة صورتك مع {imageComparedCount} من أصل {imageTotalIndexedCount || indexStats.indexedImages} صورة مفهرسة
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeTab === 'image' && selectedSectionId !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setSelectedSectionId('all')}
+                className={`min-h-[34px] px-3 rounded-xl border text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isDarkMode
+                    ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A] hover:bg-[#1E222B]'
+                    : 'bg-amber-50 border-amber-300 text-[#826112] hover:bg-amber-100'
+                }`}
+              >
+                مقارنة مع كل الأقسام ({indexStats.indexedImages})
+              </button>
+            )}
+            <span className={`text-xs ${mutedCopy}`}>مرتبة من أقل مسافة فرق إلى الأعلى</span>
+          </div>
         </div>
       )}
 
@@ -1071,7 +1147,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         </section>
       )}
 
-      {/* Polite Empty / No Match State */}
+      {/* Polite Empty / Diagnostic Zero-Match State */}
       {showNoMatchState && (
         <section
           className={`rounded-3xl border px-6 py-12 text-center space-y-3 ${shellPanel}`}
@@ -1086,13 +1162,68 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
             <Search className="w-5 h-5" />
           </div>
           <p className={`text-sm sm:text-base font-bold max-w-xl mx-auto leading-relaxed ${isDarkMode ? 'text-[#F4EFE6]' : 'text-stone-900'}`}>
-            {activeTab === 'image' ? NO_IMAGE_MATCH_MESSAGE : NO_MATCH_MESSAGE}
+            {activeTab === 'image'
+              ? NO_IMAGE_MATCH_MESSAGE
+              : `تم فحص ${scopeBreakdown.totalItems} عنصراً — 0 تطابق نصي للكلمة «${debouncedQuery}»`}
           </p>
-          {activeTab === 'image' && imageBestScore > 0 && (
-            <p className={`text-xs font-semibold tabular-nums ${mutedCopy}`}>
-              أعلى تشابه فعلي تم قياسه: {imageBestScore}%
-              {imageBestDistance !== null ? ` · أقل مسافة فرق dHash: ${imageBestDistance}/64` : ''}
-            </p>
+          {activeTab === 'text' ? (
+            <div className="space-y-2 max-w-xl mx-auto">
+              <p className={`text-xs font-semibold tabular-nums ${mutedCopy}`}>
+                {scopeBreakdown.withTextQuestions} سؤال يحتوي على نص مكتوب
+                <span aria-hidden="true" className="mx-1.5 opacity-50">
+                  ·
+                </span>
+                {scopeBreakdown.imageOnlyQuestions} سؤال صورة فقط بدون نص
+                <span aria-hidden="true" className="mx-1.5 opacity-50">
+                  ·
+                </span>
+                {scopeBreakdown.exams} اختبار
+                <span aria-hidden="true" className="mx-1.5 opacity-50">
+                  ·
+                </span>
+                {scopeBreakdown.media} ملف وفيديو
+              </p>
+              {scopeBreakdown.withTextQuestions === 0 && scopeBreakdown.imageOnlyQuestions > 0 && (
+                <p className={`text-xs font-bold leading-relaxed ${goldText}`}>
+                  ملاحظة: أسئلة هذا الفهرس محفوظة كصور فقط بدون نص مكتوب — يمكنك البحث داخلها عبر تبويب «البحث بالصورة».
+                </p>
+              )}
+              {selectedSectionId !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedSectionId('all')}
+                  className={`mt-2 min-h-[38px] px-4 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    isDarkMode
+                      ? 'bg-[#171A21] border-[#D4AF37]/30 text-[#E2C15A] hover:bg-[#1E222B]'
+                      : 'bg-amber-50 border-amber-300 text-[#826112] hover:bg-amber-100'
+                  }`}
+                >
+                  البحث في جميع الأقسام ({records.length} عنصر)
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {imageBestScore > 0 && (
+                <p className={`text-xs font-semibold tabular-nums ${mutedCopy}`}>
+                  أعلى تشابه فعلي تم قياسه: {imageBestScore}%
+                  {imageBestDistance !== null ? ` · أقل مسافة فرق dHash: ${imageBestDistance}/64` : ''}
+                </p>
+              )}
+              {selectedSectionId !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedSectionId('all')}
+                  className={`min-h-[38px] px-4 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    isDarkMode
+                      ? 'bg-[#171A21] border-[#D4AF37]/30 text-[#E2C15A] hover:bg-[#1E222B]'
+                      : 'bg-amber-50 border-amber-300 text-[#826112] hover:bg-amber-100'
+                  }`}
+                >
+                  مقارنة مع كل صور المنصة ({indexStats.indexedImages})
+                </button>
+              )}
+            </div>
           )}
         </section>
       )}
