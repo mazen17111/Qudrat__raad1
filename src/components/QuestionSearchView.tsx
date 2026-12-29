@@ -4,9 +4,12 @@ import {
   Camera,
   ClipboardPaste,
   ExternalLink,
+  FileSearch,
   FileText,
   Image as ImageIcon,
   Maximize2,
+  Pause,
+  Play,
   PlayCircle,
   RefreshCw,
   Search,
@@ -18,6 +21,15 @@ import { ContentItem, ResourceItem, SectionItem } from '../types';
 import { ExamQuestionImage } from '../utils/examImagePack';
 import { subscribeCatalogUpdated } from '../utils/firestoreCache';
 import {
+  clearAllOcrCache,
+  extractOcrTextFromQueryImage,
+  getOcrStatsForItems,
+  OcrProgressSnapshot,
+  preloadOcrCacheFromIdb,
+  runLocalOcrBatch,
+  terminateOcrWorker,
+} from '../utils/questionOcrEngine';
+import {
   buildLocalQuestionIndex,
   getCatalogScopeBreakdown,
   getSearchCatalogMetadata,
@@ -25,7 +37,9 @@ import {
   hydrateCatalogFromFirestoreCacheLocalOnly,
   IndexedQuestionRecord,
   indexLocalQuestionImages,
+  loadReadableImageElement,
   NO_IMAGE_MATCH_MESSAGE,
+  normalizeArabicMathText,
   preloadVisualFingerprintsFromIdb,
   QuestionSearchResult,
   searchQuestionsByImageDataUrl,
@@ -58,6 +72,67 @@ const EMPTY_INDEX_STATS: VisualIndexStats = {
   failedImages: 0,
   cacheVersionKey: '',
 };
+
+const EMPTY_OCR_PROGRESS: OcrProgressSnapshot = {
+  status: 'idle',
+  total: 0,
+  done: 0,
+  okCount: 0,
+  emptyCount: 0,
+  failedCount: 0,
+  skippedCount: 0,
+  uncachedCount: 0,
+  stageMessage: '',
+  stageProgress: 0,
+  currentLabel: '',
+  errorMessage: '',
+};
+
+function renderHighlightedArabicText(
+  text: string,
+  query: string,
+  isDarkMode: boolean
+): React.ReactNode {
+  if (!text) return null;
+  const normQuery = normalizeArabicMathText(query);
+  if (!normQuery) return text;
+  const queryStems = Array.from(
+    new Set(
+      normQuery
+        .split(' ')
+        .map((t) => (t.length >= 4 && t.startsWith('ال') ? t.slice(2) : t))
+        .filter((t) => t.length >= 2)
+    )
+  );
+  if (queryStems.length === 0) return text;
+
+  const parts = text.split(/(\s+)/);
+  return parts.map((part, idx) => {
+    if (/^\s+$/.test(part)) return part;
+    const normWord = normalizeArabicMathText(part);
+    const stemWord = normWord.length >= 4 && normWord.startsWith('ال') ? normWord.slice(2) : normWord;
+    const matched = queryStems.some(
+      (qStem) =>
+        normWord === qStem ||
+        stemWord === qStem ||
+        stemWord.startsWith(qStem) ||
+        normWord.includes(qStem)
+    );
+    if (!matched) return part;
+    return (
+      <mark
+        key={`${idx}-${part}`}
+        className={`rounded px-0.5 font-bold ${
+          isDarkMode
+            ? 'bg-[#D4AF37]/30 text-[#F8E28A]'
+            : 'bg-amber-200/80 text-stone-950'
+        }`}
+      >
+        {part}
+      </mark>
+    );
+  });
+}
 
 function mergeCatalogArrays<T extends { id?: string }>(primary: T[], secondary: T[]): T[] {
   if (secondary.length === 0) return primary;
@@ -124,6 +199,12 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   const [isIndexing, setIsIndexing] = useState(false);
   const [indexProgress, setIndexProgress] = useState<{ done: number; total: number } | null>(null);
 
+  // Local OCR index state (on-demand Web Worker + IndexedDB, 0 Firestore server reads)
+  const [ocrVersionTick, setOcrVersionTick] = useState(0);
+  const [ocrProgress, setOcrProgress] = useState<OcrProgressSnapshot>(EMPTY_OCR_PROGRESS);
+  const [isQueryOcrRunning, setIsQueryOcrRunning] = useState(false);
+  const [queryOcrPreview, setQueryOcrPreview] = useState<string>('');
+
   // Lightbox zoom modal
   const [zoomedResult, setZoomedResult] = useState<QuestionSearchResult | null>(null);
 
@@ -132,6 +213,9 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   const indexAbortRef = useRef<AbortController | null>(null);
   const isIndexingRef = useRef(false);
   const lastAutoIndexedKeyRef = useRef<string>('');
+  const ocrPauseRef = useRef(false);
+  const ocrCancelRef = useRef(false);
+  const activeImageMatchIdRef = useRef(0);
 
   // Hydrate strictly from Firestore offline IndexedDB cache once on mount (0 network/server reads)
   useEffect(() => {
@@ -166,11 +250,42 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     [sections, resources, contentItems, offlineCatalog]
   );
 
-  // Build unified index strictly from props + ALL localStorage caches + offline IndexedDB (0 server reads)
+  // Build unified index strictly from props + ALL localStorage caches + offline IndexedDB + cached OCR text (0 server reads)
   const records = useMemo(() => {
     void catalogVersionTick;
+    void ocrVersionTick;
     return buildFreshRecords();
-  }, [buildFreshRecords, catalogVersionTick]);
+  }, [buildFreshRecords, catalogVersionTick, ocrVersionTick]);
+
+  // Preload cached OCR entries from IndexedDB once on mount (NEVER auto-runs Tesseract!)
+  useEffect(() => {
+    let active = true;
+    void preloadOcrCacheFromIdb().then(() => {
+      if (active) {
+        setOcrVersionTick((v) => v + 1);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const ocrImageTargets = useMemo(
+    () =>
+      records
+        .filter((r) => Boolean(r.imageUrl))
+        .map((r) => ({
+          key: r.key,
+          imageUrl: r.imageUrl,
+          label: `${r.examTitle} — س${r.questionNumber}`,
+        })),
+    [records]
+  );
+
+  const ocrCacheStats = useMemo(() => {
+    void ocrVersionTick;
+    return getOcrStatsForItems(ocrImageTargets);
+  }, [ocrImageTargets, ocrVersionTick]);
 
   // Live catalog metadata (sections, exams, real instant suggestions — 0 Firestore reads)
   const catalogMeta = useMemo(() => getSearchCatalogMetadata(records), [records]);
@@ -255,11 +370,56 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     };
   }, [records, catalogVersionTick, runLocalVisualIndexing]);
 
-  // Abort any running indexing loop cleanly on unmount
+  // Abort any running indexing/OCR loop cleanly on unmount
   useEffect(() => {
     return () => {
       indexAbortRef.current?.abort();
+      ocrCancelRef.current = true;
+      void terminateOcrWorker();
     };
+  }, []);
+
+  // On-demand local OCR batch runner with pause/resume (0 Firestore ops)
+  const handleStartOrResumeOcr = useCallback(
+    async (forceRebuild = false) => {
+      if (ocrImageTargets.length === 0) return;
+      ocrPauseRef.current = false;
+      ocrCancelRef.current = false;
+
+      let lastSyncedDone = -1;
+      await runLocalOcrBatch({
+        items: ocrImageTargets,
+        loadReadableImg: loadReadableImageElement,
+        forceRebuild,
+        shouldPause: () => ocrPauseRef.current,
+        shouldCancel: () => ocrCancelRef.current,
+        onProgress: (snap) => {
+          setOcrProgress(snap);
+          // Refresh search records every 3 newly read images and on terminal states so text search finds them live
+          if (
+            snap.status === 'completed' ||
+            snap.status === 'paused' ||
+            snap.status === 'error' ||
+            snap.done - lastSyncedDone >= 3
+          ) {
+            lastSyncedDone = snap.done;
+            setOcrVersionTick((v) => v + 1);
+          }
+        },
+      });
+    },
+    [ocrImageTargets]
+  );
+
+  const handlePauseOcr = useCallback(() => {
+    ocrPauseRef.current = true;
+  }, []);
+
+  const handleClearOcrCache = useCallback(async () => {
+    ocrCancelRef.current = true;
+    await clearAllOcrCache();
+    setOcrProgress(EMPTY_OCR_PROGRESS);
+    setOcrVersionTick((v) => v + 1);
   }, []);
 
   // Close lightbox on Escape key
@@ -272,11 +432,16 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [zoomedResult]);
 
-  // Run visual comparison against the exact same unified indexed image pool (always captures top 5 diagnostic preview)
+  // Run visual comparison + optional OCR fusion for cropped screenshots (always exact match #1 first)
   const runImageMatch = useCallback(
     async (dataUrl: string, overrideRecords?: IndexedQuestionRecord[]) => {
+      const matchId = activeImageMatchIdRef.current + 1;
+      activeImageMatchIdRef.current = matchId;
+
       const targetRecords = overrideRecords ?? buildFreshRecords();
       setIsMatchingImage(true);
+      setIsQueryOcrRunning(false);
+      setQueryOcrPreview('');
       setHasRunImageSearch(false);
       setImageNotice('');
       try {
@@ -290,6 +455,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           examId: selectedExamId,
           topK: 12,
         });
+        if (activeImageMatchIdRef.current !== matchId) return;
+
         setImageResults(res.results);
         setDiagnosticImageResults(res.topDiagnosticResults);
         setImageComparedCount(res.comparedCount);
@@ -298,7 +465,11 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         setImageBestDistance(res.bestDistance);
         setHasRunImageSearch(true);
         setShowSectionGallery(false);
-        if (res.comparedCount === 0) {
+
+        const hasExactVisualMatch = res.results.some((r) => Boolean(r.exactMatchMethod));
+        const hasAnyCachedOcr = targetRecords.some((r) => r.normalizedOcr.length > 0);
+
+        if (res.comparedCount === 0 && !hasAnyCachedOcr) {
           if (selectedSectionId !== 'all' || selectedExamId !== 'all') {
             setImageNotice(
               'لا توجد صور مفهرسة محلياً ضمن هذا الفلتر حالياً. اضغط «مقارنة مع جميع الأقسام» للبحث في كل الصور المفهرسة.'
@@ -316,7 +487,57 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               'تعذّر قراءة بصمة الصورة المرفوعة أو لا توجد صور محلية جاهزة للمقارنة. اضغط «تحديث الفهرس» ثم أعد المحاولة.'
             );
           }
-        } else if (res.results.length === 0) {
+          return;
+        }
+
+        // Layer 2 OCR fusion: if no exact 100% visual hit AND local OCR cache exists, read text from query image to rescue cropped screenshots
+        if (!hasExactVisualMatch && hasAnyCachedOcr) {
+          setIsQueryOcrRunning(true);
+          setImageNotice(
+            res.results.length === 0
+              ? 'لم يتحقق تطابق بصري مباشر — جاري قراءة نص الصورة المرفوعة لمطابقتها مع النصوص المفهرسة محلياً...'
+              : 'جاري قراءة نص الصورة المرفوعة لرفع دقة الترتيب...'
+          );
+
+          const extractedText = await extractOcrTextFromQueryImage(
+            dataUrl,
+            loadReadableImageElement,
+            { timeoutMs: 20000 }
+          );
+          if (activeImageMatchIdRef.current !== matchId) return;
+          setIsQueryOcrRunning(false);
+
+          if (extractedText) {
+            setQueryOcrPreview(extractedText.slice(0, 120));
+            const fused = await searchQuestionsByImageDataUrl(dataUrl, targetRecords, {
+              sectionId: selectedSectionId,
+              examId: selectedExamId,
+              queryOcrText: extractedText,
+              topK: 12,
+            });
+            if (activeImageMatchIdRef.current !== matchId) return;
+
+            setImageResults(fused.results);
+            setDiagnosticImageResults(fused.topDiagnosticResults);
+            setImageComparedCount(fused.comparedCount);
+            setImageTotalIndexedCount(fused.totalIndexedCount);
+            setImageBestScore(fused.bestScore);
+            setImageBestDistance(fused.bestDistance);
+
+            if (fused.results.length > 0) {
+              setImageNotice(
+                'تم دمج المطابقة البصرية مع نص الصورة المستخرج (OCR) لرفع دقة ترتيب النتائج.'
+              );
+            } else {
+              setImageNotice(
+                `تمت مقارنة صورتك بصرياً ونصياً مع ${fused.comparedCount} صورة — لم تصل أي صورة لحد التطابق القوي أو المحتمل (58%)، وتُعرض أدناه أقرب 5 صور تشخيصياً فقط.`
+              );
+            }
+            return;
+          }
+        }
+
+        if (res.results.length === 0) {
           setImageNotice(
             `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم تصل أي صورة لحد التطابق القوي أو المحتمل (58%)، لذا تُعرض أدناه أقرب 5 صور تشخيصياً فقط (أعلى تشابه فعلي: ${res.bestScore}%${
               res.bestDistance !== null ? ` · أقل مسافة dHash: ${res.bestDistance}/64` : ''
@@ -332,7 +553,10 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         setHasRunImageSearch(true);
         setImageNotice('تعذّر تحليل الصورة المرفوعة، جرّب اختيار صورة أخرى بصيغة PNG أو JPG.');
       } finally {
-        setIsMatchingImage(false);
+        if (activeImageMatchIdRef.current === matchId) {
+          setIsMatchingImage(false);
+          setIsQueryOcrRunning(false);
+        }
       }
     },
     [buildFreshRecords, selectedSectionId, selectedExamId, runLocalVisualIndexing]
@@ -415,6 +639,9 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   };
 
   const handleClearQueryImage = () => {
+    activeImageMatchIdRef.current += 1;
+    setIsQueryOcrRunning(false);
+    setQueryOcrPreview('');
     setQueryImageUrl(null);
     setQueryImageName('');
     setImageResults([]);
@@ -651,6 +878,130 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
             <span>{isIndexing ? 'جاري الفهرسة...' : 'تحديث الفهرس'}</span>
           </button>
         </div>
+
+        {/* On-Demand Local OCR Control Bar (100% Web Worker + IndexedDB, 0 Firestore ops) */}
+        {ocrImageTargets.length > 0 && (
+          <div className={`rounded-2xl border px-4 py-3 space-y-2.5 ${surfaceElevated}`}>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="space-y-0.5 min-w-0">
+                <p className={`text-xs font-black flex items-center gap-1.5 ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+                  <FileSearch className={`w-4 h-4 shrink-0 ${goldText}`} />
+                  <span>
+                    فهرسة النصوص داخل الصور (OCR محلي): تم قراءة نص{' '}
+                    <span className={`tabular-nums ${goldText}`}>
+                      {ocrProgress.status === 'running' || ocrProgress.status === 'paused'
+                        ? ocrProgress.done
+                        : ocrCacheStats.totalCached}
+                    </span>{' '}
+                    من{' '}
+                    <span className={`tabular-nums ${goldText}`}>{ocrImageTargets.length}</span> صورة
+                  </span>
+                </p>
+                <p className={`text-[11px] font-semibold ${mutedCopy}`}>
+                  {ocrProgress.status === 'initializing' || ocrProgress.status === 'running'
+                    ? ocrProgress.stageMessage || 'جاري قراءة النصوص داخل المتصفح...'
+                    : ocrProgress.status === 'error'
+                    ? ocrProgress.errorMessage
+                    : ocrProgress.status === 'paused'
+                    ? ocrProgress.stageMessage
+                    : ocrCacheStats.okCount > 0
+                    ? `${ocrCacheStats.okCount} صورة تحتوي على نص مقروء جاهز للبحث الفوري بالكلمات (محفوظ محلياً في IndexedDB بدون أي ضغط على السيرفر)`
+                    : 'تعمل عند الطلب فقط داخل المتصفح (Web Worker) لتفعيل البحث بالكلمات مثل «أوجد قيمة س» داخل صور الأسئلة.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {ocrProgress.status === 'running' || ocrProgress.status === 'initializing' ? (
+                  <button
+                    type="button"
+                    onClick={handlePauseOcr}
+                    className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                      isDarkMode
+                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-300 hover:bg-amber-500/25'
+                        : 'bg-amber-50 border-amber-400 text-amber-800 hover:bg-amber-100'
+                    }`}
+                  >
+                    <Pause className="w-3.5 h-3.5 shrink-0" />
+                    <span>إيقاف مؤقت</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartOrResumeOcr(false)}
+                    className={`min-h-[38px] px-3.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${goldButton}`}
+                  >
+                    <Play className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {ocrProgress.status === 'paused' ||
+                      (ocrCacheStats.totalCached > 0 &&
+                        ocrCacheStats.totalCached < ocrImageTargets.length)
+                        ? 'استئناف قراءة النصوص'
+                        : 'فهرسة النصوص محلياً'}
+                    </span>
+                  </button>
+                )}
+
+                {ocrCacheStats.totalCached > 0 &&
+                  ocrProgress.status !== 'running' &&
+                  ocrProgress.status !== 'initializing' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearOcrCache()}
+                      title="مسح كاش النصوص لإعادة القراءة"
+                      className={`min-h-[38px] px-3 rounded-xl border text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                        isDarkMode
+                          ? 'bg-[#111318] border-white/15 text-[#A6A095] hover:text-rose-300 hover:border-rose-400/35'
+                          : 'bg-white border-stone-300 text-stone-600 hover:text-rose-700 hover:border-rose-300'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>مسح الكاش</span>
+                    </button>
+                  )}
+              </div>
+            </div>
+
+            {(ocrProgress.status === 'initializing' ||
+              ocrProgress.status === 'running' ||
+              ocrProgress.status === 'paused') && (
+              <div className="space-y-1">
+                <div className={`flex items-center justify-between text-[11px] font-semibold tabular-nums ${mutedCopy}`}>
+                  <span className="truncate max-w-[70%]">
+                    {ocrProgress.currentLabel || ocrProgress.stageMessage}
+                  </span>
+                  <span dir="ltr">
+                    {ocrProgress.status === 'initializing'
+                      ? `${ocrProgress.stageProgress}%`
+                      : `${ocrProgress.done} / ${ocrProgress.total} (${Math.round(
+                          (ocrProgress.done / Math.max(1, ocrProgress.total)) * 100
+                        )}%)`}
+                  </span>
+                </div>
+                <div
+                  className={`h-1.5 w-full rounded-full overflow-hidden ${
+                    isDarkMode ? 'bg-white/[0.08]' : 'bg-stone-200'
+                  }`}
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      isDarkMode ? 'bg-[#D4AF37]' : 'bg-[#9A7418]'
+                    }`}
+                    style={{
+                      width: `${
+                        ocrProgress.status === 'initializing'
+                          ? Math.max(5, ocrProgress.stageProgress)
+                          : Math.max(
+                              2,
+                              Math.round((ocrProgress.done / Math.max(1, ocrProgress.total)) * 100)
+                            )
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Top Row: Segmented Tabs */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1041,13 +1392,22 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               </div>
             )}
 
-            {imageNotice && (
-              <p
-                role="status"
-                className={`text-xs font-semibold leading-relaxed px-1 ${goldText}`}
-              >
-                {imageNotice}
-              </p>
+            {(imageNotice || isQueryOcrRunning || queryOcrPreview) && (
+              <div className="space-y-1 px-1">
+                {imageNotice && (
+                  <p
+                    role="status"
+                    className={`text-xs font-semibold leading-relaxed ${goldText}`}
+                  >
+                    {imageNotice}
+                  </p>
+                )}
+                {queryOcrPreview && (
+                  <p className={`text-[11px] font-medium truncate ${mutedCopy}`}>
+                    نص مقروء من صورتك: «{queryOcrPreview}»
+                  </p>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1179,7 +1539,24 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
 
                     {snippet && (
                       <p className={`text-xs leading-relaxed line-clamp-2 ${mutedCopy}`}>
-                        {snippet}
+                        {activeTab === 'text' && debouncedQuery
+                          ? renderHighlightedArabicText(snippet, debouncedQuery, isDarkMode)
+                          : snippet}
+                      </p>
+                    )}
+
+                    {res.ocrSnippet && (
+                      <p
+                        className={`text-[11px] leading-relaxed line-clamp-2 rounded-lg border px-2.5 py-1.5 ${
+                          isDarkMode
+                            ? 'bg-[#0A0B0E]/80 border-[#D4AF37]/15 text-[#D8D1C4]'
+                            : 'bg-amber-50/60 border-amber-200/80 text-stone-700'
+                        }`}
+                      >
+                        <span className={`font-black ml-1 ${goldText}`}>من الصورة:</span>
+                        {activeTab === 'text' && debouncedQuery
+                          ? renderHighlightedArabicText(res.ocrSnippet, debouncedQuery, isDarkMode)
+                          : res.ocrSnippet}
                       </p>
                     )}
 
@@ -1322,7 +1699,9 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               </p>
               {scopeBreakdown.withTextQuestions === 0 && scopeBreakdown.imageOnlyQuestions > 0 && (
                 <p className={`text-xs font-bold leading-relaxed ${goldText}`}>
-                  ملاحظة: أسئلة هذا الفهرس محفوظة كصور فقط بدون نص مكتوب — يمكنك البحث داخلها عبر تبويب «البحث بالصورة».
+                  {ocrCacheStats.okCount < ocrImageTargets.length
+                    ? 'ملاحظة: أغلب أسئلة هذا الفهرس صور بدون نص مكتوب — اضغط «فهرسة النصوص محلياً» أعلاه لقراءة نصوصها والبحث داخلها بالكتابة، أو استخدم «البحث بالصورة».'
+                    : 'لم يُعثر على هذه العبارة داخل النصوص المقروءة من الصور — جرّب كلمة أقصر أو استخدم «البحث بالصورة».'}
                 </p>
               )}
               {selectedSectionId !== 'all' && (

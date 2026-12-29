@@ -15,6 +15,7 @@ import {
   loadCachedResources,
   loadCachedSections,
 } from './firestoreCache';
+import { getCachedOcrEntryLocalOnly } from './questionOcrEngine';
 
 export type SearchItemKind = 'exam_question' | 'exam' | 'file' | 'video';
 
@@ -68,6 +69,11 @@ export interface IndexedQuestionRecord {
   stemImagePath: string;
   imagePathTokens: Set<string>;
   imagePathStemTokens: Set<string>;
+  ocrText: string;
+  normalizedOcr: string;
+  stemOcr: string;
+  ocrTokens: Set<string>;
+  ocrStemTokens: Set<string>;
   allTokens: Set<string>;
   allStemTokens: Set<string>;
 }
@@ -81,6 +87,8 @@ export interface QuestionSearchResult {
   matchType: 'text' | 'image';
   matchLabel: string;
   matchReason: string;
+  ocrSnippet?: string;
+  ocrMatchScore?: number;
   confidence?: ImageMatchConfidence;
   exactMatchMethod?: 'sha256' | 'url' | 'pixel_mse';
   hammingDistance?: number; // Lower is better (0..64 for dHash)
@@ -431,6 +439,12 @@ function createIndexedRecord(params: {
   const normalizedSection = normalizeArabicMathText(params.sectionTitle);
   const normalizedDesc = normalizeArabicMathText(params.descText);
   const normalizedImagePath = normalizeArabicMathText(params.imagePathText);
+  const ocrEntry = params.imageUrl
+    ? getCachedOcrEntryLocalOnly(params.key, params.imageUrl)
+    : null;
+  const ocrText = ocrEntry?.status === 'ok' ? ocrEntry.rawText : '';
+  const normalizedOcr = ocrText ? normalizeArabicMathText(ocrText) : '';
+  const stemOcr = normalizedOcr ? buildStemmedPhrase(normalizedOcr) : '';
 
   const qSets = makeTokenSets(normalizedQuestion);
   const tSets = makeTokenSets(normalizedTitle);
@@ -440,6 +454,7 @@ function createIndexedRecord(params: {
   const sSets = makeTokenSets(normalizedSection);
   const dSets = makeTokenSets(normalizedDesc);
   const pSets = makeTokenSets(normalizedImagePath);
+  const ocrSets = makeTokenSets(normalizedOcr);
 
   const allTokens = new Set<string>([
     ...qSets.raw,
@@ -450,6 +465,7 @@ function createIndexedRecord(params: {
     ...sSets.raw,
     ...dSets.raw,
     ...pSets.raw,
+    ...ocrSets.raw,
   ]);
   const allStemTokens = new Set<string>([
     ...qSets.stem,
@@ -460,6 +476,7 @@ function createIndexedRecord(params: {
     ...sSets.stem,
     ...dSets.stem,
     ...pSets.stem,
+    ...ocrSets.stem,
   ]);
 
   return {
@@ -512,6 +529,11 @@ function createIndexedRecord(params: {
     descStemTokens: dSets.stem,
     imagePathTokens: pSets.raw,
     imagePathStemTokens: pSets.stem,
+    ocrText,
+    normalizedOcr,
+    stemOcr,
+    ocrTokens: ocrSets.raw,
+    ocrStemTokens: ocrSets.stem,
     allTokens,
     allStemTokens,
   };
@@ -691,6 +713,31 @@ function formatMatchReasons(reasons: string[]): string {
   return `مطابق في ${unique[0]} و${unique[1]}`;
 }
 
+function extractOcrSnippetForQuery(ocrText: string, queryTokens: string[]): string {
+  if (!ocrText) return '';
+  const cleaned = ocrText.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= 150) return cleaned;
+
+  const normFull = normalizeArabicMathText(cleaned);
+  let anchorIdx = -1;
+  for (let i = 0; i < queryTokens.length; i++) {
+    const tok = queryTokens[i];
+    if (!tok) continue;
+    const stem = stripArabicDefiniteArticle(tok);
+    const pos = normFull.indexOf(tok) >= 0 ? normFull.indexOf(tok) : normFull.indexOf(stem);
+    if (pos >= 0) {
+      anchorIdx = Math.round((pos / Math.max(1, normFull.length)) * cleaned.length);
+      break;
+    }
+  }
+  if (anchorIdx < 0) return cleaned.slice(0, 150) + '…';
+  const start = Math.max(0, anchorIdx - 55);
+  const end = Math.min(cleaned.length, anchorIdx + 95);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < cleaned.length ? '…' : '';
+  return `${prefix}${cleaned.slice(start, end).trim()}${suffix}`;
+}
+
 export function searchQuestionsByText(
   rawQuery: string,
   records: IndexedQuestionRecord[],
@@ -734,8 +781,15 @@ export function searchQuestionsByText(
     let rankScore = 0;
     const reasons: string[] = [];
 
-    // -------- PRIORITY 1 (+1000): Exact full phrase in question text / exam title / exact number --------
+    // -------- PRIORITY 1 (+1000): Exact full phrase in OCR image text / question text / exam title / exact number --------
     let exactPhraseInPrimary = false;
+    let matchedInOcr = false;
+    if (phraseMatchesField(rec.normalizedOcr, rec.stemOcr, normalizedQuery, queryStemmed)) {
+      rankScore += 1050;
+      reasons.push('نص الصورة (OCR)');
+      exactPhraseInPrimary = true;
+      matchedInOcr = true;
+    }
     if (phraseMatchesField(rec.normalizedQuestion, rec.stemQuestion, normalizedQuery, queryStemmed)) {
       rankScore += 1000;
       reasons.push(rec.kind === 'exam_question' ? 'نص السؤال' : 'الوصف');
@@ -870,10 +924,25 @@ export function searchQuestionsByText(
         stem
       );
 
-      if (hitQ || hitT || hitO || hitE || hitR || hitS || hitD || hitP) {
+      const hitOcr = tokenMatchesField(
+        rec.normalizedOcr,
+        rec.stemOcr,
+        rec.ocrTokens,
+        rec.ocrStemTokens,
+        tok,
+        stem
+      );
+
+      if (hitQ || hitT || hitO || hitE || hitR || hitS || hitD || hitP || hitOcr) {
         matchedTokenCount += 1;
         if (stem.length >= 2 || queryTokens.length === 1) {
           meaningfulTokenHit = true;
+        }
+        if (hitOcr) {
+          matchedInPrimaryCount += 1;
+          matchedInOcr = true;
+          rankScore += hitOcr === 'exact' ? 125 : 90;
+          reasons.push('نص الصورة (OCR)');
         }
         if (hitQ) {
           matchedInPrimaryCount += 1;
@@ -959,6 +1028,7 @@ export function searchQuestionsByText(
       matchType: 'text',
       matchLabel,
       matchReason: formatMatchReasons(reasons),
+      ocrSnippet: matchedInOcr ? extractOcrSnippetForQuery(rec.ocrText, queryTokens) : undefined,
     });
   }
 
@@ -1490,12 +1560,9 @@ interface FingerprintComputeResult {
   fingerprints: VisualFingerprint[] | null;
 }
 
-async function computeFingerprintsForImageUrl(
-  key: string,
-  src: string,
-  includeVariants: boolean,
-  originalUrl?: string
-): Promise<FingerprintComputeResult> {
+async function loadReadableImageWithStatus(
+  src: string
+): Promise<{ img: HTMLImageElement | null; status: 'ok' | 'cors_blocked' | 'failed' }> {
   const isData = src.startsWith('data:image/');
   const isBlob = src.startsWith('blob:');
   const isLocal = src.startsWith('/');
@@ -1529,15 +1596,38 @@ async function computeFingerprintsForImageUrl(
   }
 
   if (!img) {
-    if (sawCorsTaint || isExternalHttp) {
-      return { status: 'cors_blocked', fingerprints: null };
-    }
-    return { status: 'failed', fingerprints: null };
+    return {
+      img: null,
+      status: sawCorsTaint || isExternalHttp ? 'cors_blocked' : 'failed',
+    };
   }
 
   if (!isCanvasReadable(img)) {
-    return { status: 'cors_blocked', fingerprints: null };
+    return { img: null, status: 'cors_blocked' };
   }
+
+  return { img, status: 'ok' };
+}
+
+/**
+ * Shared CORS-safe readable image loader (reused by local OCR Web Worker pipeline).
+ */
+export async function loadReadableImageElement(src: string): Promise<HTMLImageElement | null> {
+  const res = await loadReadableImageWithStatus(src);
+  return res.img;
+}
+
+async function computeFingerprintsForImageUrl(
+  key: string,
+  src: string,
+  includeVariants: boolean,
+  originalUrl?: string
+): Promise<FingerprintComputeResult> {
+  const loaded = await loadReadableImageWithStatus(src);
+  if (loaded.status !== 'ok' || !loaded.img) {
+    return { status: loaded.status === 'cors_blocked' ? 'cors_blocked' : 'failed', fingerprints: null };
+  }
+  const img = loaded.img;
 
   const fullRect: CropRect = { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
   try {
@@ -1903,6 +1993,51 @@ export async function indexLocalQuestionImages(
   return makeStats();
 }
 
+function computeOcrTextSimilarity(
+  queryOcrNorm: string,
+  queryOcrStems: string[],
+  candidateOcrNorm: string,
+  candidateOcrStems: Set<string>
+): number {
+  if (!queryOcrNorm || !candidateOcrNorm || queryOcrStems.length === 0 || candidateOcrStems.size === 0) {
+    return 0;
+  }
+
+  // Exact substring containment (very strong signal for cropped screenshots!)
+  const queryStemPhrase = queryOcrStems.join(' ');
+  const candStemPhrase = buildStemmedPhrase(candidateOcrNorm);
+  if (queryOcrNorm.length >= 10 && candidateOcrNorm.includes(queryOcrNorm)) {
+    return 96;
+  }
+  if (queryStemPhrase.length >= 10 && candStemPhrase.includes(queryStemPhrase)) {
+    return 92;
+  }
+
+  // Meaningful token overlap (ignore 1-char noise from OCR)
+  const meaningfulQuery = Array.from(new Set(queryOcrStems.filter((t) => t.length >= 2)));
+  if (meaningfulQuery.length === 0) return 0;
+
+  let hits = 0;
+  for (let i = 0; i < meaningfulQuery.length; i++) {
+    const tok = meaningfulQuery[i];
+    if (candidateOcrStems.has(tok) || (tok.length >= 3 && candStemPhrase.includes(tok))) {
+      hits += 1;
+    }
+  }
+  if (hits === 0) return 0;
+
+  const queryCoverage = hits / meaningfulQuery.length;
+  const candCoverage = hits / Math.max(1, candidateOcrStems.size);
+
+  // Guard against weak single-word coincidences (e.g. only "أوجد" matching 100 questions)
+  if (hits === 1 && meaningfulQuery.length >= 3) {
+    return 0;
+  }
+
+  const blended = queryCoverage * 0.72 + candCoverage * 0.28;
+  return Math.max(0, Math.min(95, Math.round(blended * 100)));
+}
+
 export async function searchQuestionsByImageDataUrl(
   queryDataUrl: string,
   records: IndexedQuestionRecord[],
@@ -1910,6 +2045,7 @@ export async function searchQuestionsByImageDataUrl(
     sectionId?: string;
     examId?: string;
     queryOriginalUrl?: string;
+    queryOcrText?: string;
     topK?: number;
     minScore?: number;
   } = {}
@@ -1930,13 +2066,21 @@ export async function searchQuestionsByImageDataUrl(
     0
   );
 
+  const queryOcrNorm = options.queryOcrText ? normalizeArabicMathText(options.queryOcrText) : '';
+  const queryOcrStems = queryOcrNorm
+    ? tokenizeNormalized(queryOcrNorm).map(stripArabicDefiniteArticle)
+    : [];
+
   const queryRes = await computeFingerprintsForImageUrl(
     '__query__',
     queryDataUrl,
     true,
     options.queryOriginalUrl
   );
-  if (queryRes.status !== 'ok' || !queryRes.fingerprints || queryRes.fingerprints.length === 0) {
+  if (
+    (queryRes.status !== 'ok' || !queryRes.fingerprints || queryRes.fingerprints.length === 0) &&
+    !queryOcrNorm
+  ) {
     return {
       results: [],
       topDiagnosticResults: [],
@@ -1963,6 +2107,8 @@ export async function searchQuestionsByImageDataUrl(
   let bestDistance: number | null = null;
   const allScored: QuestionSearchResult[] = [];
 
+  const queryVariants = queryRes.status === 'ok' && queryRes.fingerprints ? queryRes.fingerprints : [];
+
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     if (!rec.imageUrl) continue;
@@ -1970,7 +2116,18 @@ export async function searchQuestionsByImageDataUrl(
     if (filterExamId && rec.examId !== filterExamId) continue;
 
     const fp = memoryFingerprintCache.get(rec.key);
-    if (!fp) {
+
+    // Compute OCR fusion score against cached image OCR text (+ written questionText if present)
+    const combinedNormText = `${rec.normalizedOcr} ${rec.normalizedQuestion}`.trim();
+    const combinedStemSet = new Set<string>([
+      ...rec.ocrStemTokens,
+      ...rec.questionStemTokens,
+    ]);
+    const ocrMatchScore = queryOcrNorm
+      ? computeOcrTextSimilarity(queryOcrNorm, queryOcrStems, combinedNormText, combinedStemSet)
+      : 0;
+
+    if (!fp && ocrMatchScore < 42) {
       if (corsBlockedKeySet.has(rec.key)) {
         corsBlockedCount += 1;
       } else if (isExamImagePackUrl(rec.imageUrl)) {
@@ -1980,51 +2137,108 @@ export async function searchQuestionsByImageDataUrl(
     }
 
     comparedCount += 1;
-    const cmp = compareQueryVariantsToIndexed(queryRes.fingerprints, fp);
+
+    let visualScore = 0;
+    let dHashDist = 64;
+    let aHashDist = 64;
+    let vHashDist = 64;
+    let mse = 255 * 255;
+    let aspectSimilarity = 0;
+    let exactMatchMethod: 'sha256' | 'url' | 'pixel_mse' | undefined;
+
+    if (fp && queryVariants.length > 0) {
+      const cmp = compareQueryVariantsToIndexed(queryVariants, fp);
+      visualScore = cmp.score;
+      dHashDist = cmp.dHashDist;
+      aHashDist = cmp.aHashDist;
+      vHashDist = cmp.vHashDist;
+      mse = cmp.mse;
+      aspectSimilarity = cmp.aspectSimilarity;
+      exactMatchMethod = cmp.exactMatchMethod;
+    }
+
+    // Fuse visual score with OCR match when exact match isn't already 100%
+    let finalScore = visualScore;
+    let usedOcrBoost = false;
+    if (!exactMatchMethod && ocrMatchScore >= 42) {
+      if (fp && visualScore >= 40) {
+        finalScore = Math.max(visualScore, Math.round(visualScore * 0.52 + ocrMatchScore * 0.48));
+      } else {
+        // Strong cropped-screenshot rescue via OCR text match
+        finalScore = Math.max(visualScore, Math.round(ocrMatchScore * 0.9));
+      }
+      usedOcrBoost = true;
+    }
 
     if (
-      cmp.score > bestScore ||
-      (cmp.score === bestScore && (bestDistance === null || cmp.dHashDist < bestDistance))
+      finalScore > bestScore ||
+      (finalScore === bestScore && (bestDistance === null || dHashDist < bestDistance))
     ) {
-      bestScore = cmp.score;
-      bestDistance = cmp.dHashDist;
+      bestScore = finalScore;
+      bestDistance = dHashDist;
     }
 
     const meta = imageMatchLabelAndReason(
-      cmp.score,
-      cmp.dHashDist,
-      cmp.aHashDist,
-      cmp.mse,
-      cmp.exactMatchMethod
+      finalScore,
+      dHashDist,
+      aHashDist,
+      mse,
+      exactMatchMethod
     );
+
+    const reasonText =
+      usedOcrBoost && !exactMatchMethod
+        ? `${meta.reason} · تطابق نص OCR بنسبة ${ocrMatchScore}%`
+        : meta.reason;
+
+    const confidence: ImageMatchConfidence = exactMatchMethod
+      ? 'exact'
+      : finalScore >= 72
+      ? 'strong'
+      : finalScore >= minScore
+      ? 'possible'
+      : 'weak';
+
     allScored.push({
       record: rec,
-      score: cmp.score,
+      score: finalScore,
       rankScore:
-        (cmp.exactMatchMethod ? 100000 : 0) +
-        cmp.score * 100 +
-        Math.max(0, 1000 - Math.min(1000, Math.round(Math.sqrt(cmp.mse)))) +
-        (64 - cmp.dHashDist),
+        (exactMatchMethod ? 100000 : 0) +
+        finalScore * 100 +
+        ocrMatchScore * 12 +
+        Math.max(0, 1000 - Math.min(1000, Math.round(Math.sqrt(mse)))) +
+        (64 - dHashDist),
       matchType: 'image',
-      matchLabel: meta.label,
-      matchReason: meta.reason,
-      confidence: meta.confidence,
-      exactMatchMethod: cmp.exactMatchMethod,
-      hammingDistance: cmp.dHashDist,
-      aHashDistance: cmp.aHashDist,
-      vHashDistance: cmp.vHashDist,
-      mse: cmp.mse,
-      aspectSimilarity: cmp.aspectSimilarity,
-      isLowConfidence: !cmp.exactMatchMethod && cmp.score < minScore,
+      matchLabel: exactMatchMethod
+        ? 'تطابق مؤكد'
+        : usedOcrBoost && confidence !== 'weak'
+        ? confidence === 'strong'
+          ? 'تطابق بصري + نصي قوي'
+          : 'تطابق بصري + نصي محتمل'
+        : meta.label,
+      matchReason: reasonText,
+      ocrMatchScore: ocrMatchScore > 0 ? ocrMatchScore : undefined,
+      ocrSnippet: usedOcrBoost && rec.ocrText ? rec.ocrText.slice(0, 140) : undefined,
+      confidence,
+      exactMatchMethod,
+      hammingDistance: dHashDist,
+      aHashDistance: aHashDist,
+      vHashDistance: vHashDist,
+      mse,
+      aspectSimilarity,
+      isLowConfidence: !exactMatchMethod && finalScore < minScore,
     });
   }
 
-  // Exact match always #1; then strictly highest composite similarity, lowest MSE, lowest Hamming distance!
+  // Exact match always #1; then strictly highest fused similarity, OCR score, lowest MSE, lowest Hamming distance!
   allScored.sort((a, b) => {
     if (Boolean(b.exactMatchMethod) !== Boolean(a.exactMatchMethod)) {
       return b.exactMatchMethod ? 1 : -1;
     }
     if (b.score !== a.score) return b.score - a.score;
+    if ((b.ocrMatchScore ?? 0) !== (a.ocrMatchScore ?? 0)) {
+      return (b.ocrMatchScore ?? 0) - (a.ocrMatchScore ?? 0);
+    }
     if ((a.mse ?? 999999) !== (b.mse ?? 999999)) {
       return (a.mse ?? 999999) - (b.mse ?? 999999);
     }
