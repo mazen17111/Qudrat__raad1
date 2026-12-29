@@ -23,6 +23,7 @@ import {
   hydrateCatalogFromFirestoreCacheLocalOnly,
   IndexedQuestionRecord,
   indexLocalQuestionImages,
+  NO_IMAGE_MATCH_MESSAGE,
   NO_MATCH_MESSAGE,
   preloadVisualFingerprintsFromIdb,
   QuestionSearchResult,
@@ -49,6 +50,7 @@ const EMPTY_INDEX_STATS: VisualIndexStats = {
   totalMediaItems: 0,
   totalWithImages: 0,
   indexedImages: 0,
+  corsBlockedImages: 0,
   uncachedPacks: 0,
   failedImages: 0,
 };
@@ -105,6 +107,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   const [imageResults, setImageResults] = useState<QuestionSearchResult[]>([]);
   const [hasRunImageSearch, setHasRunImageSearch] = useState(false);
   const [imageNotice, setImageNotice] = useState<string>('');
+  const [imageBestScore, setImageBestScore] = useState<number>(0);
+  const [imageBestDistance, setImageBestDistance] = useState<number | null>(null);
 
   // Local visual index state (100% client-side, 0 Firestore server reads)
   const [indexStats, setIndexStats] = useState<VisualIndexStats>(EMPTY_INDEX_STATS);
@@ -200,6 +204,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               totalMediaItems: p.totalMediaItems,
               totalWithImages: p.totalWithImages,
               indexedImages: p.indexedImages,
+              corsBlockedImages: p.corsBlockedImages,
               uncachedPacks: p.uncachedPacks,
               failedImages: p.failedImages,
             });
@@ -273,14 +278,20 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         }
         const res = await searchQuestionsByImageDataUrl(dataUrl, targetRecords, {
           sectionId: selectedSectionId,
-          topK: 5,
+          topK: 12,
         });
         setImageResults(res.results);
+        setImageBestScore(res.bestScore);
+        setImageBestDistance(res.bestDistance);
         setHasRunImageSearch(true);
         if (res.comparedCount === 0) {
           if (selectedSectionId !== 'all') {
             setImageNotice(
               'لا توجد صور مفهرسة محلياً في هذا القسم حالياً. جرّب اختيار «جميع الأقسام» أو افتح اختبارات القسم مرة واحدة.'
+            );
+          } else if (res.corsBlockedCount > 0) {
+            setImageNotice(
+              `تعذّر قراءة ${res.corsBlockedCount} صورة بسبب CORS، لذلك لم تتوفر صور كافية للمقارنة في المتصفح.`
             );
           } else if (res.uncachedPacks > 0) {
             setImageNotice(
@@ -291,9 +302,17 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               'تعذّر قراءة بصمة الصورة المرفوعة أو لا توجد صور محلية جاهزة للمقارنة. اضغط «تحديث الفهرس» ثم أعد المحاولة.'
             );
           }
+        } else if (res.results.length === 0) {
+          setImageNotice(
+            `اكتملت مقارنة ${res.comparedCount} صورة ولم توجد مطابقة واضحة (أعلى تشابه فعلي: ${res.bestScore}%${
+              res.bestDistance !== null ? ` — أقل مسافة dHash: ${res.bestDistance}/64` : ''
+            }).`
+          );
         }
       } catch {
         setImageResults([]);
+        setImageBestScore(0);
+        setImageBestDistance(null);
         setHasRunImageSearch(true);
         setImageNotice('تعذّر تحليل الصورة المرفوعة، جرّب اختيار صورة أخرى بصيغة PNG أو JPG.');
       } finally {
@@ -383,6 +402,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     setQueryImageUrl(null);
     setQueryImageName('');
     setImageResults([]);
+    setImageBestScore(0);
+    setImageBestDistance(null);
     setHasRunImageSearch(false);
     setImageNotice('');
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -474,10 +495,30 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         >
           <div className="space-y-0.5 min-w-0">
             <p className={`text-sm font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
-              تم فهرسة{' '}
-              <span className={`tabular-nums ${goldText}`}>{liveQuestionCount}</span> سؤال و{' '}
-              <span className={`tabular-nums ${goldText}`}>{indexStats.indexedImages}</span> صورة من
-              المنصة
+              تمت فهرسة{' '}
+              <span className={`tabular-nums ${goldText}`}>{liveQuestionCount}</span> سؤال
+              <span aria-hidden="true" className="mx-1.5 opacity-40">
+                ·
+              </span>
+              تمت فهرسة{' '}
+              <span className={`tabular-nums ${goldText}`}>{indexStats.indexedImages}</span> صورة
+              فعلياً
+              <span aria-hidden="true" className="mx-1.5 opacity-40">
+                /
+              </span>
+              تعذّر قراءة{' '}
+              <span
+                className={`tabular-nums ${
+                  indexStats.corsBlockedImages > 0
+                    ? isDarkMode
+                      ? 'text-amber-400'
+                      : 'text-amber-700'
+                    : goldText
+                }`}
+              >
+                {indexStats.corsBlockedImages}
+              </span>{' '}
+              صورة بسبب CORS
             </p>
             <p className={`text-[11px] font-semibold tabular-nums ${mutedCopy}`}>
               {liveExamCount} اختبار
@@ -495,6 +536,14 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                     ·
                   </span>
                   <span>{indexStats.uncachedPacks} حزمة صور لم تُحفظ محلياً بعد</span>
+                </>
+              )}
+              {indexStats.failedImages > 0 && (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 opacity-50">
+                    ·
+                  </span>
+                  <span>{indexStats.failedImages} صورة تالفة أو فارغة</span>
                 </>
               )}
             </p>
@@ -716,7 +765,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                     ارفع صورة السؤال أو الصقها مباشرة
                   </h4>
                   <p className={`text-xs leading-relaxed ${mutedCopy}`}>
-                    اسحب الصورة هنا أو اضغط Ctrl+V للصق لقطة شاشة. يعرض البحث أعلى 5 نتائج مطابقة مرتبة بنسبة التشابه.
+                    اسحب الصورة هنا أو اضغط Ctrl+V للصق لقطة شاشة. تُعرض فقط النتائج ذات التشابه البصري الحقيقي مرتبةً من أقل مسافة فرق إلى الأعلى.
                   </p>
                 </div>
 
@@ -779,8 +828,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                         ? 'جاري مقارنة الصورة بصور المنصة المفهرسة...'
                         : hasRunImageSearch
                         ? imageResults.length > 0
-                          ? `أقرب ${imageResults.length} نتائج مطابقة لصورتك`
-                          : 'لا توجد صور مفهرسة جاهزة للمقارنة حالياً'
+                          ? `تم العثور على ${imageResults.length} صورة مطابقة`
+                          : 'لا توجد صورة مطابقة بوضوح'
                         : 'الصورة جاهزة للمطابقة'}
                     </div>
                     <p className={`text-xs truncate ${mutedCopy}`}>
@@ -949,7 +998,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                       </p>
                     )}
 
-                    {/* Match Score Row (dual-coded: text label + numeric percent + subtle bar) */}
+                    {/* Match Score & Reason Row */}
                     <div className="pt-1 space-y-1.5">
                       <div className="flex items-center justify-between text-xs font-bold">
                         <span className={goldText}>{matchLabel}</span>
@@ -963,6 +1012,9 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                           style={{ width: `${Math.max(8, Math.min(100, score))}%` }}
                         />
                       </div>
+                      <p className={`text-[11px] font-semibold leading-snug ${mutedCopy}`}>
+                        سبب التطابق: {res.matchReason}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -1034,8 +1086,14 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
             <Search className="w-5 h-5" />
           </div>
           <p className={`text-sm sm:text-base font-bold max-w-xl mx-auto leading-relaxed ${isDarkMode ? 'text-[#F4EFE6]' : 'text-stone-900'}`}>
-            {NO_MATCH_MESSAGE}
+            {activeTab === 'image' ? NO_IMAGE_MATCH_MESSAGE : NO_MATCH_MESSAGE}
           </p>
+          {activeTab === 'image' && imageBestScore > 0 && (
+            <p className={`text-xs font-semibold tabular-nums ${mutedCopy}`}>
+              أعلى تشابه فعلي تم قياسه: {imageBestScore}%
+              {imageBestDistance !== null ? ` · أقل مسافة فرق dHash: ${imageBestDistance}/64` : ''}
+            </p>
+          )}
         </section>
       )}
 

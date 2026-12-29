@@ -430,6 +430,14 @@ export async function getCachedExamImageUrlLocalOnly(rawUrl?: string | null): Pr
       return memHit[parsed.index];
     }
 
+    const lsHit = loadPackFromLocalStorage(parsed.packId);
+    if (lsHit && lsHit.length > 0) {
+      memoryPackCache.set(parsed.packId, lsHit);
+      const slot = lsHit[parsed.index];
+      if (slot && isValidImageSource(slot)) return slot;
+      return null;
+    }
+
     const cacheStorageHit = await loadPackFromCacheStorage(parsed.packId);
     if (cacheStorageHit && cacheStorageHit.length > 0) {
       memoryPackCache.set(parsed.packId, cacheStorageHit);

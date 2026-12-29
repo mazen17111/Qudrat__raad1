@@ -42,30 +42,48 @@ export interface IndexedQuestionRecord {
   normalizedResource: string;
   normalizedOptions: string;
   normalizedExplanation: string;
-  normalizedComposite: string;
-  stemComposite: string;
-  compactComposite: string;
-  tokens: Set<string>;
-  stemTokens: Set<string>;
+  normalizedDesc: string;
+  stemQuestion: string;
+  stemTitle: string;
+  stemOptions: string;
+  stemExplanation: string;
+  stemResource: string;
+  stemSection: string;
+  stemDesc: string;
+  questionTokens: Set<string>;
+  questionStemTokens: Set<string>;
+  titleTokens: Set<string>;
+  titleStemTokens: Set<string>;
+  optionsTokens: Set<string>;
+  optionsStemTokens: Set<string>;
+  explanationTokens: Set<string>;
+  explanationStemTokens: Set<string>;
+  resourceTokens: Set<string>;
+  resourceStemTokens: Set<string>;
+  sectionTokens: Set<string>;
+  sectionStemTokens: Set<string>;
+  allTokens: Set<string>;
+  allStemTokens: Set<string>;
 }
 
 export interface QuestionSearchResult {
   record: IndexedQuestionRecord;
-  score: number; // 0..100
+  score: number; // 0..100 display percentage
+  rankScore: number; // Uncapped internal ranking weight
   matchType: 'text' | 'image';
   matchLabel: string;
+  matchReason: string;
+  hammingDistance?: number; // Lower is better (0..64 for dHash)
 }
 
 export interface VisualFingerprint {
   key: string;
   urlKey: string;
-  dHash: string;
-  vHash: string;
-  aHash: string;
-  histogram: number[]; // 16-bin luminance histogram (0..100 normalized ints)
+  dHash: string; // 64-bit hex (9x8 horizontal gradient on normalized 64x64 grayscale)
+  vHash: string; // 64-bit hex (8x9 vertical gradient on normalized 64x64 grayscale)
+  aHash: string; // 64-bit hex (8x8 mean-relative hash on normalized 64x64 grayscale)
   grid: number[]; // 16x16 = 256 zero-mean scaled ints (-127..127)
   aspectRatio: number;
-  avgLum: number;
   updatedAt: number;
 }
 
@@ -76,6 +94,7 @@ export interface VisualIndexStats {
   totalMediaItems: number;
   totalWithImages: number;
   indexedImages: number;
+  corsBlockedImages: number;
   uncachedPacks: number;
   failedImages: number;
 }
@@ -87,13 +106,22 @@ export interface UnifiedLocalCatalog {
 }
 
 export const NO_MATCH_MESSAGE =
-  'لم يتم العثور على سؤال مطابق تماماً في صور المنصة، جرّب قص الصورة على السؤال فقط أو البحث بكلمة مفتاحية أقصر';
+  'لم يتم العثور على نتيجة مطابقة فعلياً لبحثك. جرّب كلمة مفتاحية أقصر أو اسم الاختبار/القسم.';
 
-const VISUAL_IDB_NAME = 'raad_question_visual_index_v2';
+export const NO_IMAGE_MATCH_MESSAGE =
+  'لم يتم العثور على صورة مطابقة بوضوح في صور المنصة المفهرسة. جرّب قص الصورة على السؤال فقط أو البحث بالكتابة.';
+
+// v3 forces rebuild after switching to standardized 64x64 contrast-normalized grayscale pipeline (no noisy histogram)
+const VISUAL_IDB_NAME = 'raad_question_visual_index_v3';
 const VISUAL_IDB_STORE = 'fingerprints';
 const VISUAL_IDB_VERSION = 1;
 
+// Minimum real visual similarity % required to display an image match (never pad with weak/random images)
+const MIN_IMAGE_MATCH_SCORE = 55;
+
 const memoryFingerprintCache = new Map<string, VisualFingerprint>();
+const corsBlockedKeySet = new Set<string>();
+const failedKeySet = new Set<string>();
 let visualIdbPromise: Promise<IDBDatabase | null> | null = null;
 let visualIdbLoaded = false;
 
@@ -159,10 +187,6 @@ export function normalizeArabicMathText(input: unknown): string {
   return s.toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-function compactMathString(normalized: string): string {
-  return normalized.replace(/\s+/g, '');
-}
-
 function stripArabicDefiniteArticle(token: string): string {
   if (token.length >= 4 && token.startsWith('ال')) {
     return token.slice(2);
@@ -187,26 +211,12 @@ function tokenizeNormalized(normalized: string): string[] {
     .filter((t) => t.length >= 1);
 }
 
-function buildCharBigrams(str: string): Set<string> {
-  const compact = compactMathString(str);
-  const out = new Set<string>();
-  if (compact.length < 2) {
-    if (compact.length === 1) out.add(compact);
-    return out;
-  }
-  for (let i = 0; i < compact.length - 1; i++) {
-    out.add(compact.slice(i, i + 2));
-  }
-  return out;
-}
-
-function diceSimilarity(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) return 0;
-  let overlap = 0;
-  a.forEach((gram) => {
-    if (b.has(gram)) overlap += 1;
-  });
-  return (2 * overlap) / (a.size + b.size);
+function makeTokenSets(normalized: string): { raw: Set<string>; stem: Set<string> } {
+  const toks = tokenizeNormalized(normalized);
+  return {
+    raw: new Set(toks),
+    stem: new Set(toks.map(stripArabicDefiniteArticle)),
+  };
 }
 
 function extractLeadingExamNumber(title: string): number | null {
@@ -241,7 +251,6 @@ function mergeEntitiesById<T extends { id?: string }>(lists: T[][]): T[] {
       if (!existing) {
         map.set(item.id, item);
       } else {
-        // Prefer whichever version has richer questions/image metadata
         const prevAny = existing as unknown as ContentItem;
         const nextAny = item as unknown as ContentItem;
         const prevQCount = Array.isArray(prevAny.questions) ? prevAny.questions.length : 0;
@@ -293,7 +302,6 @@ export function loadMergedLocalCatalogData(input?: {
     input?.contentItems || [],
   ]);
 
-  // Normalize exam question lists safely so alternate image field names are captured
   const contentItems = rawItems.map((item) => {
     if (item && item.type === 'exam' && item.questions) {
       const normalizedQs = normalizeExamQuestionsList(item.questions);
@@ -309,7 +317,6 @@ export function loadMergedLocalCatalogData(input?: {
 
 /**
  * Reads Firestore's offline IndexedDB persistence cache strictly locally (0 network / 0 server reads).
- * Merges anything found into the returned catalog snapshot without touching Firestore quota.
  */
 export async function hydrateCatalogFromFirestoreCacheLocalOnly(): Promise<UnifiedLocalCatalog | null> {
   try {
@@ -349,6 +356,109 @@ export async function hydrateCatalogFromFirestoreCacheLocalOnly(): Promise<Unifi
   }
 }
 
+function createIndexedRecord(params: {
+  key: string;
+  kind: SearchItemKind;
+  exam: ContentItem;
+  examTitle: string;
+  examNumber: number | null;
+  questionIndex: number;
+  questionNumber: number;
+  question: ExamQuestion | null;
+  questionText: string;
+  optionsText: string;
+  explanationText: string;
+  descText: string;
+  sectionId: string;
+  sectionTitle: string;
+  resourceId: string;
+  resourceTitle: string;
+  imageUrl: string;
+}): IndexedQuestionRecord {
+  const normalizedQuestion = normalizeArabicMathText(params.questionText);
+  const normalizedTitle = normalizeArabicMathText(params.examTitle);
+  const normalizedOptions = normalizeArabicMathText(params.optionsText);
+  const normalizedExplanation = normalizeArabicMathText(params.explanationText);
+  const normalizedResource = normalizeArabicMathText(params.resourceTitle);
+  const normalizedSection = normalizeArabicMathText(params.sectionTitle);
+  const normalizedDesc = normalizeArabicMathText(params.descText);
+
+  const qSets = makeTokenSets(normalizedQuestion);
+  const tSets = makeTokenSets(normalizedTitle);
+  const oSets = makeTokenSets(normalizedOptions);
+  const eSets = makeTokenSets(normalizedExplanation);
+  const rSets = makeTokenSets(normalizedResource);
+  const sSets = makeTokenSets(normalizedSection);
+  const dSets = makeTokenSets(normalizedDesc);
+
+  const allTokens = new Set<string>([
+    ...qSets.raw,
+    ...tSets.raw,
+    ...oSets.raw,
+    ...eSets.raw,
+    ...rSets.raw,
+    ...sSets.raw,
+    ...dSets.raw,
+  ]);
+  const allStemTokens = new Set<string>([
+    ...qSets.stem,
+    ...tSets.stem,
+    ...oSets.stem,
+    ...eSets.stem,
+    ...rSets.stem,
+    ...sSets.stem,
+    ...dSets.stem,
+  ]);
+
+  return {
+    key: params.key,
+    kind: params.kind,
+    exam: params.exam,
+    examId: params.exam.id,
+    examTitle: params.examTitle,
+    examNumber: params.examNumber,
+    questionIndex: params.questionIndex,
+    questionNumber: params.questionNumber,
+    question: params.question,
+    questionText: params.questionText,
+    optionsText: params.optionsText,
+    explanationText: params.explanationText,
+    sectionId: params.sectionId,
+    sectionTitle: params.sectionTitle,
+    resourceId: params.resourceId,
+    resourceTitle: params.resourceTitle,
+    imageUrl: params.imageUrl,
+    normalizedQuestion,
+    normalizedTitle,
+    normalizedSection,
+    normalizedResource,
+    normalizedOptions,
+    normalizedExplanation,
+    normalizedDesc,
+    stemQuestion: buildStemmedPhrase(normalizedQuestion),
+    stemTitle: buildStemmedPhrase(normalizedTitle),
+    stemOptions: buildStemmedPhrase(normalizedOptions),
+    stemExplanation: buildStemmedPhrase(normalizedExplanation),
+    stemResource: buildStemmedPhrase(normalizedResource),
+    stemSection: buildStemmedPhrase(normalizedSection),
+    stemDesc: buildStemmedPhrase(normalizedDesc),
+    questionTokens: qSets.raw,
+    questionStemTokens: qSets.stem,
+    titleTokens: tSets.raw,
+    titleStemTokens: tSets.stem,
+    optionsTokens: oSets.raw,
+    optionsStemTokens: oSets.stem,
+    explanationTokens: eSets.raw,
+    explanationStemTokens: eSets.stem,
+    resourceTokens: rSets.raw,
+    resourceStemTokens: rSets.stem,
+    sectionTokens: sSets.raw,
+    sectionStemTokens: sSets.stem,
+    allTokens,
+    allStemTokens,
+  };
+}
+
 export function buildLocalQuestionIndex(input?: {
   sections?: SectionItem[];
   resources?: ResourceItem[];
@@ -385,11 +495,7 @@ export function buildLocalQuestionIndex(input?: {
     const examTitle = item.title || 'عنصر بدون عنوان';
     const examNumber = extractLeadingExamNumber(examTitle);
     const sectionId = section?.id || resource?.sectionId || 'general';
-
-    const normalizedTitle = normalizeArabicMathText(examTitle);
-    const normalizedResource = normalizeArabicMathText(resourceTitle);
-    const normalizedSection = normalizeArabicMathText(sectionTitle);
-    const normalizedDesc = normalizeArabicMathText(item.description || '');
+    const descText = stripMarkupAndBase64(item.description || '');
 
     if (item.type === 'exam') {
       const qs = Array.isArray(item.questions) ? item.questions : [];
@@ -403,157 +509,125 @@ export function buildLocalQuestionIndex(input?: {
           const explanationText = stripMarkupAndBase64(q.explanation);
           const imageUrl = extractQuestionImageUrl(q);
 
-          const normalizedQuestion = normalizeArabicMathText(questionText);
-          const normalizedOptions = normalizeArabicMathText(optionsText);
-          const normalizedExplanation = normalizeArabicMathText(explanationText);
-          const normalizedComposite = [
-            normalizedQuestion,
-            normalizedTitle,
-            normalizedDesc,
-            normalizedResource,
-            normalizedSection,
-            normalizedOptions,
-            normalizedExplanation,
-            `سوال ${qIdx + 1}`,
-            `س${qIdx + 1}`,
-            examNumber ? `اختبار ${examNumber}` : '',
-          ]
-            .filter(Boolean)
-            .join(' ');
-
-          const rawTokens = tokenizeNormalized(normalizedComposite);
-          pushRecord({
-            key: `q::${item.id}::${qIdx}`,
-            kind: 'exam_question',
+          pushRecord(
+            createIndexedRecord({
+              key: `q::${item.id}::${qIdx}`,
+              kind: 'exam_question',
+              exam: item,
+              examTitle,
+              examNumber,
+              questionIndex: qIdx,
+              questionNumber: qIdx + 1,
+              question: q,
+              questionText,
+              optionsText,
+              explanationText,
+              descText,
+              sectionId,
+              sectionTitle,
+              resourceId: item.resourceId || 'general',
+              resourceTitle,
+              imageUrl,
+            })
+          );
+        });
+      } else {
+        pushRecord(
+          createIndexedRecord({
+            key: `exam::${item.id}`,
+            kind: 'exam',
             exam: item,
-            examId: item.id,
             examTitle,
             examNumber,
-            questionIndex: qIdx,
-            questionNumber: qIdx + 1,
-            question: q,
-            questionText,
-            optionsText,
-            explanationText,
+            questionIndex: 0,
+            questionNumber: 1,
+            question: null,
+            questionText: descText,
+            optionsText: '',
+            explanationText: '',
+            descText,
             sectionId,
             sectionTitle,
             resourceId: item.resourceId || 'general',
             resourceTitle,
-            imageUrl,
-            normalizedQuestion,
-            normalizedTitle,
-            normalizedSection,
-            normalizedResource,
-            normalizedOptions,
-            normalizedExplanation,
-            normalizedComposite,
-            stemComposite: buildStemmedPhrase(normalizedComposite),
-            compactComposite: compactMathString(normalizedComposite),
-            tokens: new Set<string>(rawTokens),
-            stemTokens: new Set<string>(rawTokens.map(stripArabicDefiniteArticle)),
-          });
-        });
-      } else {
-        // Still index exam record itself even if questions array isn't hydrated yet
-        const normalizedComposite = [
-          normalizedTitle,
-          normalizedDesc,
-          normalizedResource,
-          normalizedSection,
-          examNumber ? `اختبار ${examNumber}` : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        const rawTokens = tokenizeNormalized(normalizedComposite);
-        pushRecord({
-          key: `exam::${item.id}`,
-          kind: 'exam',
+            imageUrl: '',
+          })
+        );
+      }
+      return;
+    }
+
+    if (item.type === 'file' || item.type === 'video') {
+      pushRecord(
+        createIndexedRecord({
+          key: `${item.type}::${item.id}`,
+          kind: item.type,
           exam: item,
-          examId: item.id,
           examTitle,
           examNumber,
           questionIndex: 0,
           questionNumber: 1,
           question: null,
-          questionText: stripMarkupAndBase64(item.description || ''),
+          questionText: descText,
           optionsText: '',
           explanationText: '',
+          descText,
           sectionId,
           sectionTitle,
           resourceId: item.resourceId || 'general',
           resourceTitle,
           imageUrl: '',
-          normalizedQuestion: normalizedDesc,
-          normalizedTitle,
-          normalizedSection,
-          normalizedResource,
-          normalizedOptions: '',
-          normalizedExplanation: '',
-          normalizedComposite,
-          stemComposite: buildStemmedPhrase(normalizedComposite),
-          compactComposite: compactMathString(normalizedComposite),
-          tokens: new Set<string>(rawTokens),
-          stemTokens: new Set<string>(rawTokens.map(stripArabicDefiniteArticle)),
-        });
-      }
-      return;
-    }
-
-    // Index files and videos too so searching any title/section/resource finds everything
-    if (item.type === 'file' || item.type === 'video') {
-      const normalizedComposite = [
-        normalizedTitle,
-        normalizedDesc,
-        normalizedResource,
-        normalizedSection,
-        item.type === 'file' ? 'ملف pdf' : 'فيديو شرح',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      const rawTokens = tokenizeNormalized(normalizedComposite);
-      pushRecord({
-        key: `${item.type}::${item.id}`,
-        kind: item.type,
-        exam: item,
-        examId: item.id,
-        examTitle,
-        examNumber,
-        questionIndex: 0,
-        questionNumber: 1,
-        question: null,
-        questionText: stripMarkupAndBase64(item.description || ''),
-        optionsText: '',
-        explanationText: '',
-        sectionId,
-        sectionTitle,
-        resourceId: item.resourceId || 'general',
-        resourceTitle,
-        imageUrl: '',
-        normalizedQuestion: normalizedDesc,
-        normalizedTitle,
-        normalizedSection,
-        normalizedResource,
-        normalizedOptions: '',
-        normalizedExplanation: '',
-        normalizedComposite,
-        stemComposite: buildStemmedPhrase(normalizedComposite),
-        compactComposite: compactMathString(normalizedComposite),
-        tokens: new Set<string>(rawTokens),
-        stemTokens: new Set<string>(rawTokens.map(stripArabicDefiniteArticle)),
-      });
+        })
+      );
     }
   });
 
   return records;
 }
 
-// ================= 3. FLEXIBLE ARABIC + SUBSTRING + TOKEN TEXT SEARCH =================
+// ================= 3. STRICT PRECISION RANKED TEXT SEARCH =================
 
-function scoreMatchLabel(score: number): string {
-  if (score >= 82) return 'تطابق ممتاز';
-  if (score >= 60) return 'تطابق قوي';
-  if (score >= 38) return 'تطابق قريب';
-  return 'أقرب نتيجة';
+function phraseMatchesField(
+  normField: string,
+  stemField: string,
+  normQuery: string,
+  stemQuery: string
+): boolean {
+  if (!normField) return false;
+  if (normField.includes(normQuery)) return true;
+  if (stemQuery.length >= 2 && stemField.includes(stemQuery)) return true;
+  return false;
+}
+
+function tokenMatchesField(
+  normField: string,
+  stemField: string,
+  rawSet: Set<string>,
+  stemSet: Set<string>,
+  tok: string,
+  stem: string
+): 'exact' | 'prefix' | null {
+  if (!normField) return null;
+  if (rawSet.has(tok) || stemSet.has(stem)) return 'exact';
+  // Only allow substring/prefix matching for meaningful tokens (>= 2 chars)
+  if (stem.length >= 2) {
+    if (normField.includes(tok) || stemField.includes(stem)) {
+      return 'prefix';
+    }
+    for (const candidate of stemSet) {
+      if (candidate.startsWith(stem)) {
+        return 'prefix';
+      }
+    }
+  }
+  return null;
+}
+
+function formatMatchReasons(reasons: string[]): string {
+  const unique = Array.from(new Set(reasons.filter(Boolean)));
+  if (unique.length === 0) return 'مطابق في محتوى المنصة';
+  if (unique.length === 1) return `مطابق في ${unique[0]}`;
+  return `مطابق في ${unique[0]} و${unique[1]}`;
 }
 
 export function searchQuestionsByText(
@@ -569,17 +643,15 @@ export function searchQuestionsByText(
     options.sectionId && options.sectionId !== 'all' ? options.sectionId : null;
 
   const queryStemmed = buildStemmedPhrase(normalizedQuery);
-  const queryCompact = compactMathString(normalizedQuery);
   const queryTokens = tokenizeNormalized(normalizedQuery);
   const queryStemTokens = queryTokens.map(stripArabicDefiniteArticle);
-  const queryBigrams = buildCharBigrams(queryStemmed || normalizedQuery);
 
-  const explicitQNumMatch = /(?:سوال|س)\s*(\d{1,4})\b/.exec(normalizedQuery);
+  const explicitQNumMatch = /^(?:سوال|س)\s*(\d{1,4})$/.exec(normalizedQuery);
   const explicitQNum = explicitQNumMatch ? Number(explicitQNumMatch[1]) : null;
-  const explicitExamNumMatch = /(?:اختبار|رقم|نموذج)\s*(\d{1,4})\b/.exec(normalizedQuery);
+  const explicitExamNumMatch = /^(?:اختبار|رقم|نموذج)\s*(\d{1,4})$/.exec(normalizedQuery);
   const explicitExamNum = explicitExamNumMatch ? Number(explicitExamNumMatch[1]) : null;
-  const isPureNumberQuery = /^\d{1,4}$/.test(queryCompact);
-  const pureNumberVal = isPureNumberQuery ? Number(queryCompact) : null;
+  const isPureNumberQuery = /^\d{1,4}$/.test(normalizedQuery);
+  const pureNumberVal = isPureNumberQuery ? Number(normalizedQuery) : null;
 
   const results: QuestionSearchResult[] = [];
 
@@ -587,114 +659,216 @@ export function searchQuestionsByText(
     const rec = records[i];
     if (filterSectionId && rec.sectionId !== filterSectionId) continue;
 
-    let rawScore = 0;
-    const isExamItem = rec.kind === 'exam_question' || rec.kind === 'exam';
+    const isExamKind = rec.kind === 'exam_question' || rec.kind === 'exam';
+    const titleFieldLabel =
+      rec.kind === 'file'
+        ? 'عنوان الملف'
+        : rec.kind === 'video'
+        ? 'عنوان الفيديو'
+        : 'عنوان الاختبار';
 
-    // Layer A: Exact / stemmed substring match across ALL fields (never misses partials!)
-    if (rec.normalizedQuestion && rec.normalizedQuestion.includes(normalizedQuery)) {
-      rawScore += 62;
-    } else if (
-      queryStemmed.length >= 2 &&
-      rec.stemComposite.includes(queryStemmed)
-    ) {
-      rawScore += 44;
-    } else if (
-      queryCompact.length >= 2 &&
-      rec.compactComposite.includes(queryCompact)
-    ) {
-      rawScore += 42;
-    }
+    let rankScore = 0;
+    const reasons: string[] = [];
 
-    if (rec.normalizedTitle.includes(normalizedQuery) || (queryStemmed.length >= 2 && buildStemmedPhrase(rec.normalizedTitle).includes(queryStemmed))) {
-      rawScore += 52;
+    // -------- PRIORITY 1 (+1000): Exact full phrase in question text / exam title / exact number --------
+    let exactPhraseInPrimary = false;
+    if (phraseMatchesField(rec.normalizedQuestion, rec.stemQuestion, normalizedQuery, queryStemmed)) {
+      rankScore += 1000;
+      reasons.push(rec.kind === 'exam_question' ? 'نص السؤال' : 'الوصف');
+      exactPhraseInPrimary = true;
     }
-    if (rec.normalizedResource.includes(normalizedQuery) || (queryStemmed.length >= 2 && buildStemmedPhrase(rec.normalizedResource).includes(queryStemmed))) {
-      rawScore += 42;
-    }
-    if (rec.normalizedSection.includes(normalizedQuery) || (queryStemmed.length >= 2 && buildStemmedPhrase(rec.normalizedSection).includes(queryStemmed))) {
-      rawScore += 36;
-    }
-    if (rec.normalizedOptions && rec.normalizedOptions.includes(normalizedQuery)) {
-      rawScore += 38;
-    }
-    if (rec.normalizedExplanation && rec.normalizedExplanation.includes(normalizedQuery)) {
-      rawScore += 24;
+    if (phraseMatchesField(rec.normalizedTitle, rec.stemTitle, normalizedQuery, queryStemmed)) {
+      rankScore += 1000;
+      reasons.push(titleFieldLabel);
+      exactPhraseInPrimary = true;
     }
 
-    // Layer B: Flexible token & substring-per-token matching (strips leading "ال")
-    if (queryTokens.length > 0) {
-      let matchedTokens = 0;
-      for (let tIdx = 0; tIdx < queryTokens.length; tIdx++) {
-        const tok = queryTokens[tIdx];
-        const stem = queryStemTokens[tIdx];
-        const hasExact = rec.tokens.has(tok) || rec.stemTokens.has(stem);
-        if (hasExact) {
-          matchedTokens += 1;
-          continue;
+    if (explicitQNum !== null && rec.kind === 'exam_question' && rec.questionNumber === explicitQNum) {
+      rankScore += 1000;
+      reasons.push('رقم السؤال');
+      exactPhraseInPrimary = true;
+    }
+    if (explicitExamNum !== null && isExamKind && rec.examNumber === explicitExamNum) {
+      rankScore += 1000;
+      reasons.push('رقم الاختبار');
+      exactPhraseInPrimary = true;
+    }
+    if (isPureNumberQuery && pureNumberVal !== null && isExamKind) {
+      if (rec.kind === 'exam_question' && rec.questionNumber === pureNumberVal) {
+        rankScore += 1000;
+        reasons.push('رقم السؤال');
+        exactPhraseInPrimary = true;
+      } else if (rec.examNumber === pureNumberVal) {
+        rankScore += 950;
+        reasons.push('رقم الاختبار');
+        exactPhraseInPrimary = true;
+      }
+    }
+
+    // Exact phrase inside secondary fields
+    if (phraseMatchesField(rec.normalizedOptions, rec.stemOptions, normalizedQuery, queryStemmed)) {
+      rankScore += 420;
+      reasons.push('الخيارات');
+    }
+    if (phraseMatchesField(rec.normalizedExplanation, rec.stemExplanation, normalizedQuery, queryStemmed)) {
+      rankScore += 340;
+      reasons.push('الشرح');
+    }
+    if (phraseMatchesField(rec.normalizedResource, rec.stemResource, normalizedQuery, queryStemmed)) {
+      rankScore += 280;
+      reasons.push('اسم المصدر');
+    }
+    if (phraseMatchesField(rec.normalizedSection, rec.stemSection, normalizedQuery, queryStemmed)) {
+      rankScore += 240;
+      reasons.push('اسم القسم');
+    }
+
+    // -------- PRIORITY 2 (+500) & PRIORITY 3 (Exact per-token match — NO random/bigram fallback) --------
+    let matchedTokenCount = 0;
+    let matchedInPrimaryCount = 0;
+    let meaningfulTokenHit = false;
+
+    for (let tIdx = 0; tIdx < queryTokens.length; tIdx++) {
+      const tok = queryTokens[tIdx];
+      const stem = queryStemTokens[tIdx];
+      if (!tok) continue;
+
+      const hitQ = tokenMatchesField(
+        rec.normalizedQuestion,
+        rec.stemQuestion,
+        rec.questionTokens,
+        rec.questionStemTokens,
+        tok,
+        stem
+      );
+      const hitT = tokenMatchesField(
+        rec.normalizedTitle,
+        rec.stemTitle,
+        rec.titleTokens,
+        rec.titleStemTokens,
+        tok,
+        stem
+      );
+      const hitO = tokenMatchesField(
+        rec.normalizedOptions,
+        rec.stemOptions,
+        rec.optionsTokens,
+        rec.optionsStemTokens,
+        tok,
+        stem
+      );
+      const hitE = tokenMatchesField(
+        rec.normalizedExplanation,
+        rec.stemExplanation,
+        rec.explanationTokens,
+        rec.explanationStemTokens,
+        tok,
+        stem
+      );
+      const hitR = tokenMatchesField(
+        rec.normalizedResource,
+        rec.stemResource,
+        rec.resourceTokens,
+        rec.resourceStemTokens,
+        tok,
+        stem
+      );
+      const hitS = tokenMatchesField(
+        rec.normalizedSection,
+        rec.stemSection,
+        rec.sectionTokens,
+        rec.sectionStemTokens,
+        tok,
+        stem
+      );
+
+      if (hitQ || hitT || hitO || hitE || hitR || hitS) {
+        matchedTokenCount += 1;
+        if (stem.length >= 2 || queryTokens.length === 1) {
+          meaningfulTokenHit = true;
         }
-        if (stem.length >= 2) {
-          if (rec.normalizedComposite.includes(stem) || rec.stemComposite.includes(stem)) {
-            matchedTokens += 0.85;
-            continue;
-          }
-          let prefixHit = false;
-          for (const candidate of rec.stemTokens) {
-            if (candidate.startsWith(stem) || (candidate.length >= 3 && stem.includes(candidate))) {
-              prefixHit = true;
-              break;
-            }
-          }
-          if (prefixHit) matchedTokens += 0.72;
+        if (hitQ) {
+          matchedInPrimaryCount += 1;
+          rankScore += hitQ === 'exact' ? 120 : 85;
+          reasons.push(rec.kind === 'exam_question' ? 'نص السؤال' : 'الوصف');
+        }
+        if (hitT) {
+          matchedInPrimaryCount += 1;
+          rankScore += hitT === 'exact' ? 120 : 85;
+          reasons.push(titleFieldLabel);
+        }
+        if (hitO) {
+          rankScore += hitO === 'exact' ? 75 : 50;
+          reasons.push('الخيارات');
+        }
+        if (hitE) {
+          rankScore += hitE === 'exact' ? 65 : 40;
+          reasons.push('الشرح');
+        }
+        if (hitR) {
+          rankScore += hitR === 'exact' ? 45 : 30;
+          reasons.push('اسم المصدر');
+        }
+        if (hitS) {
+          rankScore += hitS === 'exact' ? 40 : 25;
+          reasons.push('اسم القسم');
         }
       }
-      if (matchedTokens > 0) {
-        const coverage = matchedTokens / queryTokens.length;
-        rawScore += coverage * 36;
-        if (coverage >= 0.99 && queryTokens.length >= 2) {
-          rawScore += 14;
-        }
+    }
+
+    const allTokensMatched =
+      queryTokens.length >= 2 && matchedTokenCount === queryTokens.length;
+
+    if (allTokensMatched) {
+      rankScore += 500;
+      if (matchedInPrimaryCount >= queryTokens.length) {
+        rankScore += 250;
       }
     }
 
-    // Layer C: Explicit question/exam number boost
-    if (isExamItem && explicitQNum !== null && rec.questionNumber === explicitQNum) {
-      rawScore += 42;
-    }
-    if (isExamItem && explicitExamNum !== null && rec.examNumber === explicitExamNum) {
-      rawScore += 42;
-    }
-    if (isPureNumberQuery && pureNumberVal !== null && isExamItem) {
-      if (rec.questionNumber === pureNumberVal || rec.examNumber === pureNumberVal) {
-        rawScore += 76;
-      }
+    // Strict relevance gate: NEVER return an item that does not actually contain the searched word(s)
+    const hasValidMatch =
+      exactPhraseInPrimary ||
+      allTokensMatched ||
+      (rankScore > 0 && meaningfulTokenHit);
+
+    if (!hasValidMatch) continue;
+
+    // Slight tie-breaker so questions with exact phrase/image sit cleanly at the top
+    if (rec.kind === 'exam_question' && rec.imageUrl) {
+      rankScore += 2;
     }
 
-    // Layer D: Character bigram similarity (typo tolerance — catches close spellings!)
-    if (queryCompact.length >= 2 && rawScore < 45) {
-      const dice = diceSimilarity(queryBigrams, buildCharBigrams(rec.stemComposite || rec.normalizedComposite));
-      if (dice >= 0.14) {
-        rawScore += dice * 40;
-      }
+    // Calibrated display percentage reflecting true match tier
+    let displayScore: number;
+    let matchLabel: string;
+    if (exactPhraseInPrimary) {
+      displayScore = 100;
+      matchLabel = 'تطابق كامل';
+    } else if (allTokensMatched) {
+      displayScore = matchedInPrimaryCount >= queryTokens.length ? 95 : 88;
+      matchLabel = 'تطابق جميع الكلمات';
+    } else if (rankScore >= 240) {
+      displayScore = Math.min(84, Math.round(62 + (matchedTokenCount / Math.max(1, queryTokens.length)) * 22));
+      matchLabel = 'تطابق قوي';
+    } else {
+      displayScore = Math.min(72, Math.max(35, Math.round(30 + (matchedTokenCount / Math.max(1, queryTokens.length)) * 42)));
+      matchLabel = 'تطابق جزئي دقيق';
     }
 
-    // Slight boost for actual questions with images when scores are close
-    if (rawScore > 0 && rec.kind === 'exam_question' && rec.imageUrl) {
-      rawScore += 4;
-    }
-
-    const calibrated = Math.min(99, Math.round(rawScore));
-    if (calibrated >= 1) {
-      results.push({
-        record: rec,
-        score: calibrated,
-        matchType: 'text',
-        matchLabel: scoreMatchLabel(calibrated),
-      });
-    }
+    results.push({
+      record: rec,
+      score: displayScore,
+      rankScore,
+      matchType: 'text',
+      matchLabel,
+      matchReason: formatMatchReasons(reasons),
+    });
   }
 
+  // Sort strictly highest rankScore first (uncapped!)
   results.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
+    if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
     if ((b.record.kind === 'exam_question') !== (a.record.kind === 'exam_question')) {
       return b.record.kind === 'exam_question' ? 1 : -1;
     }
@@ -707,7 +881,7 @@ export function searchQuestionsByText(
   return results.slice(0, maxResults);
 }
 
-// ================= 4. LOCAL VISUAL FINGERPRINTING (dHash + vHash + aHash + Histogram + Grid) =================
+// ================= 4. STANDARDIZED GRAYSCALE VISUAL FINGERPRINTING =================
 
 function openVisualIdb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -747,7 +921,7 @@ export async function preloadVisualFingerprintsFromIdb(): Promise<Map<string, Vi
       req.onsuccess = () => {
         const list = Array.isArray(req.result) ? req.result : [];
         list.forEach((fp: VisualFingerprint) => {
-          if (fp && fp.key && fp.dHash && Array.isArray(fp.grid) && Array.isArray(fp.histogram)) {
+          if (fp && fp.key && fp.dHash && fp.vHash && fp.aHash && Array.isArray(fp.grid)) {
             memoryFingerprintCache.set(fp.key, fp);
           }
         });
@@ -808,7 +982,7 @@ function loadImageElement(src: string, crossOrigin?: 'anonymous'): Promise<HTMLI
         if (settled) return;
         settled = true;
         resolve(null);
-      }, 6000);
+      }, 6500);
       img.onload = () => {
         if (settled) return;
         settled = true;
@@ -841,9 +1015,13 @@ function bitsToHex(bits: number[]): string {
   return hex;
 }
 
-function hammingSimilarity(hexA: string, hexB: string): number {
+/**
+ * Exact Hamming distance between two equal-length hex bit strings.
+ * Lower distance = CLOSER match (0 means identical!).
+ */
+export function hammingDistance(hexA: string, hexB: string): number {
   const len = Math.min(hexA.length, hexB.length);
-  if (len === 0) return 0;
+  if (len === 0) return 64;
   let dist = 0;
   for (let i = 0; i < len; i++) {
     let x = parseInt(hexA[i], 16) ^ parseInt(hexB[i], 16);
@@ -852,7 +1030,18 @@ function hammingSimilarity(hexA: string, hexB: string): number {
       x >>= 1;
     }
   }
-  return 1 - dist / (len * 4);
+  return dist;
+}
+
+function hammingSimilarityFromHex(hexA: string, hexB: string): { distance: number; similarity: number } {
+  const len = Math.min(hexA.length, hexB.length);
+  if (len === 0) return { distance: 64, similarity: 0 };
+  const distance = hammingDistance(hexA, hexB);
+  const totalBits = len * 4;
+  return {
+    distance,
+    similarity: Math.max(0, Math.min(1, 1 - distance / totalBits)),
+  };
 }
 
 function cosineSimilarity(a: number[], b: number[]): number {
@@ -867,18 +1056,9 @@ function cosineSimilarity(a: number[], b: number[]): number {
     normB += b[i] * b[i];
   }
   if (normA <= 0 || normB <= 0) return 0;
-  const sim = dot / (Math.sqrt(normA) * Math.sqrt(normB));
-  return Math.max(0, Math.min(1, (sim + 0.2) / 1.2));
-}
-
-function histogramIntersection(a: number[], b: number[]): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0) return 0;
-  let sumMin = 0;
-  for (let i = 0; i < len; i++) {
-    sumMin += Math.min(a[i], b[i]);
-  }
-  return Math.max(0, Math.min(1, sumMin / 100));
+  const rawCos = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  // Clamp negative correlations to 0 so dissimilar images never get inflated scores
+  return Math.max(0, Math.min(1, rawCos));
 }
 
 interface CropRect {
@@ -886,6 +1066,21 @@ interface CropRect {
   sy: number;
   sw: number;
   sh: number;
+}
+
+function isCanvasReadable(img: HTMLImageElement): boolean {
+  try {
+    const c = document.createElement('canvas');
+    c.width = 4;
+    c.height = 4;
+    const ctx = c.getContext('2d');
+    if (!ctx) return false;
+    ctx.drawImage(img, 0, 0, 4, 4);
+    ctx.getImageData(0, 0, 4, 4);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function detectTrimmedBounds(img: HTMLImageElement): CropRect {
@@ -918,7 +1113,7 @@ function detectTrimmedBounds(img: HTMLImageElement): CropRect {
     let maxX = -1;
     let minY = probeH;
     let maxY = -1;
-    const threshold = 22;
+    const threshold = 24;
 
     for (let y = 0; y < probeH; y++) {
       for (let x = 0; x < probeW; x++) {
@@ -954,32 +1149,82 @@ function detectTrimmedBounds(img: HTMLImageElement): CropRect {
   }
 }
 
-function sampleGrayscale(
+/**
+ * Converts any image + crop rect into a standardized 64x64 grayscale Float32Array
+ * with robust percentile contrast/lighting normalization (0..255).
+ * Returns null if the image appears blank/flat (e.g., empty frame or failed decode).
+ */
+function toNormalizedGray64(
   img: HTMLImageElement,
   rect: CropRect,
-  width: number,
-  height: number,
   invert: boolean
-): { values: number[]; avgLum: number } {
+): Float32Array | null {
+  const size = 64;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return { values: new Array(width * height).fill(128), avgLum: 128 };
+  if (!ctx) return null;
 
-  ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, width, height);
-  const data = ctx.getImageData(0, 0, width, height).data;
-  const values: number[] = [];
-  let sum = 0;
+  // Fill with white before draw so transparent PNGs never turn pure black
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, size, size);
 
-  for (let i = 0; i < data.length; i += 4) {
-    let lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  const data = ctx.getImageData(0, 0, size, size).data;
+  const gray = new Float32Array(size * size);
+  const sorted = new Float32Array(size * size);
+
+  for (let i = 0; i < size * size; i++) {
+    const p = i * 4;
+    let lum = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
     if (invert) lum = 255 - lum;
-    values.push(lum);
-    sum += lum;
+    gray[i] = lum;
+    sorted[i] = lum;
   }
 
-  return { values, avgLum: values.length > 0 ? sum / values.length : 128 };
+  sorted.sort();
+  const lo = sorted[Math.floor(sorted.length * 0.02)];
+  const hi = sorted[Math.floor(sorted.length * 0.98)];
+  const span = hi - lo;
+
+  // Reject completely blank/uniform images so we never index empty canvases
+  if (span < 8) {
+    return null;
+  }
+
+  for (let i = 0; i < gray.length; i++) {
+    gray[i] = Math.max(0, Math.min(255, ((gray[i] - lo) / span) * 255));
+  }
+
+  return gray;
+}
+
+/**
+ * Area-average downsamples a standardized 64x64 grayscale image to (outW x outH).
+ */
+function areaDownsample(gray64: Float32Array, outW: number, outH: number): number[] {
+  const srcSize = 64;
+  const out = new Array<number>(outW * outH);
+  for (let y = 0; y < outH; y++) {
+    const y0 = Math.floor((y * srcSize) / outH);
+    const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * srcSize) / outH));
+    for (let x = 0; x < outW; x++) {
+      const x0 = Math.floor((x * srcSize) / outW);
+      const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * srcSize) / outW));
+      let sum = 0;
+      let count = 0;
+      for (let sy = y0; sy < y1; sy++) {
+        const rowOffset = sy * srcSize;
+        for (let sx = x0; sx < x1; sx++) {
+          sum += gray64[rowOffset + sx];
+          count += 1;
+        }
+      }
+      out[y * outW + x] = count > 0 ? sum / count : 0;
+    }
+  }
+  return out;
 }
 
 function computeSignatureFromRect(
@@ -988,9 +1233,12 @@ function computeSignatureFromRect(
   img: HTMLImageElement,
   rect: CropRect,
   invert: boolean
-): VisualFingerprint {
-  // 1. Horizontal gradient hash (dHash 9x8)
-  const dSample = sampleGrayscale(img, rect, 9, 8, invert).values;
+): VisualFingerprint | null {
+  const gray64 = toNormalizedGray64(img, rect, invert);
+  if (!gray64) return null;
+
+  // 1. Horizontal gradient hash (dHash 9x8 -> 64 bits)
+  const dSample = areaDownsample(gray64, 9, 8);
   const dBits: number[] = [];
   for (let y = 0; y < 8; y++) {
     for (let x = 0; x < 8; x++) {
@@ -998,8 +1246,8 @@ function computeSignatureFromRect(
     }
   }
 
-  // 2. Vertical gradient hash (vHash 8x9)
-  const vSample = sampleGrayscale(img, rect, 8, 9, invert).values;
+  // 2. Vertical gradient hash (vHash 8x9 -> 64 bits)
+  const vSample = areaDownsample(gray64, 8, 9);
   const vBits: number[] = [];
   for (let y = 0; y < 8; y++) {
     for (let x = 0; x < 8; x++) {
@@ -1007,31 +1255,22 @@ function computeSignatureFromRect(
     }
   }
 
-  // 3. Average hash (aHash 8x8)
-  const aSampleObj = sampleGrayscale(img, rect, 8, 8, invert);
-  const aBits = aSampleObj.values.map((v) => (v >= aSampleObj.avgLum ? 1 : 0));
+  // 3. Mean-relative average hash (aHash 8x8 -> 64 bits)
+  const aSample = areaDownsample(gray64, 8, 8);
+  const aMean = aSample.reduce((acc, v) => acc + v, 0) / aSample.length;
+  const aBits = aSample.map((v) => (v >= aMean ? 1 : 0));
 
-  // 4. 16-bin luminance histogram on standardized 32x32 thumbnail
-  const hSample = sampleGrayscale(img, rect, 32, 32, invert).values;
-  const bins = new Array(16).fill(0);
-  for (let i = 0; i < hSample.length; i++) {
-    const bIdx = Math.max(0, Math.min(15, Math.floor(hSample[i] / 16)));
-    bins[bIdx] += 1;
-  }
-  const hTotal = Math.max(1, hSample.length);
-  const histogram = bins.map((count) => Math.round((count / hTotal) * 100));
-
-  // 5. Normalized 16x16 intensity grid (zero-mean, scaled -127..127)
-  const gSampleObj = sampleGrayscale(img, rect, 16, 16, invert);
-  const mean = gSampleObj.avgLum;
+  // 4. Zero-mean normalized 16x16 intensity grid
+  const gSample = areaDownsample(gray64, 16, 16);
+  const gMean = gSample.reduce((acc, v) => acc + v, 0) / gSample.length;
   let variance = 0;
-  for (let i = 0; i < gSampleObj.values.length; i++) {
-    const diff = gSampleObj.values[i] - mean;
+  for (let i = 0; i < gSample.length; i++) {
+    const diff = gSample[i] - gMean;
     variance += diff * diff;
   }
-  const std = Math.sqrt(variance / gSampleObj.values.length) || 1;
-  const grid = gSampleObj.values.map((v) =>
-    Math.max(-127, Math.min(127, Math.round(((v - mean) / std) * 40)))
+  const std = Math.sqrt(variance / gSample.length) || 1;
+  const grid = gSample.map((v) =>
+    Math.max(-127, Math.min(127, Math.round(((v - gMean) / std) * 40)))
   );
 
   return {
@@ -1040,104 +1279,172 @@ function computeSignatureFromRect(
     dHash: bitsToHex(dBits),
     vHash: bitsToHex(vBits),
     aHash: bitsToHex(aBits),
-    histogram,
     grid,
     aspectRatio: rect.sw / Math.max(1, rect.sh),
-    avgLum: Math.round(gSampleObj.avgLum),
     updatedAt: Date.now(),
   };
 }
 
-function isCanvasReadable(img: HTMLImageElement): boolean {
-  try {
-    const c = document.createElement('canvas');
-    c.width = 2;
-    c.height = 2;
-    const ctx = c.getContext('2d');
-    if (!ctx) return false;
-    ctx.drawImage(img, 0, 0, 2, 2);
-    ctx.getImageData(0, 0, 2, 2);
-    return true;
-  } catch {
-    return false;
-  }
+type FingerprintComputeStatus = 'ok' | 'cors_blocked' | 'failed';
+
+interface FingerprintComputeResult {
+  status: FingerprintComputeStatus;
+  fingerprints: VisualFingerprint[] | null;
 }
 
 async function computeFingerprintsForImageUrl(
   key: string,
   src: string,
   includeVariants: boolean
-): Promise<VisualFingerprint[] | null> {
+): Promise<FingerprintComputeResult> {
   const isData = src.startsWith('data:image/');
+  const isBlob = src.startsWith('blob:');
   const isLocal = src.startsWith('/');
-  let img = await loadImageElement(src, isData || isLocal ? undefined : 'anonymous');
+  const isExternalHttp = src.startsWith('http://') || src.startsWith('https://');
 
-  // If tainted/CORS-blocked, silently try BOTH dev (/api/image-proxy) and prod (/api/proxy?kind=image)
-  if ((!img || !isCanvasReadable(img)) && !isData && !isLocal) {
+  let sawCorsTaint = false;
+  let img = await loadImageElement(src, isData || isBlob || isLocal ? undefined : 'anonymous');
+
+  if (img && !isCanvasReadable(img)) {
+    sawCorsTaint = true;
+    img = null;
+  }
+
+  // If external image failed CORS or couldn't be read directly, try same-origin proxies
+  // Prefer Vercel production proxy (/api/proxy?kind=image) first, then dev proxy (/api/image-proxy)
+  if (!img && isExternalHttp) {
     const candidates: string[] = [];
-    if (src.startsWith('http://') || src.startsWith('https://')) {
-      candidates.push(`/api/image-proxy?url=${encodeURIComponent(src)}`);
-      const prodProxy = getExternalImageProxyUrl(src);
-      if (prodProxy && !candidates.includes(prodProxy)) candidates.push(prodProxy);
-    }
+    const prodProxy = getExternalImageProxyUrl(src);
+    if (prodProxy) candidates.push(prodProxy);
+    const devProxy = `/api/image-proxy?url=${encodeURIComponent(src)}`;
+    if (!candidates.includes(devProxy)) candidates.push(devProxy);
+
     for (const proxyUrl of candidates) {
       const proxied = await loadImageElement(proxyUrl, 'anonymous');
       if (proxied && isCanvasReadable(proxied)) {
         img = proxied;
         break;
       }
+      if (proxied && !isCanvasReadable(proxied)) {
+        sawCorsTaint = true;
+      }
     }
   }
 
-  if (!img || !isCanvasReadable(img)) return null;
+  if (!img) {
+    // External HTTP(S) image that couldn't be read into canvas even via proxy is reported as CORS/unreadable
+    if (sawCorsTaint || isExternalHttp) {
+      return { status: 'cors_blocked', fingerprints: null };
+    }
+    return { status: 'failed', fingerprints: null };
+  }
+
+  if (!isCanvasReadable(img)) {
+    return { status: 'cors_blocked', fingerprints: null };
+  }
 
   const fullRect: CropRect = { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
   try {
     const trimmedRect = detectTrimmedBounds(img);
     const urlKey = getFingerprintUrlKey(src);
     const primary = computeSignatureFromRect(key, urlKey, img, trimmedRect, false);
+    const fullFp = computeSignatureFromRect(`${key}_raw`, urlKey, img, fullRect, false);
+
     if (!includeVariants) {
-      return [primary];
+      const chosen = primary ?? fullFp;
+      if (!chosen) return { status: 'failed', fingerprints: null };
+      return {
+        status: 'ok',
+        fingerprints: [{ ...chosen, key }],
+      };
     }
-    const variants: VisualFingerprint[] = [primary];
+
+    const variants: VisualFingerprint[] = [];
+    if (primary) variants.push(primary);
     const cropDiff =
-      Math.abs(trimmedRect.sw - fullRect.sw) > fullRect.sw * 0.06 ||
-      Math.abs(trimmedRect.sh - fullRect.sh) > fullRect.sh * 0.06;
-    if (cropDiff) {
-      variants.push(computeSignatureFromRect(`${key}_raw`, urlKey, img, fullRect, false));
+      Math.abs(trimmedRect.sw - fullRect.sw) > fullRect.sw * 0.05 ||
+      Math.abs(trimmedRect.sh - fullRect.sh) > fullRect.sh * 0.05;
+    if (fullFp && (cropDiff || variants.length === 0)) {
+      variants.push(fullFp);
     }
-    // Also add luminance-inverted variant for dark/light screenshot mismatches
-    variants.push(computeSignatureFromRect(`${key}_inv`, urlKey, img, trimmedRect, true));
-    return variants;
+    const invertedFp = computeSignatureFromRect(`${key}_inv`, urlKey, img, trimmedRect, true);
+    if (invertedFp) variants.push(invertedFp);
+
+    if (variants.length === 0) {
+      return { status: 'failed', fingerprints: null };
+    }
+    return { status: 'ok', fingerprints: variants };
   } catch {
-    return null;
+    return { status: 'cors_blocked', fingerprints: null };
   }
 }
 
-function compareSinglePair(a: VisualFingerprint, b: VisualFingerprint): number {
-  const dSim = hammingSimilarity(a.dHash, b.dHash);
-  const vSim = hammingSimilarity(a.vHash, b.vHash);
-  const aSim = hammingSimilarity(a.aHash, b.aHash);
-  const histSim = histogramIntersection(a.histogram, b.histogram);
+function compareSinglePair(a: VisualFingerprint, b: VisualFingerprint): {
+  score: number;
+  dHashDist: number;
+} {
+  // Lower Hamming distance = CLOSER match (0 = exact)
+  const d = hammingSimilarityFromHex(a.dHash, b.dHash);
+  const v = hammingSimilarityFromHex(a.vHash, b.vHash);
+  const ah = hammingSimilarityFromHex(a.aHash, b.aHash);
   const gSim = cosineSimilarity(a.grid, b.grid);
 
-  // Balanced multi-signal score (robust to crops, screenshots, compression, and small aspect differences)
-  const base = dSim * 0.26 + vSim * 0.16 + aSim * 0.14 + histSim * 0.16 + gSim * 0.28;
-  return Math.max(0, Math.min(100, Math.round(base * 100)));
+  // Structural perceptual matching (no histogram bias against white-bg math questions!)
+  const rawScore = d.similarity * 0.40 + v.similarity * 0.22 + ah.similarity * 0.14 + gSim * 0.24;
+  return {
+    score: Math.max(0, Math.min(100, Math.round(rawScore * 100))),
+    dHashDist: d.distance,
+  };
 }
 
 function compareQueryVariantsToIndexed(
   variants: VisualFingerprint[],
   indexed: VisualFingerprint
-): number {
-  let best = 0;
+): { score: number; dHashDist: number } {
+  let bestScore = -1;
+  let bestDist = 64;
+
   for (let i = 0; i < variants.length; i++) {
     const v = variants[i];
     const isInverted = v.key.endsWith('_inv');
-    const raw = compareSinglePair(v, indexed) - (isInverted ? 2 : 0);
-    if (raw > best) best = raw;
+    const cmp = compareSinglePair(v, indexed);
+    const adjustedScore = cmp.score - (isInverted ? 2 : 0);
+
+    if (
+      adjustedScore > bestScore ||
+      (adjustedScore === bestScore && cmp.dHashDist < bestDist)
+    ) {
+      bestScore = adjustedScore;
+      bestDist = cmp.dHashDist;
+    }
   }
-  return best;
+
+  return {
+    score: Math.max(0, bestScore),
+    dHashDist: bestDist,
+  };
+}
+
+function imageMatchLabelAndReason(score: number, dHashDist: number): {
+  label: string;
+  reason: string;
+} {
+  if (score >= 88 || dHashDist <= 6) {
+    return {
+      label: 'تطابق بصري مباشر',
+      reason: `تطابق بصري مباشر (مسافة dHash: ${dHashDist}/64)`,
+    };
+  }
+  if (score >= 72 || dHashDist <= 14) {
+    return {
+      label: 'تطابق بصري قوي',
+      reason: `تطابق بصري قوي (مسافة dHash: ${dHashDist}/64)`,
+    };
+  }
+  return {
+    label: 'تشابه بصري قريب',
+    reason: `تشابه بصري قريب (مسافة dHash: ${dHashDist}/64)`,
+  };
 }
 
 export async function indexLocalQuestionImages(
@@ -1152,14 +1459,21 @@ export async function indexLocalQuestionImages(
 
   if (options.forceRebuild) {
     memoryFingerprintCache.clear();
+    corsBlockedKeySet.clear();
+    failedKeySet.clear();
   }
 
   const withImages = records.filter((r) => Boolean(r.imageUrl));
-  const totalExams = new Set(records.filter((r) => r.kind === 'exam_question' || r.kind === 'exam').map((r) => r.examId)).size;
+  const totalExams = new Set(
+    records
+      .filter((r) => r.kind === 'exam_question' || r.kind === 'exam')
+      .map((r) => r.examId)
+  ).size;
   const totalQuestions = records.filter((r) => r.kind === 'exam_question').length;
   const totalMediaItems = records.filter((r) => r.kind === 'file' || r.kind === 'video').length;
 
   let uncachedPacks = 0;
+  let corsBlockedImages = 0;
   let failedImages = 0;
   let indexedImages = 0;
   const toProcess: IndexedQuestionRecord[] = [];
@@ -1170,6 +1484,8 @@ export async function indexLocalQuestionImages(
     const expectedUrlKey = getFingerprintUrlKey(rec.imageUrl);
     if (!options.forceRebuild && existing && existing.urlKey === expectedUrlKey) {
       indexedImages += 1;
+      corsBlockedKeySet.delete(rec.key);
+      failedKeySet.delete(rec.key);
       continue;
     }
     toProcess.push(rec);
@@ -1187,6 +1503,7 @@ export async function indexLocalQuestionImages(
     totalMediaItems,
     totalWithImages: withImages.length,
     indexedImages,
+    corsBlockedImages,
     uncachedPacks,
     failedImages,
   });
@@ -1196,35 +1513,44 @@ export async function indexLocalQuestionImages(
   const processOne = async (rec: IndexedQuestionRecord) => {
     if (options.signal?.aborted) return;
     try {
-      // Strictly local-only resolution — 0 Firestore reads!
+      // Strictly local-only resolution — 0 Firestore server reads!
       const localSrc = await getCachedExamImageUrlLocalOnly(rec.imageUrl);
       if (!localSrc) {
         if (isExamImagePackUrl(rec.imageUrl)) {
           uncachedPacks += 1;
         } else {
           failedImages += 1;
+          failedKeySet.add(rec.key);
         }
         return;
       }
       if (!isValidImageSource(localSrc)) {
         failedImages += 1;
+        failedKeySet.add(rec.key);
         return;
       }
 
       const computed = await computeFingerprintsForImageUrl(rec.key, localSrc, false);
-      if (computed && computed[0]) {
+      if (computed.status === 'ok' && computed.fingerprints && computed.fingerprints[0]) {
         const fp: VisualFingerprint = {
-          ...computed[0],
+          ...computed.fingerprints[0],
           urlKey: getFingerprintUrlKey(rec.imageUrl),
         };
         memoryFingerprintCache.set(rec.key, fp);
+        corsBlockedKeySet.delete(rec.key);
+        failedKeySet.delete(rec.key);
         pendingWrites.push(fp);
         indexedImages += 1;
+      } else if (computed.status === 'cors_blocked') {
+        corsBlockedImages += 1;
+        corsBlockedKeySet.add(rec.key);
       } else {
         failedImages += 1;
+        failedKeySet.add(rec.key);
       }
     } catch {
       failedImages += 1;
+      failedKeySet.add(rec.key);
     }
   };
 
@@ -1252,25 +1578,39 @@ export async function indexLocalQuestionImages(
 export async function searchQuestionsByImageDataUrl(
   queryDataUrl: string,
   records: IndexedQuestionRecord[],
-  options: { sectionId?: string; topK?: number } = {}
+  options: { sectionId?: string; topK?: number; minScore?: number } = {}
 ): Promise<{
   results: QuestionSearchResult[];
   comparedCount: number;
+  corsBlockedCount: number;
   uncachedPacks: number;
+  bestScore: number;
+  bestDistance: number | null;
 }> {
   await preloadVisualFingerprintsFromIdb();
 
-  const queryVariants = await computeFingerprintsForImageUrl('__query__', queryDataUrl, true);
-  if (!queryVariants || queryVariants.length === 0) {
-    return { results: [], comparedCount: 0, uncachedPacks: 0 };
+  const queryRes = await computeFingerprintsForImageUrl('__query__', queryDataUrl, true);
+  if (queryRes.status !== 'ok' || !queryRes.fingerprints || queryRes.fingerprints.length === 0) {
+    return {
+      results: [],
+      comparedCount: 0,
+      corsBlockedCount: 0,
+      uncachedPacks: 0,
+      bestScore: 0,
+      bestDistance: null,
+    };
   }
 
   const filterSectionId =
     options.sectionId && options.sectionId !== 'all' ? options.sectionId : null;
-  const topK = options.topK ?? 5;
+  const maxResults = options.topK ?? 12;
+  const minScore = options.minScore ?? MIN_IMAGE_MATCH_SCORE;
 
   let comparedCount = 0;
+  let corsBlockedCount = 0;
   let uncachedPacks = 0;
+  let bestScore = 0;
+  let bestDistance: number | null = null;
   const scored: QuestionSearchResult[] = [];
 
   for (let i = 0; i < records.length; i++) {
@@ -1280,48 +1620,80 @@ export async function searchQuestionsByImageDataUrl(
 
     const fp = memoryFingerprintCache.get(rec.key);
     if (!fp) {
-      if (isExamImagePackUrl(rec.imageUrl)) uncachedPacks += 1;
+      if (corsBlockedKeySet.has(rec.key)) {
+        corsBlockedCount += 1;
+      } else if (isExamImagePackUrl(rec.imageUrl)) {
+        uncachedPacks += 1;
+      }
       continue;
     }
 
     comparedCount += 1;
-    const score = compareQueryVariantsToIndexed(queryVariants, fp);
-    scored.push({
-      record: rec,
-      score,
-      matchType: 'image',
-      matchLabel: scoreMatchLabel(score),
-    });
+    const cmp = compareQueryVariantsToIndexed(queryRes.fingerprints, fp);
+
+    if (
+      cmp.score > bestScore ||
+      (cmp.score === bestScore && (bestDistance === null || cmp.dHashDist < bestDistance))
+    ) {
+      bestScore = cmp.score;
+      bestDistance = cmp.dHashDist;
+    }
+
+    // Do NOT flood results with weak unrelated images below minimum real visual similarity
+    if (cmp.score >= minScore) {
+      const meta = imageMatchLabelAndReason(cmp.score, cmp.dHashDist);
+      scored.push({
+        record: rec,
+        score: cmp.score,
+        rankScore: cmp.score * 10 + (64 - cmp.dHashDist),
+        matchType: 'image',
+        matchLabel: meta.label,
+        matchReason: meta.reason,
+        hammingDistance: cmp.dHashDist,
+      });
+    }
   }
 
-  scored.sort((a, b) => b.score - a.score);
-
-  // Never falsely return empty when indexed images exist: always show top 5 closest matches!
-  // If there are additional strong matches (>= 65%), include up to 12.
-  const strongCount = scored.filter((r) => r.score >= 65).length;
-  const limit = Math.min(scored.length, Math.max(topK, Math.min(12, strongCount)));
+  // Strictly highest similarity first, lowest Hamming distance first on ties!
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.hammingDistance ?? 64) - (b.hammingDistance ?? 64);
+  });
 
   return {
-    results: scored.slice(0, limit),
+    results: scored.slice(0, maxResults),
     comparedCount,
+    corsBlockedCount,
     uncachedPacks,
+    bestScore,
+    bestDistance,
   };
 }
 
 export function getVisualIndexStatsSnapshot(records: IndexedQuestionRecord[]): VisualIndexStats {
   const withImages = records.filter((r) => Boolean(r.imageUrl));
-  const totalExams = new Set(records.filter((r) => r.kind === 'exam_question' || r.kind === 'exam').map((r) => r.examId)).size;
+  const totalExams = new Set(
+    records
+      .filter((r) => r.kind === 'exam_question' || r.kind === 'exam')
+      .map((r) => r.examId)
+  ).size;
   const totalQuestions = records.filter((r) => r.kind === 'exam_question').length;
   const totalMediaItems = records.filter((r) => r.kind === 'file' || r.kind === 'video').length;
 
   let indexedImages = 0;
+  let corsBlockedImages = 0;
   let uncachedPacks = 0;
+  let failedImages = 0;
 
   for (let i = 0; i < withImages.length; i++) {
     const rec = withImages[i];
     const existing = memoryFingerprintCache.get(rec.key);
     if (existing && existing.urlKey === getFingerprintUrlKey(rec.imageUrl)) {
       indexedImages += 1;
+    } else if (corsBlockedKeySet.has(rec.key)) {
+      corsBlockedImages += 1;
+    } else if (failedKeySet.has(rec.key)) {
+      failedImages += 1;
     } else if (isExamImagePackUrl(rec.imageUrl)) {
       uncachedPacks += 1;
     }
@@ -1334,7 +1706,8 @@ export function getVisualIndexStatsSnapshot(records: IndexedQuestionRecord[]): V
     totalMediaItems,
     totalWithImages: withImages.length,
     indexedImages,
+    corsBlockedImages,
     uncachedPacks,
-    failedImages: 0,
+    failedImages,
   };
 }
