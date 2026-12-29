@@ -64,9 +64,15 @@ export interface IndexedQuestionRecord {
   sectionStemTokens: Set<string>;
   descTokens: Set<string>;
   descStemTokens: Set<string>;
+  normalizedImagePath: string;
+  stemImagePath: string;
+  imagePathTokens: Set<string>;
+  imagePathStemTokens: Set<string>;
   allTokens: Set<string>;
   allStemTokens: Set<string>;
 }
+
+export type ImageMatchConfidence = 'exact' | 'strong' | 'possible' | 'weak';
 
 export interface QuestionSearchResult {
   record: IndexedQuestionRecord;
@@ -75,19 +81,25 @@ export interface QuestionSearchResult {
   matchType: 'text' | 'image';
   matchLabel: string;
   matchReason: string;
+  confidence?: ImageMatchConfidence;
+  exactMatchMethod?: 'sha256' | 'url' | 'pixel_mse';
   hammingDistance?: number; // Lower is better (0..64 for dHash)
   aHashDistance?: number; // Lower is better (0..64 for aHash)
   vHashDistance?: number; // Lower is better (0..64 for vHash)
+  mse?: number; // Lower is better (0 = identical 32x32 thumbnail)
+  aspectSimilarity?: number; // 0..100%
   isLowConfidence?: boolean;
 }
 
 export interface VisualFingerprint {
   key: string;
   urlKey: string;
+  normalizedUrl: string;
+  sha256: string; // Exact SHA-256 hex of image bytes (empty if unavailable)
   dHash: string; // 64-bit hex (9x8 horizontal gradient on normalized 64x64 grayscale)
   vHash: string; // 64-bit hex (8x9 vertical gradient on normalized 64x64 grayscale)
   aHash: string; // 64-bit hex (8x8 mean-relative hash on normalized 64x64 grayscale)
-  grid: number[]; // 16x16 = 256 zero-mean scaled ints (-127..127)
+  thumb32: number[]; // 32x32 = 1024 normalized grayscale pixels (0..255) for real MSE comparison
   aspectRatio: number;
   updatedAt: number;
 }
@@ -104,6 +116,7 @@ export interface VisualIndexStats {
   corsBlockedImages: number;
   uncachedPacks: number;
   failedImages: number;
+  cacheVersionKey: string;
 }
 
 export interface UnifiedLocalCatalog {
@@ -116,15 +129,16 @@ export const NO_MATCH_MESSAGE =
   'لم يتم العثور على نتيجة مطابقة فعلياً لبحثك. جرّب كلمة مفتاحية أقصر أو اسم الاختبار/القسم.';
 
 export const NO_IMAGE_MATCH_MESSAGE =
-  'لم يتم العثور على صورة مطابقة بوضوح في صور المنصة المفهرسة. جرّب قص الصورة على السؤال فقط أو البحث بالكتابة.';
+  'لم يتم العثور على صورة مطابقة بوضوح في صور المنصة المفهرسة. جرّب قص الصورة على السؤال فقط أو عرض كل صور القسم.';
 
-// v3 forces rebuild after switching to standardized 64x64 contrast-normalized grayscale pipeline (no noisy histogram)
-const VISUAL_IDB_NAME = 'raad_question_visual_index_v3';
+// v4 adds exact SHA-256 + normalized URL + 32x32 thumbnail MSE + aspect ratio + manifest versioning
+const VISUAL_IDB_NAME = 'raad_question_visual_index_v4';
 const VISUAL_IDB_STORE = 'fingerprints';
 const VISUAL_IDB_VERSION = 1;
+const VISUAL_MANIFEST_LS_KEY = 'raad_visual_index_manifest_v4';
 
-// Minimum real visual similarity % required to display an image match (never pad with weak/random images)
-const MIN_IMAGE_MATCH_SCORE = 55;
+// Minimum real composite visual similarity % for probable matches (below this = weak/diagnostic only)
+const MIN_IMAGE_MATCH_SCORE = 58;
 
 const memoryFingerprintCache = new Map<string, VisualFingerprint>();
 const corsBlockedKeySet = new Set<string>();
@@ -363,6 +377,32 @@ export async function hydrateCatalogFromFirestoreCacheLocalOnly(): Promise<Unifi
   }
 }
 
+function extractSearchableImagePath(imageUrl: string, itemFileName?: string): string {
+  const parts: string[] = [];
+  if (typeof itemFileName === 'string' && itemFileName.trim()) {
+    parts.push(itemFileName.replace(/\.[a-zA-Z0-9]{2,5}$/, '').replace(/[-_.]+/g, ' '));
+  }
+  if (
+    imageUrl &&
+    !imageUrl.startsWith('data:image/') &&
+    !imageUrl.startsWith('blob:') &&
+    !isExamImagePackUrl(imageUrl)
+  ) {
+    try {
+      const noQuery = imageUrl.split('?')[0].split('#')[0];
+      const decoded = decodeURIComponent(noQuery);
+      const segments = decoded.split('/').filter(Boolean);
+      const tail = segments.slice(-2).join(' ');
+      if (tail) {
+        parts.push(tail.replace(/\.[a-zA-Z0-9]{2,5}$/, '').replace(/[-_.]+/g, ' '));
+      }
+    } catch {
+      parts.push(imageUrl.slice(-60).replace(/[-_.]+/g, ' '));
+    }
+  }
+  return parts.join(' ').trim();
+}
+
 function createIndexedRecord(params: {
   key: string;
   kind: SearchItemKind;
@@ -376,6 +416,7 @@ function createIndexedRecord(params: {
   optionsText: string;
   explanationText: string;
   descText: string;
+  imagePathText: string;
   sectionId: string;
   sectionTitle: string;
   resourceId: string;
@@ -389,6 +430,7 @@ function createIndexedRecord(params: {
   const normalizedResource = normalizeArabicMathText(params.resourceTitle);
   const normalizedSection = normalizeArabicMathText(params.sectionTitle);
   const normalizedDesc = normalizeArabicMathText(params.descText);
+  const normalizedImagePath = normalizeArabicMathText(params.imagePathText);
 
   const qSets = makeTokenSets(normalizedQuestion);
   const tSets = makeTokenSets(normalizedTitle);
@@ -397,6 +439,7 @@ function createIndexedRecord(params: {
   const rSets = makeTokenSets(normalizedResource);
   const sSets = makeTokenSets(normalizedSection);
   const dSets = makeTokenSets(normalizedDesc);
+  const pSets = makeTokenSets(normalizedImagePath);
 
   const allTokens = new Set<string>([
     ...qSets.raw,
@@ -406,6 +449,7 @@ function createIndexedRecord(params: {
     ...rSets.raw,
     ...sSets.raw,
     ...dSets.raw,
+    ...pSets.raw,
   ]);
   const allStemTokens = new Set<string>([
     ...qSets.stem,
@@ -415,6 +459,7 @@ function createIndexedRecord(params: {
     ...rSets.stem,
     ...sSets.stem,
     ...dSets.stem,
+    ...pSets.stem,
   ]);
 
   return {
@@ -442,6 +487,7 @@ function createIndexedRecord(params: {
     normalizedOptions,
     normalizedExplanation,
     normalizedDesc,
+    normalizedImagePath,
     stemQuestion: buildStemmedPhrase(normalizedQuestion),
     stemTitle: buildStemmedPhrase(normalizedTitle),
     stemOptions: buildStemmedPhrase(normalizedOptions),
@@ -449,6 +495,7 @@ function createIndexedRecord(params: {
     stemResource: buildStemmedPhrase(normalizedResource),
     stemSection: buildStemmedPhrase(normalizedSection),
     stemDesc: buildStemmedPhrase(normalizedDesc),
+    stemImagePath: buildStemmedPhrase(normalizedImagePath),
     questionTokens: qSets.raw,
     questionStemTokens: qSets.stem,
     titleTokens: tSets.raw,
@@ -463,6 +510,8 @@ function createIndexedRecord(params: {
     sectionStemTokens: sSets.stem,
     descTokens: dSets.raw,
     descStemTokens: dSets.stem,
+    imagePathTokens: pSets.raw,
+    imagePathStemTokens: pSets.stem,
     allTokens,
     allStemTokens,
   };
@@ -532,6 +581,7 @@ export function buildLocalQuestionIndex(input?: {
               optionsText,
               explanationText,
               descText,
+              imagePathText: extractSearchableImagePath(imageUrl, item.fileName),
               sectionId,
               sectionTitle,
               resourceId: item.resourceId || 'general',
@@ -555,6 +605,7 @@ export function buildLocalQuestionIndex(input?: {
             optionsText: '',
             explanationText: '',
             descText,
+            imagePathText: extractSearchableImagePath('', item.fileName),
             sectionId,
             sectionTitle,
             resourceId: item.resourceId || 'general',
@@ -581,6 +632,7 @@ export function buildLocalQuestionIndex(input?: {
           optionsText: '',
           explanationText: '',
           descText,
+          imagePathText: extractSearchableImagePath(item.url || '', item.fileName),
           sectionId,
           sectionTitle,
           resourceId: item.resourceId || 'general',
@@ -642,7 +694,7 @@ function formatMatchReasons(reasons: string[]): string {
 export function searchQuestionsByText(
   rawQuery: string,
   records: IndexedQuestionRecord[],
-  options: { sectionId?: string; maxResults?: number } = {}
+  options: { sectionId?: string; examId?: string; maxResults?: number } = {}
 ): QuestionSearchResult[] {
   const normalizedQuery = normalizeArabicMathText(rawQuery);
   if (!normalizedQuery) return [];
@@ -650,6 +702,8 @@ export function searchQuestionsByText(
   const maxResults = options.maxResults ?? 60;
   const filterSectionId =
     options.sectionId && options.sectionId !== 'all' ? options.sectionId : null;
+  const filterExamId =
+    options.examId && options.examId !== 'all' ? options.examId : null;
 
   const queryStemmed = buildStemmedPhrase(normalizedQuery);
   const queryTokens = tokenizeNormalized(normalizedQuery);
@@ -667,6 +721,7 @@ export function searchQuestionsByText(
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     if (filterSectionId && rec.sectionId !== filterSectionId) continue;
+    if (filterExamId && rec.examId !== filterExamId) continue;
 
     const isExamKind = rec.kind === 'exam_question' || rec.kind === 'exam';
     const titleFieldLabel =
@@ -735,6 +790,10 @@ export function searchQuestionsByText(
       rankScore += 300;
       reasons.push('وصف الاختبار');
     }
+    if (phraseMatchesField(rec.normalizedImagePath, rec.stemImagePath, normalizedQuery, queryStemmed)) {
+      rankScore += 260;
+      reasons.push('اسم الصورة / الملف');
+    }
 
     // -------- PRIORITY 2 (+500) & PRIORITY 3 (Exact per-token match — NO random/bigram fallback) --------
     let matchedTokenCount = 0;
@@ -802,8 +861,16 @@ export function searchQuestionsByText(
         tok,
         stem
       );
+      const hitP = tokenMatchesField(
+        rec.normalizedImagePath,
+        rec.stemImagePath,
+        rec.imagePathTokens,
+        rec.imagePathStemTokens,
+        tok,
+        stem
+      );
 
-      if (hitQ || hitT || hitO || hitE || hitR || hitS || hitD) {
+      if (hitQ || hitT || hitO || hitE || hitR || hitS || hitD || hitP) {
         matchedTokenCount += 1;
         if (stem.length >= 2 || queryTokens.length === 1) {
           meaningfulTokenHit = true;
@@ -829,6 +896,10 @@ export function searchQuestionsByText(
         if (hitD) {
           rankScore += hitD === 'exact' ? 60 : 35;
           reasons.push('وصف الاختبار');
+        }
+        if (hitP) {
+          rankScore += hitP === 'exact' ? 55 : 35;
+          reasons.push('اسم الصورة / الملف');
         }
         if (hitR) {
           rankScore += hitR === 'exact' ? 45 : 30;
@@ -930,6 +1001,29 @@ function openVisualIdb(): Promise<IDBDatabase | null> {
   return visualIdbPromise;
 }
 
+export function computeCatalogVersionKey(records: IndexedQuestionRecord[]): string {
+  const imageKeys = records
+    .filter((r) => Boolean(r.imageUrl))
+    .map((r) => `${r.key}|${getFingerprintUrlKey(r.imageUrl)}`)
+    .sort();
+  let h = 2166136261;
+  for (let i = 0; i < imageKeys.length; i++) {
+    const s = imageKeys[i];
+    for (let j = 0; j < s.length; j++) {
+      h ^= s.charCodeAt(j);
+      h = Math.imul(h, 16777619);
+    }
+  }
+  return `v4-${imageKeys.length}-${(h >>> 0).toString(36)}`;
+}
+
+function saveVisualManifest(versionKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(VISUAL_MANIFEST_LS_KEY, JSON.stringify({ versionKey, updatedAt: Date.now() }));
+  } catch {}
+}
+
 export async function preloadVisualFingerprintsFromIdb(): Promise<Map<string, VisualFingerprint>> {
   if (visualIdbLoaded) return memoryFingerprintCache;
   const dbInst = await openVisualIdb();
@@ -946,7 +1040,7 @@ export async function preloadVisualFingerprintsFromIdb(): Promise<Map<string, Vi
       req.onsuccess = () => {
         const list = Array.isArray(req.result) ? req.result : [];
         list.forEach((fp: VisualFingerprint) => {
-          if (fp && fp.key && fp.dHash && fp.vHash && fp.aHash && Array.isArray(fp.grid)) {
+          if (fp && fp.key && fp.dHash && fp.vHash && fp.aHash && Array.isArray(fp.thumb32)) {
             memoryFingerprintCache.set(fp.key, fp);
           }
         });
@@ -981,17 +1075,90 @@ async function saveFingerprintBatchToIdb(batch: VisualFingerprint[]): Promise<vo
   });
 }
 
+function normalizeImageUrlForExactMatch(url: string): string {
+  const raw = (url || '').trim();
+  if (!raw || raw.startsWith('data:image/') || raw.startsWith('blob:')) return '';
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    parsed.hash = '';
+    return parsed.href.toLowerCase();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
 function getFingerprintUrlKey(url: string): string {
   if (url.startsWith('data:image/')) {
     let h = 2166136261;
-    const step = Math.max(1, Math.floor(url.length / 200));
+    const step = Math.max(1, Math.floor(url.length / 240));
     for (let i = 0; i < url.length; i += step) {
       h ^= url.charCodeAt(i);
       h = Math.imul(h, 16777619);
     }
     return `data:${url.length}:${(h >>> 0).toString(36)}`;
   }
-  return url.slice(0, 260);
+  return url.slice(0, 280);
+}
+
+function dataUrlToBytes(dataUrl: string): Uint8Array | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+async function computeSha256HexFromSource(src: string, img?: HTMLImageElement | null): Promise<string> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+    let bytes: Uint8Array | null = null;
+    if (src.startsWith('data:image/')) {
+      bytes = dataUrlToBytes(src);
+    } else if (src.startsWith('blob:')) {
+      const res = await fetch(src).catch(() => null);
+      if (res && res.ok) {
+        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+    }
+    if (bytes && bytes.byteLength > 0) {
+      const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+    // Fallback for external/CORS-proxied images already loaded cleanly into readable canvas:
+    // hash canonical 64x64 pixel RGBA signature so re-saved identical images match deterministically
+    if (img && isCanvasReadable(img)) {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 64, 64);
+        ctx.drawImage(img, 0, 0, 64, 64);
+        const px = ctx.getImageData(0, 0, 64, 64).data;
+        const copy = new Uint8Array(px.length);
+        copy.set(px);
+        const digest = await crypto.subtle.digest('SHA-256', copy.buffer as ArrayBuffer);
+        return `px:${Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('')}`;
+      }
+    }
+    return '';
+  } catch {
+    return '';
+  }
 }
 
 function loadImageElement(src: string, crossOrigin?: 'anonymous'): Promise<HTMLImageElement | null> {
@@ -1252,9 +1419,22 @@ function areaDownsample(gray64: Float32Array, outW: number, outH: number): numbe
   return out;
 }
 
+function computeThumbnailMse(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 255 * 255;
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const diff = a[i] - b[i];
+    sumSq += diff * diff;
+  }
+  return sumSq / len;
+}
+
 function computeSignatureFromRect(
   key: string,
   urlKey: string,
+  normalizedUrl: string,
+  sha256: string,
   img: HTMLImageElement,
   rect: CropRect,
   invert: boolean
@@ -1285,26 +1465,19 @@ function computeSignatureFromRect(
   const aMean = aSample.reduce((acc, v) => acc + v, 0) / aSample.length;
   const aBits = aSample.map((v) => (v >= aMean ? 1 : 0));
 
-  // 4. Zero-mean normalized 16x16 intensity grid
-  const gSample = areaDownsample(gray64, 16, 16);
-  const gMean = gSample.reduce((acc, v) => acc + v, 0) / gSample.length;
-  let variance = 0;
-  for (let i = 0; i < gSample.length; i++) {
-    const diff = gSample[i] - gMean;
-    variance += diff * diff;
-  }
-  const std = Math.sqrt(variance / gSample.length) || 1;
-  const grid = gSample.map((v) =>
-    Math.max(-127, Math.min(127, Math.round(((v - gMean) / std) * 40)))
-  );
+  // 4. Compact 32x32 normalized grayscale thumbnail (1024 ints 0..255) for real MSE pixel comparison
+  const tSample = areaDownsample(gray64, 32, 32);
+  const thumb32 = tSample.map((v) => Math.max(0, Math.min(255, Math.round(v))));
 
   return {
     key,
     urlKey,
+    normalizedUrl,
+    sha256,
     dHash: bitsToHex(dBits),
     vHash: bitsToHex(vBits),
     aHash: bitsToHex(aBits),
-    grid,
+    thumb32,
     aspectRatio: rect.sw / Math.max(1, rect.sh),
     updatedAt: Date.now(),
   };
@@ -1320,7 +1493,8 @@ interface FingerprintComputeResult {
 async function computeFingerprintsForImageUrl(
   key: string,
   src: string,
-  includeVariants: boolean
+  includeVariants: boolean,
+  originalUrl?: string
 ): Promise<FingerprintComputeResult> {
   const isData = src.startsWith('data:image/');
   const isBlob = src.startsWith('blob:');
@@ -1335,8 +1509,6 @@ async function computeFingerprintsForImageUrl(
     img = null;
   }
 
-  // If external image failed CORS or couldn't be read directly, try same-origin proxies
-  // Prefer Vercel production proxy (/api/proxy?kind=image) first, then dev proxy (/api/image-proxy)
   if (!img && isExternalHttp) {
     const candidates: string[] = [];
     const prodProxy = getExternalImageProxyUrl(src);
@@ -1357,7 +1529,6 @@ async function computeFingerprintsForImageUrl(
   }
 
   if (!img) {
-    // External HTTP(S) image that couldn't be read into canvas even via proxy is reported as CORS/unreadable
     if (sawCorsTaint || isExternalHttp) {
       return { status: 'cors_blocked', fingerprints: null };
     }
@@ -1371,9 +1542,12 @@ async function computeFingerprintsForImageUrl(
   const fullRect: CropRect = { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
   try {
     const trimmedRect = detectTrimmedBounds(img);
-    const urlKey = getFingerprintUrlKey(src);
-    const primary = computeSignatureFromRect(key, urlKey, img, trimmedRect, false);
-    const fullFp = computeSignatureFromRect(`${key}_raw`, urlKey, img, fullRect, false);
+    const urlKey = getFingerprintUrlKey(originalUrl || src);
+    const normalizedUrl = normalizeImageUrlForExactMatch(originalUrl || src);
+    const sha256 = await computeSha256HexFromSource(src, img);
+
+    const primary = computeSignatureFromRect(key, urlKey, normalizedUrl, sha256, img, trimmedRect, false);
+    const fullFp = computeSignatureFromRect(`${key}_raw`, urlKey, normalizedUrl, sha256, img, fullRect, false);
 
     if (!includeVariants) {
       const chosen = primary ?? fullFp;
@@ -1392,7 +1566,7 @@ async function computeFingerprintsForImageUrl(
     if (fullFp && (cropDiff || variants.length === 0)) {
       variants.push(fullFp);
     }
-    const invertedFp = computeSignatureFromRect(`${key}_inv`, urlKey, img, trimmedRect, true);
+    const invertedFp = computeSignatureFromRect(`${key}_inv`, urlKey, normalizedUrl, sha256, img, trimmedRect, true);
     if (invertedFp) variants.push(invertedFp);
 
     if (variants.length === 0) {
@@ -1409,86 +1583,183 @@ function compareSinglePair(a: VisualFingerprint, b: VisualFingerprint): {
   dHashDist: number;
   aHashDist: number;
   vHashDist: number;
+  mse: number;
+  aspectSimilarity: number;
+  exactMatchMethod?: 'sha256' | 'url' | 'pixel_mse';
 } {
+  // Tier 0: Exact match shortcuts (SHA-256 / exact normalized URL)
+  if (a.sha256 && b.sha256 && a.sha256 === b.sha256) {
+    return {
+      score: 100,
+      dHashDist: 0,
+      aHashDist: 0,
+      vHashDist: 0,
+      mse: 0,
+      aspectSimilarity: 100,
+      exactMatchMethod: 'sha256',
+    };
+  }
+  if (a.normalizedUrl && b.normalizedUrl && a.normalizedUrl === b.normalizedUrl) {
+    return {
+      score: 100,
+      dHashDist: 0,
+      aHashDist: 0,
+      vHashDist: 0,
+      mse: 0,
+      aspectSimilarity: 100,
+      exactMatchMethod: 'url',
+    };
+  }
+
   // Lower Hamming distance = CLOSER match (0 = exact)
   const d = hammingSimilarityFromHex(a.dHash, b.dHash);
   const v = hammingSimilarityFromHex(a.vHash, b.vHash);
   const ah = hammingSimilarityFromHex(a.aHash, b.aHash);
-  const gSim = cosineSimilarity(a.grid, b.grid);
+  const mse = Math.round(computeThumbnailMse(a.thumb32, b.thumb32));
+  const rmse = Math.sqrt(mse);
+  const mseSim = Math.max(0, Math.min(1, 1 - rmse / 110));
 
-  // Structural perceptual matching (no histogram bias against white-bg math questions!)
-  const rawScore = d.similarity * 0.40 + v.similarity * 0.22 + ah.similarity * 0.14 + gSim * 0.24;
+  const arA = Math.max(0.05, a.aspectRatio || 1);
+  const arB = Math.max(0.05, b.aspectRatio || 1);
+  const arRatio = Math.min(arA, arB) / Math.max(arA, arB);
+
+  // Near-identical normalized pixels (re-saved / compressed copy of same question!)
+  if (mse <= 20 && d.distance <= 2) {
+    return {
+      score: 100,
+      dHashDist: d.distance,
+      aHashDist: ah.distance,
+      vHashDist: v.distance,
+      mse,
+      aspectSimilarity: Math.round(arRatio * 100),
+      exactMatchMethod: 'pixel_mse',
+    };
+  }
+
+  // Multi-signal composite similarity: prevents white-bg math questions from getting confused!
+  const rawScore =
+    d.similarity * 0.28 +
+    v.similarity * 0.14 +
+    ah.similarity * 0.12 +
+    mseSim * 0.32 +
+    arRatio * 0.14;
+
   return {
-    score: Math.max(0, Math.min(100, Math.round(rawScore * 100))),
+    score: Math.max(0, Math.min(99, Math.round(rawScore * 100))),
     dHashDist: d.distance,
     aHashDist: ah.distance,
     vHashDist: v.distance,
+    mse,
+    aspectSimilarity: Math.round(arRatio * 100),
   };
 }
 
 function compareQueryVariantsToIndexed(
   variants: VisualFingerprint[],
   indexed: VisualFingerprint
-): { score: number; dHashDist: number; aHashDist: number; vHashDist: number } {
-  let bestScore = -1;
-  let bestDist = 64;
-  let bestADist = 64;
-  let bestVDist = 64;
+): {
+  score: number;
+  dHashDist: number;
+  aHashDist: number;
+  vHashDist: number;
+  mse: number;
+  aspectSimilarity: number;
+  exactMatchMethod?: 'sha256' | 'url' | 'pixel_mse';
+} {
+  let best: {
+    score: number;
+    dHashDist: number;
+    aHashDist: number;
+    vHashDist: number;
+    mse: number;
+    aspectSimilarity: number;
+    exactMatchMethod?: 'sha256' | 'url' | 'pixel_mse';
+  } = {
+    score: -1,
+    dHashDist: 64,
+    aHashDist: 64,
+    vHashDist: 64,
+    mse: 255 * 255,
+    aspectSimilarity: 0,
+  };
 
   for (let i = 0; i < variants.length; i++) {
     const v = variants[i];
     const isInverted = v.key.endsWith('_inv');
     const cmp = compareSinglePair(v, indexed);
+    if (cmp.exactMatchMethod) {
+      return cmp;
+    }
     const adjustedScore = cmp.score - (isInverted ? 2 : 0);
 
     if (
-      adjustedScore > bestScore ||
-      (adjustedScore === bestScore && cmp.dHashDist < bestDist)
+      adjustedScore > best.score ||
+      (adjustedScore === best.score && cmp.mse < best.mse) ||
+      (adjustedScore === best.score && cmp.mse === best.mse && cmp.dHashDist < best.dHashDist)
     ) {
-      bestScore = adjustedScore;
-      bestDist = cmp.dHashDist;
-      bestADist = cmp.aHashDist;
-      bestVDist = cmp.vHashDist;
+      best = {
+        ...cmp,
+        score: adjustedScore,
+      };
     }
   }
 
   return {
-    score: Math.max(0, bestScore),
-    dHashDist: bestDist,
-    aHashDist: bestADist,
-    vHashDist: bestVDist,
+    ...best,
+    score: Math.max(0, best.score),
   };
 }
 
 function imageMatchLabelAndReason(
   score: number,
   dHashDist: number,
-  aHashDist: number
+  aHashDist: number,
+  mse: number,
+  exactMatchMethod?: 'sha256' | 'url' | 'pixel_mse'
 ): {
   label: string;
   reason: string;
+  confidence: ImageMatchConfidence;
 } {
-  if (score >= 88 || dHashDist <= 6) {
+  if (exactMatchMethod === 'sha256') {
     return {
-      label: 'تطابق بصري مباشر',
-      reason: `تطابق بصري مباشر (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
+      label: 'تطابق مؤكد',
+      reason: 'تطابق مباشر ببصمة الملف الدقيقة (SHA-256) 100%',
+      confidence: 'exact',
     };
   }
-  if (score >= 72 || dHashDist <= 14) {
+  if (exactMatchMethod === 'url') {
     return {
-      label: 'تطابق بصري قوي',
-      reason: `تطابق بصري قوي (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
+      label: 'تطابق مؤكد',
+      reason: 'تطابق مباشر برابط الصورة داخل المنصة 100%',
+      confidence: 'exact',
+    };
+  }
+  if (exactMatchMethod === 'pixel_mse' || score >= 96) {
+    return {
+      label: 'تطابق مؤكد',
+      reason: `تطابق بصري شبه مطابق (MSE: ${mse} · dHash: ${dHashDist}/64)`,
+      confidence: 'exact',
+    };
+  }
+  if (score >= 72) {
+    return {
+      label: 'تطابق قوي',
+      reason: `تطابق بصري قوي (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64 · MSE: ${mse})`,
+      confidence: 'strong',
     };
   }
   if (score >= MIN_IMAGE_MATCH_SCORE) {
     return {
-      label: 'تشابه بصري قريب',
-      reason: `تشابه بصري قريب (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
+      label: 'تطابق محتمل',
+      reason: `تشابه بصري محتمل (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64 · MSE: ${mse})`,
+      confidence: 'possible',
     };
   }
   return {
-    label: 'تشابه ضعيف (معاينة تشخيصية)',
-    reason: `أقرب صورة في الفهرس (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64)`,
+    label: 'تشابه ضعيف',
+    reason: `أقرب صورة تشخيصياً — مسافة بعيدة (dHash: ${dHashDist}/64 · MSE: ${mse})`,
+    confidence: 'weak',
   };
 }
 
@@ -1546,6 +1817,8 @@ export async function indexLocalQuestionImages(
   const pendingWrites: VisualFingerprint[] = [];
   const concurrency = 4;
 
+  const cacheVersionKey = computeCatalogVersionKey(records);
+
   const makeStats = (): VisualIndexStats => ({
     totalItems: records.length,
     totalExams,
@@ -1558,6 +1831,7 @@ export async function indexLocalQuestionImages(
     corsBlockedImages,
     uncachedPacks,
     failedImages,
+    cacheVersionKey,
   });
 
   options.onProgress?.({ ...makeStats(), done, total: totalToProcess });
@@ -1582,11 +1856,12 @@ export async function indexLocalQuestionImages(
         return;
       }
 
-      const computed = await computeFingerprintsForImageUrl(rec.key, localSrc, false);
+      const computed = await computeFingerprintsForImageUrl(rec.key, localSrc, false, rec.imageUrl);
       if (computed.status === 'ok' && computed.fingerprints && computed.fingerprints[0]) {
         const fp: VisualFingerprint = {
           ...computed.fingerprints[0],
           urlKey: getFingerprintUrlKey(rec.imageUrl),
+          normalizedUrl: normalizeImageUrlForExactMatch(rec.imageUrl),
         };
         memoryFingerprintCache.set(rec.key, fp);
         corsBlockedKeySet.delete(rec.key);
@@ -1624,13 +1899,20 @@ export async function indexLocalQuestionImages(
     await saveFingerprintBatchToIdb(pendingWrites);
   }
 
+  saveVisualManifest(cacheVersionKey);
   return makeStats();
 }
 
 export async function searchQuestionsByImageDataUrl(
   queryDataUrl: string,
   records: IndexedQuestionRecord[],
-  options: { sectionId?: string; topK?: number; minScore?: number } = {}
+  options: {
+    sectionId?: string;
+    examId?: string;
+    queryOriginalUrl?: string;
+    topK?: number;
+    minScore?: number;
+  } = {}
 ): Promise<{
   results: QuestionSearchResult[];
   topDiagnosticResults: QuestionSearchResult[];
@@ -1648,7 +1930,12 @@ export async function searchQuestionsByImageDataUrl(
     0
   );
 
-  const queryRes = await computeFingerprintsForImageUrl('__query__', queryDataUrl, true);
+  const queryRes = await computeFingerprintsForImageUrl(
+    '__query__',
+    queryDataUrl,
+    true,
+    options.queryOriginalUrl
+  );
   if (queryRes.status !== 'ok' || !queryRes.fingerprints || queryRes.fingerprints.length === 0) {
     return {
       results: [],
@@ -1664,6 +1951,8 @@ export async function searchQuestionsByImageDataUrl(
 
   const filterSectionId =
     options.sectionId && options.sectionId !== 'all' ? options.sectionId : null;
+  const filterExamId =
+    options.examId && options.examId !== 'all' ? options.examId : null;
   const maxResults = options.topK ?? 12;
   const minScore = options.minScore ?? MIN_IMAGE_MATCH_SCORE;
 
@@ -1678,6 +1967,7 @@ export async function searchQuestionsByImageDataUrl(
     const rec = records[i];
     if (!rec.imageUrl) continue;
     if (filterSectionId && rec.sectionId !== filterSectionId) continue;
+    if (filterExamId && rec.examId !== filterExamId) continue;
 
     const fp = memoryFingerprintCache.get(rec.key);
     if (!fp) {
@@ -1700,28 +1990,45 @@ export async function searchQuestionsByImageDataUrl(
       bestDistance = cmp.dHashDist;
     }
 
-    const meta = imageMatchLabelAndReason(cmp.score, cmp.dHashDist, cmp.aHashDist);
+    const meta = imageMatchLabelAndReason(
+      cmp.score,
+      cmp.dHashDist,
+      cmp.aHashDist,
+      cmp.mse,
+      cmp.exactMatchMethod
+    );
     allScored.push({
       record: rec,
       score: cmp.score,
-      rankScore: cmp.score * 10 + (64 - cmp.dHashDist),
+      rankScore:
+        (cmp.exactMatchMethod ? 100000 : 0) +
+        cmp.score * 100 +
+        Math.max(0, 1000 - Math.min(1000, Math.round(Math.sqrt(cmp.mse)))) +
+        (64 - cmp.dHashDist),
       matchType: 'image',
       matchLabel: meta.label,
       matchReason: meta.reason,
+      confidence: meta.confidence,
+      exactMatchMethod: cmp.exactMatchMethod,
       hammingDistance: cmp.dHashDist,
       aHashDistance: cmp.aHashDist,
       vHashDistance: cmp.vHashDist,
-      isLowConfidence: cmp.score < minScore,
+      mse: cmp.mse,
+      aspectSimilarity: cmp.aspectSimilarity,
+      isLowConfidence: !cmp.exactMatchMethod && cmp.score < minScore,
     });
   }
 
-  // Strictly highest similarity first, lowest Hamming distance first on ties!
+  // Exact match always #1; then strictly highest composite similarity, lowest MSE, lowest Hamming distance!
   allScored.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    if ((a.hammingDistance ?? 64) !== (b.hammingDistance ?? 64)) {
-      return (a.hammingDistance ?? 64) - (b.hammingDistance ?? 64);
+    if (Boolean(b.exactMatchMethod) !== Boolean(a.exactMatchMethod)) {
+      return b.exactMatchMethod ? 1 : -1;
     }
-    return (a.aHashDistance ?? 64) - (b.aHashDistance ?? 64);
+    if (b.score !== a.score) return b.score - a.score;
+    if ((a.mse ?? 999999) !== (b.mse ?? 999999)) {
+      return (a.mse ?? 999999) - (b.mse ?? 999999);
+    }
+    return (a.hammingDistance ?? 64) - (b.hammingDistance ?? 64);
   });
 
   const strongMatches = allScored.filter((item) => !item.isLowConfidence);
@@ -1784,12 +2091,14 @@ export function getVisualIndexStatsSnapshot(records: IndexedQuestionRecord[]): V
     corsBlockedImages,
     uncachedPacks,
     failedImages,
+    cacheVersionKey: computeCatalogVersionKey(records),
   };
 }
 
 export function getCatalogScopeBreakdown(
   records: IndexedQuestionRecord[],
-  sectionId?: string
+  sectionId?: string,
+  examId?: string
 ): {
   totalItems: number;
   questions: number;
@@ -1798,8 +2107,13 @@ export function getCatalogScopeBreakdown(
   exams: number;
   media: number;
 } {
-  const filterId = sectionId && sectionId !== 'all' ? sectionId : null;
-  const scoped = filterId ? records.filter((r) => r.sectionId === filterId) : records;
+  const filterSection = sectionId && sectionId !== 'all' ? sectionId : null;
+  const filterExam = examId && examId !== 'all' ? examId : null;
+  const scoped = records.filter((r) => {
+    if (filterSection && r.sectionId !== filterSection) return false;
+    if (filterExam && r.examId !== filterExam) return false;
+    return true;
+  });
   const questionRecs = scoped.filter((r) => r.kind === 'exam_question');
   return {
     totalItems: scoped.length,
@@ -1814,5 +2128,66 @@ export function getCatalogScopeBreakdown(
         .map((r) => r.examId)
     ).size,
     media: scoped.filter((r) => r.kind === 'file' || r.kind === 'video').length,
+  };
+}
+
+export interface SearchExamOption {
+  id: string;
+  title: string;
+  sectionId: string;
+  sectionTitle: string;
+  questionCount: number;
+  imageCount: number;
+}
+
+export function getSearchCatalogMetadata(records: IndexedQuestionRecord[]): {
+  sections: { id: string; title: string; imageCount: number }[];
+  exams: SearchExamOption[];
+  suggestions: string[];
+} {
+  const sectionMap = new Map<string, { id: string; title: string; imageCount: number }>();
+  const examMap = new Map<string, SearchExamOption>();
+
+  for (const r of records) {
+    if (r.sectionId && r.sectionTitle) {
+      const existingSec = sectionMap.get(r.sectionId) ?? {
+        id: r.sectionId,
+        title: r.sectionTitle,
+        imageCount: 0,
+      };
+      if (r.imageUrl) existingSec.imageCount += 1;
+      sectionMap.set(r.sectionId, existingSec);
+    }
+
+    if (r.kind === 'exam_question' || r.kind === 'exam') {
+      const existingExam = examMap.get(r.examId) ?? {
+        id: r.examId,
+        title: r.examTitle,
+        sectionId: r.sectionId,
+        sectionTitle: r.sectionTitle,
+        questionCount: 0,
+        imageCount: 0,
+      };
+      if (r.kind === 'exam_question') existingExam.questionCount += 1;
+      if (r.imageUrl) existingExam.imageCount += 1;
+      examMap.set(r.examId, existingExam);
+    }
+  }
+
+  const sections = Array.from(sectionMap.values());
+  const exams = Array.from(examMap.values());
+
+  // Dynamic real suggestions pulled strictly from actual platform catalog items (0 hardcoded mocks)
+  const suggestionSet = new Set<string>();
+  sections.slice(0, 3).forEach((s) => suggestionSet.add(s.title));
+  exams.slice(0, 5).forEach((e) => suggestionSet.add(e.title));
+  if (records.some((r) => r.kind === 'exam_question')) {
+    suggestionSet.add('سؤال 1');
+  }
+
+  return {
+    sections,
+    exams,
+    suggestions: Array.from(suggestionSet).slice(0, 8),
   };
 }

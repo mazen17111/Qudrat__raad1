@@ -20,6 +20,7 @@ import { subscribeCatalogUpdated } from '../utils/firestoreCache';
 import {
   buildLocalQuestionIndex,
   getCatalogScopeBreakdown,
+  getSearchCatalogMetadata,
   getVisualIndexStatsSnapshot,
   hydrateCatalogFromFirestoreCacheLocalOnly,
   IndexedQuestionRecord,
@@ -55,6 +56,7 @@ const EMPTY_INDEX_STATS: VisualIndexStats = {
   corsBlockedImages: 0,
   uncachedPacks: 0,
   failedImages: 0,
+  cacheVersionKey: '',
 };
 
 function mergeCatalogArrays<T extends { id?: string }>(primary: T[], secondary: T[]): T[] {
@@ -96,6 +98,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   const [rawQuery, setRawQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedSectionId, setSelectedSectionId] = useState<string>('all');
+  const [selectedExamId, setSelectedExamId] = useState<string>('all');
+  const [showSectionGallery, setShowSectionGallery] = useState(false);
 
   // Offline Firestore cache snapshot (strictly local IndexedDB, 0 server reads)
   const [offlineCatalog, setOfflineCatalog] = useState<UnifiedLocalCatalog | null>(null);
@@ -168,16 +172,13 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     return buildFreshRecords();
   }, [buildFreshRecords, catalogVersionTick]);
 
-  // Distinct platform sections present in indexed records for clean filtering
-  const availableSections = useMemo(() => {
-    const map = new Map<string, string>();
-    records.forEach((r) => {
-      if (r.sectionId && r.sectionTitle && !map.has(r.sectionId)) {
-        map.set(r.sectionId, r.sectionTitle);
-      }
-    });
-    return Array.from(map.entries()).map(([id, title]) => ({ id, title }));
-  }, [records]);
+  // Live catalog metadata (sections, exams, real instant suggestions — 0 Firestore reads)
+  const catalogMeta = useMemo(() => getSearchCatalogMetadata(records), [records]);
+  const availableSections = catalogMeta.sections;
+  const availableExams = useMemo(() => {
+    if (selectedSectionId === 'all') return catalogMeta.exams;
+    return catalogMeta.exams.filter((e) => e.sectionId === selectedSectionId);
+  }, [catalogMeta.exams, selectedSectionId]);
 
   // Debounce text input locally (0 Firestore ops)
   useEffect(() => {
@@ -214,6 +215,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               corsBlockedImages: p.corsBlockedImages,
               uncachedPacks: p.uncachedPacks,
               failedImages: p.failedImages,
+              cacheVersionKey: p.cacheVersionKey,
             });
             setIndexProgress({ done: p.done, total: p.total });
           },
@@ -285,6 +287,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         }
         const res = await searchQuestionsByImageDataUrl(dataUrl, targetRecords, {
           sectionId: selectedSectionId,
+          examId: selectedExamId,
           topK: 12,
         });
         setImageResults(res.results);
@@ -294,10 +297,11 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         setImageBestScore(res.bestScore);
         setImageBestDistance(res.bestDistance);
         setHasRunImageSearch(true);
+        setShowSectionGallery(false);
         if (res.comparedCount === 0) {
-          if (selectedSectionId !== 'all') {
+          if (selectedSectionId !== 'all' || selectedExamId !== 'all') {
             setImageNotice(
-              'لا توجد صور مفهرسة محلياً في هذا القسم حالياً. اضغط «مقارنة مع جميع الأقسام» للبحث في كل الصور المفهرسة.'
+              'لا توجد صور مفهرسة محلياً ضمن هذا الفلتر حالياً. اضغط «مقارنة مع جميع الأقسام» للبحث في كل الصور المفهرسة.'
             );
           } else if (res.corsBlockedCount > 0) {
             setImageNotice(
@@ -314,7 +318,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           }
         } else if (res.results.length === 0) {
           setImageNotice(
-            `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم تصل أي صورة لحد التطابق القوي (55%)، لذا تُعرض أدناه أقرب 5 صور تشخيصياً (أعلى تشابه فعلي: ${res.bestScore}%${
+            `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم تصل أي صورة لحد التطابق القوي أو المحتمل (58%)، لذا تُعرض أدناه أقرب 5 صور تشخيصياً فقط (أعلى تشابه فعلي: ${res.bestScore}%${
               res.bestDistance !== null ? ` · أقل مسافة dHash: ${res.bestDistance}/64` : ''
             }).`
           );
@@ -331,16 +335,16 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         setIsMatchingImage(false);
       }
     },
-    [buildFreshRecords, selectedSectionId, runLocalVisualIndexing]
+    [buildFreshRecords, selectedSectionId, selectedExamId, runLocalVisualIndexing]
   );
 
-  // Re-run image matching if user changes the section filter while an image is loaded
+  // Re-run image matching if user changes the section/exam filter while an image is loaded
   useEffect(() => {
     if (activeTab === 'image' && queryImageUrl && hasRunImageSearch) {
       void runImageMatch(queryImageUrl);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSectionId]);
+  }, [selectedSectionId, selectedExamId]);
 
   const handleImageFile = useCallback(
     (file: File | null | undefined) => {
@@ -449,37 +453,61 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     if (!debouncedQuery) return [];
     return searchQuestionsByText(debouncedQuery, records, {
       sectionId: selectedSectionId,
+      examId: selectedExamId,
       maxResults: 60,
     });
-  }, [debouncedQuery, records, selectedSectionId]);
+  }, [debouncedQuery, records, selectedSectionId, selectedExamId]);
 
   const scopeBreakdown = useMemo(
-    () => getCatalogScopeBreakdown(records, selectedSectionId),
-    [records, selectedSectionId]
+    () => getCatalogScopeBreakdown(records, selectedSectionId, selectedExamId),
+    [records, selectedSectionId, selectedExamId]
   );
 
-  // In image mode, always show diagnostic top 5 closest matches when no image reached the 55% strong threshold
+  // Gallery mode: browse every question image in the currently selected section/exam
+  const sectionGalleryResults = useMemo<QuestionSearchResult[]>(() => {
+    if (!showSectionGallery) return [];
+    return records
+      .filter((r) => {
+        if (!r.imageUrl) return false;
+        if (selectedSectionId !== 'all' && r.sectionId !== selectedSectionId) return false;
+        if (selectedExamId !== 'all' && r.examId !== selectedExamId) return false;
+        return true;
+      })
+      .map((rec) => ({
+        record: rec,
+        score: 100,
+        rankScore: 1,
+        matchType: 'image' as const,
+        matchLabel: 'عرض كل صور القسم',
+        matchReason: `السؤال ${rec.questionNumber} من ${rec.examTitle}`,
+      }));
+  }, [showSectionGallery, records, selectedSectionId, selectedExamId]);
+
+  // In image mode, always show diagnostic top 5 closest matches when no image reached the 58% threshold
   const showingDiagnosticPreview =
+    !showSectionGallery &&
     activeTab === 'image' &&
     hasRunImageSearch &&
     !isMatchingImage &&
     imageResults.length === 0 &&
     diagnosticImageResults.length > 0;
 
-  const activeResults =
-    activeTab === 'text'
-      ? textResults
-      : imageResults.length > 0
-      ? imageResults
-      : diagnosticImageResults;
+  const activeResults = showSectionGallery
+    ? sectionGalleryResults
+    : activeTab === 'text'
+    ? textResults
+    : imageResults.length > 0
+    ? imageResults
+    : diagnosticImageResults;
 
   const showNoMatchState =
-    activeTab === 'text'
+    !showSectionGallery &&
+    (activeTab === 'text'
       ? debouncedQuery.length > 0 && textResults.length === 0
       : hasRunImageSearch &&
         !isMatchingImage &&
         imageResults.length === 0 &&
-        diagnosticImageResults.length === 0;
+        diagnosticImageResults.length === 0);
 
   // Live summary counts calculated directly from current unified index (zero stale zero-frames)
   const liveQuestionCount = useMemo(
@@ -582,6 +610,14 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                 ·
               </span>
               {liveQuestionsWithText} بنص مكتوب / {liveImageOnlyQuestions} صورة فقط
+              {indexStats.cacheVersionKey && (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 opacity-50">
+                    ·
+                  </span>
+                  <span dir="ltr">{indexStats.cacheVersionKey}</span>
+                </>
+              )}
               {indexStats.uncachedPacks > 0 && (
                 <>
                   <span aria-hidden="true" className="mx-1.5 opacity-50">
@@ -680,31 +716,18 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           </div>
         )}
 
-        {/* Section Filter Bar */}
-        {availableSections.length > 1 && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setSelectedSectionId('all')}
-              className={`min-h-[36px] px-3.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedSectionId === 'all'
-                  ? isDarkMode
-                    ? 'bg-[#D4AF37]/16 border-[#D4AF37]/50 text-[#E2C15A]'
-                    : 'bg-amber-50 border-amber-400 text-[#826112]'
-                  : isDarkMode
-                  ? 'bg-[#0A0B0E]/60 border-white/10 text-[#C8C1B4] hover:text-white'
-                  : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
-              }`}
-            >
-              جميع الأقسام
-            </button>
-            {availableSections.map((sec) => (
+        {/* Quick Filters: Section Pills + Exam Select + Browse All Images */}
+        <div className="space-y-3">
+          {availableSections.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
               <button
-                key={sec.id}
                 type="button"
-                onClick={() => setSelectedSectionId(sec.id)}
+                onClick={() => {
+                  setSelectedSectionId('all');
+                  setSelectedExamId('all');
+                }}
                 className={`min-h-[36px] px-3.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedSectionId === sec.id
+                  selectedSectionId === 'all'
                     ? isDarkMode
                       ? 'bg-[#D4AF37]/16 border-[#D4AF37]/50 text-[#E2C15A]'
                       : 'bg-amber-50 border-amber-400 text-[#826112]'
@@ -713,11 +736,69 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                     : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
                 }`}
               >
-                {sec.title}
+                جميع الأقسام
               </button>
-            ))}
+              {availableSections.map((sec) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedSectionId(sec.id);
+                    setSelectedExamId('all');
+                  }}
+                  className={`min-h-[36px] px-3.5 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedSectionId === sec.id
+                      ? isDarkMode
+                        ? 'bg-[#D4AF37]/16 border-[#D4AF37]/50 text-[#E2C15A]'
+                        : 'bg-amber-50 border-amber-400 text-[#826112]'
+                      : isDarkMode
+                      ? 'bg-[#0A0B0E]/60 border-white/10 text-[#C8C1B4] hover:text-white'
+                      : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
+                  }`}
+                >
+                  {sec.title}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            {availableExams.length > 0 && (
+              <select
+                value={selectedExamId}
+                onChange={(e) => setSelectedExamId(e.target.value)}
+                aria-label="تصفية حسب الاختبار"
+                className={`min-h-[40px] flex-1 px-3.5 rounded-xl border text-xs font-bold outline-none transition-colors cursor-pointer ${
+                  isDarkMode
+                    ? 'bg-[#0A0B0E] border-[#D4AF37]/22 text-[#F4EFE6] focus:border-[#D4AF37]'
+                    : 'bg-[#FAF8F4] border-stone-300 text-stone-900 focus:border-[#9A7418]'
+                }`}
+              >
+                <option value="all">جميع الاختبارات ({availableExams.length})</option>
+                {availableExams.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {ex.title} ({ex.imageCount > 0 ? `${ex.imageCount} صورة` : `${ex.questionCount} سؤال`})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowSectionGallery((prev) => !prev)}
+              className={`min-h-[40px] px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showSectionGallery
+                  ? goldButton + ' border-transparent'
+                  : isDarkMode
+                  ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A] hover:bg-[#1E222B]'
+                  : 'bg-white border-stone-300 text-[#826112] hover:bg-stone-100'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{showSectionGallery ? 'إخفاء معرض الصور' : 'عرض كل صور القسم'}</span>
+            </button>
           </div>
-        )}
+        </div>
 
         {/* TAB 1: TEXT SEARCH */}
         {activeTab === 'text' && (
@@ -731,8 +812,11 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
               <input
                 type="text"
                 value={rawQuery}
-                onChange={(e) => setRawQuery(e.target.value)}
-                placeholder="ابحث بنص السؤال، اسم الاختبار، القسم، الملف، الفيديو، أو رقم السؤال..."
+                onChange={(e) => {
+                  setRawQuery(e.target.value);
+                  if (showSectionGallery) setShowSectionGallery(false);
+                }}
+                placeholder="ابحث بنص السؤال، رقم السؤال، اسم الاختبار، القسم، الملف، أو اسم الصورة..."
                 aria-label="ابحث عن سؤال"
                 className={`w-full min-h-[52px] pr-12 pl-12 rounded-2xl border text-sm sm:text-base font-medium outline-none transition-colors ${
                   isDarkMode
@@ -755,8 +839,33 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                 </button>
               )}
             </div>
+
+            {/* Instant Real Suggestions pulled strictly from the live local catalog */}
+            {!rawQuery && catalogMeta.suggestions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className={`text-[11px] font-bold ml-1 ${mutedCopy}`}>اقتراحات سريعة:</span>
+                {catalogMeta.suggestions.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={() => {
+                      setRawQuery(suggestion);
+                      setShowSectionGallery(false);
+                    }}
+                    className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                      isDarkMode
+                        ? 'bg-[#171A21] border-white/10 text-[#E2C15A] hover:border-[#D4AF37]/40'
+                        : 'bg-stone-50 border-stone-200 text-stone-700 hover:border-[#9A7418]/50'
+                    }`}
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <p className={`text-xs leading-relaxed ${mutedCopy}`}>
-              يدعم البحث تطبيع الحروف العربية تلقائياً (أ/إ/آ، ة/ه، ى/ي)، تجاهل التشكيل والشرطة السفلية «_» و«ال» التعريف، والأرقام العربية والإنجليزية.
+              يدعم البحث تطبيع الحروف العربية تلقائياً (أ/إ/آ، ة/ه، ى/ي)، حذف التشكيل و«ال» التعريف، والبحث في نص السؤال ورقمه واسم الاختبار والقسم واسم الصورة/الملف.
             </p>
           </div>
         )}
@@ -1074,24 +1183,52 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                       </p>
                     )}
 
-                    {/* Match Score & Reason Row */}
-                    <div className="pt-1 space-y-1.5">
-                      <div className="flex items-center justify-between text-xs font-bold">
-                        <span className={goldText}>{matchLabel}</span>
-                        <span className={`tabular-nums ${goldText}`} dir="ltr">
-                          {score}%
-                        </span>
+                    {/* Match Score & Confidence Row */}
+                    {!showSectionGallery ? (
+                      <div className="pt-1 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span
+                            className={
+                              res.confidence === 'exact'
+                                ? isDarkMode
+                                  ? 'text-emerald-400'
+                                  : 'text-emerald-700'
+                                : res.confidence === 'weak'
+                                ? isDarkMode
+                                  ? 'text-rose-300'
+                                  : 'text-rose-700'
+                                : goldText
+                            }
+                          >
+                            {matchLabel}
+                          </span>
+                          <span className={`tabular-nums ${goldText}`} dir="ltr">
+                            {score}%
+                          </span>
+                        </div>
+                        <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDarkMode ? 'bg-white/[0.08]' : 'bg-stone-200'}`}>
+                          <div
+                            className={`h-full rounded-full ${
+                              res.confidence === 'exact'
+                                ? 'bg-emerald-500'
+                                : res.confidence === 'weak'
+                                ? 'bg-rose-400/70'
+                                : isDarkMode
+                                ? 'bg-[#D4AF37]'
+                                : 'bg-[#9A7418]'
+                            }`}
+                            style={{ width: `${Math.max(8, Math.min(100, score))}%` }}
+                          />
+                        </div>
+                        <p className={`text-[11px] font-semibold leading-snug ${mutedCopy}`}>
+                          سبب التطابق: {res.matchReason}
+                        </p>
                       </div>
-                      <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDarkMode ? 'bg-white/[0.08]' : 'bg-stone-200'}`}>
-                        <div
-                          className={`h-full rounded-full ${isDarkMode ? 'bg-[#D4AF37]' : 'bg-[#9A7418]'}`}
-                          style={{ width: `${Math.max(8, Math.min(100, score))}%` }}
-                        />
-                      </div>
+                    ) : (
                       <p className={`text-[11px] font-semibold leading-snug ${mutedCopy}`}>
-                        سبب التطابق: {res.matchReason}
+                        {res.matchReason}
                       </p>
-                    </div>
+                    )}
                   </div>
                 </div>
 
@@ -1229,13 +1366,13 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
       )}
 
       {/* Subtle Initial Guidance State */}
-      {activeTab === 'text' && !debouncedQuery && (
+      {!showSectionGallery && activeTab === 'text' && !debouncedQuery && (
         <section className={`rounded-3xl border px-6 py-10 text-center space-y-2 ${shellPanel}`}>
           <p className={`text-sm font-bold ${isDarkMode ? 'text-[#F4EFE6]' : 'text-stone-900'}`}>
-            اكتب أي كلمة من السؤال أو اسم الاختبار أو الملف أو القسم لتظهر النتائج فوراً
+            اكتب أي كلمة من السؤال أو رقم السؤال أو اسم الاختبار أو القسم أو اضغط «عرض كل صور القسم»
           </p>
           <p className={`text-xs ${mutedCopy}`}>
-            أمثلة: «البطارية»، «أقسام لم تشرح»، «سؤال 5»، أو أي عبارة رياضية.
+            يمكنك أيضاً استخدام قائمة الاختبارات أو الاقتراحات السريعة أعلاه للوصول الفوري حتى للأسئلة المصوّرة.
           </p>
         </section>
       )}
