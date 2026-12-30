@@ -20,7 +20,7 @@ import {
 import {
   syncUserEnrollmentsInDb,
 } from './api/_telegramCore';
-import { handleRaadAiRequest } from './api/_raadAiCore';
+import { handleRaadAiRequest } from './api/raad-ai';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore,
