@@ -14,11 +14,11 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
 const MAX_MESSAGE_CHARS = 3000;
 const MAX_HISTORY_ITEMS = 4;
 const MAX_HISTORY_ITEM_CHARS = 700;
-const UPSTREAM_TIMEOUT_MS = 22_000;
+const UPSTREAM_TIMEOUT_MS = 90_000;
+const SSE_KEEPALIVE_MS = 10_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQ = 30;
 const DEFAULT_RETRY_AFTER_SECONDS = 12;
-const AUTO_RETRY_BACKOFF_MS = 800;
 
 const ipRateBuckets = new Map<string, number[]>();
 
@@ -103,7 +103,7 @@ function cleanPlainMathServer(raw: string): string {
     .trim();
 }
 
-/** Routes simple greetings / short casual chats to zero-thinking lite model for instant TTFT. */
+/** Routes short/simple chats to zero-thinking lite model for instant first token. */
 function selectFastModelConfig(params: {
   action: RaadAiAction;
   message: string;
@@ -116,13 +116,13 @@ function selectFastModelConfig(params: {
   if (action === 'chat') {
     const clean = message.trim();
     const hasMath = /[0-9٠-٩=×÷+\-*/%^√]/.test(clean);
-    const hasComplexKeyword = /(اشرح|حل|معادلة|نسبة|هندسة|جبر|مسألة|احسب|قارن|فرق|سؤال|اختبار|جدول)/.test(clean);
-    if (clean.length <= 90 && !hasMath && !hasComplexKeyword) {
+    const hasComplexKeyword = /(اشرح|حل|معادلة|نسبة|هندسة|جبر|مسألة|احسب|قارن|اختبار|جدول)/.test(clean);
+    if (clean.length <= 120 && !hasMath && !hasComplexKeyword) {
       return { model: FAST_LITE_MODEL, thinkingLevel: 'minimal' };
     }
     return { model: FAST_FLASH_MODEL, thinkingLevel: 'minimal' };
   }
-  // Text-only explain: near-off thinking on fast flash model for speed + accuracy
+  // Text-only explain: minimal thinking on fast flash model for speed + accuracy
   return { model: FAST_FLASH_MODEL, thinkingLevel: 'minimal' };
 }
 
@@ -230,22 +230,6 @@ function extractRetryAfterSeconds(err: unknown): number {
   return DEFAULT_RETRY_AFTER_SECONDS;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function withFastRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (!isRateLimitError(err)) {
-      throw err;
-    }
-    await delay(AUTO_RETRY_BACKOFF_MS);
-    return await fn();
-  }
-}
-
 function formatUpstreamError(err: unknown): RaadAiResponse {
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const lower = rawMsg.toLowerCase();
@@ -277,8 +261,8 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
       status: 504,
       body: {
         ok: false,
-        code: 'TIMEOUT',
-        error: 'انتهت مهلة الاستجابة السريعة. يرجى إعادة المحاولة.',
+        code: 'CONNECTION_INTERRUPTED',
+        error: 'تعذّر إكمال الاتصال بالخادم. يرجى الضغط على «إعادة المحاولة».',
       },
     };
   }
@@ -288,17 +272,17 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
     body: {
       ok: false,
       code: 'UPSTREAM_ERROR',
-      error: 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى المحاولة مرة أخرى.',
+      error: 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى الضغط على «إعادة المحاولة».',
     },
   };
 }
 
-// Minimal instruction: ultra-fast TTFT + strict ban on LaTeX & broken symbols
+// Concise instruction: fast completion + strict ban on LaTeX & broken symbols
 const SYSTEM_INSTRUCTION_BASE = [
   'أنت "رعد AI"، مساعد قدرات عربي سريع وواضح.',
   'ممنوع تماماً استخدام LaTeX أو رموز $ أو $$ أو \\text أو \\% أو \\times أو \\frac.',
   'اكتب المعادلات بنص عربي واضح فقط مثل: «20 × 5% = 1 ريال»، «20 - 1 = 19 ريال».',
-  'للتحيات والأسئلة القصيرة أجب مباشرة باختصار. وللمسائل: خطوات مرقمة، تحقق من صحة الحساب، وسطر مستقل يبدأ بـ "**الإجابة النهائية:**".',
+  'للتحيات والأسئلة القصيرة أجب بسطر أو سطرين. ولشرح المسائل: اختصر في 3 إلى 6 أسطر مرقمة مع التحقق من الحساب، ثم سطر مستقل يبدأ بـ "**الإجابة النهائية:**".',
 ].join('\n');
 
 function buildPromptAndInput(params: {
@@ -474,15 +458,13 @@ export async function handleRaadAiRequest(params: {
     });
 
     try {
-      const interaction = await withFastRateLimitRetry(() =>
-        ai.interactions.create({
-          model,
-          input: inputPayload,
-          system_instruction: SYSTEM_INSTRUCTION_BASE,
-          generation_config: { thinking_level: thinkingLevel },
-          store: false,
-        })
-      );
+      const interaction = await ai.interactions.create({
+        model,
+        input: inputPayload,
+        system_instruction: SYSTEM_INSTRUCTION_BASE,
+        generation_config: { thinking_level: thinkingLevel },
+        store: false,
+      });
       const reply = cleanPlainMathServer(extractInteractionText(interaction));
       if (!reply) {
         return {
@@ -537,20 +519,18 @@ export async function handleRaadAiRequest(params: {
     };
 
     try {
-      const interaction = await withFastRateLimitRetry(() =>
-        ai.interactions.create({
-          model: FAST_FLASH_MODEL,
-          input: quizPrompt,
-          system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
-          generation_config: { thinking_level: 'low' },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: quizSchema,
-          },
-          store: false,
-        })
-      );
+      const interaction = await ai.interactions.create({
+        model: FAST_FLASH_MODEL,
+        input: quizPrompt,
+        system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: quizSchema,
+        },
+        store: false,
+      });
 
       const rawText = extractInteractionText(interaction);
       const parsed = extractSafeJsonObject(rawText);
@@ -661,20 +641,18 @@ export async function handleRaadAiRequest(params: {
   };
 
   try {
-    const interaction = await withFastRateLimitRetry(() =>
-      ai.interactions.create({
-        model: FAST_FLASH_MODEL,
-        input: planPrompt,
-        system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
-        generation_config: { thinking_level: 'low' },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: planSchema,
-        },
-        store: false,
-      })
-    );
+    const interaction = await ai.interactions.create({
+      model: FAST_FLASH_MODEL,
+      input: planPrompt,
+      system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: planSchema,
+      },
+      store: false,
+    });
 
     const rawText = extractInteractionText(interaction);
     const parsed = extractSafeJsonObject(rawText);
@@ -803,30 +781,12 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
     hasImage: Boolean(sanitizedImage),
   });
 
-  // Open stream with 1 short 429 retry BEFORE setting SSE headers
-  let stream: AsyncIterable<unknown>;
-  try {
-    stream = (await withFastRateLimitRetry(() =>
-      ai.interactions.create({
-        model,
-        input: inputPayload,
-        system_instruction: SYSTEM_INSTRUCTION_BASE,
-        generation_config: { thinking_level: thinkingLevel },
-        stream: true,
-        store: false,
-      })
-    )) as AsyncIterable<unknown>;
-  } catch (err) {
-    const formatted = formatUpstreamError(err);
-    res.status(formatted.status).json(formatted.body);
-    return;
-  }
-
   let clientClosed = false;
   req?.on?.('close', () => {
     clientClosed = true;
   });
 
+  // Flush SSE headers immediately so browser & proxies stay open with zero idle wait
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -834,13 +794,44 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
   if (typeof res.flushHeaders === 'function') {
     res.flushHeaders();
   }
+  try {
+    res.write(': ok\n\n');
+  } catch {
+    // ignore closed socket
+  }
+
+  let firstDeltaReceived = false;
+  const keepaliveTimer = setInterval(() => {
+    if (clientClosed || res.writableEnded || firstDeltaReceived) {
+      clearInterval(keepaliveTimer);
+      return;
+    }
+    try {
+      res.write(': keepalive\n\n');
+    } catch {
+      clearInterval(keepaliveTimer);
+    }
+  }, SSE_KEEPALIVE_MS);
 
   let fullText = '';
   try {
+    const stream = (await ai.interactions.create({
+      model,
+      input: inputPayload,
+      system_instruction: SYSTEM_INSTRUCTION_BASE,
+      generation_config: { thinking_level: thinkingLevel },
+      stream: true,
+      store: false,
+    })) as AsyncIterable<unknown>;
+
     for await (const event of stream) {
       if (clientClosed || res.writableEnded) break;
       const chunk = extractStreamTextDelta(event);
       if (chunk) {
+        if (!firstDeltaReceived) {
+          firstDeltaReceived = true;
+          clearInterval(keepaliveTimer);
+        }
         fullText += chunk;
         // Forward immediately with zero buffering for instant first-character display
         writeSseEvent(res, { type: 'delta', text: chunk });
@@ -866,10 +857,11 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
         type: 'error',
         code: formatted.body.code || 'UPSTREAM_ERROR',
         retryAfterSeconds: formatted.body.retryAfterSeconds,
-        error: formatted.body.error || 'انقطع البث أثناء التوليد. يرجى إعادة المحاولة.',
+        error: formatted.body.error || 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى الضغط على «إعادة المحاولة».',
       });
     }
   } finally {
+    clearInterval(keepaliveTimer);
     if (!res.writableEnded) {
       res.end();
     }
