@@ -29,6 +29,7 @@ import {
 import { MyResultsQiyasModal } from './MyResultsQiyasModal';
 import { RaadTelegramQuiz } from './RaadTelegramQuiz';
 import { QuestionSearchView } from './QuestionSearchView';
+import { RaadAiView } from './RaadAiView';
 import { useDialect } from '../utils/dialect';
 import {
   ExamQuestionImage,
@@ -94,7 +95,7 @@ interface FeaturesModalProps {
     targetPercentage?: number;
   }) => void;
   onSelectExam?: (exam: ContentItem) => void;
-  initialView?: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search';
+  initialView?: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai';
 }
 
 export const FeaturesModal: React.FC<FeaturesModalProps> = ({
@@ -118,14 +119,14 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 }) => {
   const { t } = useDialect();
   const route = useAppRoute();
-  // Navigation inside the features modal synced with URL (/features, /features/diagnostic, /features/challenge, /features/raad-quizzes, /features/question-search, /results)
-  const activeView: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' =
+  // Navigation inside the features modal synced with URL (/features, /features/diagnostic, /features/challenge, /features/raad-quizzes, /features/question-search, /features/raad-ai, /results)
+  const activeView: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai' =
     route.kind === 'results'
       ? 'results'
       : route.kind === 'features'
       ? route.featureView
       : initialView || 'main';
-  const setActiveView = (view: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search') => {
+  const setActiveView = (view: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai') => {
     navigateTo(getFeaturesRoutePath(view));
   };
 
@@ -1558,6 +1559,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 ? 'bg-sky-500/15 border-sky-500/35 text-[#2AABEE]'
                 : activeView === 'question_search'
                 ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40 text-[#E2C15A]'
+                : activeView === 'raad_ai'
+                ? 'bg-[#D4AF37]/15 border-[#D4AF37]/45 text-[#E2C15A]'
                 : 'bg-gradient-to-tr from-amber-500/20 to-yellow-500/15 border-amber-400/40 text-amber-500'
             }`}
           >
@@ -1571,6 +1574,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               </svg>
             ) : activeView === 'question_search' ? (
               <Search className="w-5 h-5 sm:w-6 sm:h-6" />
+            ) : activeView === 'raad_ai' ? (
+              <Sparkles className="w-5 h-5 sm:w-6 sm:h-6" />
             ) : (
               <Sparkles className="w-5 h-5 sm:w-6 sm:h-6" />
             )}
@@ -1585,17 +1590,21 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 ? 'كويزات رعد'
                 : activeView === 'question_search'
                 ? 'البحث عن الأسئلة'
+                : activeView === 'raad_ai'
+                ? 'رعد AI — المساعد الذكي'
                 : 'تحدي الأصدقاء المباشر'}
             </h2>
             <p className={`text-[11px] sm:text-xs truncate ${mutedText}`}>
               {activeView === 'main'
-                ? 'أدوات تفاعلية ذكية، بحث عن الأسئلة بالكتابة والصورة، كويزات تليجرام سريعة، وتحديات حية'
+                ? 'أدوات تفاعلية ذكية، مساعد رعد AI، بحث عن الأسئلة بالكتابة والصورة، كويزات تليجرام، وتحديات حية'
                 : activeView === 'diagnostic'
                 ? 'قم ببناء اختبار تشخيصي مخصص عبر أي مصدر لقياس مستواك بدقة'
                 : activeView === 'raad_quizzes'
                 ? 'اختر أي اختبار ليظهر لك سؤال بسؤال بوضع كويز تليجرام ومؤقت 20 ثانية لكل سؤال'
                 : activeView === 'question_search'
                 ? 'ابحث محلياً في جميع أسئلة وصور المنصة المرفوعة بالكتابة أو عبر رفع ولصق صورة السؤال'
+                : activeView === 'raad_ai'
+                ? 'اشرح المسائل نصاً وصورة، وأنشئ اختبارات وجداول مذاكرة مخصصة بسهولة'
                 : 'أنشئ غرفة تحدي خاصة أو انضم بكود لمنافسة أصدقائك مباشرة'}
             </p>
           </div>
@@ -1674,59 +1683,110 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 </div>
                 <div className={`px-4 py-3 rounded-2xl border text-center ${subSurface}`}>
                   <div className="text-lg sm:text-2xl font-black tabular-nums text-sky-500">
-                    7
+                    8
                   </div>
                   <div className={`text-[11px] font-bold ${mutedText}`}>مزايا ذكية</div>
                 </div>
               </div>
             </section>
 
-            {/* Featured Card: البحث عن الأسئلة (Obsidian & Calm Gold Identity) */}
-            <section
-              onClick={() => setActiveView('question_search')}
-              className={`raad-card-interactive rounded-3xl border p-5 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5 cursor-pointer relative overflow-hidden transition-colors ${
-                isDarkMode
-                  ? 'bg-[#111318] border-[#D4AF37]/30 hover:border-[#D4AF37]/60 text-[#F8F5EE]'
-                  : 'bg-[#FAF8F4] border-[#9A7418]/30 hover:border-[#9A7418]/60 text-stone-950 shadow-sm'
-              }`}
-            >
-              <div className="flex items-start gap-4 max-w-2xl">
-                <div
-                  className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
-                    isDarkMode
-                      ? 'bg-[#171A21] border-[#D4AF37]/35 text-[#E2C15A]'
-                      : 'bg-white border-amber-300 text-[#9A7418]'
-                  }`}
-                >
-                  <Search className="w-7 h-7" />
-                </div>
-                <div className="space-y-1.5">
-                  <div className={`text-xs font-semibold ${isDarkMode ? 'text-[#E2C15A]' : 'text-[#8F6B12]'}`}>
-                    بحث كتابي وبصري محلي
-                    <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
-                    مطابقة من صور وبيانات المنصة فقط
-                  </div>
-                  <h4 className={`text-lg sm:text-xl font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
-                    البحث عن الأسئلة
-                  </h4>
-                  <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#A6A095]' : 'text-stone-600'}`}>
-                    ابحث فوراً بالكلمات العربية والرموز الرياضية أو ارفع/الصق صورة السؤال للوصول المباشر إلى الاختبار والقسم الصحيح.
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className={`min-h-[46px] px-6 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            {/* Featured Duo: رعد AI & البحث عن الأسئلة (Obsidian & Calm Gold Identity) */}
+            <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Featured Card: رعد AI */}
+              <div
+                onClick={() => setActiveView('raad_ai')}
+                className={`raad-card-interactive rounded-3xl border p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden transition-colors ${
                   isDarkMode
-                    ? 'bg-[#D4AF37] hover:bg-[#E2C15A] text-[#0A0B0E]'
-                    : 'bg-[#9A7418] hover:bg-[#826112] text-white'
+                    ? 'bg-[#111318] border-[#D4AF37]/40 hover:border-[#D4AF37]/75 text-[#F8F5EE]'
+                    : 'bg-[#FAF8F4] border-[#9A7418]/40 hover:border-[#9A7418]/75 text-stone-950 shadow-sm'
                 }`}
               >
-                <Search className="w-4 h-4 shrink-0" />
-                <span>فتح البحث عن الأسئلة</span>
-                <ChevronLeft className="w-4 h-4 shrink-0" />
-              </button>
+                <div className="flex items-start gap-4">
+                  <div
+                    className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
+                      isDarkMode
+                        ? 'bg-[#171A21] border-[#D4AF37]/45 text-[#E2C15A]'
+                        : 'bg-white border-amber-300 text-[#9A7418]'
+                    }`}
+                  >
+                    <Sparkles className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <div className={`text-xs font-semibold ${isDarkMode ? 'text-[#E2C15A]' : 'text-[#8F6B12]'}`}>
+                      المساعد الذكي للطالب
+                      <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
+                      شرح، اختبارات وجداول مذاكرة
+                    </div>
+                    <h4 className={`text-lg sm:text-xl font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+                      رعد AI
+                    </h4>
+                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#A6A095]' : 'text-stone-600'}`}>
+                      اشرح أي مسألة نصاً أو صورة خطوة بخطوة، وأنشئ اختباراً مخصصاً أو جدول مذاكرة محفوظ محلياً على جهازك.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className={`min-h-[46px] px-6 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    isDarkMode
+                      ? 'bg-[#D4AF37] hover:bg-[#E2C15A] text-[#0A0B0E]'
+                      : 'bg-[#9A7418] hover:bg-[#826112] text-white'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>فتح رعد AI</span>
+                  <ChevronLeft className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
+
+              {/* Featured Card: البحث عن الأسئلة */}
+              <div
+                onClick={() => setActiveView('question_search')}
+                className={`raad-card-interactive rounded-3xl border p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden transition-colors ${
+                  isDarkMode
+                    ? 'bg-[#111318] border-[#D4AF37]/30 hover:border-[#D4AF37]/60 text-[#F8F5EE]'
+                    : 'bg-[#FAF8F4] border-[#9A7418]/30 hover:border-[#9A7418]/60 text-stone-950 shadow-sm'
+                }`}
+              >
+                <div className="flex items-start gap-4">
+                  <div
+                    className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
+                      isDarkMode
+                        ? 'bg-[#171A21] border-[#D4AF37]/35 text-[#E2C15A]'
+                        : 'bg-white border-amber-300 text-[#9A7418]'
+                    }`}
+                  >
+                    <Search className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <div className={`text-xs font-semibold ${isDarkMode ? 'text-[#E2C15A]' : 'text-[#8F6B12]'}`}>
+                      بحث كتابي وبصري محلي
+                      <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
+                      من صور وبيانات المنصة فقط
+                    </div>
+                    <h4 className={`text-lg sm:text-xl font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+                      البحث عن الأسئلة
+                    </h4>
+                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#A6A095]' : 'text-stone-600'}`}>
+                      ابحث فوراً بالكلمات العربية والرموز الرياضية أو ارفع/الصق صورة السؤال للوصول المباشر إلى الاختبار والقسم الصحيح.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className={`min-h-[46px] px-6 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    isDarkMode
+                      ? 'bg-[#171A21] hover:bg-[#1E222B] text-[#E2C15A] border border-[#D4AF37]/40'
+                      : 'bg-white hover:bg-amber-50 text-[#8F6B12] border border-[#9A7418]/40'
+                  }`}
+                >
+                  <Search className="w-4 h-4 shrink-0" />
+                  <span>فتح البحث عن الأسئلة</span>
+                  <ChevronLeft className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
             </section>
 
             {/* Tier 1: Core Interactive Studios (4 Balanced Cards) */}
@@ -3676,6 +3736,18 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
         {activeView === 'question_search' && (
           <QuestionSearchView
             isDarkMode={isDarkMode}
+            sections={allPlatformSections || sections}
+            resources={allPlatformResources || resources}
+            contentItems={allPlatformContentItems || contentItems}
+            onSelectExam={onSelectExam}
+          />
+        )}
+
+        {/* ================= 6. SUB-VIEW: رعد AI (المساعد الذكي للطالب) ================= */}
+        {activeView === 'raad_ai' && (
+          <RaadAiView
+            isDarkMode={isDarkMode}
+            currentUser={currentUser}
             sections={allPlatformSections || sections}
             resources={allPlatformResources || resources}
             contentItems={allPlatformContentItems || contentItems}

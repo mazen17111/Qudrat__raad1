@@ -5080,6 +5080,31 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           onClose={() => setViewingFile(null)}
         />
       )}
+
+      {/* Subtle Floating Shortcut: رعد AI */}
+      {!showFeaturesModal &&
+        !showFoldersModal &&
+        !showIntroModal &&
+        !showCertificateModal &&
+        !viewingFile &&
+        !fileForOpenChoice &&
+        !activeExam &&
+        !examToStart && (
+          <button
+            type="button"
+            onClick={() => navigateTo('/features/raad-ai')}
+            aria-label="فتح مساعد رعد AI الذكي"
+            title="رعد AI — المساعد الذكي"
+            className={`fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 h-11 sm:h-12 px-3.5 sm:px-4 rounded-2xl border shadow-xl flex items-center gap-2 text-xs sm:text-sm font-black transition-all cursor-pointer hover:-translate-y-0.5 ${
+              isDarkMode
+                ? 'bg-[#111318]/95 border-[#D4AF37]/45 text-[#E2C15A] hover:border-[#E2C15A] hover:bg-[#171A21]'
+                : 'bg-[#FAF8F4]/95 border-[#9A7418]/45 text-[#8F6B12] hover:border-[#9A7418] hover:bg-white'
+            } ${activeVideo ? 'hidden sm:flex' : 'flex'}`}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>رعد AI</span>
+          </button>
+        )}
     </div>
   );
 };

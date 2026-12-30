@@ -107,7 +107,8 @@ export interface VisualFingerprint {
   dHash: string; // 64-bit hex (9x8 horizontal gradient on normalized 64x64 grayscale)
   vHash: string; // 64-bit hex (8x9 vertical gradient on normalized 64x64 grayscale)
   aHash: string; // 64-bit hex (8x8 mean-relative hash on normalized 64x64 grayscale)
-  thumb32: number[]; // 32x32 = 1024 normalized grayscale pixels (0..255) for real MSE comparison
+  grid12: number[]; // 12x12 = 144 contrast-normalized grayscale diagram grid (0..255)
+  thumb32: number[]; // 32x32 = 1024 normalized grayscale pixels (0..255) for exact pixel MSE shortcut
   aspectRatio: number;
   updatedAt: number;
 }
@@ -137,16 +138,16 @@ export const NO_MATCH_MESSAGE =
   'لم يتم العثور على نتيجة مطابقة فعلياً لبحثك. جرّب كلمة مفتاحية أقصر أو اسم الاختبار/القسم.';
 
 export const NO_IMAGE_MATCH_MESSAGE =
-  'لم يتم العثور على صورة مطابقة بوضوح في صور المنصة المفهرسة. جرّب قص الصورة على السؤال فقط أو عرض كل صور القسم.';
+  'لم يتم العثور على مطابقة واضحة لهذه الصورة. جرّب قص الرسمة أو السؤال فقط دون الهوامش الخارجية ثم أعد المحاولة.';
 
-// v4 adds exact SHA-256 + normalized URL + 32x32 thumbnail MSE + aspect ratio + manifest versioning
-const VISUAL_IDB_NAME = 'raad_question_visual_index_v4';
+// v5 adds smarter 96x96 border trimming, aspect-preserving square normalization, and 12x12 correlation grid for external diagrams
+const VISUAL_IDB_NAME = 'raad_question_visual_index_v5';
 const VISUAL_IDB_STORE = 'fingerprints';
 const VISUAL_IDB_VERSION = 1;
-const VISUAL_MANIFEST_LS_KEY = 'raad_visual_index_manifest_v4';
+const VISUAL_MANIFEST_LS_KEY = 'raad_visual_index_manifest_v5';
 
-// Minimum real composite visual similarity % for probable matches (below this = weak/diagnostic only)
-const MIN_IMAGE_MATCH_SCORE = 58;
+// Minimum real composite visual similarity % for showing a match (below this = hidden noise)
+const MIN_IMAGE_MATCH_SCORE = 56;
 
 const memoryFingerprintCache = new Map<string, VisualFingerprint>();
 const corsBlockedKeySet = new Set<string>();
@@ -1330,6 +1331,35 @@ interface CropRect {
   sh: number;
 }
 
+function diagramGridSimilarity(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let meanA = 0;
+  let meanB = 0;
+  for (let i = 0; i < len; i++) {
+    meanA += a[i];
+    meanB += b[i];
+  }
+  meanA /= len;
+  meanB /= len;
+
+  let cov = 0;
+  let varA = 0;
+  let varB = 0;
+  for (let i = 0; i < len; i++) {
+    const da = a[i] - meanA;
+    const db = b[i] - meanB;
+    cov += da * db;
+    varA += da * da;
+    varB += db * db;
+  }
+  if (varA <= 1e-4 || varB <= 1e-4) {
+    return cosineSimilarity(a, b);
+  }
+  const r = cov / Math.sqrt(varA * varB);
+  return Math.max(0, Math.min(1, r));
+}
+
 function isCanvasReadable(img: HTMLImageElement): boolean {
   try {
     const c = document.createElement('canvas');
@@ -1339,6 +1369,8 @@ function isCanvasReadable(img: HTMLImageElement): boolean {
     if (!ctx) return false;
     ctx.drawImage(img, 0, 0, 4, 4);
     ctx.getImageData(0, 0, 4, 4);
+    c.width = 0;
+    c.height = 0;
     return true;
   } catch {
     return false;
@@ -1347,8 +1379,8 @@ function isCanvasReadable(img: HTMLImageElement): boolean {
 
 function detectTrimmedBounds(img: HTMLImageElement): CropRect {
   try {
-    const probeW = 64;
-    const probeH = 64;
+    const probeW = 96;
+    const probeH = 96;
     const canvas = document.createElement('canvas');
     canvas.width = probeW;
     canvas.height = probeH;
@@ -1356,26 +1388,33 @@ function detectTrimmedBounds(img: HTMLImageElement): CropRect {
     if (!ctx) {
       return { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
     }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, probeW, probeH);
     ctx.drawImage(img, 0, 0, probeW, probeH);
     const data = ctx.getImageData(0, 0, probeW, probeH).data;
 
-    const corners = [
-      0,
-      (probeW - 1) * 4,
-      (probeH - 1) * probeW * 4,
-      ((probeH - 1) * probeW + (probeW - 1)) * 4,
-    ];
-    let bgLum = 0;
-    corners.forEach((idx) => {
-      bgLum += 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-    });
-    bgLum /= 4;
+    // Median luminance along outer border pixels robustly ignores JPEG shadows & rounded corners
+    const borderLums: number[] = [];
+    for (let x = 0; x < probeW; x += 2) {
+      const topIdx = x * 4;
+      const botIdx = ((probeH - 1) * probeW + x) * 4;
+      borderLums.push(0.299 * data[topIdx] + 0.587 * data[topIdx + 1] + 0.114 * data[topIdx + 2]);
+      borderLums.push(0.299 * data[botIdx] + 0.587 * data[botIdx + 1] + 0.114 * data[botIdx + 2]);
+    }
+    for (let y = 0; y < probeH; y += 2) {
+      const leftIdx = y * probeW * 4;
+      const rightIdx = (y * probeW + (probeW - 1)) * 4;
+      borderLums.push(0.299 * data[leftIdx] + 0.587 * data[leftIdx + 1] + 0.114 * data[leftIdx + 2]);
+      borderLums.push(0.299 * data[rightIdx] + 0.587 * data[rightIdx + 1] + 0.114 * data[rightIdx + 2]);
+    }
+    borderLums.sort((a, b) => a - b);
+    const bgLum = borderLums[Math.floor(borderLums.length / 2)] ?? 255;
 
     let minX = probeW;
     let maxX = -1;
     let minY = probeH;
     let maxY = -1;
-    const threshold = 24;
+    const threshold = 22;
 
     for (let y = 0; y < probeH; y++) {
       for (let x = 0; x < probeW; x++) {
@@ -1390,7 +1429,10 @@ function detectTrimmedBounds(img: HTMLImageElement): CropRect {
       }
     }
 
-    if (maxX <= minX + 3 || maxY <= minY + 3) {
+    canvas.width = 0;
+    canvas.height = 0;
+
+    if (maxX <= minX + 4 || maxY <= minY + 4) {
       return { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
     }
 
@@ -1403,8 +1445,8 @@ function detectTrimmedBounds(img: HTMLImageElement): CropRect {
     return {
       sx: Math.floor(x0 * img.naturalWidth),
       sy: Math.floor(y0 * img.naturalHeight),
-      sw: Math.max(8, Math.floor((x1 - x0) * img.naturalWidth)),
-      sh: Math.max(8, Math.floor((y1 - y0) * img.naturalHeight)),
+      sw: Math.max(12, Math.floor((x1 - x0) * img.naturalWidth)),
+      sh: Math.max(12, Math.floor((y1 - y0) * img.naturalHeight)),
     };
   } catch {
     return { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
@@ -1414,12 +1456,13 @@ function detectTrimmedBounds(img: HTMLImageElement): CropRect {
 /**
  * Converts any image + crop rect into a standardized 64x64 grayscale Float32Array
  * with robust percentile contrast/lighting normalization (0..255).
- * Returns null if the image appears blank/flat (e.g., empty frame or failed decode).
+ * When preserveAspect=true, centers the trimmed diagram inside a clean white square (ideal for external crops!).
  */
 function toNormalizedGray64(
   img: HTMLImageElement,
   rect: CropRect,
-  invert: boolean
+  invert: boolean,
+  preserveAspect = false
 ): Float32Array | null {
   const size = 64;
   const canvas = document.createElement('canvas');
@@ -1431,9 +1474,22 @@ function toNormalizedGray64(
   // Fill with white before draw so transparent PNGs never turn pure black
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, size, size);
-  ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, size, size);
+
+  if (preserveAspect) {
+    const scale = Math.min(size / Math.max(1, rect.sw), size / Math.max(1, rect.sh));
+    const dw = Math.max(4, rect.sw * scale);
+    const dh = Math.max(4, rect.sh * scale);
+    const dx = (size - dw) / 2;
+    const dy = (size - dh) / 2;
+    ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, dx, dy, dw, dh);
+  } else {
+    ctx.drawImage(img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, size, size);
+  }
 
   const data = ctx.getImageData(0, 0, size, size).data;
+  canvas.width = 0;
+  canvas.height = 0;
+
   const gray = new Float32Array(size * size);
   const sorted = new Float32Array(size * size);
 
@@ -1507,9 +1563,10 @@ function computeSignatureFromRect(
   sha256: string,
   img: HTMLImageElement,
   rect: CropRect,
-  invert: boolean
+  invert: boolean,
+  preserveAspect = false
 ): VisualFingerprint | null {
-  const gray64 = toNormalizedGray64(img, rect, invert);
+  const gray64 = toNormalizedGray64(img, rect, invert, preserveAspect);
   if (!gray64) return null;
 
   // 1. Horizontal gradient hash (dHash 9x8 -> 64 bits)
@@ -1535,7 +1592,11 @@ function computeSignatureFromRect(
   const aMean = aSample.reduce((acc, v) => acc + v, 0) / aSample.length;
   const aBits = aSample.map((v) => (v >= aMean ? 1 : 0));
 
-  // 4. Compact 32x32 normalized grayscale thumbnail (1024 ints 0..255) for real MSE pixel comparison
+  // 4. Compact 12x12 diagram layout grid (144 ints 0..255) for correlation matching across external sources
+  const g12Sample = areaDownsample(gray64, 12, 12);
+  const grid12 = g12Sample.map((v) => Math.max(0, Math.min(255, Math.round(v))));
+
+  // 5. Compact 32x32 normalized grayscale thumbnail for exact pixel MSE shortcut
   const tSample = areaDownsample(gray64, 32, 32);
   const thumb32 = tSample.map((v) => Math.max(0, Math.min(255, Math.round(v))));
 
@@ -1547,6 +1608,7 @@ function computeSignatureFromRect(
     dHash: bitsToHex(dBits),
     vHash: bitsToHex(vBits),
     aHash: bitsToHex(aBits),
+    grid12,
     thumb32,
     aspectRatio: rect.sw / Math.max(1, rect.sh),
     updatedAt: Date.now(),
@@ -1636,11 +1698,12 @@ async function computeFingerprintsForImageUrl(
     const normalizedUrl = normalizeImageUrlForExactMatch(originalUrl || src);
     const sha256 = await computeSha256HexFromSource(src, img);
 
-    const primary = computeSignatureFromRect(key, urlKey, normalizedUrl, sha256, img, trimmedRect, false);
-    const fullFp = computeSignatureFromRect(`${key}_raw`, urlKey, normalizedUrl, sha256, img, fullRect, false);
+    const primary = computeSignatureFromRect(key, urlKey, normalizedUrl, sha256, img, trimmedRect, false, true);
+    const trimmedStretched = computeSignatureFromRect(`${key}_str`, urlKey, normalizedUrl, sha256, img, trimmedRect, false, false);
+    const fullFp = computeSignatureFromRect(`${key}_raw`, urlKey, normalizedUrl, sha256, img, fullRect, false, true);
 
     if (!includeVariants) {
-      const chosen = primary ?? fullFp;
+      const chosen = primary ?? trimmedStretched ?? fullFp;
       if (!chosen) return { status: 'failed', fingerprints: null };
       return {
         status: 'ok',
@@ -1650,13 +1713,14 @@ async function computeFingerprintsForImageUrl(
 
     const variants: VisualFingerprint[] = [];
     if (primary) variants.push(primary);
+    if (trimmedStretched) variants.push(trimmedStretched);
     const cropDiff =
       Math.abs(trimmedRect.sw - fullRect.sw) > fullRect.sw * 0.05 ||
       Math.abs(trimmedRect.sh - fullRect.sh) > fullRect.sh * 0.05;
     if (fullFp && (cropDiff || variants.length === 0)) {
       variants.push(fullFp);
     }
-    const invertedFp = computeSignatureFromRect(`${key}_inv`, urlKey, normalizedUrl, sha256, img, trimmedRect, true);
+    const invertedFp = computeSignatureFromRect(`${key}_inv`, urlKey, normalizedUrl, sha256, img, trimmedRect, true, true);
     if (invertedFp) variants.push(invertedFp);
 
     if (variants.length === 0) {
@@ -1705,13 +1769,13 @@ function compareSinglePair(a: VisualFingerprint, b: VisualFingerprint): {
   const d = hammingSimilarityFromHex(a.dHash, b.dHash);
   const v = hammingSimilarityFromHex(a.vHash, b.vHash);
   const ah = hammingSimilarityFromHex(a.aHash, b.aHash);
+  const gridSim = diagramGridSimilarity(a.grid12 || [], b.grid12 || []);
   const mse = Math.round(computeThumbnailMse(a.thumb32, b.thumb32));
-  const rmse = Math.sqrt(mse);
-  const mseSim = Math.max(0, Math.min(1, 1 - rmse / 110));
 
   const arA = Math.max(0.05, a.aspectRatio || 1);
   const arB = Math.max(0.05, b.aspectRatio || 1);
   const arRatio = Math.min(arA, arB) / Math.max(arA, arB);
+  const softAr = Math.pow(arRatio, 0.75);
 
   // Near-identical normalized pixels (re-saved / compressed copy of same question!)
   if (mse <= 20 && d.distance <= 2) {
@@ -1726,13 +1790,14 @@ function compareSinglePair(a: VisualFingerprint, b: VisualFingerprint): {
     };
   }
 
-  // Multi-signal composite similarity: prevents white-bg math questions from getting confused!
+  // Hybrid similarity tuned for external screenshots & cropped diagrams:
+  // dHash (28%) + 12x12 layout correlation (28%) + aHash (18%) + vHash (12%) + soft aspect ratio (14%)
   const rawScore =
     d.similarity * 0.28 +
-    v.similarity * 0.14 +
-    ah.similarity * 0.12 +
-    mseSim * 0.32 +
-    arRatio * 0.14;
+    gridSim * 0.28 +
+    ah.similarity * 0.18 +
+    v.similarity * 0.12 +
+    softAr * 0.14;
 
   return {
     score: Math.max(0, Math.min(99, Math.round(rawScore * 100))),
@@ -1832,17 +1897,17 @@ function imageMatchLabelAndReason(
       confidence: 'exact',
     };
   }
-  if (score >= 72) {
+  if (score >= 74) {
     return {
-      label: 'تطابق قوي',
-      reason: `تطابق بصري قوي (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64 · MSE: ${mse})`,
+      label: 'تطابق عالي',
+      reason: `تطابق عالي (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64 · شبكة 12×12)`,
       confidence: 'strong',
     };
   }
   if (score >= MIN_IMAGE_MATCH_SCORE) {
     return {
-      label: 'تطابق محتمل',
-      reason: `تشابه بصري محتمل (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64 · MSE: ${mse})`,
+      label: 'رسمة مشابهة',
+      reason: `رسمة مشابهة (dHash: ${dHashDist}/64 · aHash: ${aHashDist}/64 · شبكة 12×12)`,
       confidence: 'possible',
     };
   }
@@ -2193,7 +2258,7 @@ export async function searchQuestionsByImageDataUrl(
 
     const confidence: ImageMatchConfidence = exactMatchMethod
       ? 'exact'
-      : finalScore >= 72
+      : finalScore >= 74
       ? 'strong'
       : finalScore >= minScore
       ? 'possible'
@@ -2213,8 +2278,8 @@ export async function searchQuestionsByImageDataUrl(
         ? 'تطابق مؤكد'
         : usedOcrBoost && confidence !== 'weak'
         ? confidence === 'strong'
-          ? 'تطابق بصري + نصي قوي'
-          : 'تطابق بصري + نصي محتمل'
+          ? 'تطابق عالي + نص'
+          : 'رسمة مشابهة + نص'
         : meta.label,
       matchReason: reasonText,
       ocrMatchScore: ocrMatchScore > 0 ? ocrMatchScore : undefined,

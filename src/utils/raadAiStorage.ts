@@ -1,0 +1,441 @@
+import { ContentItem, ExamQuestion, ResourceItem, SectionItem } from '../types';
+import {
+  buildLocalQuestionIndex,
+  normalizeArabicMathText,
+  searchQuestionsByText,
+} from './questionSearchEngine';
+
+export interface RaadAiQuizPayload {
+  title: string;
+  description: string;
+  section: 'كمي' | 'لفظي';
+  difficulty: string;
+  topic?: string;
+  source: 'local' | 'ai';
+  questions: ExamQuestion[];
+  durationMinutes: number;
+}
+
+export interface RaadAiStudyDay {
+  day: number;
+  label: string;
+  focus: string;
+  tasks: string[];
+  tip?: string;
+}
+
+export interface RaadAiStudyPlan {
+  id: string;
+  title: string;
+  summary: string;
+  examDate: string;
+  dailyHours: string;
+  stage: 'تأسيس' | 'حل وتدريب فقط';
+  days: RaadAiStudyDay[];
+  createdAt: string;
+}
+
+export interface RaadAiMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  hasImage?: boolean;
+  imageLabel?: string;
+  isError?: boolean;
+  quiz?: RaadAiQuizPayload;
+  studyPlan?: RaadAiStudyPlan;
+}
+
+export interface RaadAiThread {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: RaadAiMessage[];
+}
+
+const CHATS_STORAGE_KEY = 'raad_ai_chats_v1';
+const SCHEDULES_STORAGE_KEY = 'raad_ai_schedules_v1';
+const EXPLANATIONS_CACHE_KEY = 'raad_ai_q_explanations_v1';
+const MAX_STORED_THREADS = 25;
+const MAX_MESSAGES_PER_THREAD = 60;
+const MAX_STORED_SCHEDULES = 15;
+const MAX_CACHED_EXPLANATIONS = 160;
+
+function safeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function createEmptyRaadThread(title = 'محادثة جديدة'): RaadAiThread {
+  const now = new Date().toISOString();
+  return {
+    id: safeId('chat'),
+    title,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+}
+
+export function loadRaadThreads(): RaadAiThread[] {
+  try {
+    const raw = localStorage.getItem(CHATS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((t): t is RaadAiThread => Boolean(t && typeof t.id === 'string' && Array.isArray(t.messages)))
+      .slice(0, MAX_STORED_THREADS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveRaadThreads(threads: RaadAiThread[]): void {
+  try {
+    const trimmed = threads.slice(0, MAX_STORED_THREADS).map((t) => ({
+      ...t,
+      messages: t.messages.slice(-MAX_MESSAGES_PER_THREAD).map((m) => ({
+        ...m,
+        // Keep history lightweight in localStorage (no raw base64 blobs stored!)
+        text: String(m.text || '').slice(0, 8000),
+      })),
+    }));
+    localStorage.setItem(CHATS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Graceful ignore if storage quota is full
+  }
+}
+
+export function clearAllRaadThreads(): void {
+  try {
+    localStorage.removeItem(CHATS_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadSavedStudyPlans(): RaadAiStudyPlan[] {
+  try {
+    const raw = localStorage.getItem(SCHEDULES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p): p is RaadAiStudyPlan => Boolean(p && typeof p.id === 'string' && Array.isArray(p.days)))
+      .slice(0, MAX_STORED_SCHEDULES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveStudyPlanLocally(plan: RaadAiStudyPlan): RaadAiStudyPlan[] {
+  const existing = loadSavedStudyPlans().filter((p) => p.id !== plan.id);
+  const next = [plan, ...existing].slice(0, MAX_STORED_SCHEDULES);
+  try {
+    localStorage.setItem(SCHEDULES_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function deleteSavedStudyPlan(planId: string): RaadAiStudyPlan[] {
+  const next = loadSavedStudyPlans().filter((p) => p.id !== planId);
+  try {
+    localStorage.setItem(SCHEDULES_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+/**
+ * Builds a custom quiz from locally indexed platform questions FIRST (0 Firestore reads).
+ * Returns null if there aren't enough matching questions with valid options.
+ */
+export function buildLocalPlatformQuiz(params: {
+  section: 'كمي' | 'لفظي';
+  count: number;
+  difficulty: string;
+  topic?: string;
+  sections?: SectionItem[];
+  resources?: ResourceItem[];
+  contentItems?: ContentItem[];
+}): RaadAiQuizPayload | null {
+  const { section, count, difficulty, topic, sections, resources, contentItems } = params;
+  const records = buildLocalQuestionIndex({ sections, resources, contentItems });
+  if (records.length === 0) return null;
+
+  const isValidExamQuestion = (q: ExamQuestion | null): q is ExamQuestion => {
+    if (!q) return false;
+    const hasPrompt = Boolean((q.questionText && q.questionText.trim()) || (q.imageUrl && q.imageUrl.trim()));
+    const hasOptions = Array.isArray(q.options) && q.options.filter(Boolean).length >= 2;
+    return hasPrompt && hasOptions;
+  };
+
+  const queryParts = [topic?.trim(), section].filter(Boolean).join(' ');
+  const normSection = normalizeArabicMathText(section);
+  const normTopic = normalizeArabicMathText(topic || '');
+
+  // Priority 1: strict search using topic (+ section) if user wrote a topic
+  let candidates: ExamQuestion[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (q: ExamQuestion | null, uniqueKey: string) => {
+    if (!isValidExamQuestion(q) || seenKeys.has(uniqueKey)) return;
+    seenKeys.add(uniqueKey);
+    candidates.push({
+      ...q,
+      id: q.id || uniqueKey,
+    });
+  };
+
+  if (normTopic) {
+    const topicResults = searchQuestionsByText(queryParts, records, { maxResults: count * 3 });
+    for (const res of topicResults) {
+      if (res.record.kind === 'exam_question' && res.record.question) {
+        pushUnique(res.record.question, res.record.key);
+      }
+    }
+    if (candidates.length < count) {
+      const onlyTopic = searchQuestionsByText(topic || '', records, { maxResults: count * 3 });
+      for (const res of onlyTopic) {
+        if (res.record.kind === 'exam_question' && res.record.question) {
+          pushUnique(res.record.question, res.record.key);
+        }
+      }
+    }
+  } else {
+    // Priority 2: filter local questions matching section keyword (كمي / لفظي)
+    for (const rec of records) {
+      if (rec.kind !== 'exam_question' || !rec.question) continue;
+      const haystack = `${rec.normalizedSection} ${rec.normalizedResource} ${rec.normalizedTitle} ${rec.normalizedQuestion}`;
+      if (haystack.includes(normSection)) {
+        pushUnique(rec.question, rec.key);
+      }
+    }
+  }
+
+  // Only use local bank when we found enough genuine matching questions (>= min(count, 3))
+  const minimumRequired = Math.min(count, 3);
+  if (candidates.length < minimumRequired) {
+    return null;
+  }
+
+  // Shuffle lightly so repeated quizzes feel fresh
+  const pool = [...candidates];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const selected = pool.slice(0, count);
+
+  return {
+    title: `اختبار ${section}${topic?.trim() ? ` — ${topic.trim()}` : ''} (${selected.length} أسئلة)`,
+    description: `تم تجميع الأسئلة مباشرة من بنك منصة أقسام رعد المحلي • مستوى ${difficulty}`,
+    section,
+    difficulty,
+    topic: topic?.trim() || undefined,
+    source: 'local',
+    questions: selected,
+    durationMinutes: Math.max(5, Math.ceil(selected.length * 1.5)),
+  };
+}
+
+export function quizPayloadToContentItem(quiz: RaadAiQuizPayload): ContentItem {
+  return {
+    id: `raad_ai_exam_${Date.now()}`,
+    resourceId: 'raad_ai_generated',
+    type: 'exam',
+    title: quiz.title,
+    description: quiz.description,
+    questions: quiz.questions,
+    durationMinutes: quiz.durationMinutes,
+    targetPercentage: 85,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Compresses an uploaded/pasted image client-side before sending to /api/raad-ai
+ * so screenshots stay crisp yet lightweight (max 1280px, <= ~2MB).
+ */
+export async function compressImageForAi(file: File): Promise<{ dataUrl: string; mimeType: string; label: string }> {
+  const allowed = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/jpg']);
+  if (!allowed.has(file.type.toLowerCase())) {
+    throw new Error('صيغة الصورة غير مدعومة. يرجى اختيار صورة PNG أو JPG أو WebP.');
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('حجم الصورة كبير جداً. يرجى اختيار صورة أقل من 12 ميجابايت.');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذّر قراءة ملف الصورة.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('تعذّر معالجة الصورة المرفقة.'));
+    el.src = rawDataUrl;
+  });
+
+  const maxDim = 1280;
+  let { width, height } = img;
+  if (width > maxDim || height > maxDim) {
+    const ratio = Math.min(maxDim / width, maxDim / height);
+    width = Math.max(1, Math.round(width * ratio));
+    height = Math.max(1, Math.round(height * ratio));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('تعذّر تجهيز الصورة للإرسال.');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const outMime = 'image/jpeg';
+  const compressed = canvas.toDataURL(outMime, 0.84);
+  return {
+    dataUrl: compressed,
+    mimeType: outMime,
+    label: file.name || 'لقطة شاشة مرفقة',
+  };
+}
+
+export interface CachedQuestionExplanation {
+  explanation: string;
+  savedAt: number;
+}
+
+/** Simple deterministic hash so identical questions share one cached explanation key. */
+function shortHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+export function buildQuestionExplanationCacheKey(q: ExamQuestion, imageUrl?: string): string {
+  const normalizedText = normalizeArabicMathText(q.questionText || '');
+  const optsKey = Array.isArray(q.options)
+    ? q.options.map((o) => normalizeArabicMathText(o)).join('|')
+    : '';
+  const imgKey = (imageUrl || q.imageUrl || '').trim();
+  const base = `${q.id || ''}::${normalizedText}::${optsKey}::${q.correctOptionIndex ?? 0}::${imgKey}`;
+  return `qx_${shortHash(base)}`;
+}
+
+export function loadCachedExplanationsMap(): Record<string, CachedQuestionExplanation> {
+  try {
+    const raw = localStorage.getItem(EXPLANATIONS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, CachedQuestionExplanation>;
+  } catch {
+    return {};
+  }
+}
+
+export function getCachedQuestionExplanation(key: string): string | null {
+  const map = loadCachedExplanationsMap();
+  const entry = map[key];
+  return entry && typeof entry.explanation === 'string' && entry.explanation.trim()
+    ? entry.explanation
+    : null;
+}
+
+export function saveCachedQuestionExplanation(key: string, explanation: string): void {
+  const clean = String(explanation || '').trim().slice(0, 6000);
+  if (!key || !clean) return;
+  try {
+    const map = loadCachedExplanationsMap();
+    map[key] = { explanation: clean, savedAt: Date.now() };
+    const entries = Object.entries(map);
+    if (entries.length > MAX_CACHED_EXPLANATIONS) {
+      entries.sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0));
+      const trimmed: Record<string, CachedQuestionExplanation> = {};
+      for (const [k, v] of entries.slice(0, MAX_CACHED_EXPLANATIONS)) {
+        trimmed[k] = v;
+      }
+      localStorage.setItem(EXPLANATIONS_CACHE_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    localStorage.setItem(EXPLANATIONS_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors gracefully
+  }
+}
+
+/**
+ * Safely captures a question image URL into a lightweight JPEG data URL for AI vision explanation.
+ * Falls back to null if CORS or decoding fails so text-only explanation still proceeds.
+ */
+export async function tryConvertImageUrlToDataUrl(rawUrl: string): Promise<{ data: string; mimeType: string } | null> {
+  const url = String(rawUrl || '').trim();
+  if (!url) return null;
+
+  if (url.startsWith('data:image/')) {
+    const mimeMatch = /^data:(image\/[a-z0-9.+-]+);base64,/i.exec(url);
+    const mimeType = mimeMatch ? mimeMatch[1].toLowerCase().replace('image/jpg', 'image/jpeg') : 'image/jpeg';
+    if (['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) && url.length < 4_500_000) {
+      return { data: url, mimeType };
+    }
+  }
+
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+    const timer = window.setTimeout(() => resolve(null), 5000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const maxDim = 1024;
+        let { naturalWidth: w, naturalHeight: h } = img;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        resolve({ data: dataUrl, mimeType: 'image/jpeg' });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}

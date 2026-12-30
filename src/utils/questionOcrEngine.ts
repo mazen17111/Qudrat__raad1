@@ -80,7 +80,7 @@ export interface StaticOcrIndexFile {
 }
 
 const STATIC_OCR_INDEX_URL = '/questions-ocr-index.json';
-const PER_IMAGE_OCR_TIMEOUT_MS = 8000;
+const PER_IMAGE_OCR_TIMEOUT_MS = 3500;
 let staticIndexAttempted = false;
 let staticIndexLoadedCount = 0;
 
@@ -497,26 +497,106 @@ export async function saveManualOcrEntry(params: {
 
 // ================= IMAGE PREPROCESSING FOR ARABIC MATH OCR =================
 
+function detectOcrTrimmedBounds(img: HTMLImageElement): {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+} {
+  const natW = img.naturalWidth || img.width;
+  const natH = img.naturalHeight || img.height;
+  try {
+    const probeW = 64;
+    const probeH = 64;
+    const probe = document.createElement('canvas');
+    probe.width = probeW;
+    probe.height = probeH;
+    const pCtx = probe.getContext('2d', { willReadFrequently: true });
+    if (!pCtx) return { sx: 0, sy: 0, sw: natW, sh: natH };
+
+    pCtx.fillStyle = '#ffffff';
+    pCtx.fillRect(0, 0, probeW, probeH);
+    pCtx.drawImage(img, 0, 0, probeW, probeH);
+    const px = pCtx.getImageData(0, 0, probeW, probeH).data;
+
+    // Sample all 4 corners to estimate background luminance reliably (light or dark screenshots)
+    const cornerOffsets = [
+      0,
+      (probeW - 1) * 4,
+      (probeH - 1) * probeW * 4,
+      ((probeH - 1) * probeW + (probeW - 1)) * 4,
+    ];
+    let bgLum = 0;
+    for (let i = 0; i < cornerOffsets.length; i++) {
+      const idx = cornerOffsets[i];
+      bgLum += 0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2];
+    }
+    bgLum /= 4;
+
+    let minX = probeW;
+    let maxX = -1;
+    let minY = probeH;
+    let maxY = -1;
+    const threshold = 22;
+
+    for (let y = 0; y < probeH; y++) {
+      for (let x = 0; x < probeW; x++) {
+        const idx = (y * probeW + x) * 4;
+        const lum = 0.299 * px[idx] + 0.587 * px[idx + 1] + 0.114 * px[idx + 2];
+        if (Math.abs(lum - bgLum) > threshold) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    probe.width = 0;
+    probe.height = 0;
+
+    if (maxX <= minX + 2 || maxY <= minY + 2) {
+      return { sx: 0, sy: 0, sw: natW, sh: natH };
+    }
+
+    const pad = 2;
+    const x0 = Math.max(0, minX - pad) / probeW;
+    const y0 = Math.max(0, minY - pad) / probeH;
+    const x1 = Math.min(probeW, maxX + 1 + pad) / probeW;
+    const y1 = Math.min(probeH, maxY + 1 + pad) / probeH;
+
+    return {
+      sx: Math.floor(x0 * natW),
+      sy: Math.floor(y0 * natH),
+      sw: Math.max(12, Math.floor((x1 - x0) * natW)),
+      sh: Math.max(12, Math.floor((y1 - y0) * natH)),
+    };
+  } catch {
+    return { sx: 0, sy: 0, sw: natW, sh: natH };
+  }
+}
+
 function prepareCanvasForOcr(img: HTMLImageElement): HTMLCanvasElement | null {
   try {
     const natW = img.naturalWidth || img.width;
     const natH = img.naturalHeight || img.height;
     if (natW < 8 || natH < 8) return null;
 
-    // Fast low-RAM sizing: cap strictly at 900px max width/dimension (cuts pixel load ~3x on 4GB RAM devices)
-    const maxWidth = 900;
+    // Step 1: Auto-Crop / Trim empty margins before OCR so Tesseract only scans the actual question
+    const crop = detectOcrTrimmedBounds(img);
+
+    // Step 2: Fast ultra-light sizing (max width/dimension 640px for 4GB RAM devices & fast background runs)
+    const maxDim = 640;
     let scale = 1;
-    if (natW > maxWidth) {
-      scale = maxWidth / natW;
-    } else if (natH > 900) {
-      scale = 900 / natH;
-    } else if (Math.max(natW, natH) < 420) {
-      scale = Math.min(1.6, 640 / Math.max(natW, natH));
+    if (crop.sw > maxDim) {
+      scale = maxDim / crop.sw;
+    } else if (crop.sh > maxDim) {
+      scale = maxDim / crop.sh;
     }
 
-    const pad = 12;
-    const drawW = Math.max(16, Math.round(natW * scale));
-    const drawH = Math.max(16, Math.round(natH * scale));
+    const pad = 8;
+    const drawW = Math.max(16, Math.round(crop.sw * scale));
+    const drawH = Math.max(16, Math.round(crop.sh * scale));
     const canvas = document.createElement('canvas');
     canvas.width = drawW + pad * 2;
     canvas.height = drawH + pad * 2;
@@ -528,7 +608,7 @@ function prepareCanvasForOcr(img: HTMLImageElement): HTMLCanvasElement | null {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'medium';
-    ctx.drawImage(img, pad, pad, drawW, drawH);
+    ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, pad, pad, drawW, drawH);
 
     // Measure average luminance to auto-invert dark-background question screenshots
     const imgData = ctx.getImageData(pad, pad, drawW, drawH);
@@ -713,7 +793,7 @@ export async function extractOcrTextFromQueryImage(
 /**
  * Fast low-RAM batch OCR indexing controller:
  * - Processes strictly one image at a time in a single lightweight Arabic Web Worker.
- * - Enforces an 8s timeout per image; timed-out images are skipped as "unread" ("لم تُقرأ بعد").
+ * - Enforces a 3.5s timeout per image; timed-out images are skipped as "unread" ("لم تُقرأ بعد").
  * - Persists every completed image to IndexedDB immediately so Pause/Stop never loses progress.
  * - Skips images that already have a cached OCR entry (status ok/empty) unless forceRebuild=true.
  */
@@ -721,6 +801,7 @@ export async function runLocalOcrBatch(params: {
   items: OcrTargetItem[];
   loadReadableImg: (src: string) => Promise<HTMLImageElement | null>;
   forceRebuild?: boolean;
+  maxItems?: number;
   shouldPause: () => boolean;
   shouldCancel: () => boolean;
   onProgress: (snapshot: OcrProgressSnapshot) => void;
@@ -752,6 +833,9 @@ export async function runLocalOcrBatch(params: {
       if (cached.status === 'ok' && cached.rawText.length > 0) okCount += 1;
       else emptyCount += 1;
       continue;
+    }
+    if (typeof params.maxItems === 'number' && params.maxItems > 0 && toProcess.length >= params.maxItems) {
+      break;
     }
     toProcess.push(item);
   }

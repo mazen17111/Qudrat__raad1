@@ -24,6 +24,7 @@ import {
   clearAllOcrCache,
   extractOcrTextFromQueryImage,
   getOcrStatsForItems,
+  getStaticOcrIndexLoadedCount,
   loadStaticOcrIndexIfAvailable,
   OcrProgressSnapshot,
   preloadOcrCacheFromIdb,
@@ -218,6 +219,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   const ocrPauseRef = useRef(false);
   const ocrCancelRef = useRef(false);
   const activeImageMatchIdRef = useRef(0);
+  const bgMicroBatchStartedRef = useRef(false);
+  const staticJsonReadyRef = useRef(false);
 
   // Hydrate strictly from Firestore offline IndexedDB cache once on mount (0 network/server reads)
   useEffect(() => {
@@ -259,7 +262,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     return buildFreshRecords();
   }, [buildFreshRecords, catalogVersionTick, ocrVersionTick]);
 
-  // Preload cached OCR entries + optional static `/questions-ocr-index.json` once on mount (NEVER auto-runs Tesseract!)
+  // Preload cached OCR entries + Priority #1 static `/questions-ocr-index.json` once on mount (never blocks UI!)
   useEffect(() => {
     let active = true;
     void preloadOcrCacheFromIdb()
@@ -268,7 +271,11 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         return loadStaticOcrIndexIfAvailable();
       })
       .then((mergedCount) => {
-        if (active && mergedCount > 0) {
+        if (!active) return;
+        if (getStaticOcrIndexLoadedCount() > 0) {
+          staticJsonReadyRef.current = true;
+        }
+        if (mergedCount > 0) {
           setOcrVersionTick((v) => v + 1);
         }
       });
@@ -293,6 +300,44 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     void ocrVersionTick;
     return getOcrStatsForItems(ocrImageTargets);
   }, [ocrImageTargets, ocrVersionTick]);
+
+  // Subtle background micro-batch: reads only 3 unread images silently on open IF static JSON index is absent
+  useEffect(() => {
+    if (bgMicroBatchStartedRef.current) return;
+    if (ocrImageTargets.length === 0) return;
+    if (staticJsonReadyRef.current || getStaticOcrIndexLoadedCount() > 0) return;
+
+    const timer = window.setTimeout(() => {
+      if (bgMicroBatchStartedRef.current) return;
+      if (staticJsonReadyRef.current || getStaticOcrIndexLoadedCount() > 0) return;
+      if (ocrCacheStats.totalCached >= ocrImageTargets.length) return;
+      if (ocrProgress.status === 'running' || ocrProgress.status === 'initializing') return;
+
+      bgMicroBatchStartedRef.current = true;
+      ocrPauseRef.current = false;
+      ocrCancelRef.current = false;
+      let lastDone = -1;
+      void runLocalOcrBatch({
+        items: ocrImageTargets,
+        loadReadableImg: loadReadableImageElement,
+        maxItems: 3,
+        shouldPause: () => ocrPauseRef.current,
+        shouldCancel: () => ocrCancelRef.current,
+        onProgress: (snap) => {
+          // Keep background micro-batch subtle — never show heavy blocking overlay
+          if (snap.status === 'completed' || snap.status === 'paused' || snap.done !== lastDone) {
+            lastDone = snap.done;
+            setOcrVersionTick((v) => v + 1);
+          }
+          if (snap.status === 'completed' || snap.status === 'paused' || snap.status === 'error') {
+            setOcrProgress((prev) => (prev.status === 'idle' ? EMPTY_OCR_PROGRESS : snap));
+          }
+        },
+      });
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [ocrImageTargets, ocrCacheStats.totalCached, ocrProgress.status]);
 
   // Live catalog metadata (sections, exams, real instant suggestions — 0 Firestore reads)
   const catalogMeta = useMemo(() => getSearchCatalogMetadata(records), [records]);
@@ -509,7 +554,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           const extractedText = await extractOcrTextFromQueryImage(
             dataUrl,
             loadReadableImageElement,
-            { timeoutMs: 8000 }
+            { timeoutMs: 3500 }
           );
           if (activeImageMatchIdRef.current !== matchId) return;
           setIsQueryOcrRunning(false);
@@ -525,7 +570,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
             if (activeImageMatchIdRef.current !== matchId) return;
 
             setImageResults(fused.results);
-            setDiagnosticImageResults(fused.topDiagnosticResults);
+            setDiagnosticImageResults([]);
             setImageComparedCount(fused.comparedCount);
             setImageTotalIndexedCount(fused.totalIndexedCount);
             setImageBestScore(fused.bestScore);
@@ -533,11 +578,11 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
 
             if (fused.results.length > 0) {
               setImageNotice(
-                'تم دمج المطابقة البصرية مع نص الصورة المستخرج (OCR) لرفع دقة ترتيب النتائج.'
+                'تم دمج المطابقة البصرية (dHash + aHash + شبكة 12×12) مع النص المستخرج لرفع دقة الترتيب.'
               );
             } else {
               setImageNotice(
-                `تمت مقارنة صورتك بصرياً ونصياً مع ${fused.comparedCount} صورة — لم تصل أي صورة لحد التطابق القوي أو المحتمل (58%)، وتُعرض أدناه أقرب 5 صور تشخيصياً فقط.`
+                `تمت مقارنة صورتك بصرياً ونصياً مع ${fused.comparedCount} صورة — لم توجد مطابقة واضحة. جرّب قص الرسمة أو السؤال فقط دون الهوامش الخارجية.`
               );
             }
             return;
@@ -546,9 +591,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
 
         if (res.results.length === 0) {
           setImageNotice(
-            `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم تصل أي صورة لحد التطابق القوي أو المحتمل (58%)، لذا تُعرض أدناه أقرب 5 صور تشخيصياً فقط (أعلى تشابه فعلي: ${res.bestScore}%${
-              res.bestDistance !== null ? ` · أقل مسافة dHash: ${res.bestDistance}/64` : ''
-            }).`
+            `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم توجد مطابقة واضحة (أعلى تشابه فعلي: ${res.bestScore}%). جرّب قص الرسمة فقط دون الهوامش الخارجية.`
           );
         }
       } catch {
@@ -717,31 +760,18 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
       }));
   }, [showSectionGallery, records, selectedSectionId, selectedExamId]);
 
-  // In image mode, always show diagnostic top 5 closest matches when no image reached the 58% threshold
-  const showingDiagnosticPreview =
-    !showSectionGallery &&
-    activeTab === 'image' &&
-    hasRunImageSearch &&
-    !isMatchingImage &&
-    imageResults.length === 0 &&
-    diagnosticImageResults.length > 0;
-
+  // Hide very weak visual matches so students only see real high-confidence or similar-diagram hits
   const activeResults = showSectionGallery
     ? sectionGalleryResults
     : activeTab === 'text'
     ? textResults
-    : imageResults.length > 0
-    ? imageResults
-    : diagnosticImageResults;
+    : imageResults;
 
   const showNoMatchState =
     !showSectionGallery &&
     (activeTab === 'text'
       ? debouncedQuery.length > 0 && textResults.length === 0
-      : hasRunImageSearch &&
-        !isMatchingImage &&
-        imageResults.length === 0 &&
-        diagnosticImageResults.length === 0);
+      : hasRunImageSearch && !isMatchingImage && imageResults.length === 0);
 
   // Live summary counts calculated directly from current unified index (zero stale zero-frames)
   const liveQuestionCount = useMemo(
@@ -886,131 +916,76 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           </button>
         </div>
 
-        {/* On-Demand Local OCR Control Bar (100% Web Worker + IndexedDB, 0 Firestore ops) */}
+        {/* Slim Non-Blocking OCR Inline Control (works silently in background, never blocks typing/search) */}
         {ocrImageTargets.length > 0 && (
-          <div className={`rounded-2xl border px-4 py-3 space-y-2.5 ${surfaceElevated}`}>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="space-y-0.5 min-w-0">
-                <p className={`text-xs font-black flex items-center gap-1.5 ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
-                  <FileSearch className={`w-4 h-4 shrink-0 ${goldText}`} />
-                  <span>
-                    فهرسة النصوص داخل الصور (OCR محلي): تم قراءة نص{' '}
-                    <span className={`tabular-nums ${goldText}`}>
-                      {ocrProgress.status === 'running' || ocrProgress.status === 'paused'
-                        ? ocrProgress.done
-                        : ocrCacheStats.totalCached}
-                    </span>{' '}
-                    من{' '}
-                    <span className={`tabular-nums ${goldText}`}>{ocrImageTargets.length}</span> صورة
-                  </span>
-                </p>
-                <p className={`text-[11px] font-semibold ${mutedCopy}`}>
-                  {ocrProgress.status === 'initializing' || ocrProgress.status === 'running'
-                    ? ocrProgress.stageMessage || 'جاري قراءة النصوص داخل المتصفح...'
-                    : ocrProgress.status === 'error'
-                    ? ocrProgress.errorMessage
-                    : ocrProgress.status === 'paused'
-                    ? ocrProgress.stageMessage
-                    : ocrCacheStats.okCount > 0
-                    ? `${ocrCacheStats.okCount} صورة تحتوي على نص مقروء جاهز للبحث الفوري بالكلمات${
-                        ocrCacheStats.unreadCount > 0
-                          ? ` · ${ocrCacheStats.unreadCount} لم تُقرأ بعد`
-                          : ''
-                      } (محفوظ محلياً بدون أي ضغط على السيرفر)`
-                    : 'تعمل عند الطلب فقط داخل المتصفح (بحد أقصى 8 ثوانٍ للصورة) أو تلقائياً عبر ملف الفهرس الثابت إن وُجد.'}
-                </p>
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <p className={`text-[11px] font-semibold flex items-center gap-1.5 min-w-0 ${mutedCopy}`}>
+              <FileSearch className={`w-3.5 h-3.5 shrink-0 ${goldText}`} />
+              <span className="truncate">
+                {ocrProgress.status === 'running' || ocrProgress.status === 'initializing'
+                  ? `قراءة النصوص بالخلفية: ${ocrProgress.done}/${ocrImageTargets.length} (البحث متاح فوراً)`
+                  : ocrProgress.status === 'error'
+                  ? ocrProgress.errorMessage
+                  : ocrCacheStats.okCount > 0
+                  ? `نصوص جاهزة من الصور: ${ocrCacheStats.okCount}/${ocrImageTargets.length}${
+                      staticJsonReadyRef.current ? ' (فهرس ثابت فوري)' : ''
+                    }${ocrCacheStats.unreadCount > 0 ? ` · ${ocrCacheStats.unreadCount} لم تُقرأ بعد` : ''}`
+                  : `فهرسة نصوص الصور بالخلفية متاحة (640px · 3.5ث/صورة) دون تعطيل البحث`}
+              </span>
+            </p>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {ocrProgress.status === 'running' || ocrProgress.status === 'initializing' ? (
-                  <button
-                    type="button"
-                    onClick={handlePauseOcr}
-                    className={`min-h-[38px] px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
-                      isDarkMode
-                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-300 hover:bg-amber-500/25'
-                        : 'bg-amber-50 border-amber-400 text-amber-800 hover:bg-amber-100'
-                    }`}
-                  >
-                    <Pause className="w-3.5 h-3.5 shrink-0" />
-                    <span>إيقاف القراءة</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleStartOrResumeOcr(false)}
-                    className={`min-h-[38px] px-3.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${goldButton}`}
-                  >
-                    <Play className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {ocrProgress.status === 'paused' ||
-                      (ocrCacheStats.totalCached > 0 &&
-                        ocrCacheStats.totalCached < ocrImageTargets.length)
-                        ? 'استئناف قراءة النصوص'
-                        : 'فهرسة النصوص محلياً'}
-                    </span>
-                  </button>
-                )}
-
-                {ocrCacheStats.totalCached > 0 &&
-                  ocrProgress.status !== 'running' &&
-                  ocrProgress.status !== 'initializing' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleClearOcrCache()}
-                      title="مسح كاش النصوص لإعادة القراءة"
-                      className={`min-h-[38px] px-3 rounded-xl border text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-                        isDarkMode
-                          ? 'bg-[#111318] border-white/15 text-[#A6A095] hover:text-rose-300 hover:border-rose-400/35'
-                          : 'bg-white border-stone-300 text-stone-600 hover:text-rose-700 hover:border-rose-300'
-                      }`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>مسح الكاش</span>
-                    </button>
-                  )}
-              </div>
-            </div>
-
-            {(ocrProgress.status === 'initializing' ||
-              ocrProgress.status === 'running' ||
-              ocrProgress.status === 'paused') && (
-              <div className="space-y-1">
-                <div className={`flex items-center justify-between text-[11px] font-semibold tabular-nums ${mutedCopy}`}>
-                  <span className="truncate max-w-[70%]">
-                    {ocrProgress.currentLabel || ocrProgress.stageMessage}
-                  </span>
-                  <span dir="ltr">
-                    {ocrProgress.status === 'initializing'
-                      ? `${ocrProgress.stageProgress}%`
-                      : `${ocrProgress.done} / ${ocrProgress.total} (${Math.round(
-                          (ocrProgress.done / Math.max(1, ocrProgress.total)) * 100
-                        )}%)`}
-                  </span>
-                </div>
-                <div
-                  className={`h-1.5 w-full rounded-full overflow-hidden ${
-                    isDarkMode ? 'bg-white/[0.08]' : 'bg-stone-200'
+            <div className="flex items-center gap-1.5 shrink-0">
+              {ocrProgress.status === 'running' || ocrProgress.status === 'initializing' ? (
+                <button
+                  type="button"
+                  onClick={handlePauseOcr}
+                  className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                    isDarkMode
+                      ? 'bg-amber-500/15 border-amber-400/40 text-amber-300 hover:bg-amber-500/25'
+                      : 'bg-amber-50 border-amber-400 text-amber-800 hover:bg-amber-100'
                   }`}
                 >
-                  <div
-                    className={`h-full rounded-full transition-all duration-200 ${
-                      isDarkMode ? 'bg-[#D4AF37]' : 'bg-[#9A7418]'
+                  <Pause className="w-3 h-3 shrink-0" />
+                  <span>إيقاف القراءة</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleStartOrResumeOcr(false)}
+                  className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                    isDarkMode
+                      ? 'bg-[#171A21] border-[#D4AF37]/25 text-[#E2C15A] hover:bg-[#1E222B]'
+                      : 'bg-white border-stone-300 text-[#826112] hover:bg-stone-100'
+                  }`}
+                >
+                  <Play className="w-3 h-3 shrink-0" />
+                  <span>
+                    {ocrProgress.status === 'paused' ||
+                    (ocrCacheStats.totalCached > 0 &&
+                      ocrCacheStats.totalCached < ocrImageTargets.length)
+                      ? 'استئناف القراءة'
+                      : 'فهرسة كل النصوص'}
+                  </span>
+                </button>
+              )}
+
+              {ocrCacheStats.totalCached > 0 &&
+                ocrProgress.status !== 'running' &&
+                ocrProgress.status !== 'initializing' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearOcrCache()}
+                    title="مسح كاش النصوص لإعادة القراءة"
+                    className={`min-h-[30px] px-2 rounded-lg border text-[11px] font-bold flex items-center transition-colors cursor-pointer ${
+                      isDarkMode
+                        ? 'bg-[#111318] border-white/10 text-[#A6A095] hover:text-rose-300 hover:border-rose-400/35'
+                        : 'bg-white border-stone-200 text-stone-500 hover:text-rose-700 hover:border-rose-300'
                     }`}
-                    style={{
-                      width: `${
-                        ocrProgress.status === 'initializing'
-                          ? Math.max(5, ocrProgress.stageProgress)
-                          : Math.max(
-                              2,
-                              Math.round((ocrProgress.done / Math.max(1, ocrProgress.total)) * 100)
-                            )
-                      }%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
+                  >
+                    <Trash2 className="w-3 h-3 shrink-0" />
+                  </button>
+                )}
+            </div>
           </div>
         )}
 
@@ -1429,8 +1404,8 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
           <div className="space-y-0.5">
             <h3 className={`text-sm sm:text-base font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
-              {showingDiagnosticPreview
-                ? `معاينة تشخيصية — أقرب ${activeResults.length} صور من الفهرس`
+              {showSectionGallery
+                ? `صور القسم (${activeResults.length})`
                 : `النتائج المطابقة (${activeResults.length})`}
             </h3>
             {activeTab === 'image' && imageComparedCount > 0 && (

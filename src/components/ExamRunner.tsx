@@ -42,7 +42,16 @@ import {
   Sun,
   Moon,
   BarChart3,
+  Loader2,
+  BookmarkCheck,
 } from 'lucide-react';
+import { SafeRaadAiText } from './SafeRaadAiText';
+import {
+  buildQuestionExplanationCacheKey,
+  getCachedQuestionExplanation,
+  saveCachedQuestionExplanation,
+  tryConvertImageUrlToDataUrl,
+} from '../utils/raadAiStorage';
 import confetti from 'canvas-confetti';
 import { StudentUser, ExamQuestion, FolderItem, ExamSystemType } from '../types';
 import { Whiteboard } from './Whiteboard';
@@ -146,11 +155,37 @@ const MemoReviewQuestionCard = React.memo<{
   userAns: number | undefined;
   customFolders: FolderItem[];
   isDarkMode: boolean;
+  aiExplanation?: string;
+  aiLoading?: boolean;
+  aiError?: string;
+  aiExpanded?: boolean;
+  onToggleAiExplain: (q: ExamQuestion, idx: number, userAns: number | undefined) => void;
   onZoomImage: (url: string) => void;
   onOpenFolderModal: (q: ExamQuestion) => void;
-}>(({ q, idx, userAns, customFolders, isDarkMode, onZoomImage, onOpenFolderModal }) => {
+}>(({
+  q,
+  idx,
+  userAns,
+  customFolders,
+  isDarkMode,
+  aiExplanation,
+  aiLoading,
+  aiError,
+  aiExpanded,
+  onToggleAiExplain,
+  onZoomImage,
+  onOpenFolderModal,
+}) => {
   const isCorrect = userAns === q.correctOptionIndex;
   const isUnanswered = userAns === undefined;
+  const optionsArr = Array.isArray(q.options) ? q.options : [];
+  const userAnsLabel =
+    isUnanswered || !optionsArr[userAns]
+      ? 'لم تُجب على السؤال'
+      : String(optionsArr[userAns]);
+  const correctAnsLabel = optionsArr[q.correctOptionIndex]
+    ? String(optionsArr[q.correctOptionIndex])
+    : `الخيار ${q.correctOptionIndex + 1}`;
 
   return (
     <div
@@ -276,6 +311,34 @@ const MemoReviewQuestionCard = React.memo<{
             })}
           </div>
 
+          {/* Compact Student Answer vs Correct Answer Summary */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <div
+              className={`px-3 py-2 rounded-xl border ${
+                isCorrect
+                  ? isDarkMode
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                  : isDarkMode
+                  ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                  : 'bg-rose-50 border-rose-300 text-rose-950'
+              }`}
+            >
+              <span className="font-bold opacity-80">إجابتك: </span>
+              <span className="font-black">{userAnsLabel}</span>
+            </div>
+            <div
+              className={`px-3 py-2 rounded-xl border ${
+                isDarkMode
+                  ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+              }`}
+            >
+              <span className="font-bold opacity-80">الإجابة الصحيحة: </span>
+              <span className="font-black">{correctAnsLabel}</span>
+            </div>
+          </div>
+
           {q.explanation && (
             <div
               className={`p-3 sm:p-3.5 rounded-xl border text-xs leading-relaxed ${
@@ -288,9 +351,84 @@ const MemoReviewQuestionCard = React.memo<{
               {q.explanation}
             </div>
           )}
+
+          {/* Raad AI Error Notice */}
+          {aiError && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                isDarkMode
+                  ? 'bg-rose-950/35 border-rose-500/40 text-rose-200'
+                  : 'bg-rose-50 border-rose-300 text-rose-800'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{aiError}</span>
+            </div>
+          )}
+
+          {/* Raad AI Cached Explanation Panel */}
+          {aiExplanation && aiExpanded && (
+            <div
+              className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 ${
+                isDarkMode
+                  ? 'bg-[#0E1117] border-[#D4AF37]/40 text-[#E8EAF0]'
+                  : 'bg-[#FAF8F3] border-[#9A7418]/40 text-stone-950'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-xs font-black">
+                  <Sparkles className={`w-4 h-4 ${isDarkMode ? 'text-[#E8C864]' : 'text-[#8A6510]'}`} />
+                  <span className={isDarkMode ? 'text-[#E8C864]' : 'text-[#8A6510]'}>
+                    شرح رعد AI المبسط
+                  </span>
+                </div>
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                    isDarkMode
+                      ? 'bg-[#D4AF37]/10 border-[#D4AF37]/30 text-[#E8C864]'
+                      : 'bg-amber-50 border-amber-300 text-[#8A6510]'
+                  }`}
+                >
+                  <BookmarkCheck className="w-3 h-3" />
+                  <span>محفوظ محلياً</span>
+                </span>
+              </div>
+              <SafeRaadAiText text={aiExplanation} isDarkMode={isDarkMode} compact />
+            </div>
+          )}
         </div>
 
         <div className="flex flex-col sm:flex-row md:flex-col items-stretch sm:items-center md:items-end gap-2 shrink-0 w-full md:w-auto pt-1 md:pt-0">
+          <button
+            type="button"
+            disabled={Boolean(aiLoading)}
+            onClick={() => onToggleAiExplain(q, idx, userAns)}
+            className={`w-full md:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-black transition-colors duration-150 whitespace-nowrap border cursor-pointer disabled:opacity-65 ${
+              isDarkMode
+                ? 'bg-[#171B24] hover:bg-[#1E2430] text-[#E8C864] border-[#D4AF37]/45 hover:border-[#E8C864]'
+                : 'bg-[#FAF8F3] hover:bg-amber-50 text-[#8A6510] border-[#9A7418]/45'
+            }`}
+            title={aiExplanation ? 'عرض أو إخفاء شرح رعد AI المحفوظ محلياً' : 'اشرح المسألة خطوة بخطوة عبر رعد AI'}
+          >
+            {aiLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>جاري الشرح...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>
+                  {aiExplanation
+                    ? aiExpanded
+                      ? 'إخفاء شرح رعد AI'
+                      : 'عرض شرح رعد AI'
+                    : 'اشرح المسألة (رعد AI)'}
+                </span>
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => onOpenFolderModal(q)}
@@ -849,7 +987,161 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [timeSpentSeconds, setTimeSpentSeconds] = useState<number>(0);
   const [isTimed] = useState(isTimedInitial);
   const [showMobileQuestionsList, setShowMobileQuestionsList] = useState(false);
-  const [showQuestionsReview, setShowQuestionsReview] = useState(false);
+  const [showQuestionsReview, setShowQuestionsReview] = useState(true);
+  const [aiExplanations, setAiExplanations] = useState<Record<number, string>>({});
+  const [aiLoadingByIdx, setAiLoadingByIdx] = useState<Record<number, boolean>>({});
+  const [aiErrorByIdx, setAiErrorByIdx] = useState<Record<number, string>>({});
+  const [aiExpandedByIdx, setAiExpandedByIdx] = useState<Record<number, boolean>>({});
+  const [isBulkExplainingWrong, setIsBulkExplainingWrong] = useState(false);
+
+  // Preload any locally cached Raad AI explanations as soon as exam finishes (0 API calls)
+  useEffect(() => {
+    if (!isFinished) return;
+    const preloaded: Record<number, string> = {};
+    safeQuestions.forEach((q, idx) => {
+      const cacheKey = buildQuestionExplanationCacheKey(q, extractQuestionImageUrl(q));
+      const cached = getCachedQuestionExplanation(cacheKey);
+      if (cached) {
+        preloaded[idx] = cached;
+      }
+    });
+    if (Object.keys(preloaded).length > 0) {
+      setAiExplanations((prev) => ({ ...preloaded, ...prev }));
+    }
+  }, [isFinished, safeQuestions]);
+
+  const explainSingleQuestionWithAi = useCallback(
+    async (q: ExamQuestion, idx: number, userAns: number | undefined): Promise<boolean> => {
+      const rawImgUrl = extractQuestionImageUrl(q);
+      const cacheKey = buildQuestionExplanationCacheKey(q, rawImgUrl);
+
+      // Priority 1: instant localStorage hit (0 API calls)
+      const cached = getCachedQuestionExplanation(cacheKey);
+      if (cached) {
+        setAiExplanations((prev) => ({ ...prev, [idx]: cached }));
+        setAiExpandedByIdx((prev) => ({ ...prev, [idx]: true }));
+        setAiErrorByIdx((prev) => {
+          if (!prev[idx]) return prev;
+          const next = { ...prev };
+          delete next[idx];
+          return next;
+        });
+        return true;
+      }
+
+      setAiLoadingByIdx((prev) => ({ ...prev, [idx]: true }));
+      setAiErrorByIdx((prev) => {
+        if (!prev[idx]) return prev;
+        const next = { ...prev };
+        delete next[idx];
+        return next;
+      });
+
+      try {
+        const opts = Array.isArray(q.options) ? q.options : [];
+        const userLabel =
+          userAns === undefined || !opts[userAns]
+            ? 'لم يُجب الطالب على السؤال'
+            : String(opts[userAns]);
+        const correctLabel = opts[q.correctOptionIndex]
+          ? String(opts[q.correctOptionIndex])
+          : `الخيار رقم ${q.correctOptionIndex + 1}`;
+
+        const promptLines = [
+          `السؤال: ${q.questionText || '(السؤال في الصورة المرفقة)'}`,
+          opts.length > 0 ? `الخيارات: ${opts.map((o, i) => `${i + 1}) ${o}`).join(' | ')}` : '',
+          `إجابة الطالب: ${userLabel}`,
+          `الإجابة الصحيحة: ${correctLabel}`,
+          q.explanation ? `تلميح أو شرح مرفق: ${q.explanation}` : '',
+          'اشرح سبب صحة الإجابة الصحيحة بطريقة مبسطة وواضحة خطوة بخطوة.',
+        ].filter(Boolean);
+
+        let imagePayload: { data: string; mimeType: string } | undefined;
+        if (rawImgUrl) {
+          const resolved = await resolveExamImageUrl(rawImgUrl).catch(() => rawImgUrl);
+          const converted = await tryConvertImageUrlToDataUrl(resolved || rawImgUrl);
+          if (converted) {
+            imagePayload = converted;
+          }
+        }
+
+        const res = await fetch('/api/raad-ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'explain',
+            message: promptLines.join('\n'),
+            image: imagePayload,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.ok === false || !data?.reply) {
+          throw new Error(
+            typeof data?.error === 'string' && data.error.trim()
+              ? data.error
+              : 'تعذّر توليد الشرح حالياً. يرجى المحاولة مرة أخرى.'
+          );
+        }
+
+        const explanationText = String(data.reply).trim();
+        saveCachedQuestionExplanation(cacheKey, explanationText);
+        setAiExplanations((prev) => ({ ...prev, [idx]: explanationText }));
+        setAiExpandedByIdx((prev) => ({ ...prev, [idx]: true }));
+        return true;
+      } catch (err) {
+        setAiErrorByIdx((prev) => ({
+          ...prev,
+          [idx]: err instanceof Error ? err.message : 'تعذّر توليد الشرح حالياً.',
+        }));
+        return false;
+      } finally {
+        setAiLoadingByIdx((prev) => ({ ...prev, [idx]: false }));
+      }
+    },
+    []
+  );
+
+  const handleToggleAiExplain = useCallback(
+    (q: ExamQuestion, idx: number, userAns: number | undefined) => {
+      const hasLoaded = Boolean(aiExplanations[idx]);
+      if (hasLoaded) {
+        setAiExpandedByIdx((prev) => ({ ...prev, [idx]: !prev[idx] }));
+        return;
+      }
+      void explainSingleQuestionWithAi(q, idx, userAns);
+    },
+    [aiExplanations, explainSingleQuestionWithAi]
+  );
+
+  const handleExplainWrongQuestions = useCallback(async () => {
+    if (isBulkExplainingWrong) return;
+    const wrongIndices = safeQuestions
+      .map((q, idx) => ({ q, idx, userAns: selectedAnswers[idx] }))
+      .filter(({ q, userAns }) => userAns !== q.correctOptionIndex);
+
+    if (wrongIndices.length === 0) return;
+
+    // Immediately expand any already-cached wrong questions
+    setAiExpandedByIdx((prev) => {
+      const next = { ...prev };
+      wrongIndices.forEach(({ idx }) => {
+        if (aiExplanations[idx]) next[idx] = true;
+      });
+      return next;
+    });
+
+    setIsBulkExplainingWrong(true);
+    try {
+      for (const item of wrongIndices) {
+        if (aiExplanations[item.idx]) continue;
+        const ok = await explainSingleQuestionWithAi(item.q, item.idx, item.userAns);
+        // Stop early on API key missing or rate-limit errors instead of spamming failed calls
+        if (!ok) break;
+      }
+    } finally {
+      setIsBulkExplainingWrong(false);
+    }
+  }, [aiExplanations, explainSingleQuestionWithAi, isBulkExplainingWrong, safeQuestions, selectedAnswers]);
 
   const finishSubmittedRef = useRef<boolean>(false);
   const selectedAnswersRef = useRef<Record<number, number>>(selectedAnswers);
@@ -1169,7 +1461,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const elapsed = Math.max(1, Math.round((Date.now() - examStartTime) / 1000));
 
     setTimeSpentSeconds(elapsed);
-    setShowQuestionsReview(false);
+    setShowQuestionsReview(true);
     setIsFinished(true);
 
     if (resultDisplayMode !== 'my_results' && percentage >= (targetPercentage || 80)) {
@@ -2161,8 +2453,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
               }`}
             >
               <div
-                className={`flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b ${
-                  isDarkMode ? 'border-slate-800' : 'border-slate-200'
+                className={`flex flex-wrap items-center justify-between gap-3 pb-4 border-b ${
+                  isDarkMode ? 'border-[#D4AF37]/20' : 'border-slate-200'
                 }`}
               >
                 <div>
@@ -2170,16 +2462,44 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     مراجعة تفصيلية لجميع الأسئلة
                   </h3>
                   <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600 font-medium'}`}>
-                    راجع إجاباتك وقارنها بالحل الصحيح والتوضيحات المرفقة
+                    يعرض كل سؤال مع إجابتك والإجابة الصحيحة وشرح رعد AI المحفوظ محلياً
                   </p>
                 </div>
-                <span
-                  className={`text-xs font-black px-3 py-1 rounded-xl border shrink-0 tabular-nums ${
-                    isDarkMode ? 'bg-[#172032] text-slate-300 border-slate-700' : 'bg-slate-100 text-slate-900 border-slate-200'
-                  }`}
-                >
-                  إجمالي {safeQuestions.length} سؤال
-                </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {wrongCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={isBulkExplainingWrong}
+                      onClick={() => void handleExplainWrongQuestions()}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-colors duration-150 cursor-pointer disabled:opacity-65 ${
+                        isDarkMode
+                          ? 'bg-[#D4AF37] hover:bg-[#E8C864] text-[#07080B] border-transparent'
+                          : 'bg-[#9A7418] hover:bg-[#826112] text-white border-transparent'
+                      }`}
+                    >
+                      {isBulkExplainingWrong ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span>جاري شرح الأخطاء...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                          <span>شرح الأسئلة الخاطئة ({wrongCount})</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  <span
+                    className={`text-xs font-black px-3 py-2 rounded-xl border shrink-0 tabular-nums ${
+                      isDarkMode ? 'bg-[#172032] text-slate-300 border-slate-700' : 'bg-slate-100 text-slate-900 border-slate-200'
+                    }`}
+                  >
+                    إجمالي {safeQuestions.length} سؤال
+                  </span>
+                </div>
               </div>
 
               <div className="space-y-4">
@@ -2191,6 +2511,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     userAns={selectedAnswers[idx]}
                     customFolders={getCustomFoldersForQuestion(q)}
                     isDarkMode={isDarkMode}
+                    aiExplanation={aiExplanations[idx]}
+                    aiLoading={Boolean(aiLoadingByIdx[idx])}
+                    aiError={aiErrorByIdx[idx]}
+                    aiExpanded={Boolean(aiExpandedByIdx[idx])}
+                    onToggleAiExplain={handleToggleAiExplain}
                     onZoomImage={handleOpenZoomedImage}
                     onOpenFolderModal={setShowFolderModalForQ}
                   />
