@@ -7,16 +7,18 @@ export interface RaadAiResponse {
   body: Record<string, unknown>;
 }
 
-const GEMINI_MODEL = 'gemini-helium';
+const FAST_LITE_MODEL = 'gemini-3.5-flash-lite';
+const FAST_FLASH_MODEL = 'gemini-helium';
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
-const MAX_MESSAGE_CHARS = 3500;
-const MAX_HISTORY_ITEMS = 6;
-const MAX_HISTORY_ITEM_CHARS = 1000;
+const MAX_MESSAGE_CHARS = 3000;
+const MAX_HISTORY_ITEMS = 4;
+const MAX_HISTORY_ITEM_CHARS = 700;
+const UPSTREAM_TIMEOUT_MS = 22_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQ = 30;
-const DEFAULT_RETRY_AFTER_SECONDS = 15;
-const AUTO_RETRY_BACKOFF_MS = 1200;
+const DEFAULT_RETRY_AFTER_SECONDS = 12;
+const AUTO_RETRY_BACKOFF_MS = 800;
 
 const ipRateBuckets = new Map<string, number[]>();
 
@@ -61,6 +63,7 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: UPSTREAM_TIMEOUT_MS,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -71,6 +74,56 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
 function sanitizeText(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value.replace(/\0/g, '').trim().slice(0, maxLen);
+}
+
+/** Lightweight server-side cleanup so JSON quiz/plan fields never ship broken LaTeX. */
+function cleanPlainMathServer(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
+    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
+    .replace(/\\(?:text|mathrm|mathbf|textbf)\s*\{([^{}]*)\}/g, '$1')
+    .replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2')
+    .replace(/\\+%\s*\\+%/g, '%')
+    .replace(/\\+%/g, '%')
+    .replace(/\\(?:times|cdot)/g, ' × ')
+    .replace(/\\div/g, ' ÷ ')
+    .replace(/\\pm/g, '±')
+    .replace(/\\approx/g, ' ≈ ')
+    .replace(/\\neq/g, ' ≠ ')
+    .replace(/\\leq/g, ' ≤ ')
+    .replace(/\\geq/g, ' ≥ ')
+    .replace(/\\sqrt\s*\{([^{}]*)\}/g, '√($1)')
+    .replace(/(\d)\s*\$+\s*%+\s*\$*/g, '$1%')
+    .replace(/\$/g, '')
+    .replace(/%{2,}/g, '%')
+    .replace(/\\/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+/** Routes simple greetings / short casual chats to zero-thinking lite model for instant TTFT. */
+function selectFastModelConfig(params: {
+  action: RaadAiAction;
+  message: string;
+  hasImage: boolean;
+}): { model: string; thinkingLevel: 'minimal' | 'low' } {
+  const { action, message, hasImage } = params;
+  if (hasImage || action === 'generate_quiz' || action === 'study_plan') {
+    return { model: FAST_FLASH_MODEL, thinkingLevel: 'low' };
+  }
+  if (action === 'chat') {
+    const clean = message.trim();
+    const hasMath = /[0-9٠-٩=×÷+\-*/%^√]/.test(clean);
+    const hasComplexKeyword = /(اشرح|حل|معادلة|نسبة|هندسة|جبر|مسألة|احسب|قارن|فرق|سؤال|اختبار|جدول)/.test(clean);
+    if (clean.length <= 90 && !hasMath && !hasComplexKeyword) {
+      return { model: FAST_LITE_MODEL, thinkingLevel: 'minimal' };
+    }
+    return { model: FAST_FLASH_MODEL, thinkingLevel: 'minimal' };
+  }
+  // Text-only explain: near-off thinking on fast flash model for speed + accuracy
+  return { model: FAST_FLASH_MODEL, thinkingLevel: 'minimal' };
 }
 
 function sanitizeImageInput(rawImage: unknown): { data: string; mimeType: string } | { error: string } | null {
@@ -155,7 +208,7 @@ function extractInteractionText(interaction: unknown): string {
 function isRateLimitError(err: unknown): boolean {
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const lower = rawMsg.toLowerCase();
-  const status = (err as { status?: number; code?: number } | null)?.status;
+  const status = (err as { status?: number } | null)?.status;
   return (
     status === 429 ||
     lower.includes('429') ||
@@ -181,15 +234,14 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
+async function withFastRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
     if (!isRateLimitError(err)) {
       throw err;
     }
-    const jitter = Math.floor(Math.random() * 250);
-    await delay(AUTO_RETRY_BACKOFF_MS + jitter);
+    await delay(AUTO_RETRY_BACKOFF_MS);
     return await fn();
   }
 }
@@ -206,7 +258,7 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
         ok: false,
         code: 'RATE_LIMITED',
         retryAfterSeconds,
-        error: `تم تجاوز حد الطلبات المؤقت (429). حاول مجدداً بعد ${retryAfterSeconds} ثانية أو اضغط «إعادة المحاولة الآن».`,
+        error: `تم تجاوز حد الطلبات المؤقت (429). حاول بعد ${retryAfterSeconds} ثانية أو اضغط «إعادة المحاولة الآن».`,
       },
     };
   }
@@ -220,13 +272,13 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
       },
     };
   }
-  if (lower.includes('timeout') || lower.includes('deadline')) {
+  if (lower.includes('timeout') || lower.includes('deadline') || lower.includes('aborted')) {
     return {
       status: 504,
       body: {
         ok: false,
         code: 'TIMEOUT',
-        error: 'استغرق الرد وقتاً أطول من المعتاد. يرجى إعادة المحاولة أو تصغير الصورة.',
+        error: 'انتهت مهلة الاستجابة السريعة. يرجى إعادة المحاولة.',
       },
     };
   }
@@ -236,16 +288,17 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
     body: {
       ok: false,
       code: 'UPSTREAM_ERROR',
-      error: 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى المحاولة مرة أخرى بعد قليل.',
+      error: 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى المحاولة مرة أخرى.',
     },
   };
 }
 
-// Concise instruction for faster TTFT and lower token usage
+// Minimal instruction: ultra-fast TTFT + strict ban on LaTeX & broken symbols
 const SYSTEM_INSTRUCTION_BASE = [
-  'أنت "رعد AI"، مساعد طلاب منصة أقسام رعد للقدرات (كمي ولفظي).',
-  'أجب بعربية فصيحة واضحة ومختصرة ومنظمة دون حشو، وميّز الناتج النهائي بسطر يبدأ بـ "**الإجابة النهائية:**".',
-  'لا تخترع بيانات عن حساب الطالب، وإذا كانت الصورة غير واضحة اطلب إعادة إرسال صورة أوضح.',
+  'أنت "رعد AI"، مساعد قدرات عربي سريع وواضح.',
+  'ممنوع تماماً استخدام LaTeX أو رموز $ أو $$ أو \\text أو \\% أو \\times أو \\frac.',
+  'اكتب المعادلات بنص عربي واضح فقط مثل: «20 × 5% = 1 ريال»، «20 - 1 = 19 ريال».',
+  'للتحيات والأسئلة القصيرة أجب مباشرة باختصار. وللمسائل: خطوات مرقمة، تحقق من صحة الحساب، وسطر مستقل يبدأ بـ "**الإجابة النهائية:**".',
 ].join('\n');
 
 function buildPromptAndInput(params: {
@@ -270,18 +323,14 @@ function buildPromptAndInput(params: {
     params.action === 'explain'
       ? [
           historyTurns.length > 0 ? `السياق:\n${historyTurns.join('\n')}\n` : '',
-          'اشرح المسألة بإيجاز ووضوح:',
-          '1) المعطيات والمطلوب.',
-          '2) خطوات الحل المرقّمة.',
-          '3) "**الإجابة النهائية:**" في سطر مستقل.',
-          '4) اختصار ذهني سريع إن وُجد.',
-          params.message ? `\nالسؤال:\n${params.message}` : '\n(اقرأ الصورة المرفقة واشرحها بدقة).',
+          'اشرح المسألة بخطوات واضحة بدون أي رموز LaTeX:',
+          params.message ? params.message : 'اقرأ الصورة المرفقة واشرح حلها بدقة.',
         ]
           .filter(Boolean)
           .join('\n')
       : [
           historyTurns.length > 0 ? `السياق:\n${historyTurns.join('\n')}\n` : '',
-          `السؤال:\n${params.message}`,
+          params.message,
         ]
           .filter(Boolean)
           .join('\n');
@@ -418,18 +467,23 @@ export async function handleRaadAiRequest(params: {
       history: body.history,
       image: sanitizedImage,
     });
+    const { model, thinkingLevel } = selectFastModelConfig({
+      action,
+      message,
+      hasImage: Boolean(sanitizedImage),
+    });
 
     try {
-      const interaction = await withRateLimitRetry(() =>
+      const interaction = await withFastRateLimitRetry(() =>
         ai.interactions.create({
-          model: GEMINI_MODEL,
+          model,
           input: inputPayload,
           system_instruction: SYSTEM_INSTRUCTION_BASE,
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: thinkingLevel },
           store: false,
         })
       );
-      const reply = extractInteractionText(interaction);
+      const reply = cleanPlainMathServer(extractInteractionText(interaction));
       if (!reply) {
         return {
           status: 502,
@@ -453,10 +507,10 @@ export async function handleRaadAiRequest(params: {
     const topic = sanitizeText(body.topic, 160);
 
     const quizPrompt = [
-      `أنشئ اختبار قدرات عامة باللغة العربية:`,
+      `أنشئ اختبار قدرات عامة بالعربية (بدون أي رموز LaTeX أو $ أو \\):`,
       `- القسم: ${section} | العدد بالضبط: ${count} | الصعوبة: ${difficulty}`,
       topic ? `- الموضوع: ${topic}` : `- الموضوع: أسئلة قدرات متنوعة.`,
-      `- كل سؤال له 4 خيارات متمايزة وcorrectOptionIndex بين 0 و 3 وexplanation مختصر وواضح.`,
+      `- كل سؤال له 4 خيارات متمايزة وcorrectOptionIndex بين 0 و 3 وexplanation عربي واضح وصحيح رياضياً.`,
     ].join('\n');
 
     const quizSchema = {
@@ -483,9 +537,9 @@ export async function handleRaadAiRequest(params: {
     };
 
     try {
-      const interaction = await withRateLimitRetry(() =>
+      const interaction = await withFastRateLimitRetry(() =>
         ai.interactions.create({
-          model: GEMINI_MODEL,
+          model: FAST_FLASH_MODEL,
           input: quizPrompt,
           system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
           generation_config: { thinking_level: 'low' },
@@ -506,16 +560,19 @@ export async function handleRaadAiRequest(params: {
         .map((item, idx) => {
           if (!item || typeof item !== 'object') return null;
           const q = item as Record<string, unknown>;
-          const questionText = sanitizeText(q.questionText, 900);
+          const questionText = cleanPlainMathServer(sanitizeText(q.questionText, 900));
           const options = Array.isArray(q.options)
-            ? q.options.map((opt) => sanitizeText(opt, 240)).filter(Boolean).slice(0, 4)
+            ? q.options
+                .map((opt) => cleanPlainMathServer(sanitizeText(opt, 240)))
+                .filter(Boolean)
+                .slice(0, 4)
             : [];
           const rawCorrect = Number(q.correctOptionIndex);
           const correctOptionIndex =
             Number.isInteger(rawCorrect) && rawCorrect >= 0 && rawCorrect < options.length
               ? rawCorrect
               : 0;
-          const explanation = sanitizeText(q.explanation, 900);
+          const explanation = cleanPlainMathServer(sanitizeText(q.explanation, 900));
           const qDifficulty = sanitizeText(q.difficulty, 40) || difficulty;
 
           if (!questionText || options.length < 4) return null;
@@ -539,10 +596,10 @@ export async function handleRaadAiRequest(params: {
       }
 
       const title =
-        sanitizeText(parsed?.title, 120) ||
+        cleanPlainMathServer(sanitizeText(parsed?.title, 120)) ||
         `اختبار ${section}${topic ? ` — ${topic}` : ''} (${validQuestions.length} أسئلة)`;
       const description =
-        sanitizeText(parsed?.description, 260) ||
+        cleanPlainMathServer(sanitizeText(parsed?.description, 260)) ||
         `اختبار مخصص تم إنشاؤه عبر رعد AI • مستوى ${difficulty}`;
 
       return {
@@ -572,10 +629,10 @@ export async function handleRaadAiRequest(params: {
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const planPrompt = [
-    `أنشئ جدول مذاكرة قدرات عملي لطالب في منصة أقسام رعد:`,
+    `أنشئ جدول مذاكرة قدرات عملي:`,
     `- اليوم: ${todayIso} | الاختبار: ${examDate} | المعدل: ${dailyHours} | المرحلة: ${stage}`,
     focusNotes ? `- ملاحظات: ${focusNotes}` : '',
-    `نظّم الخطة في 5 إلى 14 يوماً/مرحلة متوازنة بين الكمي واللفظي والمراجعة بمهام قابلة للتنفيذ.`,
+    `نظّم الخطة في 5 إلى 14 يوماً/مرحلة متوازنة بين الكمي واللفظي والمراجعة.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -604,9 +661,9 @@ export async function handleRaadAiRequest(params: {
   };
 
   try {
-    const interaction = await withRateLimitRetry(() =>
+    const interaction = await withFastRateLimitRetry(() =>
       ai.interactions.create({
-        model: GEMINI_MODEL,
+        model: FAST_FLASH_MODEL,
         input: planPrompt,
         system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
         generation_config: { thinking_level: 'low' },
@@ -627,12 +684,15 @@ export async function handleRaadAiRequest(params: {
       .map((item, idx) => {
         if (!item || typeof item !== 'object') return null;
         const d = item as Record<string, unknown>;
-        const label = sanitizeText(d.label, 80) || `اليوم ${idx + 1}`;
-        const focus = sanitizeText(d.focus, 140);
+        const label = cleanPlainMathServer(sanitizeText(d.label, 80)) || `اليوم ${idx + 1}`;
+        const focus = cleanPlainMathServer(sanitizeText(d.focus, 140));
         const tasks = Array.isArray(d.tasks)
-          ? d.tasks.map((t) => sanitizeText(t, 260)).filter(Boolean).slice(0, 6)
+          ? d.tasks
+              .map((t) => cleanPlainMathServer(sanitizeText(t, 260)))
+              .filter(Boolean)
+              .slice(0, 6)
           : [];
-        const tip = sanitizeText(d.tip, 220);
+        const tip = cleanPlainMathServer(sanitizeText(d.tip, 220));
         if (tasks.length === 0) return null;
         return {
           day: Number.isInteger(Number(d.day)) ? Number(d.day) : idx + 1,
@@ -657,8 +717,8 @@ export async function handleRaadAiRequest(params: {
       body: {
         ok: true,
         plan: {
-          title: sanitizeText(parsed?.title, 140) || `جدول مذاكرة ${stage} — حتى ${examDate}`,
-          summary: sanitizeText(parsed?.summary, 400) || `خطة مخصصة بمعدل ${dailyHours} يومياً.`,
+          title: cleanPlainMathServer(sanitizeText(parsed?.title, 140)) || `جدول مذاكرة ${stage} — حتى ${examDate}`,
+          summary: cleanPlainMathServer(sanitizeText(parsed?.summary, 400)) || `خطة مخصصة بمعدل ${dailyHours} يومياً.`,
           examDate,
           dailyHours,
           stage,
@@ -707,7 +767,7 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
     }
   }
 
-  // -------- SSE Streaming Path (chat / explain) --------
+  // -------- Ultra-Fast SSE Streaming Path (chat / explain) --------
   const pre = preflightRequest({
     method: req?.method,
     body: parsedBody,
@@ -737,16 +797,21 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
     history: body.history,
     image: sanitizedImage,
   });
+  const { model, thinkingLevel } = selectFastModelConfig({
+    action,
+    message,
+    hasImage: Boolean(sanitizedImage),
+  });
 
-  // Open stream with 1 automatic 429 retry BEFORE sending SSE headers
+  // Open stream with 1 short 429 retry BEFORE setting SSE headers
   let stream: AsyncIterable<unknown>;
   try {
-    stream = (await withRateLimitRetry(() =>
+    stream = (await withFastRateLimitRetry(() =>
       ai.interactions.create({
-        model: GEMINI_MODEL,
+        model,
         input: inputPayload,
         system_instruction: SYSTEM_INSTRUCTION_BASE,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: thinkingLevel },
         stream: true,
         store: false,
       })
@@ -777,19 +842,21 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
       const chunk = extractStreamTextDelta(event);
       if (chunk) {
         fullText += chunk;
+        // Forward immediately with zero buffering for instant first-character display
         writeSseEvent(res, { type: 'delta', text: chunk });
       }
     }
 
     if (!clientClosed && !res.writableEnded) {
-      if (!fullText.trim()) {
+      const cleanedFinal = cleanPlainMathServer(fullText);
+      if (!cleanedFinal) {
         writeSseEvent(res, {
           type: 'error',
           code: 'EMPTY_REPLY',
           error: 'لم يصدر رد نصي واضح من النموذج. يرجى إعادة المحاولة.',
         });
       } else {
-        writeSseEvent(res, { type: 'done', text: fullText.trim() });
+        writeSseEvent(res, { type: 'done', text: cleanedFinal });
       }
     }
   } catch (err) {

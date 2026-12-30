@@ -22,7 +22,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { ContentItem, ResourceItem, SectionItem, StudentUser } from '../types';
-import { SafeRaadAiText } from './SafeRaadAiText';
+import { SafeRaadAiText, cleanRaadAiMathText } from './SafeRaadAiText';
 import {
   RaadAiClientError,
   RaadAiMessage,
@@ -237,7 +237,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   const handleCopy = useCallback(
     async (text: string, key: string) => {
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(cleanRaadAiMathText(text));
         setCopiedKey(key);
         window.setTimeout(() => {
           setCopiedKey((prev) => (prev === key ? null : prev));
@@ -354,7 +354,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             updateMessageInThread(targetId, assistantMsgId, { text: accumulated });
           },
         });
-        updateMessageInThread(targetId, assistantMsgId, { text: finalText, isError: false });
+        updateMessageInThread(targetId, assistantMsgId, {
+          text: cleanRaadAiMathText(finalText),
+          isError: false,
+        });
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') {
           removeMessageFromThread(targetId, assistantMsgId);
@@ -413,10 +416,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       imageLabel: currentImage?.label,
     };
 
-    // Cap sent history strictly to last 6 messages for speed & low token cost
+    // Cap sent history strictly to last 4 messages for ultra-fast responses
     const historyPayload = activeThread.messages
       .filter((m) => !m.isError && m.text)
-      .slice(-6)
+      .slice(-4)
       .map((m) => ({
         role: m.role,
         text: m.text,
