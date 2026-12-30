@@ -47,9 +47,11 @@ import {
 } from 'lucide-react';
 import { SafeRaadAiText } from './SafeRaadAiText';
 import {
+  RaadAiClientError,
   buildQuestionExplanationCacheKey,
   getCachedQuestionExplanation,
   saveCachedQuestionExplanation,
+  streamRaadAiText,
   tryConvertImageUrlToDataUrl,
 } from '../utils/raadAiStorage';
 import confetti from 'canvas-confetti';
@@ -158,8 +160,10 @@ const MemoReviewQuestionCard = React.memo<{
   aiExplanation?: string;
   aiLoading?: boolean;
   aiError?: string;
+  aiCooldownSeconds?: number;
   aiExpanded?: boolean;
   onToggleAiExplain: (q: ExamQuestion, idx: number, userAns: number | undefined) => void;
+  onRetryAiExplain: (q: ExamQuestion, idx: number, userAns: number | undefined) => void;
   onZoomImage: (url: string) => void;
   onOpenFolderModal: (q: ExamQuestion) => void;
 }>(({
@@ -171,8 +175,10 @@ const MemoReviewQuestionCard = React.memo<{
   aiExplanation,
   aiLoading,
   aiError,
+  aiCooldownSeconds,
   aiExpanded,
   onToggleAiExplain,
+  onRetryAiExplain,
   onZoomImage,
   onOpenFolderModal,
 }) => {
@@ -352,46 +358,77 @@ const MemoReviewQuestionCard = React.memo<{
             </div>
           )}
 
-          {/* Raad AI Error Notice */}
+          {/* Raad AI Error Notice + Retry */}
           {aiError && (
             <div
-              className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+              className={`p-3 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
                 isDarkMode
-                  ? 'bg-rose-950/35 border-rose-500/40 text-rose-200'
+                  ? 'bg-rose-950/40 border-rose-500/40 text-rose-200'
                   : 'bg-rose-50 border-rose-300 text-rose-800'
               }`}
             >
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-              <span>{aiError}</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span className="break-words">{aiError}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {Boolean(aiCooldownSeconds && aiCooldownSeconds > 0) && (
+                  <span className="text-[11px] opacity-85 tabular-nums">
+                    ({aiCooldownSeconds} ث)
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={Boolean(aiLoading)}
+                  onClick={() => onRetryAiExplain(q, idx, userAns)}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#2563EB] text-white text-[11px] font-black flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>إعادة المحاولة</span>
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Raad AI Cached Explanation Panel */}
+          {/* Raad AI Cached / Streaming Explanation Panel (Royal Navy & Electric Blue) */}
           {aiExplanation && aiExpanded && (
             <div
               className={`p-3.5 sm:p-4 rounded-2xl border space-y-2 ${
                 isDarkMode
-                  ? 'bg-[#0E1117] border-[#D4AF37]/40 text-[#E8EAF0]'
-                  : 'bg-[#FAF8F3] border-[#9A7418]/40 text-stone-950'
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] border-r-2 border-r-[#38BDF8] text-[#F1F5F9]'
+                  : 'bg-[#F4F7FC] border-blue-200 border-r-2 border-r-[#1D4ED8] text-slate-950'
               }`}
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 text-xs font-black">
-                  <Sparkles className={`w-4 h-4 ${isDarkMode ? 'text-[#E8C864]' : 'text-[#8A6510]'}`} />
-                  <span className={isDarkMode ? 'text-[#E8C864]' : 'text-[#8A6510]'}>
+                  <Sparkles className={`w-4 h-4 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                  <span className={isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}>
                     شرح رعد AI المبسط
                   </span>
                 </div>
-                <span
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
-                    isDarkMode
-                      ? 'bg-[#D4AF37]/10 border-[#D4AF37]/30 text-[#E8C864]'
-                      : 'bg-amber-50 border-amber-300 text-[#8A6510]'
-                  }`}
-                >
-                  <BookmarkCheck className="w-3 h-3" />
-                  <span>محفوظ محلياً</span>
-                </span>
+                {aiLoading ? (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                      isDarkMode
+                        ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/35 text-[#BAE6FD]'
+                        : 'bg-blue-50 border-blue-300 text-[#1D4ED8]'
+                    }`}
+                  >
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>جاري الكتابة...</span>
+                  </span>
+                ) : (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${
+                      isDarkMode
+                        ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/35 text-[#BAE6FD]'
+                        : 'bg-blue-50 border-blue-300 text-[#1D4ED8]'
+                    }`}
+                  >
+                    <BookmarkCheck className="w-3 h-3" />
+                    <span>محفوظ محلياً</span>
+                  </span>
+                )}
               </div>
               <SafeRaadAiText text={aiExplanation} isDarkMode={isDarkMode} compact />
             </div>
@@ -403,10 +440,10 @@ const MemoReviewQuestionCard = React.memo<{
             type="button"
             disabled={Boolean(aiLoading)}
             onClick={() => onToggleAiExplain(q, idx, userAns)}
-            className={`w-full md:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-black transition-colors duration-150 whitespace-nowrap border cursor-pointer disabled:opacity-65 ${
+            className={`w-full md:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-black transition-colors whitespace-nowrap border cursor-pointer disabled:opacity-65 ${
               isDarkMode
-                ? 'bg-[#171B24] hover:bg-[#1E2430] text-[#E8C864] border-[#D4AF37]/45 hover:border-[#E8C864]'
-                : 'bg-[#FAF8F3] hover:bg-amber-50 text-[#8A6510] border-[#9A7418]/45'
+                ? 'bg-[#0F1B33] hover:bg-[#162849] text-[#38BDF8] border-[#1E3A5F] hover:border-[#38BDF8]/65'
+                : 'bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-blue-300'
             }`}
             title={aiExplanation ? 'عرض أو إخفاء شرح رعد AI المحفوظ محلياً' : 'اشرح المسألة خطوة بخطوة عبر رعد AI'}
           >
@@ -992,7 +1029,17 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [aiLoadingByIdx, setAiLoadingByIdx] = useState<Record<number, boolean>>({});
   const [aiErrorByIdx, setAiErrorByIdx] = useState<Record<number, string>>({});
   const [aiExpandedByIdx, setAiExpandedByIdx] = useState<Record<number, boolean>>({});
+  const [aiCooldownSeconds, setAiCooldownSeconds] = useState<number>(0);
   const [isBulkExplainingWrong, setIsBulkExplainingWrong] = useState(false);
+  const aiLoadingRef = useRef<Record<number, boolean>>({});
+
+  useEffect(() => {
+    if (aiCooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setAiCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [aiCooldownSeconds]);
 
   // Preload any locally cached Raad AI explanations as soon as exam finishes (0 API calls)
   useEffect(() => {
@@ -1012,6 +1059,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const explainSingleQuestionWithAi = useCallback(
     async (q: ExamQuestion, idx: number, userAns: number | undefined): Promise<boolean> => {
+      if (aiLoadingRef.current[idx]) return false;
       const rawImgUrl = extractQuestionImageUrl(q);
       const cacheKey = buildQuestionExplanationCacheKey(q, rawImgUrl);
 
@@ -1029,7 +1077,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         return true;
       }
 
+      aiLoadingRef.current[idx] = true;
       setAiLoadingByIdx((prev) => ({ ...prev, [idx]: true }));
+      setAiExpandedByIdx((prev) => ({ ...prev, [idx]: true }));
       setAiErrorByIdx((prev) => {
         if (!prev[idx]) return prev;
         const next = { ...prev };
@@ -1052,8 +1102,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           opts.length > 0 ? `الخيارات: ${opts.map((o, i) => `${i + 1}) ${o}`).join(' | ')}` : '',
           `إجابة الطالب: ${userLabel}`,
           `الإجابة الصحيحة: ${correctLabel}`,
-          q.explanation ? `تلميح أو شرح مرفق: ${q.explanation}` : '',
-          'اشرح سبب صحة الإجابة الصحيحة بطريقة مبسطة وواضحة خطوة بخطوة.',
+          q.explanation ? `تلميح: ${q.explanation}` : '',
+          'اشرح سبب صحة الإجابة خطوة بخطوة بإيجاز.',
         ].filter(Boolean);
 
         let imagePayload: { data: string; mimeType: string } | undefined;
@@ -1065,36 +1115,40 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           }
         }
 
-        const res = await fetch('/api/raad-ai', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const explanationText = await streamRaadAiText({
+          payload: {
             action: 'explain',
             message: promptLines.join('\n'),
             image: imagePayload,
-          }),
+          },
+          onDelta: (accumulated) => {
+            setAiExplanations((prev) => ({ ...prev, [idx]: accumulated }));
+          },
         });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data?.ok === false || !data?.reply) {
-          throw new Error(
-            typeof data?.error === 'string' && data.error.trim()
-              ? data.error
-              : 'تعذّر توليد الشرح حالياً. يرجى المحاولة مرة أخرى.'
-          );
-        }
 
-        const explanationText = String(data.reply).trim();
         saveCachedQuestionExplanation(cacheKey, explanationText);
         setAiExplanations((prev) => ({ ...prev, [idx]: explanationText }));
         setAiExpandedByIdx((prev) => ({ ...prev, [idx]: true }));
         return true;
       } catch (err) {
+        if (err instanceof RaadAiClientError && err.status === 429) {
+          setAiCooldownSeconds(err.retryAfterSeconds || 15);
+        }
+        setAiExplanations((prev) => {
+          if (prev[idx]) {
+            const next = { ...prev };
+            delete next[idx];
+            return next;
+          }
+          return prev;
+        });
         setAiErrorByIdx((prev) => ({
           ...prev,
           [idx]: err instanceof Error ? err.message : 'تعذّر توليد الشرح حالياً.',
         }));
         return false;
       } finally {
+        aiLoadingRef.current[idx] = false;
         setAiLoadingByIdx((prev) => ({ ...prev, [idx]: false }));
       }
     },
@@ -1103,6 +1157,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const handleToggleAiExplain = useCallback(
     (q: ExamQuestion, idx: number, userAns: number | undefined) => {
+      if (aiLoadingRef.current[idx]) return;
       const hasLoaded = Boolean(aiExplanations[idx]);
       if (hasLoaded) {
         setAiExpandedByIdx((prev) => ({ ...prev, [idx]: !prev[idx] }));
@@ -1111,6 +1166,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       void explainSingleQuestionWithAi(q, idx, userAns);
     },
     [aiExplanations, explainSingleQuestionWithAi]
+  );
+
+  const handleRetryAiExplain = useCallback(
+    (q: ExamQuestion, idx: number, userAns: number | undefined) => {
+      if (aiLoadingRef.current[idx]) return;
+      setAiCooldownSeconds(0);
+      void explainSingleQuestionWithAi(q, idx, userAns);
+    },
+    [explainSingleQuestionWithAi]
   );
 
   const handleExplainWrongQuestions = useCallback(async () => {
@@ -2454,7 +2518,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             >
               <div
                 className={`flex flex-wrap items-center justify-between gap-3 pb-4 border-b ${
-                  isDarkMode ? 'border-[#D4AF37]/20' : 'border-slate-200'
+                  isDarkMode ? 'border-[#1E3A5F]' : 'border-slate-200'
                 }`}
               >
                 <div>
@@ -2472,10 +2536,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                       type="button"
                       disabled={isBulkExplainingWrong}
                       onClick={() => void handleExplainWrongQuestions()}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-colors duration-150 cursor-pointer disabled:opacity-65 ${
+                      className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-colors cursor-pointer disabled:opacity-65 ${
                         isDarkMode
-                          ? 'bg-[#D4AF37] hover:bg-[#E8C864] text-[#07080B] border-transparent'
-                          : 'bg-[#9A7418] hover:bg-[#826112] text-white border-transparent'
+                          ? 'bg-[#1D4ED8] hover:bg-[#2563EB] text-white border-transparent'
+                          : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border-transparent'
                       }`}
                     >
                       {isBulkExplainingWrong ? (
@@ -2514,8 +2578,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     aiExplanation={aiExplanations[idx]}
                     aiLoading={Boolean(aiLoadingByIdx[idx])}
                     aiError={aiErrorByIdx[idx]}
+                    aiCooldownSeconds={aiCooldownSeconds}
                     aiExpanded={Boolean(aiExpandedByIdx[idx])}
                     onToggleAiExplain={handleToggleAiExplain}
+                    onRetryAiExplain={handleRetryAiExplain}
                     onZoomImage={handleOpenZoomedImage}
                     onOpenFolderModal={setShowFolderModalForQ}
                   />

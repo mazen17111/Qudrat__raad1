@@ -20,7 +20,7 @@ import {
 import {
   syncUserEnrollmentsInDb,
 } from './api/_telegramCore';
-import { handleRaadAiRequest } from './api/raad-ai';
+import { handleRaadAiHttp } from './api/raad-ai';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore,
@@ -4863,29 +4863,25 @@ app.get('/api/pdf-proxy', async (req: Request, res: Response) => {
 });
 
 async function startServer() {
-  // Raad AI server-side endpoint (Gemini Interactions API + optional Telegram feedback)
+  // Raad AI server-side endpoint (Gemini Interactions API with SSE streaming)
   app.options('/api/raad-ai', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(204).end();
   });
 
   app.post('/api/raad-ai', async (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
-      const result = await handleRaadAiRequest({
-        method: req.method,
-        body: req.body,
-        headers: req.headers,
-        remoteAddress: req.socket?.remoteAddress || '',
-      });
-      return res.status(result.status).json(result.body);
+      await handleRaadAiHttp(req, res);
     } catch (err) {
       console.error('[Server /api/raad-ai] Error:', err instanceof Error ? err.message : err);
-      return res.status(500).json({
-        ok: false,
-        error: 'حدث خطأ داخلي غير متوقع في رعد AI.',
-      });
+      if (!res.headersSent) {
+        res.status(500).json({
+          ok: false,
+          error: 'حدث خطأ داخلي غير متوقع في رعد AI.',
+        });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
 

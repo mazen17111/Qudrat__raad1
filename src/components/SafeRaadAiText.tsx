@@ -1,12 +1,12 @@
 import React from 'react';
 
 /** Renders bold **segments** safely as React nodes without raw HTML injection. */
-function renderInlineBold(text: string, goldClass: string): React.ReactNode[] {
+function renderInlineBold(text: string, accentClass: string): React.ReactNode[] {
   const segments = text.split(/(\*\*[^*]+\*\*)/g);
   return segments.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className={`font-black ${goldClass}`}>
+        <strong key={idx} className={`font-black ${accentClass}`}>
           {part.slice(2, -2)}
         </strong>
       );
@@ -21,7 +21,7 @@ export const SafeRaadAiText: React.FC<{
   compact?: boolean;
 }> = ({ text, isDarkMode, compact = false }) => {
   const lines = String(text || '').split('\n');
-  const goldClass = isDarkMode ? 'text-[#E8C864]' : 'text-[#8A6510]';
+  const accentClass = isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]';
   const bodySize = compact ? 'text-xs leading-relaxed' : 'text-[13px] sm:text-sm leading-7';
   const blocks: React.ReactNode[] = [];
 
@@ -43,8 +43,8 @@ export const SafeRaadAiText: React.FC<{
           key={`ans-${idx}`}
           className={`my-1.5 rounded-xl border px-3 py-2 font-black ${compact ? 'text-xs' : 'text-sm'} ${
             isDarkMode
-              ? 'bg-[#D4AF37]/15 border-[#D4AF37]/50 text-[#F7E08E]'
-              : 'bg-amber-50 border-[#9A7418]/45 text-[#6F5008]'
+              ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/45 text-[#E0F2FE]'
+              : 'bg-blue-50 border-blue-400/60 text-blue-950'
           }`}
         >
           {cleaned}
@@ -56,8 +56,8 @@ export const SafeRaadAiText: React.FC<{
     if (line.startsWith('### ') || line.startsWith('## ') || line.startsWith('# ')) {
       const content = line.replace(/^#{1,3}\s+/, '');
       blocks.push(
-        <h4 key={`h-${idx}`} className={`${compact ? 'text-xs' : 'text-sm'} font-black mt-2 mb-0.5 ${goldClass}`}>
-          {renderInlineBold(content, goldClass)}
+        <h4 key={`h-${idx}`} className={`${compact ? 'text-xs' : 'text-sm'} font-black mt-2 mb-0.5 ${accentClass}`}>
+          {renderInlineBold(content, accentClass)}
         </h4>
       );
       return;
@@ -69,10 +69,10 @@ export const SafeRaadAiText: React.FC<{
         <div key={`ul-${idx}`} className={`flex items-start gap-2 ${bodySize}`}>
           <span
             className={`mt-2 w-1.5 h-1.5 rounded-full shrink-0 ${
-              isDarkMode ? 'bg-[#D4AF37]' : 'bg-[#9A7418]'
+              isDarkMode ? 'bg-[#38BDF8]' : 'bg-[#1D4ED8]'
             }`}
           />
-          <span className="min-w-0 break-words">{renderInlineBold(content, goldClass)}</span>
+          <span className="min-w-0 break-words">{renderInlineBold(content, accentClass)}</span>
         </div>
       );
       return;
@@ -85,13 +85,13 @@ export const SafeRaadAiText: React.FC<{
           <span
             className={`min-w-[1.35rem] h-[1.35rem] rounded-md text-[11px] font-black flex items-center justify-center shrink-0 mt-0.5 tabular-nums ${
               isDarkMode
-                ? 'bg-[#D4AF37]/15 text-[#E8C864] border border-[#D4AF37]/35'
-                : 'bg-amber-100 text-[#8A6510] border border-amber-300'
+                ? 'bg-[#1D4ED8]/25 text-[#93C5FD] border border-[#38BDF8]/35'
+                : 'bg-blue-100 text-[#1D4ED8] border border-blue-300'
             }`}
           >
             {numMatch[1].replace(/[).\-]/g, '')}
           </span>
-          <span className="min-w-0 break-words">{renderInlineBold(numMatch[2], goldClass)}</span>
+          <span className="min-w-0 break-words">{renderInlineBold(numMatch[2], accentClass)}</span>
         </div>
       );
       return;
@@ -99,7 +99,7 @@ export const SafeRaadAiText: React.FC<{
 
     blocks.push(
       <p key={`p-${idx}`} className={`${bodySize} break-words`}>
-        {renderInlineBold(line, goldClass)}
+        {renderInlineBold(line, accentClass)}
       </p>
     );
   });

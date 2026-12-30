@@ -10,11 +10,13 @@ export interface RaadAiResponse {
 const GEMINI_MODEL = 'gemini-helium';
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
-const MAX_MESSAGE_CHARS = 4000;
-const MAX_HISTORY_ITEMS = 12;
-const MAX_HISTORY_ITEM_CHARS = 1600;
+const MAX_MESSAGE_CHARS = 3500;
+const MAX_HISTORY_ITEMS = 6;
+const MAX_HISTORY_ITEM_CHARS = 1000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQ = 30;
+const DEFAULT_RETRY_AFTER_SECONDS = 15;
+const AUTO_RETRY_BACKOFF_MS = 1200;
 
 const ipRateBuckets = new Map<string, number[]>();
 
@@ -150,17 +152,61 @@ function extractInteractionText(interaction: unknown): string {
   return parts.join('\n').trim();
 }
 
+function isRateLimitError(err: unknown): boolean {
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const lower = rawMsg.toLowerCase();
+  const status = (err as { status?: number; code?: number } | null)?.status;
+  return (
+    status === 429 ||
+    lower.includes('429') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('resource_exhausted')
+  );
+}
+
+function extractRetryAfterSeconds(err: unknown): number {
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const match = /retry(?:\s+after|\s+in|delay["']?\s*[:=]\s*["']?)\s*(\d+(?:\.\d+)?)\s*s/i.exec(rawMsg);
+  if (match) {
+    const parsed = Math.ceil(Number(match[1]));
+    if (Number.isFinite(parsed) && parsed >= 3 && parsed <= 60) {
+      return parsed;
+    }
+  }
+  return DEFAULT_RETRY_AFTER_SECONDS;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!isRateLimitError(err)) {
+      throw err;
+    }
+    const jitter = Math.floor(Math.random() * 250);
+    await delay(AUTO_RETRY_BACKOFF_MS + jitter);
+    return await fn();
+  }
+}
+
 function formatUpstreamError(err: unknown): RaadAiResponse {
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const lower = rawMsg.toLowerCase();
 
-  if (lower.includes('429') || lower.includes('quota') || lower.includes('rate limit') || lower.includes('resource_exhausted')) {
+  if (isRateLimitError(err)) {
+    const retryAfterSeconds = extractRetryAfterSeconds(err);
     return {
       status: 429,
       body: {
         ok: false,
         code: 'RATE_LIMITED',
-        error: 'تم تجاوز حد الطلبات المؤقت لخدمة الذكاء الاصطناعي. يرجى الانتظار دقيقة ثم المحاولة مرة أخرى.',
+        retryAfterSeconds,
+        error: `تم تجاوز حد الطلبات المؤقت (429). حاول مجدداً بعد ${retryAfterSeconds} ثانية أو اضغط «إعادة المحاولة الآن».`,
       },
     };
   }
@@ -170,7 +216,7 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
       body: {
         ok: false,
         code: 'INVALID_API_KEY',
-        error: 'مفتاح الذكاء الاصطناعي غير صالح أو لا يملك الصلاحية. يرجى من المشرف التحقق من GEMINI_API_KEY في إعدادات الاستضافة (Settings > Secrets).',
+        error: 'مفتاح الذكاء الاصطناعي غير صالح أو لا يملك الصلاحية. يرجى من المشرف التحقق من GEMINI_API_KEY في إعدادات الاستضافة.',
       },
     };
   }
@@ -180,7 +226,7 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
       body: {
         ok: false,
         code: 'TIMEOUT',
-        error: 'استغرق الرد وقتاً أطول من المعتاد. يرجى إعادة المحاولة أو تقليل حجم الصورة.',
+        error: 'استغرق الرد وقتاً أطول من المعتاد. يرجى إعادة المحاولة أو تصغير الصورة.',
       },
     };
   }
@@ -195,39 +241,117 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
   };
 }
 
+// Concise instruction for faster TTFT and lower token usage
 const SYSTEM_INSTRUCTION_BASE = [
-  'أنت "رعد AI"، المساعد الذكي الرسمي لطلاب منصة أقسام رعد للقدرات العامة (كمي ولفظي).',
-  'أسلوبك عربي فصيح واضح وودود وهادئ ومشجع.',
-  'اشرح خطوات الحل بتسلسل واضح ومنظم ومختصر دون حشو، وميّز الإجابة النهائية بوضوح في قسم مستقل.',
-  'لا تدّعِ أنك خبير بشري ولا تخترع بيانات عن حساب الطالب أو درجاته أو قواعد البيانات.',
-  'إذا كان السؤال غير واضح أو الصورة مقطوعة أو غير مقروءة، اطلب بلطف إعادة إرسال صورة أوضح.',
+  'أنت "رعد AI"، مساعد طلاب منصة أقسام رعد للقدرات (كمي ولفظي).',
+  'أجب بعربية فصيحة واضحة ومختصرة ومنظمة دون حشو، وميّز الناتج النهائي بسطر يبدأ بـ "**الإجابة النهائية:**".',
+  'لا تخترع بيانات عن حساب الطالب، وإذا كانت الصورة غير واضحة اطلب إعادة إرسال صورة أوضح.',
 ].join('\n');
 
-export async function handleRaadAiRequest(params: {
+function buildPromptAndInput(params: {
+  action: 'chat' | 'explain';
+  message: string;
+  history: unknown;
+  image: { data: string; mimeType: string } | null;
+}) {
+  const rawHistory = Array.isArray(params.history) ? params.history.slice(-MAX_HISTORY_ITEMS) : [];
+  const historyTurns: string[] = [];
+  for (const item of rawHistory) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    const role = entry.role === 'assistant' ? 'رعد AI' : 'الطالب';
+    const content = sanitizeText(entry.text, MAX_HISTORY_ITEM_CHARS);
+    if (content) {
+      historyTurns.push(`${role}: ${content}`);
+    }
+  }
+
+  const promptText =
+    params.action === 'explain'
+      ? [
+          historyTurns.length > 0 ? `السياق:\n${historyTurns.join('\n')}\n` : '',
+          'اشرح المسألة بإيجاز ووضوح:',
+          '1) المعطيات والمطلوب.',
+          '2) خطوات الحل المرقّمة.',
+          '3) "**الإجابة النهائية:**" في سطر مستقل.',
+          '4) اختصار ذهني سريع إن وُجد.',
+          params.message ? `\nالسؤال:\n${params.message}` : '\n(اقرأ الصورة المرفقة واشرحها بدقة).',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
+          historyTurns.length > 0 ? `السياق:\n${historyTurns.join('\n')}\n` : '',
+          `السؤال:\n${params.message}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+  if (params.image) {
+    return [
+      { type: 'text' as const, text: promptText },
+      {
+        type: 'image' as const,
+        data: params.image.data,
+        mime_type: params.image.mimeType,
+      },
+    ];
+  }
+  return promptText;
+}
+
+function writeSseEvent(res: any, payload: Record<string, unknown>): void {
+  if (!res || res.writableEnded) return;
+  try {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  } catch {
+    // ignore broken pipe on client disconnect
+  }
+}
+
+function extractStreamTextDelta(event: unknown): string {
+  if (!event || typeof event !== 'object') return '';
+  const ev = event as Record<string, unknown>;
+  if (ev.event_type === 'step.delta' && ev.delta && typeof ev.delta === 'object') {
+    const delta = ev.delta as Record<string, unknown>;
+    if (delta.type === 'text' && typeof delta.text === 'string') {
+      return delta.text;
+    }
+  }
+  return '';
+}
+
+function preflightRequest(params: {
   method?: string;
   body?: unknown;
   headers?: Record<string, unknown>;
   remoteAddress?: string;
-}): Promise<RaadAiResponse> {
+}):
+  | { earlyResponse: RaadAiResponse }
+  | { ai: GoogleGenAI; body: Record<string, unknown>; action: RaadAiAction } {
   const method = String(params.method || 'GET').toUpperCase();
   if (method === 'OPTIONS') {
-    return { status: 204, body: { ok: true } };
+    return { earlyResponse: { status: 204, body: { ok: true } } };
   }
   if (method !== 'POST') {
     return {
-      status: 405,
-      body: { ok: false, error: 'طريقة الطلب غير مدعومة. استخدم POST.' },
+      earlyResponse: {
+        status: 405,
+        body: { ok: false, error: 'طريقة الطلب غير مدعومة. استخدم POST.' },
+      },
     };
   }
 
   const clientKey = getClientKey(params.headers, params.remoteAddress);
   if (!checkRateLimit(clientKey)) {
     return {
-      status: 429,
-      body: {
-        ok: false,
-        code: 'CLIENT_RATE_LIMITED',
-        error: 'أرسلت عدة طلبات متتالية بسرعة. انتظر قليلاً ثم أعد المحاولة.',
+      earlyResponse: {
+        status: 429,
+        body: {
+          ok: false,
+          code: 'CLIENT_RATE_LIMITED',
+          retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
+          error: `أرسلت عدة طلبات متتالية بسرعة. انتظر ${DEFAULT_RETRY_AFTER_SECONDS} ثانية ثم أعد المحاولة.`,
+        },
       },
     };
   }
@@ -237,38 +361,50 @@ export async function handleRaadAiRequest(params: {
 
   if (!['chat', 'explain', 'generate_quiz', 'study_plan'].includes(action)) {
     return {
-      status: 400,
-      body: { ok: false, error: 'نوع العملية غير صحيح.' },
-    };
-  }
-
-  // Read server-side AI key from environment
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    return {
-      status: 503,
-      body: {
-        ok: false,
-        code: 'MISSING_API_KEY',
-        error:
-          'مفتاح الذكاء الاصطناعي غير مُفعّل بعد. يمكن للمشرف إضافته عبر متغير البيئة GEMINI_API_KEY في إعدادات الاستضافة (Settings > Secrets).',
+      earlyResponse: {
+        status: 400,
+        body: { ok: false, error: 'نوع العملية غير صحيح.' },
       },
     };
   }
 
-  const ai = createGeminiClient(apiKey);
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) {
+    return {
+      earlyResponse: {
+        status: 503,
+        body: {
+          ok: false,
+          code: 'MISSING_API_KEY',
+          error: 'مفتاح الذكاء الاصطناعي غير مُفعّل بعد. يرجى من المشرف إضافة GEMINI_API_KEY في إعدادات الاستضافة.',
+        },
+      },
+    };
+  }
 
-  // -------- ACTION: EXPLAIN or CHAT --------
+  return { ai: createGeminiClient(apiKey), body, action };
+}
+
+export async function handleRaadAiRequest(params: {
+  method?: string;
+  body?: unknown;
+  headers?: Record<string, unknown>;
+  remoteAddress?: string;
+}): Promise<RaadAiResponse> {
+  const pre = preflightRequest(params);
+  if ('earlyResponse' in pre) {
+    return pre.earlyResponse;
+  }
+
+  const { ai, body, action } = pre;
+
+  // -------- ACTION: EXPLAIN or CHAT (non-streaming JSON fallback) --------
   if (action === 'explain' || action === 'chat') {
     const message = sanitizeText(body.message, MAX_MESSAGE_CHARS);
     const sanitizedImage = sanitizeImageInput(body.image);
     if (sanitizedImage && 'error' in sanitizedImage) {
-      return {
-        status: 400,
-        body: { ok: false, error: sanitizedImage.error },
-      };
+      return { status: 400, body: { ok: false, error: sanitizedImage.error } };
     }
-
     if (!message && !sanitizedImage) {
       return {
         status: 400,
@@ -276,56 +412,23 @@ export async function handleRaadAiRequest(params: {
       };
     }
 
-    const rawHistory = Array.isArray(body.history) ? body.history.slice(-MAX_HISTORY_ITEMS) : [];
-    const historyTurns: string[] = [];
-    for (const item of rawHistory) {
-      if (!item || typeof item !== 'object') continue;
-      const entry = item as Record<string, unknown>;
-      const role = entry.role === 'assistant' ? 'رعد AI' : 'الطالب';
-      const content = sanitizeText(entry.text, MAX_HISTORY_ITEM_CHARS);
-      if (content) {
-        historyTurns.push(`${role}: ${content}`);
-      }
-    }
-
-    const promptText =
-      action === 'explain'
-        ? [
-            historyTurns.length > 0 ? `سياق المحادثة السابقة:\n${historyTurns.join('\n')}\n` : '',
-            'اشرح هذه المسألة بأسلوب قدرات سهل ومباشر:',
-            '1) المعطيات والمطلوب بإيجاز.',
-            '2) خطوات الحل بالتسلسل المرقّم مع المعادلات البسيطة الواضحة.',
-            '3) سطر مستقل يبدأ بـ "**الإجابة النهائية:**" يوضح الناتج الصحيح.',
-            '4) فكرة سريعة أو اختصار ذهني يساعد الطالب في الاختبار.',
-            message ? `\nبيانات السؤال:\n${message}` : '\n(أرفق الطالب صورة المسألة بدون نص إضافي، اقرأها بدقة واشرحها).',
-          ]
-            .filter(Boolean)
-            .join('\n')
-        : [
-            historyTurns.length > 0 ? `سياق المحادثة السابقة:\n${historyTurns.join('\n')}\n` : '',
-            `رسالة الطالب الحالية:\n${message}`,
-          ]
-            .filter(Boolean)
-            .join('\n');
-
-    const inputPayload = sanitizedImage
-      ? [
-          { type: 'text' as const, text: promptText },
-          {
-            type: 'image' as const,
-            data: sanitizedImage.data,
-            mime_type: sanitizedImage.mimeType,
-          },
-        ]
-      : promptText;
+    const inputPayload = buildPromptAndInput({
+      action,
+      message,
+      history: body.history,
+      image: sanitizedImage,
+    });
 
     try {
-      const interaction = await ai.interactions.create({
-        model: GEMINI_MODEL,
-        input: inputPayload,
-        system_instruction: SYSTEM_INSTRUCTION_BASE,
-        store: false,
-      });
+      const interaction = await withRateLimitRetry(() =>
+        ai.interactions.create({
+          model: GEMINI_MODEL,
+          input: inputPayload,
+          system_instruction: SYSTEM_INSTRUCTION_BASE,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
       const reply = extractInteractionText(interaction);
       if (!reply) {
         return {
@@ -333,10 +436,7 @@ export async function handleRaadAiRequest(params: {
           body: { ok: false, error: 'لم يصدر رد نصي واضح من النموذج. يرجى إعادة المحاولة.' },
         };
       }
-      return {
-        status: 200,
-        body: { ok: true, reply },
-      };
+      return { status: 200, body: { ok: true, reply } };
     } catch (err) {
       return formatUpstreamError(err);
     }
@@ -353,16 +453,10 @@ export async function handleRaadAiRequest(params: {
     const topic = sanitizeText(body.topic, 160);
 
     const quizPrompt = [
-      `أنشئ اختبار قدرات عامة باللغة العربية بالمواصفات التالية:`,
-      `- القسم: ${section}`,
-      `- عدد الأسئلة المطلوب بالضبط: ${count}`,
-      `- مستوى الصعوبة: ${difficulty}`,
-      topic ? `- الموضوع / التركيز: ${topic}` : `- الموضوع: أسئلة متنوعة تحاكي اختبار القدرات السعودي.`,
-      `قواعد إلزامية:`,
-      `- كل سؤال له 4 خيارات متمايزة وواقعية بالضبط.`,
-      `- correctOptionIndex هو رقم الخيار الصحيح بين 0 و 3.`,
-      `- explanation يشرح طريقة الحل المختصرة بوضوح.`,
-      `- اجعل الأرقام والصياغة صحيحة رياضياً ولغوياً 100%.`,
+      `أنشئ اختبار قدرات عامة باللغة العربية:`,
+      `- القسم: ${section} | العدد بالضبط: ${count} | الصعوبة: ${difficulty}`,
+      topic ? `- الموضوع: ${topic}` : `- الموضوع: أسئلة قدرات متنوعة.`,
+      `- كل سؤال له 4 خيارات متمايزة وcorrectOptionIndex بين 0 و 3 وexplanation مختصر وواضح.`,
     ].join('\n');
 
     const quizSchema = {
@@ -376,10 +470,7 @@ export async function handleRaadAiRequest(params: {
             type: 'object',
             properties: {
               questionText: { type: 'string' },
-              options: {
-                type: 'array',
-                items: { type: 'string' },
-              },
+              options: { type: 'array', items: { type: 'string' } },
               correctOptionIndex: { type: 'integer' },
               explanation: { type: 'string' },
               difficulty: { type: 'string' },
@@ -392,17 +483,20 @@ export async function handleRaadAiRequest(params: {
     };
 
     try {
-      const interaction = await ai.interactions.create({
-        model: GEMINI_MODEL,
-        input: quizPrompt,
-        system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nالتزم تماماً بإخراج JSON صحيح يطابق المخطط المطلوب دون أي نص خارج JSON.`,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: quizSchema,
-        },
-        store: false,
-      });
+      const interaction = await withRateLimitRetry(() =>
+        ai.interactions.create({
+          model: GEMINI_MODEL,
+          input: quizPrompt,
+          system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: quizSchema,
+          },
+          store: false,
+        })
+      );
 
       const rawText = extractInteractionText(interaction);
       const parsed = extractSafeJsonObject(rawText);
@@ -455,14 +549,7 @@ export async function handleRaadAiRequest(params: {
         status: 200,
         body: {
           ok: true,
-          quiz: {
-            title,
-            description,
-            section,
-            difficulty,
-            topic,
-            questions: validQuestions,
-          },
+          quiz: { title, description, section, difficulty, topic, questions: validQuestions },
         },
       };
     } catch (err) {
@@ -485,13 +572,10 @@ export async function handleRaadAiRequest(params: {
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const planPrompt = [
-    `أنشئ جدول مذاكرة قدرات عملي ومخصص لطالب في منصة أقسام رعد:`,
-    `- تاريخ اليوم: ${todayIso}`,
-    `- موعد الاختبار: ${examDate}`,
-    `- المعدل اليومي المتاح: ${dailyHours}`,
-    `- مرحلة الطالب الحالية: ${stage}`,
-    focusNotes ? `- ملاحظات إضافية من الطالب: ${focusNotes}` : '',
-    `اجعل الخطة منظمة بوضوح من 5 إلى 14 يوماً/مرحلة (تغطي المدة حتى موعد الاختبار بتجميع منطقي إذا كانت المدة طويلة) مع مهام يومية محددة وقابلة للتنفيذ ونصيحة مختصرة لكل يوم، وتوازن بين الكمي واللفظي والمراجعة.`,
+    `أنشئ جدول مذاكرة قدرات عملي لطالب في منصة أقسام رعد:`,
+    `- اليوم: ${todayIso} | الاختبار: ${examDate} | المعدل: ${dailyHours} | المرحلة: ${stage}`,
+    focusNotes ? `- ملاحظات: ${focusNotes}` : '',
+    `نظّم الخطة في 5 إلى 14 يوماً/مرحلة متوازنة بين الكمي واللفظي والمراجعة بمهام قابلة للتنفيذ.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -509,10 +593,7 @@ export async function handleRaadAiRequest(params: {
             day: { type: 'integer' },
             label: { type: 'string' },
             focus: { type: 'string' },
-            tasks: {
-              type: 'array',
-              items: { type: 'string' },
-            },
+            tasks: { type: 'array', items: { type: 'string' } },
             tip: { type: 'string' },
           },
           required: ['day', 'label', 'focus', 'tasks'],
@@ -523,17 +604,20 @@ export async function handleRaadAiRequest(params: {
   };
 
   try {
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: planPrompt,
-      system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nالتزم تماماً بإخراج JSON صحيح يطابق المخطط المطلوب دون أي نص خارج JSON.`,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: planSchema,
-      },
-      store: false,
-    });
+    const interaction = await withRateLimitRetry(() =>
+      ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: planPrompt,
+        system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: planSchema,
+        },
+        store: false,
+      })
+    );
 
     const rawText = extractInteractionText(interaction);
     const parsed = extractSafeJsonObject(rawText);
@@ -598,22 +682,133 @@ function parseBodyIfNeeded(body: unknown): unknown {
   return body;
 }
 
-export default async function handler(req: any, res: any) {
+export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
-  try {
-    const result = await handleRaadAiRequest({
-      method: req?.method,
-      body: parseBodyIfNeeded(req?.body),
-      headers: req?.headers,
-      remoteAddress: req?.socket?.remoteAddress || '',
-    });
-    return res.status(result.status).json(result.body);
-  } catch {
-    return res.status(500).json({
-      ok: false,
-      error: 'حدث خطأ داخلي غير متوقع في رعد AI.',
-    });
+  const parsedBody = parseBodyIfNeeded(req?.body);
+  const bodyObj = (parsedBody && typeof parsedBody === 'object' ? parsedBody : {}) as Record<string, unknown>;
+  const wantsStream =
+    bodyObj.stream === true && (bodyObj.action === 'chat' || bodyObj.action === 'explain');
+
+  if (!wantsStream) {
+    try {
+      const result = await handleRaadAiRequest({
+        method: req?.method,
+        body: parsedBody,
+        headers: req?.headers,
+        remoteAddress: req?.socket?.remoteAddress || '',
+      });
+      res.status(result.status).json(result.body);
+      return;
+    } catch {
+      res.status(500).json({ ok: false, error: 'حدث خطأ داخلي غير متوقع في رعد AI.' });
+      return;
+    }
   }
+
+  // -------- SSE Streaming Path (chat / explain) --------
+  const pre = preflightRequest({
+    method: req?.method,
+    body: parsedBody,
+    headers: req?.headers,
+    remoteAddress: req?.socket?.remoteAddress || '',
+  });
+  if ('earlyResponse' in pre) {
+    res.status(pre.earlyResponse.status).json(pre.earlyResponse.body);
+    return;
+  }
+
+  const { ai, body, action } = pre;
+  const message = sanitizeText(body.message, MAX_MESSAGE_CHARS);
+  const sanitizedImage = sanitizeImageInput(body.image);
+  if (sanitizedImage && 'error' in sanitizedImage) {
+    res.status(400).json({ ok: false, error: sanitizedImage.error });
+    return;
+  }
+  if (!message && !sanitizedImage) {
+    res.status(400).json({ ok: false, error: 'يرجى كتابة سؤالك أو إرفاق صورة المسألة قبل الإرسال.' });
+    return;
+  }
+
+  const inputPayload = buildPromptAndInput({
+    action: action as 'chat' | 'explain',
+    message,
+    history: body.history,
+    image: sanitizedImage,
+  });
+
+  // Open stream with 1 automatic 429 retry BEFORE sending SSE headers
+  let stream: AsyncIterable<unknown>;
+  try {
+    stream = (await withRateLimitRetry(() =>
+      ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: inputPayload,
+        system_instruction: SYSTEM_INSTRUCTION_BASE,
+        generation_config: { thinking_level: 'low' },
+        stream: true,
+        store: false,
+      })
+    )) as AsyncIterable<unknown>;
+  } catch (err) {
+    const formatted = formatUpstreamError(err);
+    res.status(formatted.status).json(formatted.body);
+    return;
+  }
+
+  let clientClosed = false;
+  req?.on?.('close', () => {
+    clientClosed = true;
+  });
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  let fullText = '';
+  try {
+    for await (const event of stream) {
+      if (clientClosed || res.writableEnded) break;
+      const chunk = extractStreamTextDelta(event);
+      if (chunk) {
+        fullText += chunk;
+        writeSseEvent(res, { type: 'delta', text: chunk });
+      }
+    }
+
+    if (!clientClosed && !res.writableEnded) {
+      if (!fullText.trim()) {
+        writeSseEvent(res, {
+          type: 'error',
+          code: 'EMPTY_REPLY',
+          error: 'لم يصدر رد نصي واضح من النموذج. يرجى إعادة المحاولة.',
+        });
+      } else {
+        writeSseEvent(res, { type: 'done', text: fullText.trim() });
+      }
+    }
+  } catch (err) {
+    if (!clientClosed && !res.writableEnded) {
+      const formatted = formatUpstreamError(err);
+      writeSseEvent(res, {
+        type: 'error',
+        code: formatted.body.code || 'UPSTREAM_ERROR',
+        retryAfterSeconds: formatted.body.retryAfterSeconds,
+        error: formatted.body.error || 'انقطع البث أثناء التوليد. يرجى إعادة المحاولة.',
+      });
+    }
+  } finally {
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+}
+
+export default async function handler(req: any, res: any) {
+  await handleRaadAiHttp(req, res);
 }

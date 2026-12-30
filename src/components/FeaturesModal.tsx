@@ -1560,7 +1560,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 : activeView === 'question_search'
                 ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40 text-[#E2C15A]'
                 : activeView === 'raad_ai'
-                ? 'bg-[#D4AF37]/15 border-[#D4AF37]/45 text-[#E2C15A]'
+                ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/45 text-[#38BDF8]'
                 : 'bg-gradient-to-tr from-amber-500/20 to-yellow-500/15 border-amber-400/40 text-amber-500'
             }`}
           >
@@ -1690,37 +1690,37 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               </div>
             </section>
 
-            {/* Featured Duo: رعد AI & البحث عن الأسئلة (Obsidian & Calm Gold Identity) */}
+            {/* Featured Duo: رعد AI & البحث عن الأسئلة */}
             <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Featured Card: رعد AI */}
+              {/* Featured Card: رعد AI (Royal Navy & Electric Blue Identity) */}
               <div
                 onClick={() => setActiveView('raad_ai')}
                 className={`raad-card-interactive rounded-3xl border p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden transition-colors ${
                   isDarkMode
-                    ? 'bg-[#111318] border-[#D4AF37]/40 hover:border-[#D4AF37]/75 text-[#F8F5EE]'
-                    : 'bg-[#FAF8F4] border-[#9A7418]/40 hover:border-[#9A7418]/75 text-stone-950 shadow-sm'
+                    ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 text-[#F1F5F9]'
+                    : 'bg-[#F4F7FC] border-blue-200 hover:border-[#1D4ED8]/65 text-slate-950 shadow-sm'
                 }`}
               >
                 <div className="flex items-start gap-4">
                   <div
                     className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
                       isDarkMode
-                        ? 'bg-[#171A21] border-[#D4AF37]/45 text-[#E2C15A]'
-                        : 'bg-white border-amber-300 text-[#9A7418]'
+                        ? 'bg-[#0B1220] border-[#38BDF8]/40 text-[#38BDF8]'
+                        : 'bg-white border-blue-200 text-[#1D4ED8]'
                     }`}
                   >
                     <Sparkles className="w-7 h-7" />
                   </div>
                   <div className="space-y-1.5 min-w-0">
-                    <div className={`text-xs font-semibold ${isDarkMode ? 'text-[#E2C15A]' : 'text-[#8F6B12]'}`}>
+                    <div className={`text-xs font-semibold ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
                       المساعد الذكي للطالب
                       <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
                       شرح، اختبارات وجداول مذاكرة
                     </div>
-                    <h4 className={`text-lg sm:text-xl font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
+                    <h4 className={`text-lg sm:text-xl font-black ${isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'}`}>
                       رعد AI
                     </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#A6A095]' : 'text-stone-600'}`}>
+                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
                       اشرح أي مسألة نصاً أو صورة خطوة بخطوة، وأنشئ اختباراً مخصصاً أو جدول مذاكرة محفوظ محلياً على جهازك.
                     </p>
                   </div>
@@ -1730,8 +1730,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                   type="button"
                   className={`min-h-[46px] px-6 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
                     isDarkMode
-                      ? 'bg-[#D4AF37] hover:bg-[#E2C15A] text-[#0A0B0E]'
-                      : 'bg-[#9A7418] hover:bg-[#826112] text-white'
+                      ? 'bg-[#1D4ED8] hover:bg-[#2563EB] text-white'
+                      : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
                   }`}
                 >
                   <Sparkles className="w-4 h-4 shrink-0" />

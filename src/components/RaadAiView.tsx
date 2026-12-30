@@ -19,10 +19,12 @@ import {
   ChevronDown,
   Lightbulb,
   User,
+  RotateCcw,
 } from 'lucide-react';
 import { ContentItem, ResourceItem, SectionItem, StudentUser } from '../types';
 import { SafeRaadAiText } from './SafeRaadAiText';
 import {
+  RaadAiClientError,
   RaadAiMessage,
   RaadAiStudyPlan,
   RaadAiThread,
@@ -33,9 +35,11 @@ import {
   deleteSavedStudyPlan,
   loadRaadThreads,
   loadSavedStudyPlans,
+  postRaadAiJson,
   quizPayloadToContentItem,
   saveRaadThreads,
   saveStudyPlanLocally,
+  streamRaadAiText,
 } from '../utils/raadAiStorage';
 
 export interface RaadAiViewProps {
@@ -48,6 +52,22 @@ export interface RaadAiViewProps {
 }
 
 type ActiveToolPanel = 'none' | 'quiz' | 'study_plan' | 'saved_plans';
+
+interface PendingRetryState {
+  kind: 'chat' | 'quiz' | 'study_plan';
+  targetThreadId: string;
+  errorMsgId: string;
+  payload: Record<string, unknown>;
+  quizMeta?: {
+    section: 'كمي' | 'لفظي';
+    difficulty: string;
+    topic?: string;
+  };
+  planStage?: 'تأسيس' | 'حل وتدريب فقط';
+  planExamDate?: string;
+  planDailyHours?: string;
+  isRateLimit: boolean;
+}
 
 export const RaadAiView: React.FC<RaadAiViewProps> = ({
   isDarkMode,
@@ -68,7 +88,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   const [showThreadList, setShowThreadList] = useState(false);
   const [savedPlans, setSavedPlans] = useState<RaadAiStudyPlan[]>(() => loadSavedStudyPlans());
 
-  // ---------------- Composer & Attachment State ----------------
+  // ---------------- Composer & Streaming State ----------------
   const [inputText, setInputText] = useState('');
   const [explainMode, setExplainMode] = useState(false);
   const [attachedImage, setAttachedImage] = useState<{
@@ -78,9 +98,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   } | null>(null);
   const [attachmentError, setAttachmentError] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [inlineNotice, setInlineNotice] = useState<string>('');
+  const [inlineNotice, setInlineNotice] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+
+  // ---------------- Rate Limit (429) Retry & Countdown ----------------
+  const [pendingRetry, setPendingRetry] = useState<PendingRetryState | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
 
   // ---------------- Quick Action Panels ----------------
   const [activePanel, setActivePanel] = useState<ActiveToolPanel>('none');
@@ -104,6 +129,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const activeThread =
     threads.find((t) => t.id === activeThreadId) || threads[0] || createEmptyRaadThread();
@@ -115,12 +141,28 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   }, [activeThreadId, threads]);
 
   useEffect(() => {
-    saveRaadThreads(threads);
-  }, [threads]);
+    if (!streamingMsgId) {
+      saveRaadThreads(threads);
+    }
+  }, [threads, streamingMsgId]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
   }, [activeThread.messages.length, isSending]);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownSeconds]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const showTempNotice = useCallback((msg: string) => {
     setInlineNotice(msg);
@@ -135,14 +177,16 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       setThreads((prev) => {
         const exists = prev.some((t) => t.id === targetThreadId);
         if (!exists) {
-          const fresh: RaadAiThread = {
-            id: targetThreadId,
-            title: suggestedTitle || 'محادثة جديدة',
-            createdAt: now,
-            updatedAt: now,
-            messages: newMessages,
-          };
-          return [fresh, ...prev];
+          return [
+            {
+              id: targetThreadId,
+              title: suggestedTitle || 'محادثة جديدة',
+              createdAt: now,
+              updatedAt: now,
+              messages: newMessages,
+            },
+            ...prev,
+          ];
         }
         return prev
           .map((t) => {
@@ -161,6 +205,34 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     },
     []
   );
+
+  const updateMessageInThread = useCallback(
+    (targetThreadId: string, messageId: string, patch: Partial<RaadAiMessage>) => {
+      setThreads((prev) =>
+        prev.map((t) => {
+          if (t.id !== targetThreadId) return t;
+          return {
+            ...t,
+            updatedAt: new Date().toISOString(),
+            messages: t.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)),
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const removeMessageFromThread = useCallback((targetThreadId: string, messageId: string) => {
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== targetThreadId) return t;
+        return {
+          ...t,
+          messages: t.messages.filter((m) => m.id !== messageId),
+        };
+      })
+    );
+  }, []);
 
   const handleCopy = useCallback(
     async (text: string, key: string) => {
@@ -211,6 +283,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
 
   // ---------------- Thread Actions ----------------
   const handleNewChat = () => {
+    abortControllerRef.current?.abort();
     const fresh = createEmptyRaadThread();
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
@@ -220,6 +293,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     setAttachmentError('');
     setInputText('');
     setExplainMode(false);
+    setPendingRetry(null);
+    setCooldownSeconds(0);
+    setStreamingMsgId(null);
+    setIsSending(false);
   };
 
   const handleDeleteThread = (threadId: string) => {
@@ -238,32 +315,85 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   };
 
   const handleClearAllChats = () => {
+    abortControllerRef.current?.abort();
     clearAllRaadThreads();
     const fresh = createEmptyRaadThread();
     setThreads([fresh]);
     setActiveThreadId(fresh.id);
     setConfirmClear(false);
     setShowThreadList(false);
+    setPendingRetry(null);
+    setCooldownSeconds(0);
     showTempNotice('تم مسح سجل المحادثات المحلي بالكامل.');
   };
 
-  // ---------------- API Helper ----------------
-  const postRaadAi = async (payload: Record<string, unknown>) => {
-    const res = await fetch('/api/raad-ai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data?.ok === false) {
-      throw new Error(
-        typeof data?.error === 'string' && data.error.trim()
-          ? data.error
-          : 'تعذّر إتمام الطلب حالياً. يرجى المحاولة مرة أخرى.'
-      );
-    }
-    return data;
-  };
+  // ---------------- Streaming Chat / Explain Execution ----------------
+  const executeChatStream = useCallback(
+    async (targetId: string, payload: Record<string, unknown>) => {
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const assistantMsgId = `a_${Date.now()}`;
+      appendMessagesToThread(targetId, [
+        {
+          id: assistantMsgId,
+          role: 'assistant',
+          text: '',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      setIsSending(true);
+      setStreamingMsgId(assistantMsgId);
+      setPendingRetry(null);
+
+      try {
+        const finalText = await streamRaadAiText({
+          payload,
+          signal: controller.signal,
+          onDelta: (accumulated) => {
+            updateMessageInThread(targetId, assistantMsgId, { text: accumulated });
+          },
+        });
+        updateMessageInThread(targetId, assistantMsgId, { text: finalText, isError: false });
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') {
+          removeMessageFromThread(targetId, assistantMsgId);
+          return;
+        }
+        const is429 = err instanceof RaadAiClientError && err.status === 429;
+        const retrySecs =
+          err instanceof RaadAiClientError && err.retryAfterSeconds
+            ? err.retryAfterSeconds
+            : is429
+            ? 15
+            : 0;
+
+        const message =
+          err instanceof Error ? err.message : 'تعذّر الاتصال بخدمة رعد AI حالياً.';
+        updateMessageInThread(targetId, assistantMsgId, {
+          text: message,
+          isError: true,
+        });
+        setPendingRetry({
+          kind: 'chat',
+          targetThreadId: targetId,
+          errorMsgId: assistantMsgId,
+          payload,
+          isRateLimit: is429,
+        });
+        if (retrySecs > 0) {
+          setCooldownSeconds(retrySecs);
+        }
+      } finally {
+        setStreamingMsgId(null);
+        setIsSending(false);
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+      }
+    },
+    [appendMessagesToThread, removeMessageFromThread, updateMessageInThread]
+  );
 
   // ---------------- Send Chat / Explain ----------------
   const handleSendMessage = async () => {
@@ -283,9 +413,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       imageLabel: currentImage?.label,
     };
 
+    // Cap sent history strictly to last 6 messages for speed & low token cost
     const historyPayload = activeThread.messages
       .filter((m) => !m.isError && m.text)
-      .slice(-8)
+      .slice(-6)
       .map((m) => ({
         role: m.role,
         text: m.text,
@@ -300,41 +431,182 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     setAttachedImage(null);
     setAttachmentError('');
     setActivePanel('none');
-    setIsSending(true);
 
-    try {
-      const data = await postRaadAi({
-        action: isExplain ? 'explain' : 'chat',
-        message: cleanText,
-        history: historyPayload,
-        image: currentImage
-          ? {
-              data: currentImage.dataUrl,
-              mimeType: currentImage.mimeType,
-            }
-          : undefined,
+    await executeChatStream(targetId, {
+      action: isExplain ? 'explain' : 'chat',
+      message: cleanText,
+      history: historyPayload,
+      image: currentImage
+        ? {
+            data: currentImage.dataUrl,
+            mimeType: currentImage.mimeType,
+          }
+        : undefined,
+    });
+  };
+
+  // ---------------- Execute Quiz Generation API ----------------
+  const executeQuizApi = useCallback(
+    async (
+      targetId: string,
+      payload: Record<string, unknown>,
+      quizMeta: { section: 'كمي' | 'لفظي'; difficulty: string; topic?: string }
+    ) => {
+      setIsSending(true);
+      setPendingRetry(null);
+      try {
+        const data = await postRaadAiJson(payload);
+        const q = (data.quiz && typeof data.quiz === 'object' ? data.quiz : {}) as Record<string, unknown>;
+        const questions = Array.isArray(q.questions) ? q.questions : [];
+        if (questions.length === 0) {
+          throw new Error('لم يتم توليد أسئلة كافية. يرجى إعادة المحاولة.');
+        }
+
+        const aiQuiz = {
+          title: String(q.title || `اختبار ${quizMeta.section} مخصص`),
+          description: String(
+            q.description || `تم إنشاؤه عبر رعد AI • مستوى ${quizMeta.difficulty}`
+          ),
+          section: quizMeta.section,
+          difficulty: quizMeta.difficulty,
+          topic: quizMeta.topic || undefined,
+          source: 'ai' as const,
+          questions,
+          durationMinutes: Math.max(5, Math.ceil(questions.length * 1.5)),
+        };
+
+        appendMessagesToThread(targetId, [
+          {
+            id: `a_quiz_${Date.now()}`,
+            role: 'assistant',
+            text: `أنشأت لك اختبار قدرات جديداً مخصصاً (${aiQuiz.questions.length} أسئلة). اضغط **ابدأ الاختبار الآن**.`,
+            createdAt: new Date().toISOString(),
+            quiz: aiQuiz,
+          },
+        ]);
+      } catch (err) {
+        const is429 = err instanceof RaadAiClientError && err.status === 429;
+        const retrySecs =
+          err instanceof RaadAiClientError && err.retryAfterSeconds
+            ? err.retryAfterSeconds
+            : is429
+            ? 15
+            : 0;
+        const errorMsgId = `e_quiz_${Date.now()}`;
+        appendMessagesToThread(targetId, [
+          {
+            id: errorMsgId,
+            role: 'assistant',
+            text: err instanceof Error ? err.message : 'تعذّر إنشاء الاختبار حالياً.',
+            createdAt: new Date().toISOString(),
+            isError: true,
+          },
+        ]);
+        setPendingRetry({
+          kind: 'quiz',
+          targetThreadId: targetId,
+          errorMsgId,
+          payload,
+          quizMeta,
+          isRateLimit: is429,
+        });
+        if (retrySecs > 0) setCooldownSeconds(retrySecs);
+      } finally {
+        setIsSending(false);
+      }
+    },
+    [appendMessagesToThread]
+  );
+
+  // ---------------- Execute Study Plan API ----------------
+  const executeStudyPlanApi = useCallback(
+    async (
+      targetId: string,
+      payload: Record<string, unknown>,
+      meta: { stage: 'تأسيس' | 'حل وتدريب فقط'; examDate: string; dailyHours: string }
+    ) => {
+      setIsSending(true);
+      setPendingRetry(null);
+      try {
+        const data = await postRaadAiJson(payload);
+        const p = (data.plan && typeof data.plan === 'object' ? data.plan : {}) as Record<string, unknown>;
+        const plan: RaadAiStudyPlan = {
+          id: `plan_${Date.now()}`,
+          title: String(p.title || `جدول مذاكرة ${meta.stage}`),
+          summary: String(p.summary || ''),
+          examDate: String(p.examDate || meta.examDate),
+          dailyHours: String(p.dailyHours || meta.dailyHours),
+          stage: meta.stage,
+          days: Array.isArray(p.days) ? p.days : [],
+          createdAt: new Date().toISOString(),
+        };
+
+        appendMessagesToThread(targetId, [
+          {
+            id: `a_plan_${Date.now()}`,
+            role: 'assistant',
+            text: `أعددت لك **${plan.title}**. يمكنك حفظه محلياً على جهازك والرجوع إليه في أي وقت.`,
+            createdAt: new Date().toISOString(),
+            studyPlan: plan,
+          },
+        ]);
+      } catch (err) {
+        const is429 = err instanceof RaadAiClientError && err.status === 429;
+        const retrySecs =
+          err instanceof RaadAiClientError && err.retryAfterSeconds
+            ? err.retryAfterSeconds
+            : is429
+            ? 15
+            : 0;
+        const errorMsgId = `e_plan_${Date.now()}`;
+        appendMessagesToThread(targetId, [
+          {
+            id: errorMsgId,
+            role: 'assistant',
+            text: err instanceof Error ? err.message : 'تعذّر إنشاء جدول المذاكرة حالياً.',
+            createdAt: new Date().toISOString(),
+            isError: true,
+          },
+        ]);
+        setPendingRetry({
+          kind: 'study_plan',
+          targetThreadId: targetId,
+          errorMsgId,
+          payload,
+          planStage: meta.stage,
+          planExamDate: meta.examDate,
+          planDailyHours: meta.dailyHours,
+          isRateLimit: is429,
+        });
+        if (retrySecs > 0) setCooldownSeconds(retrySecs);
+      } finally {
+        setIsSending(false);
+      }
+    },
+    [appendMessagesToThread]
+  );
+
+  const handleRetryPending = async () => {
+    if (!pendingRetry || isSending) return;
+    const req = pendingRetry;
+    removeMessageFromThread(req.targetThreadId, req.errorMsgId);
+    setCooldownSeconds(0);
+    setPendingRetry(null);
+
+    if (req.kind === 'chat') {
+      await executeChatStream(req.targetThreadId, req.payload);
+      return;
+    }
+    if (req.kind === 'quiz' && req.quizMeta) {
+      await executeQuizApi(req.targetThreadId, req.payload, req.quizMeta);
+      return;
+    }
+    if (req.kind === 'study_plan' && req.planStage && req.planExamDate && req.planDailyHours) {
+      await executeStudyPlanApi(req.targetThreadId, req.payload, {
+        stage: req.planStage,
+        examDate: req.planExamDate,
+        dailyHours: req.planDailyHours,
       });
-
-      appendMessagesToThread(targetId, [
-        {
-          id: `a_${Date.now()}`,
-          role: 'assistant',
-          text: String(data.reply || ''),
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-    } catch (err) {
-      appendMessagesToThread(targetId, [
-        {
-          id: `e_${Date.now()}`,
-          role: 'assistant',
-          text: err instanceof Error ? err.message : 'تعذّر الاتصال بخدمة رعد AI حالياً.',
-          createdAt: new Date().toISOString(),
-          isError: true,
-        },
-      ]);
-    } finally {
-      setIsSending(false);
     }
   };
 
@@ -385,55 +657,17 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       return;
     }
 
-    // Priority 2: generate via server-side Gemini API
-    setIsSending(true);
-    try {
-      const data = await postRaadAi({
+    await executeQuizApi(
+      targetId,
+      {
         action: 'generate_quiz',
         section: quizSection,
         count: quizCount,
         difficulty: quizDifficulty,
         topic: cleanTopic,
-      });
-      const q = data.quiz || {};
-      const questions = Array.isArray(q.questions) ? q.questions : [];
-      if (questions.length === 0) {
-        throw new Error('لم يتم توليد أسئلة كافية. يرجى إعادة المحاولة.');
-      }
-
-      const aiQuiz = {
-        title: String(q.title || `اختبار ${quizSection} مخصص`),
-        description: String(q.description || `تم إنشاؤه عبر رعد AI • مستوى ${quizDifficulty}`),
-        section: quizSection,
-        difficulty: quizDifficulty,
-        topic: cleanTopic || undefined,
-        source: 'ai' as const,
-        questions,
-        durationMinutes: Math.max(5, Math.ceil(questions.length * 1.5)),
-      };
-
-      appendMessagesToThread(targetId, [
-        {
-          id: `a_quiz_${Date.now()}`,
-          role: 'assistant',
-          text: `لم أجد عدداً كافياً من الأسئلة المطابقة محلياً، لذلك أنشأت لك اختبار قدرات جديداً مخصصاً (${aiQuiz.questions.length} أسئلة) عبر رعد AI. اضغط **ابدأ الاختبار الآن**.`,
-          createdAt: new Date().toISOString(),
-          quiz: aiQuiz,
-        },
-      ]);
-    } catch (err) {
-      appendMessagesToThread(targetId, [
-        {
-          id: `e_quiz_${Date.now()}`,
-          role: 'assistant',
-          text: err instanceof Error ? err.message : 'تعذّر إنشاء الاختبار حالياً.',
-          createdAt: new Date().toISOString(),
-          isError: true,
-        },
-      ]);
-    } finally {
-      setIsSending(false);
-    }
+      },
+      { section: quizSection, difficulty: quizDifficulty, topic: cleanTopic }
+    );
   };
 
   // ---------------- Generate Study Plan ----------------
@@ -461,69 +695,41 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       `جدول مذاكرة ${planStage}`
     );
     setActivePanel('none');
-    setIsSending(true);
+    const cleanNotes = planNotes.trim();
+    setPlanNotes('');
 
-    try {
-      const data = await postRaadAi({
+    await executeStudyPlanApi(
+      targetId,
+      {
         action: 'study_plan',
         examDate: planExamDate,
         dailyHours: planDailyHours.trim(),
         stage: planStage,
-        focusNotes: planNotes.trim(),
-      });
-      const p = data.plan;
-      const plan: RaadAiStudyPlan = {
-        id: `plan_${Date.now()}`,
-        title: String(p.title || `جدول مذاكرة ${planStage}`),
-        summary: String(p.summary || ''),
-        examDate: String(p.examDate || planExamDate),
-        dailyHours: String(p.dailyHours || planDailyHours),
-        stage: planStage,
-        days: Array.isArray(p.days) ? p.days : [],
-        createdAt: new Date().toISOString(),
-      };
-
-      appendMessagesToThread(targetId, [
-        {
-          id: `a_plan_${Date.now()}`,
-          role: 'assistant',
-          text: `أعددت لك **${plan.title}**. يمكنك حفظه محلياً على جهازك والرجوع إليه في أي وقت دون إعادة استهلاك الـ API.`,
-          createdAt: new Date().toISOString(),
-          studyPlan: plan,
-        },
-      ]);
-      setPlanNotes('');
-    } catch (err) {
-      appendMessagesToThread(targetId, [
-        {
-          id: `e_plan_${Date.now()}`,
-          role: 'assistant',
-          text: err instanceof Error ? err.message : 'تعذّر إنشاء جدول المذاكرة حالياً.',
-          createdAt: new Date().toISOString(),
-          isError: true,
-        },
-      ]);
-    } finally {
-      setIsSending(false);
-    }
+        focusNotes: cleanNotes,
+      },
+      { stage: planStage, examDate: planExamDate, dailyHours: planDailyHours.trim() }
+    );
   };
 
-  // ---------------- Deep Obsidian Black & Gold Design Tokens ----------------
+  // ---------------- Royal Navy & Electric Blue Design Tokens ----------------
   const shellBg = isDarkMode
-    ? 'bg-[#07080B] border-[#D4AF37]/25 text-[#E8EAF0]'
-    : 'bg-[#FAF8F3] border-[#9A7418]/30 text-stone-950';
+    ? 'bg-[#070B14] border-[#1E3A5F] text-[#F1F5F9]'
+    : 'bg-[#F4F7FC] border-slate-300 text-slate-950';
+  const topBarBg = isDarkMode
+    ? 'bg-[#0B1220] border-[#1E3A5F] text-[#F1F5F9]'
+    : 'bg-white border-slate-200 text-slate-950';
   const cardBg = isDarkMode
-    ? 'bg-[#0E1117] border-[#D4AF37]/25 text-[#E8EAF0]'
-    : 'bg-white border-[#9A7418]/25 text-stone-950';
+    ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#F1F5F9]'
+    : 'bg-white border-slate-200 text-slate-950';
   const innerBg = isDarkMode
-    ? 'bg-[#141821] border-[#D4AF37]/20 text-[#E5E7EE]'
-    : 'bg-stone-50 border-stone-200 text-stone-900';
-  const headingColor = isDarkMode ? 'text-white' : 'text-stone-950';
-  const mutedText = isDarkMode ? 'text-[#A9B0BE]' : 'text-stone-600';
-  const goldText = isDarkMode ? 'text-[#E8C864]' : 'text-[#8A6510]';
-  const goldBtn = isDarkMode
-    ? 'bg-[#D4AF37] hover:bg-[#E8C864] text-[#07080B]'
-    : 'bg-[#9A7418] hover:bg-[#826112] text-white';
+    ? 'bg-[#0B1220] border-[#1E3A5F] text-[#E2E8F0]'
+    : 'bg-slate-50 border-slate-200 text-slate-900';
+  const headingColor = isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950';
+  const mutedText = isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600';
+  const accentText = isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]';
+  const primaryBtn = isDarkMode
+    ? 'bg-[#1D4ED8] hover:bg-[#2563EB] text-white'
+    : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white';
 
   const quickActions = [
     {
@@ -557,23 +763,16 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   ];
 
   return (
-    <div className="max-w-5xl mx-auto flex flex-col gap-4 pb-6" dir="rtl">
-      {/* Luxury Top Title Bar */}
-      <div
-        className={`rounded-3xl border px-5 py-4 sm:px-6 sm:py-5 transition-colors duration-150 ${
-          isDarkMode
-            ? 'bg-gradient-to-l from-[#0D1016] via-[#11151E] to-[#0B0D12] border-[#D4AF37]/35 shadow-xl shadow-black/40'
-            : 'bg-white border-[#9A7418]/35 shadow-sm'
-        }`}
-      >
+    <div className="max-w-5xl mx-auto flex flex-col gap-3.5 pb-6" dir="rtl">
+      {/* Calm Luxury Navy Header Bar */}
+      <div className={`rounded-3xl border px-5 py-4 sm:px-6 ${topBarBg}`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            {/* Subtle Glowing Golden AI Emblem (lightweight box-shadow only) */}
             <div
               className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 ${
                 isDarkMode
-                  ? 'bg-[#171B24] border-[#D4AF37]/60 text-[#F2D479] shadow-[0_0_20px_rgba(212,175,55,0.28)]'
-                  : 'bg-amber-50 border-[#9A7418]/50 text-[#9A7418]'
+                  ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8]'
+                  : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
               }`}
             >
               <Sparkles className="w-6 h-6" />
@@ -586,8 +785,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                 <span
                   className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg border ${
                     isDarkMode
-                      ? 'bg-[#D4AF37]/12 border-[#D4AF37]/40 text-[#E8C864]'
-                      : 'bg-amber-50 border-amber-300 text-[#8A6510]'
+                      ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/35 text-[#BAE6FD]'
+                      : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                   }`}
                 >
                   المساعد الذكي
@@ -603,10 +802,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             <button
               type="button"
               onClick={() => setActivePanel((p) => (p === 'saved_plans' ? 'none' : 'saved_plans'))}
-              className={`h-9 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors duration-150 cursor-pointer ${
+              className={`h-9 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 activePanel === 'saved_plans'
-                  ? goldBtn + ' border-transparent'
-                  : innerBg + ' hover:border-[#D4AF37]/55'
+                  ? primaryBtn + ' border-transparent'
+                  : innerBg + ' hover:border-[#38BDF8]/55'
               }`}
             >
               <BookmarkCheck className="w-3.5 h-3.5" />
@@ -616,17 +815,19 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             <button
               type="button"
               onClick={() => setShowThreadList((v) => !v)}
-              className={`h-9 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors duration-150 cursor-pointer ${innerBg} hover:border-[#D4AF37]/55`}
+              className={`h-9 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${innerBg} hover:border-[#38BDF8]/55`}
             >
               <History className="w-3.5 h-3.5" />
               <span>السجل ({threads.length})</span>
-              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${showThreadList ? 'rotate-180' : ''}`} />
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-150 ${showThreadList ? 'rotate-180' : ''}`}
+              />
             </button>
 
             <button
               type="button"
               onClick={handleNewChat}
-              className={`h-9 px-3.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors duration-150 cursor-pointer ${goldBtn}`}
+              className={`h-9 px-3.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer ${primaryBtn}`}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>محادثة جديدة</span>
@@ -636,7 +837,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
 
         {/* Thread Switcher Drawer */}
         {showThreadList && (
-          <div className={`mt-4 pt-3.5 border-t space-y-2.5 ${isDarkMode ? 'border-[#D4AF37]/20' : 'border-stone-200'}`}>
+          <div className={`mt-4 pt-3.5 border-t space-y-2.5 ${isDarkMode ? 'border-[#1E3A5F]' : 'border-slate-200'}`}>
             <div className="flex items-center justify-between gap-2">
               <span className={`text-xs font-bold ${mutedText}`}>المحادثات المحفوظة على هذا الجهاز</span>
               {!confirmClear ? (
@@ -674,11 +875,11 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                 return (
                   <div
                     key={t.id}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition-colors duration-150 ${
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition-colors ${
                       isActive
                         ? isDarkMode
-                          ? 'bg-[#D4AF37]/15 border-[#D4AF37]/55 text-[#F7E08E]'
-                          : 'bg-amber-50 border-[#9A7418]/50 text-[#6F5008]'
+                          ? 'bg-[#1D4ED8]/25 border-[#38BDF8]/50 text-[#E0F2FE]'
+                          : 'bg-blue-50 border-blue-400 text-[#1E3A8A]'
                         : innerBg
                     }`}
                   >
@@ -710,7 +911,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         )}
       </div>
 
-      {/* 3 Balanced Luxury Shortcut Cards Above Chat */}
+      {/* 3 Shortcut Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
         {quickActions.map((act) => {
           const Icon = act.icon;
@@ -719,30 +920,24 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
               key={act.id}
               type="button"
               onClick={act.onClick}
-              className={`min-h-[58px] px-4 py-3 rounded-2xl border text-right flex items-center gap-3 transition-colors duration-150 cursor-pointer ${
-                act.active
-                  ? goldBtn + ' border-transparent'
-                  : `${cardBg} hover:border-[#D4AF37]/60`
+              className={`min-h-[58px] px-4 py-3 rounded-2xl border text-right flex items-center gap-3 transition-colors cursor-pointer ${
+                act.active ? primaryBtn + ' border-transparent' : `${cardBg} hover:border-[#38BDF8]/60`
               }`}
             >
               <div
                 className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
                   act.active
-                    ? 'bg-black/15 border-black/15 text-current'
+                    ? 'bg-white/15 border-white/20 text-white'
                     : isDarkMode
-                    ? 'bg-[#171B24] border-[#D4AF37]/30 text-[#E8C864]'
-                    : 'bg-amber-50 border-amber-200 text-[#9A7418]'
+                    ? 'bg-[#0B1220] border-[#1E3A5F] text-[#38BDF8]'
+                    : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                 }`}
               >
                 <Icon className="w-4 h-4" />
               </div>
               <div className="min-w-0">
                 <div className="text-xs sm:text-[13px] font-black truncate">{act.label}</div>
-                <div
-                  className={`text-[11px] truncate ${
-                    act.active ? 'opacity-80 font-bold' : mutedText
-                  }`}
-                >
+                <div className={`text-[11px] truncate ${act.active ? 'text-blue-100 font-bold' : mutedText}`}>
                   {act.subtitle}
                 </div>
               </div>
@@ -756,8 +951,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         <div
           className={`rounded-2xl border px-4 py-2.5 text-xs font-bold flex items-center gap-2 ${
             isDarkMode
-              ? 'bg-[#141821] border-[#D4AF37]/40 text-[#F2D479]'
-              : 'bg-amber-50 border-amber-300 text-[#6F5008]'
+              ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#BAE6FD]'
+              : 'bg-blue-50 border-blue-300 text-[#1E3A8A]'
           }`}
         >
           <Sparkles className="w-4 h-4 shrink-0" />
@@ -770,10 +965,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         <form onSubmit={handleCreateQuiz} className={`rounded-3xl border p-4 sm:p-5 space-y-4 ${cardBg}`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <ClipboardList className={`w-5 h-5 ${goldText}`} />
+              <ClipboardList className={`w-5 h-5 ${accentText}`} />
               <h4 className={`text-sm sm:text-base font-black ${headingColor}`}>إنشاء اختبار مخصص</h4>
             </div>
-            <button type="button" onClick={() => setActivePanel('none')} className={`p-1 rounded-lg ${mutedText} hover:text-white cursor-pointer`}>
+            <button
+              type="button"
+              onClick={() => setActivePanel('none')}
+              className={`p-1 rounded-lg ${mutedText} hover:text-white cursor-pointer`}
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -787,8 +986,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     key={sec}
                     type="button"
                     onClick={() => setQuizSection(sec)}
-                    className={`py-2 rounded-xl border text-xs font-black transition-colors duration-150 cursor-pointer ${
-                      quizSection === sec ? goldBtn + ' border-transparent' : innerBg
+                    className={`py-2 rounded-xl border text-xs font-black transition-colors cursor-pointer ${
+                      quizSection === sec ? primaryBtn + ' border-transparent' : innerBg
                     }`}
                   >
                     {sec}
@@ -805,8 +1004,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     key={num}
                     type="button"
                     onClick={() => setQuizCount(num)}
-                    className={`py-2 rounded-xl border text-xs font-black tabular-nums transition-colors duration-150 cursor-pointer ${
-                      quizCount === num ? goldBtn + ' border-transparent' : innerBg
+                    className={`py-2 rounded-xl border text-xs font-black tabular-nums transition-colors cursor-pointer ${
+                      quizCount === num ? primaryBtn + ' border-transparent' : innerBg
                     }`}
                   >
                     {num}
@@ -820,7 +1019,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
               <select
                 value={quizDifficulty}
                 onChange={(e) => setQuizDifficulty(e.target.value)}
-                className={`w-full py-2 px-3 rounded-xl border text-xs font-bold outline-none focus:border-[#D4AF37] ${innerBg}`}
+                className={`w-full py-2 px-3 rounded-xl border text-xs font-bold outline-none focus:border-[#38BDF8] ${innerBg}`}
               >
                 <option value="سهل">سهل (تأسيسي)</option>
                 <option value="متوسط">متوسط</option>
@@ -835,13 +1034,13 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
               type="text"
               value={quizTopic}
               onChange={(e) => setQuizTopic(e.target.value)}
-              placeholder="موضوع محدد (اختياري): مثل النسبة المئوية، الهندسة، التناظر اللفظي..."
-              className={`flex-1 px-4 py-2.5 rounded-xl border text-xs sm:text-sm outline-none focus:border-[#D4AF37] ${innerBg}`}
+              placeholder="موضوع محدد (اختياري): النسبة المئوية، الهندسة، التناظر اللفظي..."
+              className={`flex-1 px-4 py-2.5 rounded-xl border text-xs sm:text-sm outline-none focus:border-[#38BDF8] ${innerBg}`}
             />
             <button
               type="submit"
               disabled={isSending}
-              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60 transition-colors duration-150 ${goldBtn}`}
+              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-55 transition-colors ${primaryBtn}`}
             >
               <Play className="w-4 h-4" />
               <span>إنشاء الاختبار</span>
@@ -857,10 +1056,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         <form onSubmit={handleCreateStudyPlan} className={`rounded-3xl border p-4 sm:p-5 space-y-4 ${cardBg}`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <CalendarDays className={`w-5 h-5 ${goldText}`} />
+              <CalendarDays className={`w-5 h-5 ${accentText}`} />
               <h4 className={`text-sm sm:text-base font-black ${headingColor}`}>إنشاء جدول مذاكرة مخصص</h4>
             </div>
-            <button type="button" onClick={() => setActivePanel('none')} className={`p-1 rounded-lg ${mutedText} hover:text-white cursor-pointer`}>
+            <button
+              type="button"
+              onClick={() => setActivePanel('none')}
+              className={`p-1 rounded-lg ${mutedText} hover:text-white cursor-pointer`}
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -873,7 +1076,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                 value={planExamDate}
                 onChange={(e) => setPlanExamDate(e.target.value)}
                 required
-                className={`w-full px-3 py-2 rounded-xl border text-xs font-bold outline-none focus:border-[#D4AF37] ${innerBg}`}
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-bold outline-none focus:border-[#38BDF8] ${innerBg}`}
               />
             </div>
 
@@ -885,7 +1088,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                 onChange={(e) => setPlanDailyHours(e.target.value)}
                 placeholder="مثال: ساعتان يومياً أو 3 دروس"
                 required
-                className={`w-full px-3 py-2 rounded-xl border text-xs outline-none focus:border-[#D4AF37] ${innerBg}`}
+                className={`w-full px-3 py-2 rounded-xl border text-xs outline-none focus:border-[#38BDF8] ${innerBg}`}
               />
             </div>
 
@@ -897,8 +1100,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     key={st}
                     type="button"
                     onClick={() => setPlanStage(st)}
-                    className={`py-2 px-1.5 rounded-xl border text-[11px] font-black transition-colors duration-150 cursor-pointer ${
-                      planStage === st ? goldBtn + ' border-transparent' : innerBg
+                    className={`py-2 px-1.5 rounded-xl border text-[11px] font-black transition-colors cursor-pointer ${
+                      planStage === st ? primaryBtn + ' border-transparent' : innerBg
                     }`}
                   >
                     {st}
@@ -914,12 +1117,12 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
               value={planNotes}
               onChange={(e) => setPlanNotes(e.target.value)}
               placeholder="ملاحظات إضافية (اختياري): نقاط ضعف مثل الهندسة أو استيعاب المقروء..."
-              className={`flex-1 px-4 py-2.5 rounded-xl border text-xs sm:text-sm outline-none focus:border-[#D4AF37] ${innerBg}`}
+              className={`flex-1 px-4 py-2.5 rounded-xl border text-xs sm:text-sm outline-none focus:border-[#38BDF8] ${innerBg}`}
             />
             <button
               type="submit"
               disabled={isSending}
-              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60 transition-colors duration-150 ${goldBtn}`}
+              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-55 transition-colors ${primaryBtn}`}
             >
               <CalendarDays className="w-4 h-4" />
               <span>إنشاء الجدول</span>
@@ -932,10 +1135,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         <div className={`rounded-3xl border p-4 sm:p-5 space-y-3 ${cardBg}`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <BookmarkCheck className={`w-5 h-5 ${goldText}`} />
+              <BookmarkCheck className={`w-5 h-5 ${accentText}`} />
               <h4 className={`text-sm sm:text-base font-black ${headingColor}`}>جداول المذاكرة المحفوظة محلياً</h4>
             </div>
-            <button type="button" onClick={() => setActivePanel('none')} className={`p-1 rounded-lg ${mutedText} hover:text-white cursor-pointer`}>
+            <button
+              type="button"
+              onClick={() => setActivePanel('none')}
+              className={`p-1 rounded-lg ${mutedText} hover:text-white cursor-pointer`}
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -970,7 +1177,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {plan.days.map((d, i) => (
                       <div key={i} className={`rounded-xl border p-2.5 text-[11px] space-y-1 ${cardBg}`}>
-                        <div className={`font-black ${goldText}`}>
+                        <div className={`font-black ${accentText}`}>
                           {d.label} — {d.focus}
                         </div>
                         <ul className="space-y-0.5 list-disc list-inside leading-relaxed">
@@ -988,7 +1195,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         </div>
       )}
 
-      {/* ---------------- Main Deep Obsidian Chat Workspace ---------------- */}
+      {/* ---------------- Main Royal Navy Chat Workspace ---------------- */}
       <div className={`rounded-3xl border flex flex-col min-h-[420px] sm:min-h-[480px] overflow-hidden ${shellBg}`}>
         <div className="flex-1 p-4 sm:p-6 space-y-4 overflow-y-auto max-h-[60vh]">
           {activeThread.messages.length === 0 ? (
@@ -996,15 +1203,15 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
               <div
                 className={`w-16 h-16 rounded-3xl border flex items-center justify-center ${
                   isDarkMode
-                    ? 'bg-[#121620] border-[#D4AF37]/50 text-[#F2D479] shadow-[0_0_24px_rgba(212,175,55,0.22)]'
-                    : 'bg-amber-50 border-amber-300 text-[#9A7418]'
+                    ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8]'
+                    : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                 }`}
               >
                 <Sparkles className="w-8 h-8" />
               </div>
               <div className="space-y-2 max-w-md">
                 <h4 className={`text-lg sm:text-2xl font-black ${headingColor}`}>أهلاً بك في رعد AI</h4>
-                <p className={`text-xs sm:text-sm leading-7 ${mutedText}`}>
+                <p className={`text-xs sm:text-sm leading-7 ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
                   اطرح أي سؤال أو مسألة قدرات نصاً أو صورة (يمكنك اللصق بـ Ctrl+V)، أو استخدم الأزرار بالأعلى لإنشاء اختبار مخصص أو جدول مذاكرة.
                 </p>
               </div>
@@ -1021,9 +1228,9 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                       setInputText(prompt);
                       textareaRef.current?.focus();
                     }}
-                    className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors duration-150 cursor-pointer ${cardBg} hover:border-[#D4AF37]/60`}
+                    className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${cardBg} hover:border-[#38BDF8]/60`}
                   >
-                    <Lightbulb className={`w-3.5 h-3.5 shrink-0 ${goldText}`} />
+                    <Lightbulb className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />
                     <span>{prompt}</span>
                   </button>
                 ))}
@@ -1032,6 +1239,9 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           ) : (
             activeThread.messages.map((msg) => {
               const isUser = msg.role === 'user';
+              const isStreamingThis = streamingMsgId === msg.id;
+              const isRetryTarget = Boolean(msg.isError && pendingRetry?.errorMsgId === msg.id);
+
               return (
                 <div
                   key={msg.id}
@@ -1041,8 +1251,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     <div
                       className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-1 ${
                         isDarkMode
-                          ? 'bg-[#1A1F2B] border-white/10 text-[#E5E7EE]'
-                          : 'bg-stone-200 border-stone-300 text-stone-700'
+                          ? 'bg-[#1D4ED8]/25 border-[#38BDF8]/35 text-[#BAE6FD]'
+                          : 'bg-blue-100 border-blue-300 text-[#1D4ED8]'
                       }`}
                     >
                       <User className="w-4 h-4" />
@@ -1053,15 +1263,15 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     className={`max-w-[90%] sm:max-w-[82%] rounded-2xl border px-4 py-3.5 space-y-2.5 ${
                       msg.isError
                         ? isDarkMode
-                          ? 'bg-rose-950/35 border-rose-500/45 text-rose-100'
+                          ? 'bg-rose-950/40 border-rose-500/45 text-rose-100'
                           : 'bg-rose-50 border-rose-300 text-rose-900'
                         : isUser
                         ? isDarkMode
-                          ? 'bg-[#181C26] border-white/12 text-white rounded-tr-md'
-                          : 'bg-[#F0EAE0] border-[#9A7418]/25 text-stone-950 rounded-tr-md'
+                          ? 'bg-[#1D4ED8] border-[#2563EB] text-white rounded-tr-md'
+                          : 'bg-[#1D4ED8] border-[#1E40AF] text-white rounded-tr-md'
                         : isDarkMode
-                        ? 'bg-[#0F1219] border-[#D4AF37]/35 text-[#ECEEF4] rounded-tl-md border-r-2 border-r-[#D4AF37]'
-                        : 'bg-white border-[#9A7418]/30 text-stone-950 rounded-tl-md border-r-2 border-r-[#9A7418]'
+                        ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#F1F5F9] rounded-tl-md border-r-2 border-r-[#38BDF8]'
+                        : 'bg-white border-slate-200 text-slate-950 rounded-tl-md border-r-2 border-r-[#1D4ED8]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3">
@@ -1072,43 +1282,75 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                             <span>تنبيه</span>
                           </span>
                         ) : isUser ? (
-                          <span className={mutedText}>أنت</span>
+                          <span className="text-blue-100">أنت</span>
                         ) : (
                           <>
-                            <Sparkles className={`w-3.5 h-3.5 ${goldText}`} />
-                            <span className={goldText}>رعد AI</span>
+                            <Sparkles className={`w-3.5 h-3.5 ${accentText}`} />
+                            <span className={accentText}>رعد AI</span>
                           </>
                         )}
                       </div>
-                      {!isUser && !msg.isError && msg.text && (
+                      {!isUser && !msg.isError && msg.text && !isStreamingThis && (
                         <button
                           type="button"
                           onClick={() => void handleCopy(msg.text, msg.id)}
-                          className={`text-[11px] font-bold flex items-center gap-1 transition-colors duration-150 ${mutedText} hover:text-[#E8C864] cursor-pointer`}
+                          className={`text-[11px] font-bold flex items-center gap-1 transition-colors ${mutedText} hover:text-[#38BDF8] cursor-pointer`}
                           title="نسخ الرد"
                         >
-                          {copiedKey === msg.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                          {copiedKey === msg.id ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
                           <span>{copiedKey === msg.id ? 'نُسخ' : 'نسخ'}</span>
                         </button>
                       )}
                     </div>
 
                     {msg.hasImage && (
-                      <div
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${innerBg}`}
-                      >
-                        <ImagePlus className={`w-3.5 h-3.5 ${goldText}`} />
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold bg-white/15 border-white/25 text-white">
+                        <ImagePlus className="w-3.5 h-3.5" />
                         <span>{msg.imageLabel || 'صورة مسألة مرفقة'}</span>
                       </div>
                     )}
 
-                    <SafeRaadAiText text={msg.text} isDarkMode={isDarkMode} />
+                    {isStreamingThis && !msg.text ? (
+                      <div className={`flex items-center gap-2 text-xs font-bold ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
+                        <Loader2 className={`w-4 h-4 animate-spin ${accentText}`} />
+                        <span>جاري توليد الإجابة...</span>
+                      </div>
+                    ) : isUser ? (
+                      <p className="text-[13px] sm:text-sm leading-7 whitespace-pre-wrap break-words text-white">
+                        {msg.text}
+                      </p>
+                    ) : (
+                      <SafeRaadAiText text={msg.text} isDarkMode={isDarkMode} />
+                    )}
+
+                    {isRetryTarget && (
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isSending}
+                          onClick={() => void handleRetryPending()}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-55 ${primaryBtn}`}
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>إعادة المحاولة الآن</span>
+                        </button>
+                        {pendingRetry?.isRateLimit && cooldownSeconds > 0 && (
+                          <span className="text-[11px] font-bold text-rose-300 tabular-nums">
+                            الانتظار المقترح: {cooldownSeconds} ث
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {/* Generated Quiz Card */}
                     {msg.quiz && (
                       <div className={`rounded-2xl border p-3.5 space-y-3 mt-1 ${innerBg}`}>
                         <div>
-                          <div className={`text-[11px] font-black ${goldText}`}>
+                          <div className={`text-[11px] font-black ${accentText}`}>
                             {msg.quiz.source === 'local'
                               ? 'من بنك أسئلة منصة أقسام رعد'
                               : 'اختبار مولّد عبر رعد AI'}
@@ -1127,7 +1369,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                               showTempNotice('تعذّر فتح مشغّل الاختبار من هذه الواجهة.');
                             }
                           }}
-                          className={`w-full min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer transition-colors duration-150 ${goldBtn}`}
+                          className={`w-full min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer transition-colors ${primaryBtn}`}
                         >
                           <Play className="w-4 h-4" />
                           <span>ابدأ الاختبار الآن</span>
@@ -1150,7 +1392,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                               setSavedPlans(next);
                               showTempNotice('تم حفظ الجدول محلياً في «جداولي».');
                             }}
-                            className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors duration-150 ${goldBtn}`}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors ${primaryBtn}`}
                           >
                             <BookmarkCheck className="w-4 h-4" />
                             <span>حفظ الجدول محلياً</span>
@@ -1160,7 +1402,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {msg.studyPlan.days.map((d, i) => (
                             <div key={i} className={`rounded-xl border p-2.5 text-[11px] space-y-1.5 ${cardBg}`}>
-                              <div className={`font-black ${goldText}`}>
+                              <div className={`font-black ${accentText}`}>
                                 {d.label} · {d.focus}
                               </div>
                               <ul className="space-y-0.5 list-disc list-inside leading-relaxed">
@@ -1180,8 +1422,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     <div
                       className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-1 ${
                         isDarkMode
-                          ? 'bg-[#171B24] border-[#D4AF37]/45 text-[#F2D479]'
-                          : 'bg-amber-50 border-amber-300 text-[#9A7418]'
+                          ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8]'
+                          : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                       }`}
                     >
                       <Sparkles className="w-4 h-4" />
@@ -1192,19 +1434,17 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             })
           )}
 
-          {isSending && (
+          {isSending && !streamingMsgId && (
             <div className="flex items-start justify-end gap-2.5">
-              <div
-                className={`rounded-2xl border px-4 py-3 flex items-center gap-2 text-xs font-bold ${cardBg}`}
-              >
-                <Loader2 className={`w-4 h-4 animate-spin ${goldText}`} />
+              <div className={`rounded-2xl border px-4 py-3 flex items-center gap-2 text-xs font-bold ${cardBg}`}>
+                <Loader2 className={`w-4 h-4 animate-spin ${accentText}`} />
                 <span className={headingColor}>رعد AI يجهز الإجابة...</span>
               </div>
               <div
                 className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
                   isDarkMode
-                    ? 'bg-[#171B24] border-[#D4AF37]/45 text-[#F2D479]'
-                    : 'bg-amber-50 border-amber-300 text-[#9A7418]'
+                    ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8]'
+                    : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                 }`}
               >
                 <Sparkles className="w-4 h-4" />
@@ -1218,7 +1458,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         {/* Bottom Composer */}
         <div
           className={`p-3.5 sm:p-4 border-t space-y-2.5 ${
-            isDarkMode ? 'bg-[#0B0D12] border-[#D4AF37]/20' : 'bg-white border-stone-200'
+            isDarkMode ? 'bg-[#0B1220] border-[#1E3A5F]' : 'bg-white border-slate-200'
           }`}
         >
           {attachmentError && (
@@ -1233,11 +1473,11 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
               <img
                 src={attachedImage.dataUrl}
                 alt="معاينة المسألة المرفقة"
-                className="w-16 h-16 object-cover rounded-xl border border-[#D4AF37]/30"
+                className="w-16 h-16 object-cover rounded-xl border border-[#38BDF8]/35"
               />
               <div className="min-w-0 max-w-[180px]">
                 <div className={`text-xs font-black truncate ${headingColor}`}>{attachedImage.label}</div>
-                <div className={`text-[11px] ${goldText}`}>جاهزة للشرح خطوة بخطوة</div>
+                <div className={`text-[11px] ${accentText}`}>جاهزة للشرح خطوة بخطوة</div>
               </div>
               <button
                 type="button"
@@ -1268,10 +1508,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className={`min-h-[48px] px-3.5 rounded-2xl border flex items-center justify-center shrink-0 transition-colors duration-150 cursor-pointer ${innerBg} hover:border-[#D4AF37]/60`}
+              className={`min-h-[48px] px-3.5 rounded-2xl border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${innerBg} hover:border-[#38BDF8]/60`}
               title="إرفاق صورة مسألة (أو الصق بـ Ctrl+V)"
             >
-              <ImagePlus className={`w-5 h-5 ${goldText}`} />
+              <ImagePlus className={`w-5 h-5 ${accentText}`} />
             </button>
 
             <textarea
@@ -1290,14 +1530,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                   ? 'اكتب تفاصيل المسألة أو اضغط إرسال لشرح الصورة المرفقة...'
                   : 'اكتب سؤالك هنا أو الصق صورة مسألة (Ctrl+V)...'
               }
-              className={`flex-1 min-h-[48px] max-h-32 px-4 py-3 rounded-2xl border text-xs sm:text-sm outline-none resize-none focus:border-[#D4AF37] ${innerBg}`}
+              className={`flex-1 min-h-[48px] max-h-32 px-4 py-3 rounded-2xl border text-xs sm:text-sm outline-none resize-none focus:border-[#38BDF8] ${innerBg}`}
             />
 
             <button
               type="button"
               onClick={() => void handleSendMessage()}
               disabled={isSending || (!inputText.trim() && !attachedImage)}
-              className={`min-h-[48px] px-4 sm:px-5 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shrink-0 transition-colors duration-150 cursor-pointer disabled:opacity-45 ${goldBtn}`}
+              className={`min-h-[48px] px-4 sm:px-5 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-45 ${primaryBtn}`}
             >
               <Send className="w-4 h-4" />
               <span className="hidden sm:inline">إرسال</span>
