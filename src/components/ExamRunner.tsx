@@ -51,7 +51,7 @@ import {
   buildQuestionExplanationCacheKey,
   getCachedQuestionExplanation,
   saveCachedQuestionExplanation,
-  streamRaadAiText,
+  requestRaadAiReply,
   tryConvertImageUrlToDataUrl,
 } from '../utils/raadAiStorage';
 import confetti from 'canvas-confetti';
@@ -437,9 +437,9 @@ const MemoReviewQuestionCard = React.memo<{
         <div className="flex flex-col sm:flex-row md:flex-col items-stretch sm:items-center md:items-end gap-2 shrink-0 w-full md:w-auto pt-1 md:pt-0">
           <button
             type="button"
-            disabled={Boolean(aiLoading)}
+            disabled={Boolean(aiLoading || (!aiExplanation && aiCooldownSeconds && aiCooldownSeconds > 0))}
             onClick={() => onToggleAiExplain(q, idx, userAns)}
-            className={`w-full md:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-black transition-colors whitespace-nowrap border cursor-pointer disabled:opacity-65 ${
+            className={`w-full md:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-black transition-colors whitespace-nowrap border cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed tabular-nums ${
               isDarkMode
                 ? 'bg-[#0F1B33] hover:bg-[#162849] text-[#38BDF8] border-[#1E3A5F] hover:border-[#38BDF8]/65'
                 : 'bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-blue-300'
@@ -1031,8 +1031,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   const [aiCooldownSeconds, setAiCooldownSeconds] = useState<number>(0);
   const [isBulkExplainingWrong, setIsBulkExplainingWrong] = useState(false);
   const aiLoadingRef = useRef<Record<number, boolean>>({});
+  const aiCooldownSecondsRef = useRef<number>(0);
 
   useEffect(() => {
+    aiCooldownSecondsRef.current = aiCooldownSeconds;
     if (aiCooldownSeconds <= 0) return;
     const timer = window.setInterval(() => {
       setAiCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
@@ -1076,6 +1078,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         return true;
       }
 
+      if (aiCooldownSecondsRef.current > 0) return false;
+
       aiLoadingRef.current[idx] = true;
       setAiLoadingByIdx((prev) => ({ ...prev, [idx]: true }));
       setAiExpandedByIdx((prev) => ({ ...prev, [idx]: true }));
@@ -1114,14 +1118,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           }
         }
 
-        const explanationText = await streamRaadAiText({
+        const explanationText = await requestRaadAiReply({
           payload: {
             action: 'explain',
             message: promptLines.join('\n'),
             image: imagePayload,
-          },
-          onDelta: (accumulated) => {
-            setAiExplanations((prev) => ({ ...prev, [idx]: accumulated }));
           },
         });
 
@@ -1131,7 +1132,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         return true;
       } catch (err) {
         if (err instanceof RaadAiClientError && err.status === 429) {
-          setAiCooldownSeconds(err.retryAfterSeconds || 15);
+          setAiCooldownSeconds(err.retryAfterSeconds || 20);
         }
         setAiExplanations((prev) => {
           if (prev[idx]) {
@@ -1162,6 +1163,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         setAiExpandedByIdx((prev) => ({ ...prev, [idx]: !prev[idx] }));
         return;
       }
+      if (aiCooldownSecondsRef.current > 0) return;
       void explainSingleQuestionWithAi(q, idx, userAns);
     },
     [aiExplanations, explainSingleQuestionWithAi]
@@ -1169,15 +1171,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   const handleRetryAiExplain = useCallback(
     (q: ExamQuestion, idx: number, userAns: number | undefined) => {
-      if (aiLoadingRef.current[idx]) return;
-      setAiCooldownSeconds(0);
+      if (aiLoadingRef.current[idx] || aiCooldownSecondsRef.current > 0) return;
       void explainSingleQuestionWithAi(q, idx, userAns);
     },
     [explainSingleQuestionWithAi]
   );
 
   const handleExplainWrongQuestions = useCallback(async () => {
-    if (isBulkExplainingWrong) return;
+    if (isBulkExplainingWrong || aiCooldownSecondsRef.current > 0) return;
     const wrongIndices = safeQuestions
       .map((q, idx) => ({ q, idx, userAns: selectedAnswers[idx] }))
       .filter(({ q, userAns }) => userAns !== q.correctOptionIndex);
@@ -1195,11 +1196,21 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
     setIsBulkExplainingWrong(true);
     try {
+      let sentAnyNetworkCall = false;
       for (const item of wrongIndices) {
         if (aiExplanations[item.idx]) continue;
+        if (aiCooldownSecondsRef.current > 0) break;
+        const rawImgUrl = extractQuestionImageUrl(item.q);
+        const cacheKey = buildQuestionExplanationCacheKey(item.q, rawImgUrl);
+        const hasCache = Boolean(getCachedQuestionExplanation(cacheKey));
+        if (!hasCache && sentAnyNetworkCall) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1200));
+          if (aiCooldownSecondsRef.current > 0) break;
+        }
         const ok = await explainSingleQuestionWithAi(item.q, item.idx, item.userAns);
+        if (!hasCache) sentAnyNetworkCall = true;
         // Stop early on API key missing or rate-limit errors instead of spamming failed calls
-        if (!ok) break;
+        if (!ok || aiCooldownSecondsRef.current > 0) break;
       }
     } finally {
       setIsBulkExplainingWrong(false);
@@ -2533,9 +2544,9 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   {wrongCount > 0 && (
                     <button
                       type="button"
-                      disabled={isBulkExplainingWrong}
+                      disabled={isBulkExplainingWrong || aiCooldownSeconds > 0}
                       onClick={() => void handleExplainWrongQuestions()}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-colors cursor-pointer disabled:opacity-65 ${
+                      className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed tabular-nums ${
                         isDarkMode
                           ? 'bg-[#1D4ED8] hover:bg-[#2563EB] text-white border-transparent'
                           : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white border-transparent'
@@ -2545,6 +2556,11 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                           <span>جاري شرح الأخطاء...</span>
+                        </>
+                      ) : aiCooldownSeconds > 0 ? (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                          <span>انتظر {aiCooldownSeconds} ث</span>
                         </>
                       ) : (
                         <>

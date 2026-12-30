@@ -45,7 +45,7 @@ import {
   saveCachedQuestionExplanation,
   saveRaadThreads,
   saveStudyPlanLocally,
-  streamRaadAiText,
+  requestRaadAiReply,
 } from '../utils/raadAiStorage';
 
 export interface RaadAiViewProps {
@@ -137,6 +137,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef<boolean>(false);
+  const cooldownSecondsRef = useRef<number>(0);
 
   const activeThread =
     threads.find((t) => t.id === activeThreadId) || threads[0] || createEmptyRaadThread();
@@ -158,6 +160,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   }, [activeThread.messages.length, isSending]);
 
   useEffect(() => {
+    cooldownSecondsRef.current = cooldownSeconds;
     if (cooldownSeconds <= 0) return;
     const timer = window.setInterval(() => {
       setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
@@ -301,9 +304,9 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     setInputText('');
     setExplainMode(false);
     setPendingRetry(null);
-    setCooldownSeconds(0);
     setStreamingMsgId(null);
     setIsSending(false);
+    inFlightRef.current = false;
   };
 
   const handleDeleteThread = (threadId: string) => {
@@ -330,13 +333,18 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     setConfirmClear(false);
     setShowThreadList(false);
     setPendingRetry(null);
-    setCooldownSeconds(0);
+    setStreamingMsgId(null);
+    setIsSending(false);
+    inFlightRef.current = false;
     showTempNotice('تم مسح سجل المحادثات المحلي بالكامل.');
   };
 
   // ---------------- Streaming Chat / Explain Execution ----------------
   const executeChatStream = useCallback(
     async (targetId: string, payload: Record<string, unknown>, imageCacheKey?: string) => {
+      if (inFlightRef.current || cooldownSecondsRef.current > 0) return;
+      inFlightRef.current = true;
+
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
@@ -354,12 +362,9 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       setPendingRetry(null);
 
       try {
-        const finalText = await streamRaadAiText({
+        const finalText = await requestRaadAiReply({
           payload,
           signal: controller.signal,
-          onDelta: (accumulated) => {
-            updateMessageInThread(targetId, assistantMsgId, { text: accumulated });
-          },
         });
         const cleaned = cleanRaadAiMathText(finalText);
         if (imageCacheKey && cleaned) {
@@ -379,7 +384,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           err instanceof RaadAiClientError && err.retryAfterSeconds
             ? err.retryAfterSeconds
             : is429
-            ? 15
+            ? 20
             : 0;
 
         const message =
@@ -399,6 +404,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           setCooldownSeconds(retrySecs);
         }
       } finally {
+        inFlightRef.current = false;
         setStreamingMsgId(null);
         setIsSending(false);
         if (abortControllerRef.current === controller) {
@@ -412,7 +418,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   // ---------------- Send Chat / Explain ----------------
   const handleSendMessage = async () => {
     const cleanText = inputText.trim();
-    if ((!cleanText && !attachedImage) || isSending) return;
+    if ((!cleanText && !attachedImage) || inFlightRef.current || isSending || cooldownSecondsRef.current > 0) return;
 
     const targetId = activeThread.id;
     const isExplain = explainMode || Boolean(attachedImage);
@@ -427,11 +433,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       imageLabel: currentImage?.label,
     };
 
-    // Send at most 2 short turns for heavy/image explanations, 4 for plain chat
-    const historyLimit = isExplain || currentImage ? 2 : 4;
+    // Send at most the last 4 messages to keep replies fast and light
     const historyPayload = activeThread.messages
       .filter((m) => !m.isError && m.text)
-      .slice(-historyLimit)
+      .slice(-4)
       .map((m) => ({
         role: m.role,
         text: m.text.slice(0, currentImage ? 400 : 650),
@@ -491,6 +496,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       payload: Record<string, unknown>,
       quizMeta: { section: 'كمي' | 'لفظي'; difficulty: string; topic?: string }
     ) => {
+      if (inFlightRef.current || cooldownSecondsRef.current > 0) return;
+      inFlightRef.current = true;
       setIsSending(true);
       setPendingRetry(null);
       try {
@@ -537,7 +544,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           err instanceof RaadAiClientError && err.retryAfterSeconds
             ? err.retryAfterSeconds
             : is429
-            ? 15
+            ? 20
             : 0;
         const errorMsgId = `e_quiz_${Date.now()}`;
         appendMessagesToThread(targetId, [
@@ -559,6 +566,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         });
         if (retrySecs > 0) setCooldownSeconds(retrySecs);
       } finally {
+        inFlightRef.current = false;
         setIsSending(false);
       }
     },
@@ -572,6 +580,8 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       payload: Record<string, unknown>,
       meta: { stage: 'تأسيس' | 'حل وتدريب فقط'; examDate: string; dailyHours: string }
     ) => {
+      if (inFlightRef.current || cooldownSecondsRef.current > 0) return;
+      inFlightRef.current = true;
       setIsSending(true);
       setPendingRetry(null);
       try {
@@ -603,7 +613,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           err instanceof RaadAiClientError && err.retryAfterSeconds
             ? err.retryAfterSeconds
             : is429
-            ? 15
+            ? 20
             : 0;
         const errorMsgId = `e_plan_${Date.now()}`;
         appendMessagesToThread(targetId, [
@@ -627,6 +637,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         });
         if (retrySecs > 0) setCooldownSeconds(retrySecs);
       } finally {
+        inFlightRef.current = false;
         setIsSending(false);
       }
     },
@@ -634,10 +645,9 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   );
 
   const handleRetryPending = async () => {
-    if (!pendingRetry || isSending) return;
+    if (!pendingRetry || inFlightRef.current || isSending || cooldownSecondsRef.current > 0) return;
     const req = pendingRetry;
     removeMessageFromThread(req.targetThreadId, req.errorMsgId);
-    setCooldownSeconds(0);
     setPendingRetry(null);
 
     if (req.kind === 'chat') {
@@ -660,7 +670,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   // ---------------- Generate Custom Quiz ----------------
   const handleCreateQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSending) return;
+    if (inFlightRef.current || isSending) return;
     const targetId = activeThread.id;
     const cleanTopic = quizTopic.trim();
 
@@ -725,6 +735,11 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       return;
     }
 
+    if (cooldownSecondsRef.current > 0) {
+      showTempNotice(`يرجى الانتظار ${cooldownSecondsRef.current} ث قبل إنشاء اختبار جديد.`);
+      return;
+    }
+
     await executeQuizApi(
       targetId,
       {
@@ -741,7 +756,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   // ---------------- Generate Study Plan ----------------
   const handleCreateStudyPlan = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSending) return;
+    if (inFlightRef.current || isSending || cooldownSecondsRef.current > 0) return;
     if (!planExamDate || !planDailyHours.trim()) {
       showTempNotice('يرجى تحديد موعد الاختبار والمعدل اليومي.');
       return;
@@ -1114,11 +1129,11 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             />
             <button
               type="submit"
-              disabled={isSending}
-              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-55 transition-colors ${primaryBtn}`}
+              disabled={isSending || cooldownSeconds > 0}
+              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-colors tabular-nums ${primaryBtn}`}
             >
               <Play className="w-4 h-4" />
-              <span>إنشاء الاختبار</span>
+              <span>{cooldownSeconds > 0 ? `انتظر ${cooldownSeconds} ث` : 'إنشاء الاختبار'}</span>
             </button>
           </div>
           <p className={`text-[11px] ${mutedText}`}>
@@ -1196,11 +1211,11 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             />
             <button
               type="submit"
-              disabled={isSending}
-              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-55 transition-colors ${primaryBtn}`}
+              disabled={isSending || cooldownSeconds > 0}
+              className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-colors tabular-nums ${primaryBtn}`}
             >
               <CalendarDays className="w-4 h-4" />
-              <span>إنشاء الجدول</span>
+              <span>{cooldownSeconds > 0 ? `انتظر ${cooldownSeconds} ث` : 'إنشاء الجدول'}</span>
             </button>
           </div>
         </form>
@@ -1423,7 +1438,6 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                             if (pendingRetry) {
                               removeMessageFromThread(pendingRetry.targetThreadId, pendingRetry.errorMsgId);
                             }
-                            setCooldownSeconds(0);
                             setPendingRetry(null);
                           }}
                           className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${innerBg} hover:border-rose-400/60`}
@@ -1548,6 +1562,19 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             isDarkMode ? 'bg-[#0B1220] border-[#1E3A5F]' : 'bg-white border-slate-200'
           }`}
         >
+          {cooldownSeconds > 0 && (
+            <div
+              className={`rounded-xl border px-3 py-2 text-[11px] font-bold flex items-center gap-2 tabular-nums ${
+                isDarkMode
+                  ? 'bg-[#0F1B33] border-[#38BDF8]/35 text-[#BAE6FD]'
+                  : 'bg-blue-50 border-blue-200 text-[#1E3A8A]'
+              }`}
+            >
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>تم بلوغ الحد المؤقت — متاح للإرسال بعد {cooldownSeconds} ث</span>
+            </div>
+          )}
+
           {attachmentError && (
             <div className="text-[11px] font-bold text-rose-400 flex items-center gap-1.5">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -1623,11 +1650,13 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             <button
               type="button"
               onClick={() => void handleSendMessage()}
-              disabled={isSending || (!inputText.trim() && !attachedImage)}
-              className={`min-h-[48px] px-4 sm:px-5 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-45 ${primaryBtn}`}
+              disabled={isSending || cooldownSeconds > 0 || (!inputText.trim() && !attachedImage)}
+              className={`min-h-[48px] px-4 sm:px-5 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed tabular-nums ${primaryBtn}`}
             >
               <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">إرسال</span>
+              <span className="hidden sm:inline">
+                {cooldownSeconds > 0 ? `${cooldownSeconds} ث` : 'إرسال'}
+              </span>
             </button>
           </div>
         </div>

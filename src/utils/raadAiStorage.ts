@@ -555,7 +555,7 @@ export async function postRaadAiJson(
         typeof data?.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0
           ? Math.round(data.retryAfterSeconds)
           : res.status === 429
-          ? 12
+          ? 20
           : undefined;
       throw new RaadAiClientError(
         typeof data?.error === 'string' && data.error.trim()
@@ -583,120 +583,23 @@ export async function postRaadAiJson(
   }
 }
 
-export async function streamRaadAiText(params: {
+/** Simple JSON request helper for chat & explain — reads data.reply directly without SSE streaming. */
+export async function requestRaadAiReply(params: {
   payload: Record<string, unknown>;
-  onDelta: (accumulatedText: string) => void;
   signal?: AbortSignal;
 }): Promise<string> {
-  // No artificial short timeout on SSE streams — only respect manual abort (unmount/new chat)
-  const res = await fetch('/api/raad-ai', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...params.payload, stream: true }),
-    signal: params.signal,
-  });
-
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (!contentType.includes('text/event-stream') || !res.body) {
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok || data?.ok === false) {
-      const retryAfter =
-        typeof data?.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0
-          ? Math.round(data.retryAfterSeconds)
-          : res.status === 429
-          ? 12
-          : undefined;
-      throw new RaadAiClientError(
-        typeof data?.error === 'string' && data.error.trim()
-          ? data.error
-          : 'تعذّر إتمام الطلب حالياً. يرجى الضغط على «إعادة المحاولة».',
-        {
-          status: res.status,
-          code: typeof data?.code === 'string' ? data.code : res.status === 429 ? 'RATE_LIMITED' : undefined,
-          retryAfterSeconds: retryAfter,
-        }
-      );
-    }
-    const reply = String(data?.reply || '').trim();
-    if (reply) params.onDelta(reply);
-    return reply;
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-  let accumulated = '';
-  let doneText = '';
-
-  const processBlock = (block: string) => {
-    const lines = block.split('\n');
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line.startsWith('data:')) continue;
-      const jsonStr = line.slice(5).trim();
-      if (!jsonStr) continue;
-      let event: Record<string, unknown>;
-      try {
-        event = JSON.parse(jsonStr) as Record<string, unknown>;
-      } catch {
-        continue;
+  const data = await postRaadAiJson(params.payload, params.signal);
+  const reply = typeof data.reply === 'string' ? data.reply.trim() : '';
+  if (!reply) {
+    throw new RaadAiClientError(
+      typeof data.error === 'string' && data.error.trim()
+        ? data.error
+        : 'لم يُرجع الخادم رداً نصياً واضحاً. يرجى إعادة المحاولة.',
+      {
+        status: 502,
+        code: 'EMPTY_REPLY',
       }
-      if (event.type === 'delta' && typeof event.text === 'string' && event.text) {
-        accumulated += event.text;
-        params.onDelta(accumulated);
-      } else if (event.type === 'done') {
-        doneText = typeof event.text === 'string' && event.text.trim() ? event.text.trim() : accumulated.trim();
-      } else if (event.type === 'error') {
-        const is429 = event.code === 'RATE_LIMITED' || event.code === 'CLIENT_RATE_LIMITED';
-        const retryAfter =
-          typeof event.retryAfterSeconds === 'number' && event.retryAfterSeconds > 0
-            ? Math.round(event.retryAfterSeconds)
-            : is429
-            ? 12
-            : undefined;
-        throw new RaadAiClientError(
-          typeof event.error === 'string' && event.error.trim()
-            ? event.error
-            : 'انقطع الاتصال أثناء التوليد. يرجى الضغط على «إعادة المحاولة».',
-          {
-            status: is429 ? 429 : 502,
-            code: typeof event.code === 'string' ? event.code : undefined,
-            retryAfterSeconds: retryAfter,
-          }
-        );
-      }
-    }
-  };
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let sepIndex = buffer.indexOf('\n\n');
-      while (sepIndex !== -1) {
-        const block = buffer.slice(0, sepIndex);
-        buffer = buffer.slice(sepIndex + 2);
-        processBlock(block);
-        sepIndex = buffer.indexOf('\n\n');
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      processBlock(buffer);
-    }
-  } finally {
-    reader.releaseLock();
+    );
   }
-
-  const finalText = (doneText || accumulated).trim();
-  if (!finalText) {
-    throw new RaadAiClientError('لم يصدر رد نصي واضح من النموذج. يرجى الضغط على «إعادة المحاولة».', {
-      status: 502,
-      code: 'EMPTY_REPLY',
-    });
-  }
-  params.onDelta(finalText);
-  return finalText;
+  return reply;
 }
-

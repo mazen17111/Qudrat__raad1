@@ -7,18 +7,15 @@ export interface RaadAiResponse {
   body: Record<string, unknown>;
 }
 
-const GEMINI_MODEL = 'gemini-helium';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB after client compression
 const MAX_MESSAGE_CHARS = 2400;
 const MAX_HISTORY_ITEMS = 4;
-const MAX_HISTORY_HEAVY_ITEMS = 2;
 const MAX_HISTORY_ITEM_CHARS = 650;
-const MAX_HISTORY_HEAVY_CHARS = 400;
 const UPSTREAM_TIMEOUT_MS = 90_000;
-const SSE_KEEPALIVE_MS = 10_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQ = 30;
+const RATE_LIMIT_MAX_REQ = 15;
 const DEFAULT_RETRY_AFTER_SECONDS = 20;
 
 const ipRateBuckets = new Map<string, number[]>();
@@ -77,7 +74,7 @@ function sanitizeText(value: unknown, maxLen: number): string {
   return value.replace(/\0/g, '').trim().slice(0, maxLen);
 }
 
-/** Lightweight server-side cleanup so JSON quiz/plan fields never ship broken LaTeX. */
+/** Lightweight server-side cleanup so replies/quizzes/plans never ship broken LaTeX. */
 function cleanPlainMathServer(raw: string): string {
   if (!raw) return '';
   return raw
@@ -102,17 +99,6 @@ function cleanPlainMathServer(raw: string): string {
     .replace(/\\/g, '')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
-}
-
-/** Single fast model policy (no multi-model fallback chains that burn 429 quota). */
-function getThinkingLevelForRequest(params: {
-  action: RaadAiAction;
-  hasImage: boolean;
-}): 'minimal' | 'low' {
-  if (params.hasImage || params.action === 'generate_quiz' || params.action === 'study_plan') {
-    return 'low';
-  }
-  return 'minimal';
 }
 
 function sanitizeImageInput(rawImage: unknown): { data: string; mimeType: string } | { error: string } | null {
@@ -145,7 +131,7 @@ function sanitizeImageInput(rawImage: unknown): { data: string; mimeType: string
 
   const approxBytes = Math.floor((base64.length * 3) / 4);
   if (approxBytes > MAX_IMAGE_BYTES) {
-    return { error: 'حجم الصورة كبير جداً. الحد الأقصى المسموح هو 4 ميجابايت.' };
+    return { error: 'حجم الصورة كبير جداً. الحد الأقصى المسموح هو 2 ميجابايت بعد الضغط.' };
   }
 
   return { data: base64, mimeType };
@@ -175,23 +161,53 @@ function extractSafeJsonObject(text: string): Record<string, unknown> | null {
   return null;
 }
 
-function extractInteractionText(interaction: unknown): string {
-  if (!interaction || typeof interaction !== 'object') return '';
-  const obj = interaction as Record<string, unknown>;
-  if (typeof obj.output_text === 'string' && obj.output_text.trim()) {
-    return obj.output_text.trim();
+/**
+ * Extracts text reliably from generateContent responses:
+ * checks response.text first, then candidates[0].content.parts.
+ */
+function extractGenerateContentText(response: unknown): string {
+  if (!response || typeof response !== 'object') return '';
+  const obj = response as Record<string, unknown>;
+
+  if (typeof obj.text === 'string' && obj.text.trim()) {
+    return obj.text.trim();
   }
-  const outputs = Array.isArray(obj.outputs) ? obj.outputs : [];
-  const parts: string[] = [];
-  for (const out of outputs) {
-    if (out && typeof out === 'object') {
-      const o = out as Record<string, unknown>;
-      if (o.type === 'text' && typeof o.text === 'string') {
-        parts.push(o.text);
+
+  const candidates = Array.isArray(obj.candidates) ? obj.candidates : [];
+  const firstCandidate = candidates[0] as Record<string, unknown> | undefined;
+  const content = firstCandidate?.content as Record<string, unknown> | undefined;
+  const parts = Array.isArray(content?.parts) ? content.parts : [];
+
+  const textParts: string[] = [];
+  for (const part of parts) {
+    if (part && typeof part === 'object') {
+      const p = part as Record<string, unknown>;
+      if (p.thought === true) continue;
+      if (typeof p.text === 'string' && p.text.trim()) {
+        textParts.push(p.text.trim());
       }
     }
   }
-  return parts.join('\n').trim();
+  return textParts.join('\n').trim();
+}
+
+function describeEmptyResponseReason(response: unknown): string {
+  if (!response || typeof response !== 'object') {
+    return 'لم يُرجع النموذج أي بيانات. يرجى إعادة المحاولة.';
+  }
+  const obj = response as Record<string, unknown>;
+  const promptFeedback = obj.promptFeedback as Record<string, unknown> | undefined;
+  const blockReason = typeof promptFeedback?.blockReason === 'string' ? promptFeedback.blockReason : '';
+  if (blockReason) {
+    return `تم إيقاف الرد بواسطة مرشح الأمان (${blockReason}). يرجى إعادة صياغة السؤال أو إرفاق صورة أوضح.`;
+  }
+  const candidates = Array.isArray(obj.candidates) ? obj.candidates : [];
+  const firstCandidate = candidates[0] as Record<string, unknown> | undefined;
+  const finishReason = typeof firstCandidate?.finishReason === 'string' ? firstCandidate.finishReason : '';
+  if (finishReason && finishReason !== 'STOP') {
+    return `لم يكتمل الرد النصي من النموذج (${finishReason}). يرجى إعادة المحاولة.`;
+  }
+  return 'تعذّر استخراج رد نصي من النموذج. يرجى إعادة المحاولة.';
 }
 
 function isRateLimitError(err: unknown): boolean {
@@ -245,6 +261,16 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
       },
     };
   }
+  if (lower.includes('not found') || lower.includes('404')) {
+    return {
+      status: 502,
+      body: {
+        ok: false,
+        code: 'MODEL_NOT_FOUND',
+        error: `النموذج ${GEMINI_MODEL} غير متاح حالياً على الخادم. يرجى التحقق من إعدادات النموذج.`,
+      },
+    };
+  }
   if (lower.includes('timeout') || lower.includes('deadline') || lower.includes('aborted')) {
     return {
       status: 504,
@@ -256,12 +282,15 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
     };
   }
 
+  const shortDetail = rawMsg.replace(/\s+/g, ' ').trim().slice(0, 140);
   return {
     status: 502,
     body: {
       ok: false,
       code: 'UPSTREAM_ERROR',
-      error: 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى الضغط على «إعادة المحاولة».',
+      error: shortDetail
+        ? `تعذّر الحصول على رد من رعد AI: ${shortDetail}`
+        : 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى الضغط على «إعادة المحاولة».',
     },
   };
 }
@@ -274,22 +303,19 @@ const SYSTEM_INSTRUCTION_BASE = [
   'للتحيات والأسئلة القصيرة أجب بسطر أو سطرين. ولشرح المسائل: اختصر في 3 إلى 6 أسطر مرقمة مع التحقق من الحساب، ثم سطر مستقل يبدأ بـ "**الإجابة النهائية:**".',
 ].join('\n');
 
-function buildPromptAndInput(params: {
+function buildPromptContents(params: {
   action: 'chat' | 'explain';
   message: string;
   history: unknown;
   image: { data: string; mimeType: string } | null;
 }) {
-  const isHeavy = Boolean(params.image) || params.action === 'explain';
-  const maxItems = isHeavy ? MAX_HISTORY_HEAVY_ITEMS : MAX_HISTORY_ITEMS;
-  const maxChars = isHeavy ? MAX_HISTORY_HEAVY_CHARS : MAX_HISTORY_ITEM_CHARS;
-  const rawHistory = Array.isArray(params.history) ? params.history.slice(-maxItems) : [];
+  const rawHistory = Array.isArray(params.history) ? params.history.slice(-MAX_HISTORY_ITEMS) : [];
   const historyTurns: string[] = [];
   for (const item of rawHistory) {
     if (!item || typeof item !== 'object') continue;
     const entry = item as Record<string, unknown>;
     const role = entry.role === 'assistant' ? 'رعد AI' : 'الطالب';
-    const content = sanitizeText(entry.text, maxChars);
+    const content = sanitizeText(entry.text, MAX_HISTORY_ITEM_CHARS);
     if (content) {
       historyTurns.push(`${role}: ${content}`);
     }
@@ -313,36 +339,21 @@ function buildPromptAndInput(params: {
 
   if (params.image) {
     return [
-      { type: 'text' as const, text: promptText },
       {
-        type: 'image' as const,
-        data: params.image.data,
-        mime_type: params.image.mimeType,
+        role: 'user' as const,
+        parts: [
+          { text: promptText },
+          {
+            inlineData: {
+              mimeType: params.image.mimeType,
+              data: params.image.data,
+            },
+          },
+        ],
       },
     ];
   }
   return promptText;
-}
-
-function writeSseEvent(res: any, payload: Record<string, unknown>): void {
-  if (!res || res.writableEnded) return;
-  try {
-    res.write(`data: ${JSON.stringify(payload)}\n\n`);
-  } catch {
-    // ignore broken pipe on client disconnect
-  }
-}
-
-function extractStreamTextDelta(event: unknown): string {
-  if (!event || typeof event !== 'object') return '';
-  const ev = event as Record<string, unknown>;
-  if (ev.event_type === 'step.delta' && ev.delta && typeof ev.delta === 'object') {
-    const delta = ev.delta as Record<string, unknown>;
-    if (delta.type === 'text' && typeof delta.text === 'string') {
-      return delta.text;
-    }
-  }
-  return '';
 }
 
 function preflightRequest(params: {
@@ -423,7 +434,7 @@ export async function handleRaadAiRequest(params: {
 
   const { ai, body, action } = pre;
 
-  // -------- ACTION: EXPLAIN or CHAT (non-streaming JSON fallback) --------
+  // -------- ACTION: CHAT / EXPLAIN (simple, stable JSON reply) --------
   if (action === 'explain' || action === 'chat') {
     const message = sanitizeText(body.message, MAX_MESSAGE_CHARS);
     const sanitizedImage = sanitizeImageInput(body.image);
@@ -437,30 +448,31 @@ export async function handleRaadAiRequest(params: {
       };
     }
 
-    const inputPayload = buildPromptAndInput({
+    const contents = buildPromptContents({
       action,
       message,
       history: body.history,
       image: sanitizedImage,
     });
-    const thinkingLevel = getThinkingLevelForRequest({
-      action,
-      hasImage: Boolean(sanitizedImage),
-    });
 
     try {
-      const interaction = await ai.interactions.create({
+      const response = await ai.models.generateContent({
         model: GEMINI_MODEL,
-        input: inputPayload,
-        system_instruction: SYSTEM_INSTRUCTION_BASE,
-        generation_config: { thinking_level: thinkingLevel },
-        store: false,
+        contents,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION_BASE,
+        },
       });
-      const reply = cleanPlainMathServer(extractInteractionText(interaction));
+      const rawReply = extractGenerateContentText(response);
+      const reply = cleanPlainMathServer(rawReply);
       if (!reply) {
         return {
           status: 502,
-          body: { ok: false, error: 'لم يصدر رد نصي واضح من النموذج. يرجى إعادة المحاولة.' },
+          body: {
+            ok: false,
+            code: 'EMPTY_REPLY',
+            error: describeEmptyResponseReason(response),
+          },
         };
       }
       return { status: 200, body: { ok: true, reply } };
@@ -481,50 +493,35 @@ export async function handleRaadAiRequest(params: {
     const topic = sanitizeText(body.topic, 120);
 
     const quizPrompt = [
-      `أنشئ اختبار قدرات قصيراً ومباشراً بالعربية (ممنوع LaTeX أو $ أو \\):`,
-      `- القسم: ${section} | العدد: ${count} | الصعوبة: ${difficulty}`,
-      topic ? `- الموضوع: ${topic}` : section === 'لفظي' ? '- الموضوع: تناظر لفظي وإكمال جمل وخطأ سياقي (أسئلة قصيرة دون قطع طويلة).' : '- الموضوع: أسئلة قدرات كمية قصيرة ومباشرة.',
-      `- 4 خيارات قصيرة، correctOptionIndex بين 0 و 3، وشرح مختصر في سطر واحد فقط لكل سؤال.`,
+      `أنشئ اختبار قدرات قصيراً ومباشراً بالعربية يحتوي على ${count} أسئلة كاملة بالضبط (ممنوع LaTeX أو $ أو \\):`,
+      `- القسم: ${section} | العدد المطلوب: ${count} أسئلة | الصعوبة: ${difficulty}`,
+      topic
+        ? `- الموضوع: ${topic}`
+        : section === 'لفظي'
+        ? '- الموضوع: تناظر لفظي وإكمال جمل وخطأ سياقي (أسئلة قصيرة دون قطع طويلة).'
+        : '- الموضوع: أسئلة قدرات كمية قصيرة ومباشرة.',
+      `- أعد JSON فقط بمصفوفة questions تحتوي على ${count} عناصر، ولكل سؤال 4 خيارات وشرح في سطر واحد فقط:`,
+      `{"title":"...","description":"...","questions":[{"questionText":"...","options":["...","...","...","..."],"correctOptionIndex":0,"explanation":"شرح في سطر واحد","difficulty":"${difficulty}"}]}`,
     ].join('\n');
 
-    const quizSchema = {
-      type: 'object',
-      properties: {
-        title: { type: 'string' },
-        description: { type: 'string' },
-        questions: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              questionText: { type: 'string' },
-              options: { type: 'array', items: { type: 'string' } },
-              correctOptionIndex: { type: 'integer' },
-              explanation: { type: 'string' },
-              difficulty: { type: 'string' },
-            },
-            required: ['questionText', 'options', 'correctOptionIndex', 'explanation'],
-          },
-        },
-      },
-      required: ['title', 'questions'],
-    };
-
     try {
-      const interaction = await ai.interactions.create({
+      const response = await ai.models.generateContent({
         model: GEMINI_MODEL,
-        input: quizPrompt,
-        system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON مختصراً وصحيحاً فقط.`,
-        generation_config: { thinking_level: 'low' },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: quizSchema,
+        contents: quizPrompt,
+        config: {
+          systemInstruction:
+            'أنت مولّد اختبارات قدرات عربي. ممنوع استخدام LaTeX أو $ أو \\. أخرج كائن JSON صالحاً فقط يطابق الشكل المطلوب والعدد المطلوب من الأسئلة بالضبط.',
+          responseMimeType: 'application/json',
         },
-        store: false,
       });
 
-      const rawText = extractInteractionText(interaction);
+      const rawText = extractGenerateContentText(response);
+      if (!rawText) {
+        return {
+          status: 502,
+          body: { ok: false, error: describeEmptyResponseReason(response) },
+        };
+      }
       const parsed = extractSafeJsonObject(rawText);
       const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
 
@@ -605,48 +602,30 @@ export async function handleRaadAiRequest(params: {
     `- اليوم: ${todayIso} | الاختبار: ${examDate} | المعدل: ${dailyHours} | المرحلة: ${stage}`,
     focusNotes ? `- ملاحظات: ${focusNotes}` : '',
     `نظّم الخطة في 5 إلى 14 يوماً/مرحلة متوازنة بين الكمي واللفظي والمراجعة.`,
+    `أعد JSON فقط بهذا الشكل:`,
+    `{"title":"...","summary":"...","days":[{"day":1,"label":"اليوم 1","focus":"...","tasks":["..."],"tip":"..."}]}`,
   ]
     .filter(Boolean)
     .join('\n');
 
-  const planSchema = {
-    type: 'object',
-    properties: {
-      title: { type: 'string' },
-      summary: { type: 'string' },
-      days: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            day: { type: 'integer' },
-            label: { type: 'string' },
-            focus: { type: 'string' },
-            tasks: { type: 'array', items: { type: 'string' } },
-            tip: { type: 'string' },
-          },
-          required: ['day', 'label', 'focus', 'tasks'],
-        },
-      },
-    },
-    required: ['title', 'summary', 'days'],
-  };
-
   try {
-    const interaction = await ai.interactions.create({
+    const response = await ai.models.generateContent({
       model: GEMINI_MODEL,
-      input: planPrompt,
-      system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: planSchema,
+      contents: planPrompt,
+      config: {
+        systemInstruction:
+          'أنت مخطط دراسي لاختبار القدرات بالعربية. ممنوع استخدام LaTeX أو $ أو \\. أخرج كائن JSON صالحاً فقط يطابق الشكل المطلوب.',
+        responseMimeType: 'application/json',
       },
-      store: false,
     });
 
-    const rawText = extractInteractionText(interaction);
+    const rawText = extractGenerateContentText(response);
+    if (!rawText) {
+      return {
+        status: 502,
+        body: { ok: false, error: describeEmptyResponseReason(response) },
+      };
+    }
     const parsed = extractSafeJsonObject(rawText);
     const rawDays = Array.isArray(parsed?.days) ? parsed.days : [];
 
@@ -716,146 +695,20 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
 
-  const parsedBody = parseBodyIfNeeded(req?.body);
-  const bodyObj = (parsedBody && typeof parsedBody === 'object' ? parsedBody : {}) as Record<string, unknown>;
-  const wantsStream =
-    bodyObj.stream === true && (bodyObj.action === 'chat' || bodyObj.action === 'explain');
-
-  if (!wantsStream) {
-    try {
-      const result = await handleRaadAiRequest({
-        method: req?.method,
-        body: parsedBody,
-        headers: req?.headers,
-        remoteAddress: req?.socket?.remoteAddress || '',
-      });
-      res.status(result.status).json(result.body);
-      return;
-    } catch {
-      res.status(500).json({ ok: false, error: 'حدث خطأ داخلي غير متوقع في رعد AI.' });
-      return;
-    }
-  }
-
-  // -------- Ultra-Fast SSE Streaming Path (chat / explain) --------
-  const pre = preflightRequest({
-    method: req?.method,
-    body: parsedBody,
-    headers: req?.headers,
-    remoteAddress: req?.socket?.remoteAddress || '',
-  });
-  if ('earlyResponse' in pre) {
-    res.status(pre.earlyResponse.status).json(pre.earlyResponse.body);
-    return;
-  }
-
-  const { ai, body, action } = pre;
-  const message = sanitizeText(body.message, MAX_MESSAGE_CHARS);
-  const sanitizedImage = sanitizeImageInput(body.image);
-  if (sanitizedImage && 'error' in sanitizedImage) {
-    res.status(400).json({ ok: false, error: sanitizedImage.error });
-    return;
-  }
-  if (!message && !sanitizedImage) {
-    res.status(400).json({ ok: false, error: 'يرجى كتابة سؤالك أو إرفاق صورة المسألة قبل الإرسال.' });
-    return;
-  }
-
-  const inputPayload = buildPromptAndInput({
-    action: action as 'chat' | 'explain',
-    message,
-    history: body.history,
-    image: sanitizedImage,
-  });
-  const thinkingLevel = getThinkingLevelForRequest({
-    action,
-    hasImage: Boolean(sanitizedImage),
-  });
-
-  let clientClosed = false;
-  req?.on?.('close', () => {
-    clientClosed = true;
-  });
-
-  // Flush SSE headers immediately so browser & proxies stay open with zero idle wait
-  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  if (typeof res.flushHeaders === 'function') {
-    res.flushHeaders();
-  }
   try {
-    res.write(': ok\n\n');
-  } catch {
-    // ignore closed socket
-  }
-
-  let firstDeltaReceived = false;
-  const keepaliveTimer = setInterval(() => {
-    if (clientClosed || res.writableEnded || firstDeltaReceived) {
-      clearInterval(keepaliveTimer);
-      return;
-    }
-    try {
-      res.write(': keepalive\n\n');
-    } catch {
-      clearInterval(keepaliveTimer);
-    }
-  }, SSE_KEEPALIVE_MS);
-
-  let fullText = '';
-  try {
-    const stream = (await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: inputPayload,
-      system_instruction: SYSTEM_INSTRUCTION_BASE,
-      generation_config: { thinking_level: thinkingLevel },
-      stream: true,
-      store: false,
-    })) as AsyncIterable<unknown>;
-
-    for await (const event of stream) {
-      if (clientClosed || res.writableEnded) break;
-      const chunk = extractStreamTextDelta(event);
-      if (chunk) {
-        if (!firstDeltaReceived) {
-          firstDeltaReceived = true;
-          clearInterval(keepaliveTimer);
-        }
-        fullText += chunk;
-        // Forward immediately with zero buffering for instant first-character display
-        writeSseEvent(res, { type: 'delta', text: chunk });
-      }
-    }
-
-    if (!clientClosed && !res.writableEnded) {
-      const cleanedFinal = cleanPlainMathServer(fullText);
-      if (!cleanedFinal) {
-        writeSseEvent(res, {
-          type: 'error',
-          code: 'EMPTY_REPLY',
-          error: 'لم يصدر رد نصي واضح من النموذج. يرجى إعادة المحاولة.',
-        });
-      } else {
-        writeSseEvent(res, { type: 'done', text: cleanedFinal });
-      }
-    }
+    const result = await handleRaadAiRequest({
+      method: req?.method,
+      body: parseBodyIfNeeded(req?.body),
+      headers: req?.headers,
+      remoteAddress: req?.socket?.remoteAddress || '',
+    });
+    res.status(result.status).json(result.body);
   } catch (err) {
-    if (!clientClosed && !res.writableEnded) {
-      const formatted = formatUpstreamError(err);
-      writeSseEvent(res, {
-        type: 'error',
-        code: formatted.body.code || 'UPSTREAM_ERROR',
-        retryAfterSeconds: formatted.body.retryAfterSeconds,
-        error: formatted.body.error || 'تعذّر الاتصال بخدمة رعد AI حالياً. يرجى الضغط على «إعادة المحاولة».',
-      });
-    }
-  } finally {
-    clearInterval(keepaliveTimer);
-    if (!res.writableEnded) {
-      res.end();
-    }
+    const detail = err instanceof Error ? err.message.slice(0, 120) : '';
+    res.status(500).json({
+      ok: false,
+      error: detail ? `حدث خطأ داخلي في رعد AI: ${detail}` : 'حدث خطأ داخلي غير متوقع في رعد AI.',
+    });
   }
 }
 
