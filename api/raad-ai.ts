@@ -7,18 +7,19 @@ export interface RaadAiResponse {
   body: Record<string, unknown>;
 }
 
-const FAST_LITE_MODEL = 'gemini-3.5-flash-lite';
-const FAST_FLASH_MODEL = 'gemini-helium';
+const GEMINI_MODEL = 'gemini-helium';
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
-const MAX_MESSAGE_CHARS = 3000;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB after client compression
+const MAX_MESSAGE_CHARS = 2400;
 const MAX_HISTORY_ITEMS = 4;
-const MAX_HISTORY_ITEM_CHARS = 700;
+const MAX_HISTORY_HEAVY_ITEMS = 2;
+const MAX_HISTORY_ITEM_CHARS = 650;
+const MAX_HISTORY_HEAVY_CHARS = 400;
 const UPSTREAM_TIMEOUT_MS = 90_000;
 const SSE_KEEPALIVE_MS = 10_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQ = 30;
-const DEFAULT_RETRY_AFTER_SECONDS = 12;
+const DEFAULT_RETRY_AFTER_SECONDS = 20;
 
 const ipRateBuckets = new Map<string, number[]>();
 
@@ -103,27 +104,15 @@ function cleanPlainMathServer(raw: string): string {
     .trim();
 }
 
-/** Routes short/simple chats to zero-thinking lite model for instant first token. */
-function selectFastModelConfig(params: {
+/** Single fast model policy (no multi-model fallback chains that burn 429 quota). */
+function getThinkingLevelForRequest(params: {
   action: RaadAiAction;
-  message: string;
   hasImage: boolean;
-}): { model: string; thinkingLevel: 'minimal' | 'low' } {
-  const { action, message, hasImage } = params;
-  if (hasImage || action === 'generate_quiz' || action === 'study_plan') {
-    return { model: FAST_FLASH_MODEL, thinkingLevel: 'low' };
+}): 'minimal' | 'low' {
+  if (params.hasImage || params.action === 'generate_quiz' || params.action === 'study_plan') {
+    return 'low';
   }
-  if (action === 'chat') {
-    const clean = message.trim();
-    const hasMath = /[0-9٠-٩=×÷+\-*/%^√]/.test(clean);
-    const hasComplexKeyword = /(اشرح|حل|معادلة|نسبة|هندسة|جبر|مسألة|احسب|قارن|اختبار|جدول)/.test(clean);
-    if (clean.length <= 120 && !hasMath && !hasComplexKeyword) {
-      return { model: FAST_LITE_MODEL, thinkingLevel: 'minimal' };
-    }
-    return { model: FAST_FLASH_MODEL, thinkingLevel: 'minimal' };
-  }
-  // Text-only explain: minimal thinking on fast flash model for speed + accuracy
-  return { model: FAST_FLASH_MODEL, thinkingLevel: 'minimal' };
+  return 'minimal';
 }
 
 function sanitizeImageInput(rawImage: unknown): { data: string; mimeType: string } | { error: string } | null {
@@ -242,7 +231,7 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
         ok: false,
         code: 'RATE_LIMITED',
         retryAfterSeconds,
-        error: `تم تجاوز حد الطلبات المؤقت (429). حاول بعد ${retryAfterSeconds} ثانية أو اضغط «إعادة المحاولة الآن».`,
+        error: 'تم تجاوز حد الطلبات المؤقت (429). انتظر انتهاء العداد بالأسفل ثم أعد المحاولة.',
       },
     };
   }
@@ -291,13 +280,16 @@ function buildPromptAndInput(params: {
   history: unknown;
   image: { data: string; mimeType: string } | null;
 }) {
-  const rawHistory = Array.isArray(params.history) ? params.history.slice(-MAX_HISTORY_ITEMS) : [];
+  const isHeavy = Boolean(params.image) || params.action === 'explain';
+  const maxItems = isHeavy ? MAX_HISTORY_HEAVY_ITEMS : MAX_HISTORY_ITEMS;
+  const maxChars = isHeavy ? MAX_HISTORY_HEAVY_CHARS : MAX_HISTORY_ITEM_CHARS;
+  const rawHistory = Array.isArray(params.history) ? params.history.slice(-maxItems) : [];
   const historyTurns: string[] = [];
   for (const item of rawHistory) {
     if (!item || typeof item !== 'object') continue;
     const entry = item as Record<string, unknown>;
     const role = entry.role === 'assistant' ? 'رعد AI' : 'الطالب';
-    const content = sanitizeText(entry.text, MAX_HISTORY_ITEM_CHARS);
+    const content = sanitizeText(entry.text, maxChars);
     if (content) {
       historyTurns.push(`${role}: ${content}`);
     }
@@ -451,15 +443,14 @@ export async function handleRaadAiRequest(params: {
       history: body.history,
       image: sanitizedImage,
     });
-    const { model, thinkingLevel } = selectFastModelConfig({
+    const thinkingLevel = getThinkingLevelForRequest({
       action,
-      message,
       hasImage: Boolean(sanitizedImage),
     });
 
     try {
       const interaction = await ai.interactions.create({
-        model,
+        model: GEMINI_MODEL,
         input: inputPayload,
         system_instruction: SYSTEM_INSTRUCTION_BASE,
         generation_config: { thinking_level: thinkingLevel },
@@ -482,17 +473,18 @@ export async function handleRaadAiRequest(params: {
   if (action === 'generate_quiz') {
     const rawSection = sanitizeText(body.section, 30);
     const section = rawSection === 'لفظي' ? 'لفظي' : 'كمي';
+    const defaultCount = section === 'لفظي' ? 3 : 5;
     const rawCount = Number(body.count);
-    const count = Number.isFinite(rawCount) ? Math.min(20, Math.max(3, Math.round(rawCount))) : 5;
+    const count = Number.isFinite(rawCount) ? Math.min(10, Math.max(3, Math.round(rawCount))) : defaultCount;
     const rawDifficulty = sanitizeText(body.difficulty, 30);
     const difficulty = ['سهل', 'متوسط', 'متقدم', 'مختلط'].includes(rawDifficulty) ? rawDifficulty : 'متوسط';
-    const topic = sanitizeText(body.topic, 160);
+    const topic = sanitizeText(body.topic, 120);
 
     const quizPrompt = [
-      `أنشئ اختبار قدرات عامة بالعربية (بدون أي رموز LaTeX أو $ أو \\):`,
-      `- القسم: ${section} | العدد بالضبط: ${count} | الصعوبة: ${difficulty}`,
-      topic ? `- الموضوع: ${topic}` : `- الموضوع: أسئلة قدرات متنوعة.`,
-      `- كل سؤال له 4 خيارات متمايزة وcorrectOptionIndex بين 0 و 3 وexplanation عربي واضح وصحيح رياضياً.`,
+      `أنشئ اختبار قدرات قصيراً ومباشراً بالعربية (ممنوع LaTeX أو $ أو \\):`,
+      `- القسم: ${section} | العدد: ${count} | الصعوبة: ${difficulty}`,
+      topic ? `- الموضوع: ${topic}` : section === 'لفظي' ? '- الموضوع: تناظر لفظي وإكمال جمل وخطأ سياقي (أسئلة قصيرة دون قطع طويلة).' : '- الموضوع: أسئلة قدرات كمية قصيرة ومباشرة.',
+      `- 4 خيارات قصيرة، correctOptionIndex بين 0 و 3، وشرح مختصر في سطر واحد فقط لكل سؤال.`,
     ].join('\n');
 
     const quizSchema = {
@@ -520,9 +512,9 @@ export async function handleRaadAiRequest(params: {
 
     try {
       const interaction = await ai.interactions.create({
-        model: FAST_FLASH_MODEL,
+        model: GEMINI_MODEL,
         input: quizPrompt,
-        system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
+        system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON مختصراً وصحيحاً فقط.`,
         generation_config: { thinking_level: 'low' },
         response_format: {
           type: 'text',
@@ -642,7 +634,7 @@ export async function handleRaadAiRequest(params: {
 
   try {
     const interaction = await ai.interactions.create({
-      model: FAST_FLASH_MODEL,
+      model: GEMINI_MODEL,
       input: planPrompt,
       system_instruction: `${SYSTEM_INSTRUCTION_BASE}\nأخرج JSON صحيحاً يطابق المخطط فقط.`,
       generation_config: { thinking_level: 'low' },
@@ -775,9 +767,8 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
     history: body.history,
     image: sanitizedImage,
   });
-  const { model, thinkingLevel } = selectFastModelConfig({
+  const thinkingLevel = getThinkingLevelForRequest({
     action,
-    message,
     hasImage: Boolean(sanitizedImage),
   });
 
@@ -816,7 +807,7 @@ export async function handleRaadAiHttp(req: any, res: any): Promise<void> {
   let fullText = '';
   try {
     const stream = (await ai.interactions.create({
-      model,
+      model: GEMINI_MODEL,
       input: inputPayload,
       system_instruction: SYSTEM_INSTRUCTION_BASE,
       generation_config: { thinking_level: thinkingLevel },

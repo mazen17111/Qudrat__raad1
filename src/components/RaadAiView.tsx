@@ -28,15 +28,21 @@ import {
   RaadAiMessage,
   RaadAiStudyPlan,
   RaadAiThread,
+  buildImageExplanationCacheKey,
   buildLocalPlatformQuiz,
+  buildQuizCacheKey,
   clearAllRaadThreads,
   compressImageForAi,
   createEmptyRaadThread,
   deleteSavedStudyPlan,
+  getCachedGeneratedQuiz,
+  getCachedQuestionExplanation,
   loadRaadThreads,
   loadSavedStudyPlans,
   postRaadAiJson,
   quizPayloadToContentItem,
+  saveCachedGeneratedQuiz,
+  saveCachedQuestionExplanation,
   saveRaadThreads,
   saveStudyPlanLocally,
   streamRaadAiText,
@@ -95,6 +101,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     dataUrl: string;
     mimeType: string;
     label: string;
+    contentHash: string;
   } | null>(null);
   const [attachmentError, setAttachmentError] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -329,7 +336,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
 
   // ---------------- Streaming Chat / Explain Execution ----------------
   const executeChatStream = useCallback(
-    async (targetId: string, payload: Record<string, unknown>) => {
+    async (targetId: string, payload: Record<string, unknown>, imageCacheKey?: string) => {
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
@@ -354,8 +361,12 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             updateMessageInThread(targetId, assistantMsgId, { text: accumulated });
           },
         });
+        const cleaned = cleanRaadAiMathText(finalText);
+        if (imageCacheKey && cleaned) {
+          saveCachedQuestionExplanation(imageCacheKey, cleaned);
+        }
         updateMessageInThread(targetId, assistantMsgId, {
-          text: cleanRaadAiMathText(finalText),
+          text: cleaned,
           isError: false,
         });
       } catch (err) {
@@ -416,13 +427,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       imageLabel: currentImage?.label,
     };
 
-    // Cap sent history strictly to last 4 messages for ultra-fast responses
+    // Send at most 2 short turns for heavy/image explanations, 4 for plain chat
+    const historyLimit = isExplain || currentImage ? 2 : 4;
     const historyPayload = activeThread.messages
       .filter((m) => !m.isError && m.text)
-      .slice(-4)
+      .slice(-historyLimit)
       .map((m) => ({
         role: m.role,
-        text: m.text,
+        text: m.text.slice(0, currentImage ? 400 : 650),
       }));
 
     appendMessagesToThread(
@@ -435,17 +447,41 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     setAttachmentError('');
     setActivePanel('none');
 
-    await executeChatStream(targetId, {
-      action: isExplain ? 'explain' : 'chat',
-      message: cleanText,
-      history: historyPayload,
-      image: currentImage
-        ? {
-            data: currentImage.dataUrl,
-            mimeType: currentImage.mimeType,
-          }
-        : undefined,
-    });
+    // Check local image explanation cache first (0 API calls!)
+    const imageCacheKey = currentImage
+      ? buildImageExplanationCacheKey(currentImage.contentHash, cleanText)
+      : undefined;
+    if (imageCacheKey) {
+      const cachedImgReply = getCachedQuestionExplanation(imageCacheKey);
+      if (cachedImgReply) {
+        appendMessagesToThread(targetId, [
+          {
+            id: `a_cache_${Date.now()}`,
+            role: 'assistant',
+            text: cachedImgReply,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        showTempNotice('تم عرض شرح الصورة المحفوظ محلياً لتوفير الحصة.');
+        return;
+      }
+    }
+
+    await executeChatStream(
+      targetId,
+      {
+        action: isExplain ? 'explain' : 'chat',
+        message: cleanText,
+        history: historyPayload,
+        image: currentImage
+          ? {
+              data: currentImage.dataUrl,
+              mimeType: currentImage.mimeType,
+            }
+          : undefined,
+      },
+      imageCacheKey
+    );
   };
 
   // ---------------- Execute Quiz Generation API ----------------
@@ -477,6 +513,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           questions,
           durationMinutes: Math.max(5, Math.ceil(questions.length * 1.5)),
         };
+
+        const qCacheKey = buildQuizCacheKey({
+          section: quizMeta.section,
+          count: Number(payload.count) || questions.length,
+          difficulty: quizMeta.difficulty,
+          topic: quizMeta.topic,
+        });
+        saveCachedGeneratedQuiz(qCacheKey, aiQuiz);
 
         appendMessagesToThread(targetId, [
           {
@@ -655,6 +699,27 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           text: `جهّزت لك اختباراً من أسئلة منصة أقسام رعد المحلية مباشرة (${localQuiz.questions.length} أسئلة). اضغط **ابدأ الاختبار الآن** لفتحه فوراً.`,
           createdAt: new Date().toISOString(),
           quiz: localQuiz,
+        },
+      ]);
+      return;
+    }
+
+    // Priority 2: local AI quiz cache (0 API calls!)
+    const quizCacheKey = buildQuizCacheKey({
+      section: quizSection,
+      count: quizCount,
+      difficulty: quizDifficulty,
+      topic: cleanTopic,
+    });
+    const cachedQuiz = getCachedGeneratedQuiz(quizCacheKey);
+    if (cachedQuiz) {
+      appendMessagesToThread(targetId, [
+        {
+          id: `a_quiz_cache_${Date.now()}`,
+          role: 'assistant',
+          text: `استرجعت لك اختباراً محفوظاً محلياً مطابقاً لاختيارك (${cachedQuiz.questions.length} أسئلة) لتوفير الحصة. اضغط **ابدأ الاختبار الآن**.`,
+          createdAt: new Date().toISOString(),
+          quiz: cachedQuiz,
         },
       ]);
       return;
@@ -988,7 +1053,12 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                   <button
                     key={sec}
                     type="button"
-                    onClick={() => setQuizSection(sec)}
+                    onClick={() => {
+                      setQuizSection(sec);
+                      if (sec === 'لفظي' && quizCount > 5) {
+                        setQuizCount(3);
+                      }
+                    }}
                     className={`py-2 rounded-xl border text-xs font-black transition-colors cursor-pointer ${
                       quizSection === sec ? primaryBtn + ' border-transparent' : innerBg
                     }`}
@@ -1000,9 +1070,11 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label className={`text-xs font-bold ${mutedText}`}>عدد الأسئلة</label>
+              <label className={`text-xs font-bold ${mutedText}`}>
+                عدد الأسئلة {quizSection === 'لفظي' ? '(موصى: 3–5)' : ''}
+              </label>
               <div className="grid grid-cols-4 gap-1.5">
-                {[5, 10, 15, 20].map((num) => (
+                {[3, 5, 8, 10].map((num) => (
                   <button
                     key={num}
                     type="button"
@@ -1334,18 +1406,30 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                       <div className="pt-1 flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={isSending}
+                          disabled={isSending || (pendingRetry?.isRateLimit && cooldownSeconds > 0)}
                           onClick={() => void handleRetryPending()}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-55 ${primaryBtn}`}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 transition-colors tabular-nums disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${primaryBtn}`}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          <span>إعادة المحاولة الآن</span>
-                        </button>
-                        {pendingRetry?.isRateLimit && cooldownSeconds > 0 && (
-                          <span className="text-[11px] font-bold text-rose-300 tabular-nums">
-                            الانتظار المقترح: {cooldownSeconds} ث
+                          <span>
+                            {pendingRetry?.isRateLimit && cooldownSeconds > 0
+                              ? `إعادة المحاولة بعد ${cooldownSeconds} ث`
+                              : 'إعادة المحاولة الآن'}
                           </span>
-                        )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (pendingRetry) {
+                              removeMessageFromThread(pendingRetry.targetThreadId, pendingRetry.errorMsgId);
+                            }
+                            setCooldownSeconds(0);
+                            setPendingRetry(null);
+                          }}
+                          className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${innerBg} hover:border-rose-400/60`}
+                        >
+                          إلغاء
+                        </button>
                       </div>
                     )}
 

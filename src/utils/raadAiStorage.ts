@@ -58,10 +58,12 @@ export interface RaadAiThread {
 const CHATS_STORAGE_KEY = 'raad_ai_chats_v1';
 const SCHEDULES_STORAGE_KEY = 'raad_ai_schedules_v1';
 const EXPLANATIONS_CACHE_KEY = 'raad_ai_q_explanations_v1';
+const QUIZZES_CACHE_KEY = 'raad_ai_quizzes_cache_v1';
 const MAX_STORED_THREADS = 25;
 const MAX_MESSAGES_PER_THREAD = 60;
 const MAX_STORED_SCHEDULES = 15;
 const MAX_CACHED_EXPLANATIONS = 160;
+const MAX_CACHED_QUIZZES = 20;
 
 function safeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -260,9 +262,11 @@ export function quizPayloadToContentItem(quiz: RaadAiQuizPayload): ContentItem {
 
 /**
  * Compresses an uploaded/pasted image client-side before sending to /api/raad-ai
- * so screenshots stay crisp yet lightweight (max 1280px, <= ~2MB).
+ * (max 1024px, medium JPEG quality) to cut payload size, upload time, and TPM tokens.
  */
-export async function compressImageForAi(file: File): Promise<{ dataUrl: string; mimeType: string; label: string }> {
+export async function compressImageForAi(
+  file: File
+): Promise<{ dataUrl: string; mimeType: string; label: string; contentHash: string }> {
   const allowed = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/jpg']);
   if (!allowed.has(file.type.toLowerCase())) {
     throw new Error('صيغة الصورة غير مدعومة. يرجى اختيار صورة PNG أو JPG أو WebP.');
@@ -285,7 +289,7 @@ export async function compressImageForAi(file: File): Promise<{ dataUrl: string;
     el.src = rawDataUrl;
   });
 
-  const maxDim = 1280;
+  const maxDim = 1024;
   let { width, height } = img;
   if (width > maxDim || height > maxDim) {
     const ratio = Math.min(maxDim / width, maxDim / height);
@@ -305,11 +309,23 @@ export async function compressImageForAi(file: File): Promise<{ dataUrl: string;
   ctx.drawImage(img, 0, 0, width, height);
 
   const outMime = 'image/jpeg';
-  const compressed = canvas.toDataURL(outMime, 0.84);
+  let compressed = canvas.toDataURL(outMime, 0.72);
+  // Extra lightweight pass for very dense screenshots (> ~320KB binary)
+  if (compressed.length > 430_000) {
+    compressed = canvas.toDataURL(outMime, 0.58);
+  }
+  // Compute stable short content hash using length + sampled slices for speed
+  const sample = `${compressed.length}:${compressed.slice(0, 2000)}:${compressed.slice(
+    Math.floor(compressed.length / 2),
+    Math.floor(compressed.length / 2) + 2000
+  )}:${compressed.slice(-2000)}`;
+  const contentHash = `img_${shortHash(sample)}`;
+
   return {
     dataUrl: compressed,
     mimeType: outMime,
     label: file.name || 'لقطة شاشة مرفقة',
+    contentHash,
   };
 }
 
@@ -336,6 +352,60 @@ export function buildQuestionExplanationCacheKey(q: ExamQuestion, imageUrl?: str
   const imgKey = (imageUrl || q.imageUrl || '').trim();
   const base = `${q.id || ''}::${normalizedText}::${optsKey}::${q.correctOptionIndex ?? 0}::${imgKey}`;
   return `qx_${shortHash(base)}`;
+}
+
+export function buildImageExplanationCacheKey(contentHash: string, promptText?: string): string {
+  const normPrompt = normalizeArabicMathText(promptText || '');
+  return `im_${shortHash(`${contentHash}::${normPrompt}`)}`;
+}
+
+export function buildQuizCacheKey(params: {
+  section: 'كمي' | 'لفظي';
+  count: number;
+  difficulty: string;
+  topic?: string;
+}): string {
+  const base = `${params.section}::${params.count}::${params.difficulty}::${normalizeArabicMathText(
+    params.topic || ''
+  )}`;
+  return `qz_${shortHash(base)}`;
+}
+
+export function getCachedGeneratedQuiz(key: string): RaadAiQuizPayload | null {
+  try {
+    const raw = localStorage.getItem(QUIZZES_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, { quiz: RaadAiQuizPayload; savedAt: number }>;
+    const entry = map?.[key];
+    if (entry?.quiz && Array.isArray(entry.quiz.questions) && entry.quiz.questions.length > 0) {
+      return entry.quiz;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedGeneratedQuiz(key: string, quiz: RaadAiQuizPayload): void {
+  if (!key || !quiz?.questions?.length) return;
+  try {
+    const raw = localStorage.getItem(QUIZZES_CACHE_KEY);
+    const map: Record<string, { quiz: RaadAiQuizPayload; savedAt: number }> = raw ? JSON.parse(raw) : {};
+    map[key] = { quiz, savedAt: Date.now() };
+    const entries = Object.entries(map);
+    if (entries.length > MAX_CACHED_QUIZZES) {
+      entries.sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0));
+      const trimmed: Record<string, { quiz: RaadAiQuizPayload; savedAt: number }> = {};
+      for (const [k, v] of entries.slice(0, MAX_CACHED_QUIZZES)) {
+        trimmed[k] = v;
+      }
+      localStorage.setItem(QUIZZES_CACHE_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    localStorage.setItem(QUIZZES_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors gracefully
+  }
 }
 
 export function loadCachedExplanationsMap(): Record<string, CachedQuestionExplanation> {
@@ -404,7 +474,7 @@ export async function tryConvertImageUrlToDataUrl(rawUrl: string): Promise<{ dat
     img.onload = () => {
       window.clearTimeout(timer);
       try {
-        const maxDim = 1024;
+        const maxDim = 960;
         let { naturalWidth: w, naturalHeight: h } = img;
         if (!w || !h) {
           resolve(null);
@@ -426,7 +496,7 @@ export async function tryConvertImageUrlToDataUrl(rawUrl: string): Promise<{ dat
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
         resolve({ data: dataUrl, mimeType: 'image/jpeg' });
       } catch {
         resolve(null);

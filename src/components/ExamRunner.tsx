@@ -372,19 +372,18 @@ const MemoReviewQuestionCard = React.memo<{
                 <span className="break-words">{aiError}</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {Boolean(aiCooldownSeconds && aiCooldownSeconds > 0) && (
-                  <span className="text-[11px] opacity-85 tabular-nums">
-                    ({aiCooldownSeconds} ث)
-                  </span>
-                )}
                 <button
                   type="button"
-                  disabled={Boolean(aiLoading)}
+                  disabled={Boolean(aiLoading || (aiCooldownSeconds && aiCooldownSeconds > 0))}
                   onClick={() => onRetryAiExplain(q, idx, userAns)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#2563EB] text-white text-[11px] font-black flex items-center gap-1 cursor-pointer disabled:opacity-55"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-[#2563EB] text-white text-[11px] font-black flex items-center gap-1 tabular-nums cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>إعادة المحاولة</span>
+                  <span>
+                    {aiCooldownSeconds && aiCooldownSeconds > 0
+                      ? `انتظر ${aiCooldownSeconds} ث`
+                      : 'إعادة المحاولة'}
+                  </span>
                 </button>
               </div>
             </div>
