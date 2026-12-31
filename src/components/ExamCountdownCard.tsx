@@ -11,6 +11,7 @@ interface ExamCountdownCardProps {
   remoteExamDate?: string | null;
   remoteExamStartDate?: string | null;
   isDarkMode: boolean;
+  compactWorkspace?: boolean;
 }
 
 const STORAGE_KEY_PREFIX = 'raad_student_exam_date_';
@@ -166,6 +167,7 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
   remoteExamDate,
   remoteExamStartDate,
   isDarkMode,
+  compactWorkspace = false,
 }) => {
   const { t } = useDialect();
   const userEmail = currentUser?.email;
@@ -392,121 +394,169 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
             ? t.examCountdownTodayMsg
             : t.examCountdownSetNewBtn
         }
-        style={{
-          borderColor: countdownAccent.border,
-        }}
-        className={`relative w-full h-full min-h-[56px] rounded-xl border px-3 py-2 text-right transition cursor-pointer group flex flex-col justify-center ${
-          isDarkMode
-            ? 'bg-[#101829] hover:bg-[#141f36]'
-            : 'bg-white hover:bg-slate-50/90'
-        }`}
+        style={
+          compactWorkspace
+            ? undefined
+            : {
+                borderColor: countdownAccent.border,
+              }
+        }
+        className={
+          compactWorkspace
+            ? `relative w-full h-11 sm:h-12 rounded-xl border px-3.5 text-right transition-colors cursor-pointer group flex items-center justify-between gap-2 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                isDarkMode
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 hover:bg-[#142544] text-[#F1F5F9]'
+                  : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
+              }`
+            : `relative w-full h-full min-h-[56px] rounded-xl border px-3 py-2 text-right transition cursor-pointer group flex flex-col justify-center ${
+                isDarkMode
+                  ? 'bg-[#101829] hover:bg-[#141f36]'
+                  : 'bg-white hover:bg-slate-50/90'
+              }`
+        }
       >
-        <div className="flex items-center justify-between gap-2.5 w-full">
-          {/* Icon Badge + Copy */}
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div
-              data-preserve-colors="true"
-              style={{ backgroundColor: countdownAccent.solid }}
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
-            >
-              {daysRemaining === 0 ? (
-                <Sparkles className="w-4 h-4" />
-              ) : (
-                <Calendar className="w-4 h-4" />
-              )}
+        {compactWorkspace ? (
+          <>
+            <div className="flex items-center gap-2 min-w-0">
+              <Calendar
+                className={`w-4 h-4 shrink-0 ${
+                  daysRemaining === 0
+                    ? 'text-emerald-400'
+                    : daysRemaining !== null && daysRemaining <= 3
+                    ? 'text-rose-400'
+                    : isDarkMode
+                    ? 'text-[#38BDF8]'
+                    : 'text-[#1D4ED8]'
+                }`}
+              />
+              <span className="text-xs sm:text-[13px] font-bold truncate">
+                {daysRemaining === null
+                  ? 'تاريخ الاختبار'
+                  : daysRemaining > 0
+                  ? `الاختبار بعد ${daysRemaining} يوم`
+                  : daysRemaining === 0
+                  ? 'يوم الاختبار!'
+                  : 'تحديث تاريخ الاختبار'}
+              </span>
             </div>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className={`text-[10px] font-bold truncate ${
-                    isDarkMode ? 'text-slate-400' : 'text-slate-500'
-                  }`}
+            <span
+              className={`text-[11px] font-semibold tabular-nums shrink-0 ${
+                isDarkMode ? 'text-[#94A3B8] group-hover:text-[#38BDF8]' : 'text-slate-500 group-hover:text-[#1D4ED8]'
+              }`}
+            >
+              {daysRemaining === null ? 'تحديد' : formattedSavedDate || 'تعديل'}
+            </span>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2.5 w-full">
+              {/* Icon Badge + Copy */}
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div
+                  data-preserve-colors="true"
+                  style={{ backgroundColor: countdownAccent.solid }}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
                 >
-                  {daysRemaining === null
-                    ? t.examCountdownSetTitle
-                    : daysRemaining > 0
-                    ? 'موعد اختبارك'
-                    : daysRemaining === 0
-                    ? 'يوم الاختبار!'
-                    : 'موعد الاختبار'}
-                </span>
-                {formattedSavedDate && daysRemaining !== null && (
-                  <span
-                    className={`text-[9px] font-bold tabular-nums px-1.5 py-0.2 rounded shrink-0 ${
-                      isDarkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
+                  {daysRemaining === 0 ? (
+                    <Sparkles className="w-4 h-4" />
+                  ) : (
+                    <Calendar className="w-4 h-4" />
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`text-[10px] font-bold truncate ${
+                        isDarkMode ? 'text-slate-400' : 'text-slate-500'
+                      }`}
+                    >
+                      {daysRemaining === null
+                        ? t.examCountdownSetTitle
+                        : daysRemaining > 0
+                        ? 'موعد اختبارك'
+                        : daysRemaining === 0
+                        ? 'يوم الاختبار!'
+                        : 'موعد الاختبار'}
+                    </span>
+                    {formattedSavedDate && daysRemaining !== null && (
+                      <span
+                        className={`text-[9px] font-bold tabular-nums px-1.5 py-0.2 rounded shrink-0 ${
+                          isDarkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {formattedSavedDate}
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className={`text-xs sm:text-[13px] font-black leading-tight mt-0.5 tabular-nums truncate ${
+                      isDarkMode ? 'text-white' : 'text-slate-900'
                     }`}
                   >
-                    {formattedSavedDate}
-                  </span>
-                )}
+                    {daysRemaining === null ? (
+                      <span>حدّد تاريخ اختبارك</span>
+                    ) : daysRemaining > 0 ? (
+                      <span>
+                        {t.examCountdownRemainingPrefix}{' '}
+                        <span style={{ color: countdownAccent.solid }}>{daysRemaining}</span>{' '}
+                        {t.examCountdownDayUnit}
+                      </span>
+                    ) : daysRemaining === 0 ? (
+                      <span className="text-emerald-500">{t.examCountdownTodayMsg}</span>
+                    ) : (
+                      <span className="text-amber-500">{t.examCountdownPassedLabel}</span>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              <div
-                className={`text-xs sm:text-[13px] font-black leading-tight mt-0.5 tabular-nums truncate ${
-                  isDarkMode ? 'text-white' : 'text-slate-900'
-                }`}
-              >
+              {/* Compact Action Cue */}
+              <div className="shrink-0">
                 {daysRemaining === null ? (
-                  <span>حدّد تاريخ اختبارك</span>
-                ) : daysRemaining > 0 ? (
-                  <span>
-                    {t.examCountdownRemainingPrefix}{' '}
-                    <span style={{ color: countdownAccent.solid }}>{daysRemaining}</span>{' '}
-                    {t.examCountdownDayUnit}
+                  <span
+                    data-preserve-colors="true"
+                    style={{ backgroundColor: countdownAccent.solid }}
+                    className="px-2 py-1 rounded-lg text-white font-black text-[10px] group-hover:brightness-110 transition whitespace-nowrap"
+                  >
+                    {t.examCountdownSetBtn}
                   </span>
-                ) : daysRemaining === 0 ? (
-                  <span className="text-emerald-500">{t.examCountdownTodayMsg}</span>
                 ) : (
-                  <span className="text-amber-500">{t.examCountdownPassedLabel}</span>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-extrabold transition ${
+                      isDarkMode
+                        ? 'bg-slate-800/80 border-slate-700 text-slate-300 group-hover:border-slate-500'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 group-hover:border-slate-300'
+                    }`}
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                    <span>تعديل</span>
+                  </span>
                 )}
               </div>
             </div>
-          </div>
 
-          {/* Compact Action Cue */}
-          <div className="shrink-0">
-            {daysRemaining === null ? (
-              <span
-                data-preserve-colors="true"
-                style={{ backgroundColor: countdownAccent.solid }}
-                className="px-2 py-1 rounded-lg text-white font-black text-[10px] group-hover:brightness-110 transition whitespace-nowrap"
-              >
-                {t.examCountdownSetBtn}
-              </span>
-            ) : (
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-extrabold transition ${
-                  isDarkMode
-                    ? 'bg-slate-800/80 border-slate-700 text-slate-300 group-hover:border-slate-500'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 group-hover:border-slate-300'
+            {/* Hairline Bottom Countdown Progress Bar */}
+            {daysRemaining !== null && (
+              <div
+                data-progress-track="true"
+                className={`mt-1.5 w-full h-1 rounded-full overflow-hidden ${
+                  isDarkMode ? 'bg-slate-800' : 'bg-slate-200/85'
                 }`}
               >
-                <Pencil className="w-2.5 h-2.5" />
-                <span>تعديل</span>
-              </span>
+                <div
+                  data-progress-fill="true"
+                  data-preserve-colors="true"
+                  style={{
+                    width: `${progressWidthPercent}%`,
+                    backgroundColor: countdownAccent.solid,
+                  }}
+                  className="h-full rounded-full transition-all duration-300"
+                />
+              </div>
             )}
-          </div>
-        </div>
-
-        {/* Hairline Bottom Countdown Progress Bar */}
-        {daysRemaining !== null && (
-          <div
-            data-progress-track="true"
-            className={`mt-1.5 w-full h-1 rounded-full overflow-hidden ${
-              isDarkMode ? 'bg-slate-800' : 'bg-slate-200/85'
-            }`}
-          >
-            <div
-              data-progress-fill="true"
-              data-preserve-colors="true"
-              style={{
-                width: `${progressWidthPercent}%`,
-                backgroundColor: countdownAccent.solid,
-              }}
-              className="h-full rounded-full transition-all duration-300"
-            />
-          </div>
+          </>
         )}
       </button>
 

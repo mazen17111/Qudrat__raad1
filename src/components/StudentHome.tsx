@@ -42,6 +42,7 @@ import {
   Crown,
   Pause,
   Search,
+  Bot,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
@@ -152,6 +153,7 @@ import { FoldersModal } from './FoldersModal';
 import { FeaturesModal } from './FeaturesModal';
 import { CertificateModal } from './CertificateModal';
 import { RaadAiFloatingWidget } from './RaadAiFloatingWidget';
+import { openRaadAiWidget } from '../utils/raadAiStorage';
 import {
   CourseViewTab,
   getCourseRoutePath,
@@ -196,66 +198,116 @@ interface StudentHomeProps {
   onRetryCatalogSync?: () => void;
 }
 
+/**
+ * Converts internal/underscore section or resource labels into clean Arabic display titles
+ * without mutating stored IDs or Firestore records.
+ */
+function formatDisplayLabel(raw?: string | null): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  if (/^أقسام[\s_-]*لم[\s_-]*تشرح$/u.test(value)) {
+    return 'أقسام قيد الشرح';
+  }
+  return value
+    .replace(/أقسام[\s_-]*لم[\s_-]*تشرح/gu, 'أقسام قيد الشرح')
+    .replace(/_/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 const MemoSectionButton = React.memo<{
   sec: SectionItem;
   idx: number;
   isSecActive: boolean;
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
-  primaryColor?: string;
-  accentColor?: string;
+  videoCount?: number;
+  examCount?: number;
+  fileCount?: number;
   onSelect: (id: string) => void;
-}>(({ sec, idx, isSecActive, isDarkMode, bgSurface, primaryColor = '#2563eb', accentColor = '#38bdf8', onSelect }) => (
-  <button
-    type="button"
-    onClick={() => onSelect(sec.id)}
-    data-active-menu-item={isSecActive ? 'true' : undefined}
-    data-preserve-colors={isSecActive ? 'true' : undefined}
-    className={`raad-section-row relative w-full px-3.5 py-2.5 rounded-2xl text-xs sm:text-[13px] font-bold transition-all flex items-center justify-between gap-2.5 cursor-pointer border text-right min-h-[48px] ${
-      isSecActive
-        ? 'text-white shadow-md'
-        : bgSurface
-        ? 'hover:opacity-95'
-        : isDarkMode
-        ? 'bg-[#101829]/95 border-slate-800/90 text-slate-200 hover:text-white hover:border-slate-600'
-        : 'bg-white text-slate-700 hover:text-slate-950 hover:border-slate-300 border-slate-200/90 shadow-2xs'
-    }`}
-    style={
-      isSecActive
-        ? {
-            backgroundColor: primaryColor,
-            borderColor: accentColor,
-          }
-        : bgSurface
-        ? {
-            backgroundColor: bgSurface.menuItemBg,
-            borderColor: bgSurface.menuBorder,
-            color: bgSurface.textPrimary,
-          }
-        : undefined
-    }
-  >
-    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-      <span
-        className={`w-7 h-7 rounded-xl text-[11px] font-black tabular-nums flex items-center justify-center shrink-0 ${
+}>(({
+  sec,
+  idx,
+  isSecActive,
+  isDarkMode,
+  bgSurface,
+  videoCount = 0,
+  examCount = 0,
+  fileCount = 0,
+  onSelect,
+}) => {
+  const displayTitle = formatDisplayLabel(sec.title);
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(sec.id)}
+      data-active-menu-item={isSecActive ? 'true' : undefined}
+      data-preserve-colors={isSecActive ? 'true' : undefined}
+      className={`raad-section-row relative w-full px-3 py-2.5 rounded-xl text-right transition-colors flex items-start justify-between gap-2.5 cursor-pointer border min-h-[52px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+        isSecActive
+          ? isDarkMode
+            ? 'bg-[#1D4ED8]/22 border-[#38BDF8]/70 text-[#F1F5F9]'
+            : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
+          : bgSurface
+          ? 'hover:opacity-95'
+          : isDarkMode
+          ? 'bg-transparent border-transparent text-[#CBD5E1] hover:bg-[#142544]/70 hover:text-white hover:border-[#1E3A5F]'
+          : 'bg-transparent border-transparent text-slate-700 hover:bg-blue-50/60 hover:text-slate-950 hover:border-blue-200'
+      }`}
+      style={
+        !isSecActive && bgSurface
+          ? {
+              borderColor: bgSurface.menuBorder,
+              color: bgSurface.textPrimary,
+            }
+          : undefined
+      }
+    >
+      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+        <span
+          className={`mt-0.5 w-6 h-6 rounded-lg text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0 ${
+            isSecActive
+              ? 'bg-[#1D4ED8] text-white'
+              : isDarkMode
+              ? 'bg-[#070B14] text-[#94A3B8] border border-[#1E3A5F]'
+              : 'bg-slate-100 text-slate-600 border border-slate-200'
+          }`}
+        >
+          {String(sec.order || idx + 1).padStart(2, '0')}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className={`text-xs sm:text-[13px] font-bold truncate leading-snug ${isSecActive ? (isDarkMode ? 'text-white' : 'text-[#1E3A8A]') : ''}`}>
+            {displayTitle}
+          </div>
+          <div
+            className={`text-[11px] font-medium tabular-nums truncate mt-0.5 ${
+              isSecActive
+                ? isDarkMode
+                  ? 'text-[#BAE6FD]'
+                  : 'text-[#1D4ED8]'
+                : isDarkMode
+                ? 'text-[#64748B]'
+                : 'text-slate-500'
+            }`}
+          >
+            {videoCount} فيديو · {examCount} اختبار · {fileCount} ملف
+          </div>
+        </div>
+      </div>
+      <ChevronLeft
+        className={`w-3.5 h-3.5 mt-1 shrink-0 transition-transform ${
           isSecActive
-            ? 'bg-white/20 text-white'
+            ? isDarkMode
+              ? 'text-[#38BDF8] -translate-x-0.5'
+              : 'text-[#1D4ED8] -translate-x-0.5'
             : isDarkMode
-            ? 'bg-slate-800/90 text-slate-300'
-            : 'bg-slate-100 text-slate-700'
+            ? 'text-[#475569]'
+            : 'text-slate-400'
         }`}
-      >
-        {String(sec.order || idx + 1).padStart(2, '0')}
-      </span>
-      <span className="truncate leading-snug">{sec.title}</span>
-    </div>
-    {isSecActive && (
-      <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-white/20 text-white shrink-0">
-        نشط
-      </span>
-    )}
-  </button>
-));
+      />
+    </button>
+  );
+});
 
 const MemoResourceRow = React.memo<{
   res: ResourceItem;
@@ -263,8 +315,6 @@ const MemoResourceRow = React.memo<{
   isSelected: boolean;
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
-  primaryColor?: string;
-  accentColor?: string;
   videoCount?: number;
   examCount?: number;
   fileCount?: number;
@@ -275,48 +325,33 @@ const MemoResourceRow = React.memo<{
   isSelected,
   isDarkMode,
   bgSurface,
-  primaryColor = '#2563eb',
-  accentColor = '#38bdf8',
   videoCount = 0,
   examCount = 0,
   fileCount = 0,
   onSelect,
 }) => {
-  const resVisual = getResourceVisualStyle(res, { isSelected, isDarkMode });
-  const customStyle = resVisual.hasCustomColor ? resVisual.style : undefined;
-  const isLightCustomSelected = resVisual.hasCustomColor && resVisual.isSelectedLightFill;
-
+  const displayTitle = formatDisplayLabel(res.title);
   return (
     <button
       type="button"
       onClick={() => onSelect(res.id)}
-      title={res.description ? `${res.title} — ${res.description}` : res.title}
+      title={res.description ? `${displayTitle} — ${res.description}` : displayTitle}
       data-active-menu-item={isSelected ? 'true' : undefined}
-      data-preserve-colors={resVisual.hasCustomColor || isSelected ? 'true' : undefined}
-      className={`relative min-w-[194px] sm:min-w-[222px] max-w-[270px] px-3 py-2.5 rounded-xl text-right transition cursor-pointer border shrink-0 flex items-center justify-between gap-2.5 group ${
-        resVisual.hasCustomColor
-          ? isSelected
-            ? 'shadow-sm'
-            : 'hover:opacity-95'
-          : isSelected
-          ? 'text-white shadow-sm'
+      data-preserve-colors={isSelected ? 'true' : undefined}
+      className={`relative w-full px-3 py-2.5 rounded-xl text-right transition-colors cursor-pointer border flex items-center justify-between gap-2.5 min-h-[52px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+        isSelected
+          ? isDarkMode
+            ? 'bg-[#1D4ED8] border-[#38BDF8]/80 text-white'
+            : 'bg-[#1D4ED8] border-[#1E40AF] text-white'
           : bgSurface
           ? 'hover:opacity-95'
           : isDarkMode
-          ? 'bg-[#101726]/95 border-slate-800 text-slate-200 hover:text-white hover:border-slate-600'
-          : 'bg-white text-slate-800 hover:text-slate-950 hover:border-slate-300 border-slate-200/90'
+          ? 'bg-transparent border-transparent text-[#CBD5E1] hover:bg-[#142544]/70 hover:text-white hover:border-[#1E3A5F]'
+          : 'bg-transparent text-slate-800 hover:text-slate-950 hover:border-blue-200 border-transparent hover:bg-blue-50/60'
       }`}
       style={
-        customStyle
-          ? customStyle
-          : isSelected
+        !isSelected && bgSurface
           ? {
-              backgroundColor: primaryColor,
-              borderColor: accentColor,
-            }
-          : bgSurface
-          ? {
-              backgroundColor: bgSurface.menuItemBg,
               borderColor: bgSurface.menuBorder,
               color: bgSurface.textPrimary,
             }
@@ -329,19 +364,16 @@ const MemoResourceRow = React.memo<{
             src={res.imageUrl}
             alt=""
             referrerPolicy="no-referrer"
-            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-white/25 bg-black/15"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-white/20 bg-black/15"
           />
         ) : (
           <span
-            style={resVisual.hasCustomColor ? resVisual.badgeStyle : undefined}
-            className={`w-7 h-7 rounded-lg text-[11px] font-black tabular-nums flex items-center justify-center border border-transparent shrink-0 ${
-              resVisual.hasCustomColor
-                ? ''
-                : isSelected
+            className={`w-7 h-7 rounded-lg text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0 ${
+              isSelected
                 ? 'bg-white/20 text-white'
                 : isDarkMode
-                ? 'bg-slate-800 text-slate-300'
-                : 'bg-slate-100 text-slate-700 border-slate-200'
+                ? 'bg-[#070B14] text-[#94A3B8] border border-[#1E3A5F]'
+                : 'bg-slate-100 text-slate-600 border border-slate-200'
             }`}
           >
             {String(res.order || idx + 1).padStart(2, '0')}
@@ -349,23 +381,15 @@ const MemoResourceRow = React.memo<{
         )}
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className={`text-xs sm:text-[13px] font-black truncate ${
-                isLightCustomSelected ? 'text-slate-950' : ''
-              }`}
-            >
-              {res.title}
-            </span>
+          <div className="text-xs sm:text-[13px] font-bold truncate leading-snug">
+            {displayTitle}
           </div>
           <div
-            className={`text-[10px] font-bold tabular-nums truncate mt-0.5 ${
-              isLightCustomSelected
-                ? 'text-slate-800'
-                : isSelected
-                ? 'text-white/85'
+            className={`text-[11px] font-medium tabular-nums truncate mt-0.5 ${
+              isSelected
+                ? 'text-[#DBEAFE]'
                 : isDarkMode
-                ? 'text-slate-400'
+                ? 'text-[#64748B]'
                 : 'text-slate-500'
             }`}
           >
@@ -374,13 +398,7 @@ const MemoResourceRow = React.memo<{
         </div>
       </div>
 
-      {isSelected && (
-        <span
-          className={`w-2 h-2 rounded-full shrink-0 ${
-            isLightCustomSelected ? 'bg-slate-900' : 'bg-white'
-          }`}
-        />
-      )}
+      <ChevronLeft className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-white' : isDarkMode ? 'text-[#475569]' : 'text-slate-400'}`} />
     </button>
   );
 });
@@ -392,59 +410,53 @@ const MemoVideoRow = React.memo<{
   isCurrent: boolean;
   isDarkMode: boolean;
   bgSurface?: BackgroundSurfacePalette | null;
-  primaryColor?: string;
-  accentColor?: string;
   onSelect: (video: ContentItem) => void;
-}>(({ video, idx, isWatched, isCurrent, isDarkMode, bgSurface, primaryColor = '#2563eb', accentColor = '#2563eb', onSelect }) => (
-  <div
+}>(({ video, idx, isWatched, isCurrent, isDarkMode, bgSurface, onSelect }) => (
+  <button
+    type="button"
     onClick={() => onSelect(video)}
-    className={`raad-list-row px-3 py-2.5 rounded-xl border cursor-pointer flex items-center justify-between gap-2.5 transition-all ${
+    className={`raad-list-row w-full px-3.5 py-3 text-right cursor-pointer flex items-center justify-between gap-3 transition-colors rounded-xl border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
       isCurrent
         ? isDarkMode
-          ? 'text-white border-r-4'
-          : 'text-slate-950 bg-blue-50/90 border-blue-500 border-r-4'
+          ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/65 text-white'
+          : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
         : bgSurface
         ? 'hover:opacity-95'
         : isDarkMode
-        ? 'bg-[#0b1120]/80 border-slate-800/80 hover:border-slate-600 hover:bg-[#101726] text-slate-300'
-        : 'bg-slate-50/70 border-slate-200/80 hover:bg-white text-slate-900'
+        ? 'bg-transparent border-transparent hover:bg-[#142544]/65 hover:border-[#1E3A5F] text-[#CBD5E1]'
+        : 'bg-transparent border-transparent hover:bg-slate-50 hover:border-slate-200 text-slate-900'
     }`}
     style={
-      isCurrent
+      !isCurrent && bgSurface
         ? {
-            backgroundColor: isDarkMode ? `${primaryColor}20` : undefined,
-            borderColor: primaryColor,
-          }
-        : bgSurface
-        ? {
-            backgroundColor: bgSurface.menuItemBg,
             borderColor: bgSurface.menuBorder,
             color: bgSurface.textPrimary,
           }
         : undefined
     }
   >
-    <div className="flex items-center gap-2.5 min-w-0">
+    <div className="flex items-center gap-3 min-w-0">
       <div
-        className="w-8 h-8 rounded-lg transition shrink-0 flex items-center justify-center"
-        style={
+        className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center ${
           isCurrent
-            ? { backgroundColor: primaryColor, color: '#ffffff' }
-            : { backgroundColor: isDarkMode ? '#182235' : '#e2e8f0', color: accentColor }
-        }
+            ? 'bg-[#1D4ED8] text-white'
+            : isDarkMode
+            ? 'bg-[#070B14] border border-[#1E3A5F] text-[#38BDF8]'
+            : 'bg-blue-50 border border-blue-200 text-[#1D4ED8]'
+        }`}
       >
         <Play className="w-3.5 h-3.5 fill-current" />
       </div>
       <div className="min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className={`text-[10px] font-bold tabular-nums shrink-0 ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`text-[11px] font-bold tabular-nums shrink-0 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`}>
             {String(idx + 1).padStart(2, '0')}
           </span>
-          <span className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+          <span className={`text-xs sm:text-[13px] font-bold truncate ${isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'}`}>
             {video.title}
           </span>
         </div>
-        <div className={`text-[10px] mt-0.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+        <div className={`text-[11px] mt-0.5 tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
           {video.showAsEducationalVideo
             ? 'فيديو تعليمي'
             : video.durationMinutes
@@ -454,15 +466,19 @@ const MemoVideoRow = React.memo<{
       </div>
     </div>
 
-    {isWatched && (
-      <span
-        className="text-[10px] font-bold text-emerald-500 shrink-0 flex items-center gap-1"
-        title="تمت المشاهدة"
-      >
-        <CheckCircle className="w-3.5 h-3.5" />
-      </span>
-    )}
-  </div>
+    <div className="shrink-0 flex items-center gap-2">
+      {isWatched ? (
+        <span className="text-[11px] font-bold text-emerald-400 inline-flex items-center gap-1 whitespace-nowrap">
+          <CheckCircle className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">مشاهَد</span>
+        </span>
+      ) : isCurrent ? (
+        <span className={`text-[11px] font-bold whitespace-nowrap ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+          قيد التشغيل
+        </span>
+      ) : null}
+    </div>
+  </button>
 ));
 
 const MemoExamRow = React.memo<{
@@ -473,7 +489,7 @@ const MemoExamRow = React.memo<{
   readyBadgeText: string;
   startBtnText: string;
   onStart: (exam: ContentItem) => void;
-}>(({ exam, idx, isDarkMode, bgSurface, readyBadgeText, startBtnText, onStart }) => (
+}>(({ exam, idx, isDarkMode, bgSurface, startBtnText, onStart }) => (
   <div
     style={
       bgSurface
@@ -484,57 +500,43 @@ const MemoExamRow = React.memo<{
           }
         : undefined
     }
-    className={`raad-attachment-card raad-list-row p-3 rounded-xl border space-y-2 transition-colors ${
+    className={`raad-list-row p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
       bgSurface
         ? ''
         : isDarkMode
-        ? 'bg-[#0b1120]/90 border-slate-800/80 hover:border-amber-500/45'
-        : 'bg-slate-50/85 border-slate-200 hover:border-amber-300'
+        ? 'bg-[#070B14]/65 border-[#1E3A5F] hover:border-[#38BDF8]/55'
+        : 'bg-slate-50/70 border-slate-200 hover:border-blue-300'
     }`}
   >
-    <div className="flex items-start justify-between gap-2">
-      <div className="flex items-start gap-2.5 min-w-0">
-        <div
-          className={`raad-attachment-icon w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
-            isDarkMode
-              ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-              : 'bg-amber-50 border-amber-200 text-amber-600'
-          }`}
-        >
-          <Award className="w-4 h-4" />
-        </div>
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-amber-500 tabular-nums">
-            <span>#{String(idx + 1).padStart(2, '0')}</span>
-            <span>·</span>
-            <span>{exam.questions?.length || 0} سؤال</span>
-            <span>·</span>
-            <span>{exam.durationMinutes || 15} د</span>
-          </div>
-          <h4 className={`text-xs font-black leading-snug mt-0.5 line-clamp-2 ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-            {exam.title}
-          </h4>
-          {exam.description && (
-            <p className={`text-[11px] mt-0.5 line-clamp-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-              {exam.description}
-            </p>
-          )}
-        </div>
-      </div>
-      <span
-        className={`text-[10px] px-2 py-0.5 rounded-md font-bold border shrink-0 ${
-          isDarkMode ? 'bg-slate-900 text-amber-300 border-slate-700' : 'bg-amber-50 text-amber-800 border-amber-200'
+    <div className="flex items-start gap-3 min-w-0">
+      <div
+        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
+          isDarkMode
+            ? 'bg-[#1D4ED8]/15 border-[#38BDF8]/30 text-[#38BDF8]'
+            : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
         }`}
       >
-        {readyBadgeText}
-      </span>
+        <Award className="w-4 h-4" />
+      </div>
+      <div className="min-w-0">
+        <div className={`text-[11px] font-semibold tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+          <span>#{String(idx + 1).padStart(2, '0')}</span>
+          <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
+          <span>{exam.questions?.length || 0} سؤال</span>
+          <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
+          <span>{exam.durationMinutes || 15} دقيقة</span>
+        </div>
+        <h4 className={`text-xs sm:text-sm font-bold leading-snug mt-0.5 line-clamp-2 ${isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'}`}>
+          {exam.title}
+        </h4>
+      </div>
     </div>
 
     <button
       type="button"
       onClick={() => onStart(exam)}
       data-preserve-colors="true"
-      className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition cursor-pointer"
+      className="min-h-[38px] px-4 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
     >
       <Play className="w-3.5 h-3.5 fill-current" />
       <span>{startBtnText}</span>
@@ -570,29 +572,31 @@ const MemoFileRow = React.memo<{
             }
           : undefined
       }
-      className={`raad-attachment-card raad-list-row p-2.5 sm:p-3 rounded-xl border flex items-center justify-between gap-2.5 text-xs cursor-pointer transition-colors group ${
+      className={`raad-list-row p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors ${
         bgSurface
           ? 'hover:opacity-95'
           : isDarkMode
-          ? 'bg-[#0b1120]/90 border-slate-800/80 hover:border-emerald-500/50 hover:bg-[#101726]'
-          : 'bg-slate-50/85 border-slate-200 hover:border-emerald-400 hover:bg-white'
+          ? 'bg-[#070B14]/65 border-[#1E3A5F] hover:border-[#38BDF8]/55'
+          : 'bg-slate-50/70 border-slate-200 hover:border-blue-300'
       }`}
     >
-      <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center gap-3 min-w-0">
         <div
-          className={`raad-attachment-icon w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
+          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
             isDarkMode
-              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-600'
+              ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-400'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
           }`}
         >
           <FileText className="w-4 h-4" />
         </div>
         <div className="min-w-0">
-          <div className={`text-[10px] font-bold tabular-nums ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+          <div className={`text-[11px] font-semibold tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
             #{String(idx + 1).padStart(2, '0')} · {file.fileSize || 'مستند جاهز'}
           </div>
-          <div className={`font-black truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>{file.title}</div>
+          <div className={`text-xs sm:text-sm font-bold truncate ${isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'}`}>
+            {file.title}
+          </div>
         </div>
       </div>
 
@@ -603,14 +607,19 @@ const MemoFileRow = React.memo<{
             e.stopPropagation();
             onSelectFile(file);
           }}
-          data-preserve-colors="true"
-          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black flex items-center gap-1.5 transition shrink-0 cursor-pointer"
+          className={`min-h-[36px] px-3.5 rounded-lg border font-bold text-xs flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer whitespace-nowrap ${
+            isDarkMode
+              ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8] hover:bg-[#1D4ED8] hover:text-white'
+              : 'bg-white border-blue-200 text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white'
+          }`}
         >
           <BookOpen className="w-3.5 h-3.5" />
           <span>فتح</span>
         </button>
       ) : (
-        <span className="text-[10px] text-slate-500 font-bold shrink-0">مرفق</span>
+        <span className={`text-[11px] font-medium shrink-0 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`}>
+          مرفق
+        </span>
       )}
     </div>
   );
@@ -649,6 +658,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 }) => {
   const { t } = useDialect();
   const [curriculumSearchQuery, setCurriculumSearchQuery] = useState('');
+  const [sidebarMode, setSidebarMode] = useState<'sections' | 'resources'>('sections');
+  const [isQuickSearchTabActive, setIsQuickSearchTabActive] = useState(false);
   const bgSurface = useMemo(
     () =>
       getBackgroundSurfacePalette(
@@ -1901,6 +1912,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         ? contentItems.find((i) => i.resourceId === firstResId && i.type === 'video')?.id || ''
         : '';
       persistStudySelection({ sectionId, resourceId: firstResId, videoId: firstVidId });
+      setSidebarMode('resources');
+      setIsQuickSearchTabActive(false);
     },
     [pauseAllVideos, resources, contentItems, persistStudySelection]
   );
@@ -1947,6 +1960,41 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     }
     return map;
   }, [courseContentItems]);
+
+  const sectionStatsMap = useMemo(() => {
+    const map = new Map<string, { videos: number; exams: number; files: number }>();
+    for (const res of courseResources) {
+      const rStats = resourceStatsMap.get(res.id);
+      if (!rStats) continue;
+      const prev = map.get(res.sectionId) || { videos: 0, exams: 0, files: 0 };
+      prev.videos += rStats.videos;
+      prev.exams += rStats.exams;
+      prev.files += rStats.files;
+      map.set(res.sectionId, prev);
+    }
+    return map;
+  }, [courseResources, resourceStatsMap]);
+
+  const courseProgressStats = useMemo(() => {
+    const allVideos = courseContentItems.filter((i) => i.type === 'video');
+    const totalVideos = allVideos.length;
+    const watchedVideos = allVideos.filter((v) => optimisticWatchedVideoSet.has(v.id)).length;
+    const percent = totalVideos > 0 ? Math.round((watchedVideos / totalVideos) * 100) : 0;
+    return { totalVideos, watchedVideos, percent };
+  }, [courseContentItems, optimisticWatchedVideoSet]);
+
+  const studentHandle = useMemo(() => {
+    const tg = String(currentUser.telegramUsername || '').trim().replace(/^@+/, '');
+    if (tg) return `@${tg}`;
+    const emailLocal = String(currentUser.email || '').split('@')[0]?.trim();
+    if (emailLocal && !/^\d+$/.test(emailLocal)) return `@${emailLocal}`;
+    return currentUser.name;
+  }, [currentUser.telegramUsername, currentUser.email, currentUser.name]);
+
+  const studentAvatarUrl =
+    currentUser.avatarUrl || currentUser.photoUrl || currentUser.telegramPhotoUrl || '';
+
+  const useCustomBgCanvas = Boolean(backgroundTheme && backgroundTheme !== 'natural');
 
   const activeVideoItem = useMemo(() => {
     if (!activeVideo) return null;
@@ -2065,27 +2113,34 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
   return (
     <div
-      className={`relative isolate min-h-screen flex flex-col transition-all duration-300 bg-transparent ${
-        currentThemeColor === 'black' || isDarkMode ? 'text-slate-100' : 'text-slate-900'
+      className={`relative isolate min-h-screen flex flex-col transition-colors ${
+        isDarkMode
+          ? useCustomBgCanvas
+            ? 'bg-transparent text-[#F1F5F9]'
+            : 'bg-[#070B14] text-[#F1F5F9]'
+          : useCustomBgCanvas
+          ? 'bg-transparent text-slate-900'
+          : 'bg-[#F4F7FC] text-slate-900'
       }`}
     >
-      <PortalBackgroundCanvas
-        theme={backgroundTheme}
-        customHex={customBackgroundHex}
-        isDarkMode={isDarkMode}
-        isBlackTheme={currentThemeColor === 'black'}
-      />
-      {/* ================= 1. SLIM 3-ZONE TOP APP BAR ================= */}
+      {useCustomBgCanvas && (
+        <PortalBackgroundCanvas
+          theme={backgroundTheme}
+          customHex={customBackgroundHex}
+          isDarkMode={isDarkMode}
+          isBlackTheme={currentThemeColor === 'black'}
+        />
+      )}
+
+      {/* ================= 1. UNIFIED ROYAL NAVY WORKSPACE HEADER ================= */}
       <header
         data-bg-surface={bgSurface?.tone}
-        className={`sticky top-0 z-30 px-3 sm:px-6 lg:px-8 h-14 sm:h-[60px] border-b backdrop-blur-xl flex items-center justify-between gap-3 transition ${
+        className={`sticky top-0 z-30 border-b px-3 sm:px-6 lg:px-8 py-2.5 ${
           bgSurface
             ? ''
-            : currentThemeColor === 'black'
-            ? 'bg-[#1a1d24]/92 border-white/10'
             : isDarkMode
-            ? 'bg-[#080c14]/92 border-slate-800/80'
-            : 'bg-white/92 border-slate-200'
+            ? 'bg-[#0B1220] border-[#1E3A5F]'
+            : 'bg-white border-blue-100'
         }`}
         style={
           bgSurface
@@ -2094,299 +2149,270 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 borderBottomColor: bgSurface.barBorder,
                 color: bgSurface.textPrimary,
               }
-            : currentThemeColor && currentThemeColor !== 'default' && currentThemeColor !== 'black'
-            ? {
-                borderBottomColor: `${activeTheme?.primary || '#2563eb'}35`,
-              }
-            : {}
-        }
-      >
-        {/* Zone 1: Clickable Brand + Course Identity */}
-        <button
-          type="button"
-          onClick={() => {
-            if (onBackToCourses) {
-              onBackToCourses();
-            } else {
-              navigateTo('/courses');
-            }
-          }}
-          title="عرض جميع الكورسات"
-          className="flex items-center gap-2.5 min-w-0 text-right cursor-pointer group"
-        >
-          <BrandLogo
-            customLogoUrl={systemSettings.logoUrl}
-            size="sm"
-            primaryColor={activeTheme?.primary || '#2563eb'}
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-sm sm:text-[15px] font-bold tracking-tight truncate group-hover:opacity-85 transition">
-                {activeCourse?.title || 'منصة أقسام رعد'}
-              </h1>
-              {isVipActive && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-400 shrink-0">
-                  <Crown className="w-3 h-3" />
-                  <span>VIP</span>
-                </span>
-              )}
-              {isCounterPaused && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-purple-400 shrink-0">
-                  <Pause className="w-3 h-3" />
-                  <span>موقوف</span>
-                </span>
-              )}
-            </div>
-            <p className={`text-[10px] sm:text-[11px] truncate ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-              {t.welcomeShort} {currentUser.name}
-            </p>
-          </div>
-        </button>
-
-        {/* Zone 3: Compact Utility Controls */}
-        <div className="flex items-center gap-2 shrink-0">
-          <NotificationsBellButton
-            notifications={systemSettings.notifications}
-            studentId={currentUser?.id}
-            telegramId={currentUser?.telegramId}
-            studentEmail={currentUser?.email}
-            activeCourseId={resolvedCourseId}
-            enrolledCourseIds={currentUser?.enrolledCourseIds}
-            initialReadIds={currentUser?.readNotificationIds}
-            onMarkNotificationsRead={onMarkNotificationsRead}
-            isDarkMode={isDarkMode}
-            bgSurface={bgSurface}
-          />
-
-          <button
-            onClick={toggleDarkMode}
-            style={
-              bgSurface
-                ? {
-                    backgroundColor: bgSurface.menuItemBg,
-                    borderColor: bgSurface.menuBorder,
-                  }
-                : undefined
-            }
-            className={`p-2 rounded-xl border transition cursor-pointer ${
-              bgSurface
-                ? isDarkMode
-                  ? 'text-amber-300'
-                  : 'text-slate-800'
-                : isDarkMode
-                ? 'bg-[#101726] border-slate-800 text-amber-300 hover:border-slate-600'
-                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-            }`}
-            title={isDarkMode ? 'الوضع النهاري' : 'الوضع الليلي'}
-          >
-            {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
-
-          <StudentProfileDropdown
-            currentUser={currentUser}
-            onLogout={onLogout}
-            onNavigateToCourses={onBackToCourses}
-            onEditDisplayName={onEditDisplayName}
-            onEditAvatar={onEditAvatar}
-            currentThemeColor={currentThemeColor}
-            onSelectThemeColor={onSelectThemeColor || (() => {})}
-            customThemeHex={customThemeHex}
-            onSelectCustomThemeHex={onSelectCustomThemeHex}
-            borderRadiusStyle={borderRadiusStyle}
-            onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
-            backgroundTheme={backgroundTheme}
-            customBackgroundHex={customBackgroundHex}
-            attachmentsPlacement={resolvedPlacement}
-            onSelectAttachmentsPlacement={handleSelectPlacement}
-            isDarkMode={isDarkMode}
-          />
-        </div>
-      </header>
-
-      {/* ================= 2. COMPACT UNIFIED COMMAND & EXAM COUNTDOWN DOCK ================= */}
-      <div
-        data-bg-surface={bgSurface?.tone}
-        style={
-          bgSurface
-            ? {
-                backgroundColor: bgSurface.menuBg,
-                borderColor: bgSurface.barBorder,
-                color: bgSurface.textPrimary,
-              }
             : undefined
         }
-        className={`relative z-20 border-b px-3 sm:px-6 lg:px-8 py-2 ${
-          bgSurface
-            ? ''
-            : isDarkMode
-            ? 'bg-[#0b1120]/95 border-slate-800/80'
-            : 'bg-slate-50/95 border-slate-200'
+      >
+        <div className="max-w-[1680px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-3">
+          {/* Course Title & Progress */}
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (onBackToCourses) {
+                  onBackToCourses();
+                } else {
+                  navigateTo('/courses');
+                }
+              }}
+              title="عرض جميع الكورسات"
+              className="flex items-center gap-2.5 min-w-0 text-right cursor-pointer group shrink"
+            >
+              <BrandLogo
+                customLogoUrl={systemSettings.logoUrl}
+                size="sm"
+                primaryColor="#1D4ED8"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h1 className="text-sm sm:text-base font-bold tracking-tight truncate group-hover:text-[#38BDF8] transition-colors">
+                    {formatDisplayLabel(activeCourse?.title) || 'منصة أقسام رعد'}
+                  </h1>
+                  {isVipActive && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-400 shrink-0">
+                      <Crown className="w-3 h-3" />
+                      <span>VIP</span>
+                    </span>
+                  )}
+                  {isCounterPaused && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#38BDF8] shrink-0">
+                      <Pause className="w-3 h-3" />
+                      <span>موقوف</span>
+                    </span>
+                  )}
+                </div>
+                <p className={`text-[11px] truncate ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                  {courseProgressStats.totalVideos > 0
+                    ? `أنجزت ${courseProgressStats.watchedVideos} من ${courseProgressStats.totalVideos} درس`
+                    : `${courseSections.length} أقسام تعليمية`}
+                </p>
+              </div>
+            </button>
+
+            {/* Compact Progress Meter (Desktop) */}
+            {courseProgressStats.totalVideos > 0 && (
+              <div className="hidden md:flex items-center gap-2.5 pr-4 mr-2 border-r border-[#1E3A5F]/60 shrink-0">
+                <div
+                  className={`w-28 lg:w-36 h-2 rounded-full overflow-hidden ${
+                    isDarkMode ? 'bg-[#070B14] border border-[#1E3A5F]' : 'bg-blue-100'
+                  }`}
+                  aria-label="نسبة إنجاز الدورة"
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.max(courseProgressStats.percent > 0 ? 4 : 0, courseProgressStats.percent)}%`,
+                      background: 'linear-gradient(90deg, #1D4ED8 0%, #38BDF8 100%)',
+                    }}
+                  />
+                </div>
+                <span
+                  className={`text-xs font-bold tabular-nums whitespace-nowrap ${
+                    isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'
+                  }`}
+                >
+                  {courseProgressStats.percent}%
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Right/End Cluster: Student Card + Quick Raad AI + Utility Controls */}
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Student Identity Card */}
+            <div
+              className={`hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl border ${
+                isDarkMode
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#F1F5F9]'
+                  : 'bg-[#F4F7FC] border-blue-200 text-slate-900'
+              }`}
+              title={`${currentUser.name} (${studentHandle})`}
+            >
+              {studentAvatarUrl ? (
+                <img
+                  src={studentAvatarUrl}
+                  alt={currentUser.name}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-lg object-cover shrink-0 border border-[#38BDF8]/30"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-lg bg-[#1D4ED8] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                  {(currentUser.name || 'ط').trim().charAt(0)}
+                </div>
+              )}
+              <div className="min-w-0 leading-tight max-w-[130px] lg:max-w-[165px]">
+                <div className="text-[11px] font-bold truncate">{currentUser.name}</div>
+                <div
+                  dir="ltr"
+                  className={`text-[10px] font-medium truncate text-right ${
+                    isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'
+                  }`}
+                >
+                  {studentHandle}
+                </div>
+              </div>
+            </div>
+
+            {/* Quick Raad AI Header Button */}
+            <button
+              type="button"
+              onClick={() => openRaadAiWidget()}
+              aria-label="فتح مساعد رعد AI"
+              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                isDarkMode
+                  ? 'bg-[#1D4ED8] border-[#38BDF8]/60 text-white hover:bg-[#1E40AF]'
+                  : 'bg-[#1D4ED8] border-[#1D4ED8] text-white hover:bg-[#1E40AF]'
+              }`}
+            >
+              <Bot className="w-4 h-4 shrink-0" />
+              <span>رعد AI</span>
+            </button>
+
+            <NotificationsBellButton
+              notifications={systemSettings.notifications}
+              studentId={currentUser?.id}
+              telegramId={currentUser?.telegramId}
+              studentEmail={currentUser?.email}
+              activeCourseId={resolvedCourseId}
+              enrolledCourseIds={currentUser?.enrolledCourseIds}
+              initialReadIds={currentUser?.readNotificationIds}
+              onMarkNotificationsRead={onMarkNotificationsRead}
+              isDarkMode={isDarkMode}
+              bgSurface={bgSurface}
+            />
+
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                isDarkMode
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] text-amber-300 hover:border-[#38BDF8]/60'
+                  : 'bg-[#F4F7FC] border-blue-200 text-slate-700 hover:border-[#1D4ED8]/50'
+              }`}
+              title={isDarkMode ? 'الوضع النهاري' : 'الوضع الليلي'}
+              aria-label={isDarkMode ? 'الوضع النهاري' : 'الوضع الليلي'}
+            >
+              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <StudentProfileDropdown
+              currentUser={currentUser}
+              onLogout={onLogout}
+              onNavigateToCourses={onBackToCourses}
+              onEditDisplayName={onEditDisplayName}
+              onEditAvatar={onEditAvatar}
+              currentThemeColor={currentThemeColor}
+              onSelectThemeColor={onSelectThemeColor || (() => {})}
+              customThemeHex={customThemeHex}
+              onSelectCustomThemeHex={onSelectCustomThemeHex}
+              borderRadiusStyle={borderRadiusStyle}
+              onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
+              backgroundTheme={backgroundTheme}
+              customBackgroundHex={customBackgroundHex}
+              attachmentsPlacement={resolvedPlacement}
+              onSelectAttachmentsPlacement={handleSelectPlacement}
+              isDarkMode={isDarkMode}
+            />
+          </div>
+        </div>
+
+        {/* Mobile Progress Bar */}
+        {courseProgressStats.totalVideos > 0 && (
+          <div className="md:hidden mt-2 flex items-center gap-2">
+            <div
+              className={`flex-1 h-1.5 rounded-full overflow-hidden ${
+                isDarkMode ? 'bg-[#070B14]' : 'bg-blue-100'
+              }`}
+            >
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${Math.max(courseProgressStats.percent > 0 ? 4 : 0, courseProgressStats.percent)}%`,
+                  background: 'linear-gradient(90deg, #1D4ED8 0%, #38BDF8 100%)',
+                }}
+              />
+            </div>
+            <span className={`text-[11px] font-bold tabular-nums shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+              {courseProgressStats.percent}%
+            </span>
+          </div>
+        )}
+      </header>
+
+      {/* ================= 2. COMPACT 4-BUTTON WORKSPACE TOOLBAR ================= */}
+      <div
+        className={`relative z-20 border-b px-3 sm:px-6 lg:px-8 py-2.5 ${
+          isDarkMode
+            ? 'bg-[#070B14] border-[#1E3A5F]/80'
+            : 'bg-[#F4F7FC] border-blue-100'
         }`}
       >
-        <div className="max-w-[1700px] mx-auto space-y-2">
-          {/* Unified One-Row Command Deck: المميزات | مجلداتي | إحصائياتي | تحديد موعد الاختبار (+ شهادتي) */}
-          <div
-            className={`grid grid-cols-1 sm:grid-cols-2 ${
-              currentUser.certificateIssued ? 'xl:grid-cols-5' : 'xl:grid-cols-4'
-            } gap-2 items-stretch`}
+        <div className="max-w-[1680px] mx-auto space-y-2">
+          <nav
+            aria-label="أدوات الدورة السريعة"
+            className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5"
           >
-            {/* المميزات */}
+            {/* 1. المميزات */}
             <button
               type="button"
               onClick={() => navigateTo('/features')}
-              style={
-                bgSurface
-                  ? {
-                      backgroundColor: bgSurface.menuItemBg,
-                      borderColor: 'rgba(217, 119, 6, 0.38)',
-                      color: bgSurface.textPrimary,
-                    }
-                  : {
-                      borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.32)' : 'rgba(245, 158, 11, 0.42)',
-                    }
-              }
-              className={`group flex items-center justify-between gap-2.5 px-3 py-2 min-h-[56px] rounded-xl border text-right transition cursor-pointer ${
-                bgSurface
-                  ? 'hover:opacity-95'
-                  : isDarkMode
-                  ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
-                  : 'bg-white text-slate-900 hover:bg-amber-50/40'
+              className={`h-11 sm:h-12 px-3.5 rounded-xl border text-right transition-colors cursor-pointer flex items-center justify-between gap-2 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                isDarkMode
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 hover:bg-[#142544] text-[#F1F5F9]'
+                  : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
               }`}
-              title="المميزات الإضافية"
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  data-preserve-colors="true"
-                  style={{
-                    background: 'linear-gradient(135deg, #d97706 0%, #f59e0b 100%)',
-                  }}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
-                >
-                  <Sparkles className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-[13px] font-black truncate">{t.featuresBtn}</div>
-                  <div
-                    className={`text-[10px] font-semibold truncate ${
-                      isDarkMode ? 'text-slate-400' : 'text-slate-500'
-                    }`}
-                  >
-                    كويزات رعد، تحدي الأصدقاء، والتشخيصي
-                  </div>
-                </div>
-              </div>
-              <ChevronLeft
-                className={`w-3.5 h-3.5 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
-                  isDarkMode ? 'text-amber-400/80' : 'text-amber-600'
-                }`}
-              />
+              <span className="flex items-center gap-2 min-w-0">
+                <Sparkles className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                <span className="text-xs sm:text-[13px] font-bold truncate">{t.featuresBtn}</span>
+              </span>
+              <ChevronLeft className={`w-3.5 h-3.5 shrink-0 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
             </button>
 
-            {/* مجلداتي */}
+            {/* 2. مجلداتي */}
             <button
               type="button"
               onClick={() => navigateTo('/folders')}
-              style={
-                bgSurface
-                  ? {
-                      backgroundColor: bgSurface.menuItemBg,
-                      borderColor: 'rgba(16, 185, 129, 0.36)',
-                      color: bgSurface.textPrimary,
-                    }
-                  : {
-                      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.32)' : 'rgba(16, 185, 129, 0.42)',
-                    }
-              }
-              className={`group flex items-center justify-between gap-2.5 px-3 py-2 min-h-[56px] rounded-xl border text-right transition cursor-pointer ${
-                bgSurface
-                  ? 'hover:opacity-95'
-                  : isDarkMode
-                  ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
-                  : 'bg-white text-slate-900 hover:bg-emerald-50/40'
+              className={`h-11 sm:h-12 px-3.5 rounded-xl border text-right transition-colors cursor-pointer flex items-center justify-between gap-2 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                isDarkMode
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 hover:bg-[#142544] text-[#F1F5F9]'
+                  : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
               }`}
-              title={t.foldersBtn}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  data-preserve-colors="true"
-                  style={{
-                    background: 'linear-gradient(135deg, #059669 0%, #0d9488 100%)',
-                  }}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
-                >
-                  <Folder className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-[13px] font-black truncate">{t.foldersBtn}</div>
-                  <div
-                    className={`text-[10px] font-semibold truncate ${
-                      isDarkMode ? 'text-slate-400' : 'text-slate-500'
-                    }`}
-                  >
-                    مجلد الأخطاء والمجلدات المخصصة
-                  </div>
-                </div>
-              </div>
-              <ChevronLeft
-                className={`w-3.5 h-3.5 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
-                  isDarkMode ? 'text-emerald-400/80' : 'text-emerald-600'
-                }`}
-              />
+              <span className="flex items-center gap-2 min-w-0">
+                <Folder className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                <span className="text-xs sm:text-[13px] font-bold truncate">{t.foldersBtn}</span>
+              </span>
+              <ChevronLeft className={`w-3.5 h-3.5 shrink-0 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
             </button>
 
-            {/* إحصائياتي */}
+            {/* 3. إحصائياتي */}
             <button
               type="button"
               onClick={() => navigateTo('/stats')}
-              style={
-                bgSurface
-                  ? {
-                      backgroundColor: bgSurface.menuItemBg,
-                      borderColor: 'rgba(59, 130, 246, 0.36)',
-                      color: bgSurface.textPrimary,
-                    }
-                  : {
-                      borderColor: isDarkMode ? 'rgba(59, 130, 246, 0.34)' : 'rgba(59, 130, 246, 0.42)',
-                    }
-              }
-              className={`group flex items-center justify-between gap-2.5 px-3 py-2 min-h-[56px] rounded-xl border text-right transition cursor-pointer ${
-                bgSurface
-                  ? 'hover:opacity-95'
-                  : isDarkMode
-                  ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
-                  : 'bg-white text-slate-900 hover:bg-blue-50/40'
+              className={`h-11 sm:h-12 px-3.5 rounded-xl border text-right transition-colors cursor-pointer flex items-center justify-between gap-2 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                isDarkMode
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 hover:bg-[#142544] text-[#F1F5F9]'
+                  : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
               }`}
-              title={t.statsBtn}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  data-preserve-colors="true"
-                  style={{
-                    background: 'linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)',
-                  }}
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
-                >
-                  <BarChart3 className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-[13px] font-black truncate">{t.statsBtn}</div>
-                  <div
-                    className={`text-[10px] font-semibold truncate ${
-                      isDarkMode ? 'text-slate-400' : 'text-slate-500'
-                    }`}
-                  >
-                    معدل الأداء وسجل الاختبارات
-                  </div>
-                </div>
-              </div>
-              <ChevronLeft
-                className={`w-3.5 h-3.5 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
-                  isDarkMode ? 'text-blue-400/80' : 'text-blue-600'
-                }`}
-              />
+              <span className="flex items-center gap-2 min-w-0">
+                <BarChart3 className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                <span className="text-xs sm:text-[13px] font-bold truncate">{t.statsBtn}</span>
+              </span>
+              <ChevronLeft className={`w-3.5 h-3.5 shrink-0 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
             </button>
 
-            {/* تحديد موعد الاختبار */}
+            {/* 4. تاريخ الاختبار */}
             <ExamCountdownCard
               studentId={currentUser.id}
               telegramId={currentUser.telegramId}
@@ -2394,142 +2420,57 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               remoteExamDate={currentUser.examCountdownDate}
               remoteExamStartDate={currentUser.examCountdownStartDate}
               isDarkMode={isDarkMode}
+              compactWorkspace
             />
+          </nav>
 
-            {currentUser.certificateIssued && (
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    sessionStorage.setItem(CERTIFICATE_ORIGIN_KEY, 'course');
-                  } catch {}
-                  navigateTo('/certificate');
-                }}
-                style={
-                  bgSurface
-                    ? {
-                        backgroundColor: bgSurface.menuItemBg,
-                        borderColor: 'rgba(217, 119, 6, 0.42)',
-                        color: bgSurface.textPrimary,
-                      }
-                    : {
-                        borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.4)' : 'rgba(245, 158, 11, 0.48)',
-                      }
-                }
-                className={`group flex items-center justify-between gap-2.5 px-3 py-2 min-h-[56px] rounded-xl border text-right transition cursor-pointer ${
-                  bgSurface
-                    ? 'hover:opacity-95'
-                    : isDarkMode
-                    ? 'bg-[#101829] text-slate-100 hover:bg-[#141f36]'
-                    : 'bg-white text-slate-900 hover:bg-amber-50/40'
-                }`}
-                title="عرض وطباعة شهادتي المعتمدة"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    data-preserve-colors="true"
-                    style={{
-                      background: 'linear-gradient(135deg, #b45309 0%, #eab308 100%)',
-                    }}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-white shrink-0"
-                  >
-                    <Award className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs sm:text-[13px] font-black truncate">شهادتي</div>
-                    <div
-                      className={`text-[10px] font-semibold truncate ${
-                        isDarkMode ? 'text-slate-400' : 'text-slate-500'
-                      }`}
-                    >
-                      عرض وطباعة الشهادة
-                    </div>
-                  </div>
-                </div>
-                <ChevronLeft
-                  className={`w-3.5 h-3.5 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
-                    isDarkMode ? 'text-amber-400/80' : 'text-amber-600'
-                  }`}
-                />
-              </button>
-            )}
-          </div>
-
-          {/* Inline Compact Subscription Meter (rendered ONLY when active — zero empty placeholder row) */}
-          {(isVipActive || currentUser.isUnlimited || isCounterPaused || (totalDays > 0 && currentUser.subscriptionEndDate)) && (
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <div
-                style={
-                  bgSurface
-                    ? {
-                        backgroundColor: bgSurface.menuItemBg,
-                        borderColor: bgSurface.menuBorder,
-                        color: bgSurface.textPrimary,
-                      }
-                    : undefined
-                }
-                className={`inline-flex items-center gap-2 px-3 py-1 rounded-xl border text-[11px] font-bold ${
-                  bgSurface
-                    ? ''
-                    : isVipActive
-                    ? isDarkMode
-                      ? 'bg-[#101829] border-amber-500/35 text-amber-200'
-                      : 'bg-white border-amber-300 text-amber-900'
-                    : isCounterPaused
-                    ? isDarkMode
-                      ? 'bg-[#101829] border-purple-500/35 text-purple-200'
-                      : 'bg-white border-purple-300 text-purple-900'
-                    : isDarkMode
-                    ? 'bg-[#101829] border-slate-800 text-slate-200'
-                    : 'bg-white border-slate-200 text-slate-800'
-                }`}
-              >
+          {/* Subtle Inline Subscription Status (clean text metadata, zero clutter) */}
+          {(isVipActive || currentUser.isUnlimited || isCounterPaused || (totalDays > 0 && currentUser.subscriptionEndDate) || currentUser.certificateIssued) && (
+            <div className={`flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] font-semibold tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+              <div className="flex items-center gap-2 flex-wrap">
                 {isVipActive ? (
-                  <>
-                    <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span className="inline-flex items-center gap-1 text-amber-400">
+                    <Crown className="w-3.5 h-3.5" />
                     <span>عضوية VIP دائمة</span>
-                  </>
+                  </span>
                 ) : currentUser.isUnlimited ? (
-                  <>
-                    <InfinityIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <InfinityIcon className="w-3.5 h-3.5" />
                     <span>اشتراك مفتوح دائم</span>
-                  </>
+                  </span>
                 ) : isCounterPaused ? (
-                  <>
-                    <Pause className="w-3.5 h-3.5 text-purple-500 shrink-0" />
-                    <span className="tabular-nums">موقوف مؤقتاً ({daysLeft} يوم)</span>
-                  </>
+                  <span className="inline-flex items-center gap-1 text-[#38BDF8]">
+                    <Pause className="w-3.5 h-3.5" />
+                    <span>موقوف مؤقتاً ({daysLeft} يوم)</span>
+                  </span>
                 ) : (
-                  <div className="flex items-center gap-2 tabular-nums flex-wrap">
-                    <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span className="inline-flex items-center gap-2">
                     <span>متبقي {daysLeft} يوم</span>
-                    <div
-                      data-progress-track="true"
-                      className={`w-20 sm:w-24 h-1.5 rounded-full overflow-hidden ${
-                        isDarkMode ? 'bg-slate-800' : 'bg-slate-200'
-                      }`}
-                    >
-                      <div
-                        data-progress-fill="true"
-                        data-preserve-colors="true"
-                        className={`h-full rounded-full ${
-                          progressPercentage < 35
-                            ? 'bg-blue-500'
-                            : progressPercentage < 65
-                            ? 'bg-indigo-500'
-                            : progressPercentage < 85
-                            ? 'bg-amber-500'
-                            : 'bg-rose-500'
-                        }`}
-                        style={{ width: `${Math.min(100, Math.max(8, progressPercentage))}%` }}
-                      />
-                    </div>
-                    <span className={`text-[10px] hidden sm:inline ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                      ({formattedEndDate})
-                    </span>
-                  </div>
+                    {formattedEndDate && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>ينتهي في {formattedEndDate}</span>
+                      </>
+                    )}
+                  </span>
                 )}
               </div>
+
+              {currentUser.certificateIssued && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      sessionStorage.setItem(CERTIFICATE_ORIGIN_KEY, 'course');
+                    } catch {}
+                    navigateTo('/certificate');
+                  }}
+                  className="inline-flex items-center gap-1 text-amber-400 hover:underline font-bold cursor-pointer"
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  <span>عرض شهادتي المعتمدة</span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -2757,879 +2698,194 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           </div>
         </main>
       ) : (
-        <>
-          {/* Bounded Scrollable Sections Container */}
-          <div
-            data-bg-surface={bgSurface?.tone}
-            style={
-              bgSurface
-                ? {
-                    backgroundColor: bgSurface.barBg,
-                    borderColor: bgSurface.barBorder,
-                    color: bgSurface.textPrimary,
-                  }
-                : undefined
-            }
-            className={`relative z-20 px-3 sm:px-6 lg:px-8 py-2 border-b ${
-              bgSurface
-                ? ''
-                : isDarkMode
-                ? 'border-slate-800/80 bg-[#080c14]/75'
-                : 'border-slate-200 bg-white/85'
-            }`}
-          >
-            <div className="max-w-[1700px] mx-auto">
+        <main
+          data-portal-main="true"
+          className="relative z-10 flex-1 px-3 sm:px-6 lg:px-8 py-4 sm:py-5 max-w-[1680px] mx-auto w-full"
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
+            {/* ================= SIDEBAR (RIGHT IN RTL): SECTIONS & RESOURCES ================= */}
+            <aside className="lg:col-span-4 xl:col-span-3 lg:sticky lg:top-[78px] space-y-3">
               <div
-                style={
-                  bgSurface
-                    ? {
-                        backgroundColor: bgSurface.menuBg,
-                        borderColor: bgSurface.menuBorder,
-                        color: bgSurface.textPrimary,
-                      }
-                    : undefined
-                }
-                className={`rounded-2xl border p-2.5 sm:p-3 ${
-                  bgSurface
-                    ? ''
-                    : isDarkMode
-                    ? 'bg-[#0b1220]/90 border-slate-800/90'
-                    : 'bg-slate-50/95 border-slate-200/90'
+                className={`rounded-2xl border overflow-hidden ${
+                  isDarkMode
+                    ? 'bg-[#0F1B33] border-[#1E3A5F]'
+                    : 'bg-white border-blue-200'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-500/15 px-1">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      data-preserve-colors="true"
-                      style={{ backgroundColor: activeTheme?.primary || '#2563eb' }}
-                      className="w-6 h-6 rounded-lg flex items-center justify-center text-white shrink-0"
-                    >
-                      <Layers className="w-3.5 h-3.5" />
-                    </span>
-                    <span className={`text-xs sm:text-sm font-black ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
-                      {t.sectionsHeader}
-                    </span>
-                    <span
-                      className={`text-[10px] font-black tabular-nums px-2 py-0.5 rounded-full ${
-                        isDarkMode
-                          ? 'bg-slate-800 text-slate-300'
-                          : 'bg-white text-slate-700 border border-slate-200'
-                      }`}
-                    >
-                      {courseSections.length}
-                    </span>
-                    {selectedSectionObj && (
-                      <span className={`text-[11px] font-bold truncate max-w-[200px] sm:max-w-[360px] ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                        — {selectedSectionObj.title}
-                      </span>
-                    )}
-                  </div>
-                  {courseSections.length > 6 && (
-                    <span className={`text-[10px] font-bold flex items-center gap-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                      <ChevronDown className="w-3 h-3 shrink-0" />
-                      <span>مرّر لعرض باقي الأقسام</span>
-                    </span>
-                  )}
-                </div>
-
+                {/* Segmented Toggle: الأقسام | المصادر */}
                 <div
-                  className="raad-sections-scroll overflow-y-auto overscroll-contain touch-pan-y max-h-[172px] sm:max-h-[188px] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pl-1"
-                  aria-label={t.sectionsHeader}
-                >
-                  {courseSections.map((sec, sIdx) => (
-                    <MemoSectionButton
-                      key={sec.id}
-                      sec={sec}
-                      idx={sIdx}
-                      isSecActive={effectiveSectionId === sec.id}
-                      isDarkMode={isDarkMode}
-                      bgSurface={bgSurface}
-                      primaryColor={activeTheme?.primary}
-                      accentColor={activeTheme?.accent}
-                      onSelect={handleSelectSection}
-                    />
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* ================= MAIN ARCHITECTURAL LEARNING WORKSPACE ================= */}
-          <main
-            data-portal-main="true"
-            className="relative z-10 flex-1 px-3 sm:px-6 lg:px-8 pt-3 pb-6 max-w-[1700px] mx-auto w-full space-y-3"
-          >
-            {/* ================= REDESIGNED RESOURCE ("المصدر") ARCHITECTURAL SELECTOR ================= */}
-            <section
-              data-bg-surface={bgSurface?.tone}
-              style={
-                bgSurface
-                  ? {
-                      backgroundColor: bgSurface.menuBg,
-                      borderColor: bgSurface.menuBorder,
-                      color: bgSurface.textPrimary,
-                    }
-                  : undefined
-              }
-              className={`rounded-2xl border p-2.5 sm:p-3 ${
-                bgSurface
-                  ? ''
-                  : isDarkMode
-                  ? 'bg-[#0b1220]/90 border-slate-800/90'
-                  : 'bg-slate-50/90 border-slate-200'
-              }`}
-              aria-label={t.resourcesHeader}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-500/15 px-1">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    data-preserve-colors="true"
-                    style={{
-                      backgroundColor:
-                        (selectedResourceObj &&
-                          getResourceVisualStyle(selectedResourceObj, { isSelected: true, isDarkMode }).accentColor) ||
-                        activeTheme?.primary ||
-                        '#2563eb',
-                    }}
-                    className="w-6 h-6 rounded-lg flex items-center justify-center text-white shrink-0"
-                  >
-                    <Folder className="w-3.5 h-3.5" />
-                  </span>
-                  <span className={`text-xs sm:text-sm font-black ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
-                    {t.resourcesHeader}
-                  </span>
-                  <span
-                    className={`text-[10px] font-black tabular-nums px-2 py-0.5 rounded-full ${
-                      isDarkMode
-                        ? 'bg-slate-800 text-slate-300'
-                        : 'bg-white text-slate-700 border border-slate-200'
-                    }`}
-                  >
-                    {currentSectionResources.length}
-                  </span>
-                  {selectedResourceObj && (
-                    <span className={`text-[11px] font-bold truncate max-w-[200px] sm:max-w-[340px] ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                      — {selectedResourceObj.title}
-                    </span>
-                  )}
-                </div>
-
-                {selectedResourceObj && (
-                  <span className={`text-[11px] font-extrabold tabular-nums shrink-0 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                    {resourceVideos.length} فيديو · {resourceExams.length} اختبار · {resourceFiles.length} ملف
-                  </span>
-                )}
-              </div>
-
-              {currentSectionResources.length === 0 ? (
-                <div className={`px-2 py-2 text-xs font-bold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                  لا توجد مصادر في هذا القسم بعد
-                </div>
-              ) : (
-                <div className="flex items-stretch gap-2 overflow-x-auto pb-0.5">
-                  {currentSectionResources.map((res, rIdx) => {
-                    const stats = resourceStatsMap.get(res.id);
-                    return (
-                      <MemoResourceRow
-                        key={res.id}
-                        res={res}
-                        idx={rIdx}
-                        isSelected={effectiveResourceId === res.id}
-                        isDarkMode={isDarkMode}
-                        bgSurface={bgSurface}
-                        primaryColor={activeTheme?.primary}
-                        accentColor={activeTheme?.accent}
-                        videoCount={stats?.videos || 0}
-                        examCount={stats?.exams || 0}
-                        fileCount={stats?.files || 0}
-                        onSelect={handleSelectResource}
-                      />
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
-              {/* ================= RIGHT SIDE: SINGLE-PANEL ARCHITECTURAL CURRICULUM NAVIGATOR ================= */}
-              <aside className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20">
-                <div
-                  data-bg-surface={bgSurface?.tone}
-                  style={
-                    bgSurface
-                      ? {
-                          backgroundColor: bgSurface.menuBg,
-                          borderColor: bgSurface.menuBorder,
-                          color: bgSurface.textPrimary,
-                          backdropFilter: 'blur(14px)',
-                        }
-                      : undefined
-                  }
-                  className={`rounded-2xl border overflow-hidden divide-y ${
-                    bgSurface
-                      ? 'divide-white/10'
-                      : isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 divide-slate-800/80'
-                      : 'bg-white border-slate-200 shadow-sm divide-slate-200'
+                  className={`p-2 border-b ${
+                    isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]' : 'border-blue-100 bg-[#F4F7FC]'
                   }`}
                 >
-                  {/* 1. Compact Intro Lesson Spotlight (if enabled) */}
-                  {effectiveIntroLesson.isActive !== false && (
-                    <div
-                      className={`p-3.5 flex items-center justify-between gap-2.5 ${
-                        isShowingIntroOnLeft
-                          ? 'bg-amber-500/12'
+                  <div
+                    role="tablist"
+                    aria-label="تصفح الأقسام والمصادر"
+                    className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${
+                      isDarkMode ? 'bg-[#070B14]' : 'bg-white border border-blue-100'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sidebarMode === 'sections'}
+                      onClick={() => setSidebarMode('sections')}
+                      className={`h-9 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        sidebarMode === 'sections'
+                          ? 'bg-[#1D4ED8] text-white'
                           : isDarkMode
-                          ? 'bg-[#0b1120]/50'
-                          : 'bg-amber-50/50'
+                          ? 'text-[#94A3B8] hover:text-white'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div
-                          data-preserve-colors="true"
-                          className="w-8 h-8 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 shrink-0"
-                        >
-                          <Film className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <span className="text-[10px] font-bold text-amber-500 block leading-none mb-1">
-                            الحصة التعريفية
-                          </span>
-                          <h3 className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                            {effectiveIntroLesson.title || 'شرح وتوجيهات المنصة'}
-                          </h3>
-                        </div>
-                      </div>
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span>الأقسام</span>
+                      <span className="tabular-nums opacity-85">({courseSections.length})</span>
+                    </button>
 
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sidebarMode === 'resources'}
+                      onClick={() => setSidebarMode('resources')}
+                      className={`h-9 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        sidebarMode === 'resources'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : isDarkMode
+                          ? 'text-[#94A3B8] hover:text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Folder className="w-3.5 h-3.5 shrink-0" />
+                      <span>المصادر</span>
+                      <span className="tabular-nums opacity-85">({currentSectionResources.length})</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Active Section Breadcrumb inside Sidebar */}
+                {selectedSectionObj && (
+                  <div
+                    className={`px-3.5 py-2 border-b text-[11px] font-semibold flex items-center justify-between gap-2 ${
+                      isDarkMode
+                        ? 'border-[#1E3A5F]/70 text-[#94A3B8] bg-[#0B1220]/60'
+                        : 'border-blue-100 text-slate-600 bg-blue-50/40'
+                    }`}
+                  >
+                    <span className="truncate">
+                      {sidebarMode === 'sections'
+                        ? `القسم النشط: ${formatDisplayLabel(selectedSectionObj.title)}`
+                        : formatDisplayLabel(selectedSectionObj.title)}
+                    </span>
+                    {sidebarMode === 'resources' && (
                       <button
                         type="button"
-                        onClick={() => {
-                          pauseAllVideos();
-                          setLeftStageAttachment(null);
-                          setIsShowingIntroOnLeft(true);
-                          const leftEl = document.getElementById('left-video-player-container');
-                          if (leftEl) {
-                            leftEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                          }
-                        }}
-                        data-preserve-colors="true"
-                        className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg font-bold text-[11px] bg-amber-500 hover:bg-amber-400 text-slate-950 transition cursor-pointer shrink-0"
-                      >
-                        <Play className="w-3 h-3 fill-current" />
-                        <span>{isShowingIntroOnLeft ? t.showingOnLeftBtn : t.watchIntroBtn}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* 2. Resource Content Tabs & Items */}
-                  {effectiveResourceId && (
-                    <div className="p-4 space-y-3.5">
-
-                      <div className="grid grid-cols-3 gap-2 sm:gap-2.5" role="tablist" aria-label="أقسام المحتوى">
-                        {/* Videos Rectangular Card */}
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={activeTab === 'videos'}
-                          onClick={() => {
-                            pauseAllVideos();
-                            setActiveTab('videos');
-                          }}
-                          data-active-menu-item={activeTab === 'videos' ? 'true' : undefined}
-                          data-preserve-colors={activeTab === 'videos' ? 'true' : undefined}
-                          className={`min-h-[76px] p-2.5 sm:p-3 rounded-2xl border flex flex-col justify-between gap-2 text-right transition-all duration-200 cursor-pointer relative overflow-hidden active:scale-[0.98] hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                            activeTab === 'videos'
-                              ? 'bg-gradient-to-br from-blue-600 via-indigo-600 to-blue-700 border-blue-400/70 text-white shadow-lg shadow-blue-600/25'
-                              : bgSurface
-                              ? 'hover:opacity-95'
-                              : isDarkMode
-                              ? 'bg-[#0b1120]/90 border-slate-800/90 hover:border-blue-500/45 text-slate-200'
-                              : 'bg-white border-slate-200 hover:border-blue-300 text-slate-900 shadow-xs'
-                          }`}
-                          style={
-                            activeTab !== 'videos' && bgSurface
-                              ? {
-                                  backgroundColor: bgSurface.menuItemBg,
-                                  borderColor: bgSurface.menuBorder,
-                                  color: bgSurface.textPrimary,
-                                }
-                              : undefined
-                          }
-                        >
-                          <div className="flex items-center justify-between gap-1.5 w-full">
-                            <span
-                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-transform ${
-                                activeTab === 'videos'
-                                  ? 'bg-white/20 text-white'
-                                  : isDarkMode
-                                  ? 'bg-blue-500/15 text-blue-400'
-                                  : 'bg-blue-50 text-blue-600'
-                              }`}
-                            >
-                              <PlayCircle className="w-4 h-4" />
-                            </span>
-                            <span
-                              className={`text-base sm:text-lg font-black tabular-nums leading-none ${
-                                activeTab === 'videos'
-                                  ? 'text-white'
-                                  : isDarkMode
-                                  ? 'text-blue-300'
-                                  : 'text-blue-700'
-                              }`}
-                            >
-                              {resourceVideos.length}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-1 w-full">
-                            <span className="text-[11px] sm:text-xs font-extrabold truncate whitespace-nowrap">
-                              {t.videosTab}
-                            </span>
-                            {activeTab === 'videos' && (
-                              <span className="h-1 w-3.5 rounded-full bg-white/85 shrink-0" aria-hidden="true" />
-                            )}
-                          </div>
-                        </button>
-
-                        {/* Exams Rectangular Card */}
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={activeTab === 'exams'}
-                          onClick={() => {
-                            pauseAllVideos();
-                            setActiveTab('exams');
-                          }}
-                          data-active-menu-item={activeTab === 'exams' ? 'true' : undefined}
-                          data-preserve-colors={activeTab === 'exams' ? 'true' : undefined}
-                          className={`min-h-[76px] p-2.5 sm:p-3 rounded-2xl border flex flex-col justify-between gap-2 text-right transition-all duration-200 cursor-pointer relative overflow-hidden active:scale-[0.98] hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
-                            activeTab === 'exams'
-                              ? 'bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 border-amber-300/70 text-white shadow-lg shadow-amber-500/25'
-                              : bgSurface
-                              ? 'hover:opacity-95'
-                              : isDarkMode
-                              ? 'bg-[#0b1120]/90 border-slate-800/90 hover:border-amber-500/45 text-slate-200'
-                              : 'bg-white border-slate-200 hover:border-amber-300 text-slate-900 shadow-xs'
-                          }`}
-                          style={
-                            activeTab !== 'exams' && bgSurface
-                              ? {
-                                  backgroundColor: bgSurface.menuItemBg,
-                                  borderColor: bgSurface.menuBorder,
-                                  color: bgSurface.textPrimary,
-                                }
-                              : undefined
-                          }
-                        >
-                          <div className="flex items-center justify-between gap-1.5 w-full">
-                            <span
-                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-transform ${
-                                activeTab === 'exams'
-                                  ? 'bg-white/20 text-white'
-                                  : isDarkMode
-                                  ? 'bg-amber-500/15 text-amber-400'
-                                  : 'bg-amber-50 text-amber-600'
-                              }`}
-                            >
-                              <Award className="w-4 h-4" />
-                            </span>
-                            <span
-                              className={`text-base sm:text-lg font-black tabular-nums leading-none ${
-                                activeTab === 'exams'
-                                  ? 'text-white'
-                                  : isDarkMode
-                                  ? 'text-amber-300'
-                                  : 'text-amber-700'
-                              }`}
-                            >
-                              {resourceExams.length}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-1 w-full">
-                            <span className="text-[11px] sm:text-xs font-extrabold truncate whitespace-nowrap">
-                              {t.examsTab}
-                            </span>
-                            {activeTab === 'exams' && (
-                              <span className="h-1 w-3.5 rounded-full bg-white/85 shrink-0" aria-hidden="true" />
-                            )}
-                          </div>
-                        </button>
-
-                        {/* Files Rectangular Card */}
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={activeTab === 'files'}
-                          onClick={() => {
-                            pauseAllVideos();
-                            setActiveTab('files');
-                          }}
-                          data-active-menu-item={activeTab === 'files' ? 'true' : undefined}
-                          data-preserve-colors={activeTab === 'files' ? 'true' : undefined}
-                          className={`min-h-[76px] p-2.5 sm:p-3 rounded-2xl border flex flex-col justify-between gap-2 text-right transition-all duration-200 cursor-pointer relative overflow-hidden active:scale-[0.98] hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
-                            activeTab === 'files'
-                              ? 'bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 border-emerald-400/70 text-white shadow-lg shadow-emerald-600/25'
-                              : bgSurface
-                              ? 'hover:opacity-95'
-                              : isDarkMode
-                              ? 'bg-[#0b1120]/90 border-slate-800/90 hover:border-emerald-500/45 text-slate-200'
-                              : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-900 shadow-xs'
-                          }`}
-                          style={
-                            activeTab !== 'files' && bgSurface
-                              ? {
-                                  backgroundColor: bgSurface.menuItemBg,
-                                  borderColor: bgSurface.menuBorder,
-                                  color: bgSurface.textPrimary,
-                                }
-                              : undefined
-                          }
-                        >
-                          <div className="flex items-center justify-between gap-1.5 w-full">
-                            <span
-                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-transform ${
-                                activeTab === 'files'
-                                  ? 'bg-white/20 text-white'
-                                  : isDarkMode
-                                  ? 'bg-emerald-500/15 text-emerald-400'
-                                  : 'bg-emerald-50 text-emerald-600'
-                              }`}
-                            >
-                              <FileText className="w-4 h-4" />
-                            </span>
-                            <span
-                              className={`text-base sm:text-lg font-black tabular-nums leading-none ${
-                                activeTab === 'files'
-                                  ? 'text-white'
-                                  : isDarkMode
-                                  ? 'text-emerald-300'
-                                  : 'text-emerald-700'
-                              }`}
-                            >
-                              {resourceFiles.length}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-1 w-full">
-                            <span className="text-[11px] sm:text-xs font-extrabold truncate whitespace-nowrap">
-                              {t.filesTab}
-                            </span>
-                            {activeTab === 'files' && (
-                              <span className="h-1 w-3.5 rounded-full bg-white/85 shrink-0" aria-hidden="true" />
-                            )}
-                          </div>
-                        </button>
-                      </div>
-
-                      {/* Organized & Bounded Curriculum Panel */}
-                      <div
-                        style={
-                          bgSurface
-                            ? {
-                                backgroundColor: bgSurface.menuItemBg,
-                                borderColor: bgSurface.menuBorder,
-                              }
-                            : undefined
-                        }
-                        className={`rounded-2xl border overflow-hidden ${
-                          bgSurface
-                            ? ''
-                            : isDarkMode
-                            ? 'bg-[#080e1a]/75 border-slate-800/90'
-                            : 'bg-slate-50/75 border-slate-200/90'
+                        onClick={() => setSidebarMode('sections')}
+                        className={`text-[11px] font-bold shrink-0 cursor-pointer hover:underline ${
+                          isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'
                         }`}
                       >
-                        {/* Panel Header Bar + Counter + Optional Quick Search */}
-                        <div
-                          className={`px-3 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 ${
-                            isDarkMode ? 'border-slate-800/80 bg-[#0b1220]/70' : 'border-slate-200/80 bg-white/80'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                                activeTab === 'videos'
-                                  ? 'bg-blue-500/15 text-blue-500'
-                                  : activeTab === 'exams'
-                                  ? 'bg-amber-500/15 text-amber-500'
-                                  : 'bg-emerald-500/15 text-emerald-500'
-                              }`}
-                            >
-                              {activeTab === 'videos' ? (
-                                <PlayCircle className="w-3.5 h-3.5" />
-                              ) : activeTab === 'exams' ? (
-                                <Award className="w-3.5 h-3.5" />
-                              ) : (
-                                <FileText className="w-3.5 h-3.5" />
-                              )}
-                            </span>
-                            <span className={`text-xs font-black truncate ${isDarkMode ? 'text-slate-100' : 'text-slate-900'}`}>
-                              {activeTab === 'videos'
-                                ? t.videosTab
-                                : activeTab === 'exams'
-                                ? t.examsTab
-                                : t.filesTab}
-                            </span>
-                            <span
-                              className={`text-[10px] font-black px-2 py-0.5 rounded-full tabular-nums ${
-                                activeTab === 'videos'
-                                  ? isDarkMode
-                                    ? 'bg-blue-500/15 text-blue-300'
-                                    : 'bg-blue-50 text-blue-700'
-                                  : activeTab === 'exams'
-                                  ? isDarkMode
-                                    ? 'bg-amber-500/15 text-amber-300'
-                                    : 'bg-amber-50 text-amber-700'
-                                  : isDarkMode
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : 'bg-emerald-50 text-emerald-700'
-                              }`}
-                            >
-                              {activeTab === 'videos'
-                                ? resourceVideos.length
-                                : activeTab === 'exams'
-                                ? resourceExams.length
-                                : resourceFiles.length}
-                            </span>
-                          </div>
+                        تغيير
+                      </button>
+                    )}
+                  </div>
+                )}
 
-                          {activeTab === 'videos' && resourceVideos.length > 0 && (
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-lg tabular-nums ${
-                                isDarkMode
-                                  ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
-                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              }`}
-                            >
-                              تمت مشاهدة {watchedResourceVideosCount} / {resourceVideos.length}
-                            </span>
-                          )}
-                        </div>
-
-                        {((activeTab === 'videos' && resourceVideos.length > 5) ||
-                          (activeTab === 'exams' && resourceExams.length > 5) ||
-                          (activeTab === 'files' && resourceFiles.length > 5)) && (
-                          <div className={`px-2.5 pt-2.5 pb-1`}>
-                            <div
-                              className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs ${
-                                isDarkMode
-                                  ? 'bg-[#090f1c] border-slate-800 text-slate-200 focus-within:border-blue-500/60'
-                                  : 'bg-white border-slate-200 text-slate-800 focus-within:border-blue-500'
-                              }`}
-                            >
-                              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                              <input
-                                type="text"
-                                value={curriculumSearchQuery}
-                                onChange={(e) => setCurriculumSearchQuery(e.target.value)}
-                                placeholder="بحث سريع في هذه القائمة..."
-                                className="w-full bg-transparent outline-none text-xs font-semibold placeholder:text-slate-400"
-                              />
-                              {curriculumSearchQuery && (
-                                <button
-                                  type="button"
-                                  onClick={() => setCurriculumSearchQuery('')}
-                                  className="text-slate-400 hover:text-slate-200 cursor-pointer"
-                                  aria-label="مسح البحث"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="p-2.5 max-h-[420px] sm:max-h-[470px] overflow-y-auto overscroll-contain touch-pan-y space-y-2">
-                          {activeTab === 'videos' && (
-                            <div className="space-y-1.5">
-                              {resourceVideos.length === 0 ? (
-                                <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noVideosMsg}</div>
-                              ) : filteredResourceVideos.length === 0 ? (
-                                <div className="py-6 text-center text-xs text-slate-500 font-bold">
-                                  لا توجد فيديوهات مطابقة لبحثك
-                                </div>
-                              ) : (
-                                filteredResourceVideos.map((v, vIdx) => {
-                                  const isCurrentVideo = activeVideo?.id === v.id;
-                                  const showInsideButtonTree =
-                                    resolvedPlacement === 'inside_button' &&
-                                    isCurrentVideo &&
-                                    (linkedExams.length > 0 || linkedFiles.length > 0);
-                                  return (
-                                    <div key={v.id} className="space-y-1.5">
-                                      <MemoVideoRow
-                                        video={v}
-                                        idx={vIdx}
-                                        isWatched={optimisticWatchedVideoSet.has(v.id)}
-                                        isCurrent={isCurrentVideo}
-                                        isDarkMode={isDarkMode}
-                                        bgSurface={bgSurface}
-                                        primaryColor={activeTheme?.primary}
-                                        accentColor={activeTheme?.accent}
-                                        onSelect={handleSelectVideo}
-                                      />
-
-                                      {/* INSIDE-BUTTON MODE: Shows "الاختبار" then below it "الملف" under video name with "طي / نزول" toggle */}
-                                      {showInsideButtonTree && (
-                                        <div
-                                          className={`mr-3 pr-3 border-r-2 space-y-2 py-1 ${
-                                            isDarkMode ? 'border-slate-700' : 'border-slate-300'
-                                          }`}
-                                        >
-                                          {/* Collapse / Expand Toggle ("طي / نزول") — Strictly visible ONLY in inside_button mode */}
-                                          <button
-                                            type="button"
-                                            onClick={() => setIsVideoAttachmentsExpanded((prev) => !prev)}
-                                            className={`w-full px-3 py-1.5 rounded-xl border text-[11px] font-black flex items-center justify-between gap-2 transition cursor-pointer ${
-                                              isDarkMode
-                                                ? 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:border-slate-500'
-                                                : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/70'
-                                            }`}
-                                          >
-                                            <span className="inline-flex items-center gap-1.5">
-                                              <Layers className="w-3.5 h-3.5 text-amber-500" />
-                                              <span>
-                                                {isVideoAttachmentsExpanded
-                                                  ? 'طي الملحقات'
-                                                  : 'نزول الملحقات'}
-                                              </span>
-                                              <span className="text-[10px] opacity-75 tabular-nums">
-                                                ({linkedExams.length + linkedFiles.length})
-                                              </span>
-                                            </span>
-                                            {isVideoAttachmentsExpanded ? (
-                                              <ChevronUp className="w-3.5 h-3.5 shrink-0" />
-                                            ) : (
-                                              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                                            )}
-                                          </button>
-
-                                          {isVideoAttachmentsExpanded && (
-                                            <div className="space-y-1.5">
-                                              {/* 1. "الاختبار" rows first */}
-                                              {linkedExams.map((linkedEx) => {
-                                                const isSelectedInLeft =
-                                                  leftStageAttachment?.kind === 'exam' &&
-                                                  leftStageAttachment.item.id === linkedEx.id;
-                                                return (
-                                                  <button
-                                                    key={linkedEx.id}
-                                                    type="button"
-                                                    onClick={() => {
-                                                      pauseAllVideos();
-                                                      setIsShowingIntroOnLeft(false);
-                                                      const latestLinkedEx =
-                                                        contentItems.find((i) => i.id === linkedEx.id) || linkedEx;
-                                                      if (Array.isArray(latestLinkedEx.questions) && latestLinkedEx.questions.length > 0) {
-                                                        void prewarmExamImagePacks(latestLinkedEx.questions);
-                                                      }
-                                                      setLeftStageAttachment({ kind: 'exam', item: latestLinkedEx });
-                                                      const el = document.getElementById('left-video-player-container');
-                                                      if (el && window.innerWidth < 1024) {
-                                                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                                      }
-                                                    }}
-                                                    className={`w-full px-3 py-2.5 rounded-xl border text-right flex items-center justify-between gap-2 transition cursor-pointer ${
-                                                      isSelectedInLeft
-                                                        ? isDarkMode
-                                                          ? 'bg-amber-500/20 border-amber-400 text-amber-200 ring-1 ring-amber-400/40'
-                                                          : 'bg-amber-50 border-amber-500 text-amber-950 ring-1 ring-amber-500/30'
-                                                        : isDarkMode
-                                                        ? 'bg-[#0b1120]/90 border-slate-800 hover:border-amber-500/50 text-slate-200'
-                                                        : 'bg-white border-slate-200 hover:border-amber-400 text-slate-900 shadow-2xs'
-                                                    }`}
-                                                  >
-                                                    <div className="flex items-center gap-2 min-w-0">
-                                                      <span className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-500 flex items-center justify-center shrink-0">
-                                                        <Award className="w-3.5 h-3.5" />
-                                                      </span>
-                                                      <div className="min-w-0">
-                                                        <span className="text-[10px] font-black text-amber-500 block leading-none mb-0.5">
-                                                          الاختبار
-                                                        </span>
-                                                        <span className="text-xs font-extrabold truncate block">
-                                                          {linkedEx.title}
-                                                        </span>
-                                                      </div>
-                                                    </div>
-                                                    <ChevronLeft className="w-4 h-4 shrink-0 text-amber-500" />
-                                                  </button>
-                                                );
-                                              })}
-
-                                              {/* 2. Directly below "الاختبار": "الملف" rows */}
-                                              {linkedFiles.map((linkedFl) => {
-                                                const isSelectedInLeft =
-                                                  leftStageAttachment?.kind === 'file' &&
-                                                  leftStageAttachment.item.id === linkedFl.id;
-                                                return (
-                                                  <button
-                                                    key={linkedFl.id}
-                                                    type="button"
-                                                    onClick={() => {
-                                                      pauseAllVideos();
-                                                      setIsShowingIntroOnLeft(false);
-                                                      setLeftStageAttachment({ kind: 'file', item: linkedFl });
-                                                      const el = document.getElementById('left-video-player-container');
-                                                      if (el && window.innerWidth < 1024) {
-                                                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                                      }
-                                                    }}
-                                                    className={`w-full px-3 py-2.5 rounded-xl border text-right flex items-center justify-between gap-2 transition cursor-pointer ${
-                                                      isSelectedInLeft
-                                                        ? isDarkMode
-                                                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 ring-1 ring-emerald-400/40'
-                                                          : 'bg-emerald-50 border-emerald-500 text-emerald-950 ring-1 ring-emerald-500/30'
-                                                        : isDarkMode
-                                                        ? 'bg-[#0b1120]/90 border-slate-800 hover:border-emerald-500/50 text-slate-200'
-                                                        : 'bg-white border-slate-200 hover:border-emerald-400 text-slate-900 shadow-2xs'
-                                                    }`}
-                                                  >
-                                                    <div className="flex items-center gap-2 min-w-0">
-                                                      <span className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 flex items-center justify-center shrink-0">
-                                                        <FileText className="w-3.5 h-3.5" />
-                                                      </span>
-                                                      <div className="min-w-0">
-                                                        <span className="text-[10px] font-black text-emerald-500 block leading-none mb-0.5">
-                                                          الملف
-                                                        </span>
-                                                        <span className="text-xs font-extrabold truncate block">
-                                                          {linkedFl.title || linkedFl.fileName || 'ملف الشرح والملخص'}
-                                                        </span>
-                                                      </div>
-                                                    </div>
-                                                    <ChevronLeft className="w-4 h-4 shrink-0 text-emerald-500" />
-                                                  </button>
-                                                );
-                                              })}
-                                            </div>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })
-                              )}
-                            </div>
-                          )}
-
-                          {activeTab === 'exams' && (
-                            <div className="space-y-2">
-                              {resourceExams.length === 0 ? (
-                                <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noExamsMsg}</div>
-                              ) : filteredResourceExams.length === 0 ? (
-                                <div className="py-6 text-center text-xs text-slate-500 font-bold">
-                                  لا توجد اختبارات مطابقة لبحثك
-                                </div>
-                              ) : (
-                                filteredResourceExams.map((ex, exIdx) => (
-                                  <MemoExamRow
-                                    key={ex.id}
-                                    exam={ex}
-                                    idx={exIdx}
-                                    isDarkMode={isDarkMode}
-                                    bgSurface={bgSurface}
-                                    readyBadgeText={t.readyForFullMarkBadge}
-                                    startBtnText={t.startExamBtn}
-                                    onStart={handleOpenExamPrompt}
-                                  />
-                                ))
-                              )}
-                            </div>
-                          )}
-
-                          {activeTab === 'files' && (
-                            <div className="space-y-1.5">
-                              {resourceFiles.length === 0 ? (
-                                <div className="py-8 text-center text-xs text-slate-500 font-bold">{t.noFilesMsg}</div>
-                              ) : filteredResourceFiles.length === 0 ? (
-                                <div className="py-6 text-center text-xs text-slate-500 font-bold">
-                                  لا توجد ملفات مطابقة لبحثك
-                                </div>
-                              ) : (
-                                filteredResourceFiles.map((file, fIdx) => (
-                                  <MemoFileRow
-                                    key={file.id}
-                                    file={file}
-                                    idx={fIdx}
-                                    isDarkMode={isDarkMode}
-                                    bgSurface={bgSurface}
-                                    onSelectFile={(selectedFile) => {
-                                      pauseAllVideos();
-                                      setFileForOpenChoice(selectedFile);
-                                    }}
-                                  />
-                                ))
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                {/* Sidebar List Body */}
+                <div className="raad-sections-scroll p-2.5 max-h-[340px] lg:max-h-[calc(100vh-270px)] overflow-y-auto overscroll-contain space-y-1">
+                  {sidebarMode === 'sections' ? (
+                    courseSections.map((sec, sIdx) => {
+                      const stats = sectionStatsMap.get(sec.id);
+                      return (
+                        <MemoSectionButton
+                          key={sec.id}
+                          sec={sec}
+                          idx={sIdx}
+                          isSecActive={effectiveSectionId === sec.id}
+                          isDarkMode={isDarkMode}
+                          bgSurface={bgSurface}
+                          videoCount={stats?.videos || 0}
+                          examCount={stats?.exams || 0}
+                          fileCount={stats?.files || 0}
+                          onSelect={handleSelectSection}
+                        />
+                      );
+                    })
+                  ) : currentSectionResources.length === 0 ? (
+                    <div className={`py-8 text-center text-xs font-semibold ${isDarkMode ? 'text-[#64748B]' : 'text-slate-500'}`}>
+                      لا توجد مصادر في هذا القسم بعد
                     </div>
+                  ) : (
+                    currentSectionResources.map((res, rIdx) => {
+                      const stats = resourceStatsMap.get(res.id);
+                      return (
+                        <MemoResourceRow
+                          key={res.id}
+                          res={res}
+                          idx={rIdx}
+                          isSelected={effectiveResourceId === res.id}
+                          isDarkMode={isDarkMode}
+                          bgSurface={bgSurface}
+                          videoCount={stats?.videos || 0}
+                          examCount={stats?.exams || 0}
+                          fileCount={stats?.files || 0}
+                          onSelect={handleSelectResource}
+                        />
+                      );
+                    })
                   )}
                 </div>
-              </aside>
 
-              {/* ================= LEFT SIDE: REFINED CINEMA PLAYER STAGE ================= */}
-              <div id="left-video-player-container" className="lg:col-span-7 xl:col-span-8 space-y-4">
+                {/* Compact Intro Lesson Footer Trigger */}
+                {effectiveIntroLesson.isActive !== false && (
+                  <div
+                    className={`p-2.5 border-t ${
+                      isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]/70' : 'border-blue-100 bg-[#F4F7FC]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pauseAllVideos();
+                        setLeftStageAttachment(null);
+                        setIsShowingIntroOnLeft(true);
+                        const el = document.getElementById('left-video-player-container');
+                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className={`w-full px-3 py-2.5 rounded-xl border text-right flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        isShowingIntroOnLeft
+                          ? 'bg-[#1D4ED8] border-[#38BDF8] text-white'
+                          : isDarkMode
+                          ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/60 text-[#F1F5F9]'
+                          : 'bg-white border-blue-200 hover:border-[#1D4ED8] text-slate-900'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Film className={`w-4 h-4 shrink-0 ${isShowingIntroOnLeft ? 'text-white' : isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                        <span className="text-xs font-bold truncate">
+                          {effectiveIntroLesson.title || 'الحصة التعريفية'}
+                        </span>
+                      </span>
+                      <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </aside>
+
+            {/* ================= MAIN CONTENT AREA (LEFT IN RTL) ================= */}
+            <div className="lg:col-span-8 xl:col-span-9 space-y-4 min-w-0">
+              {/* 1. INTEGRATED VIDEO PLAYER STAGE */}
+              <section id="left-video-player-container" className="min-w-0">
                 {isShowingIntroOnLeft ? (
                   <div
-                    data-bg-surface={bgSurface?.tone}
-                    style={
-                      bgSurface
-                        ? {
-                            backgroundColor: bgSurface.menuBg,
-                            borderColor: bgSurface.menuBorder,
-                            color: bgSurface.textPrimary,
-                            backdropFilter: 'blur(12px)',
-                          }
-                        : undefined
-                    }
-                    className={`rounded-2xl border overflow-hidden p-4 md:p-6 transition-all ${
-                      bgSurface
-                        ? ''
-                        : isDarkMode
-                        ? 'bg-[#0f1623] border-amber-500/40'
-                        : 'bg-white border-amber-300 shadow-sm'
+                    className={`rounded-2xl border overflow-hidden ${
+                      isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
                     }`}
                   >
                     <div
-                      className={`flex flex-wrap items-center justify-between gap-3 p-3.5 mb-4 rounded-xl border ${
-                        isDarkMode ? 'bg-[#0b1120] border-amber-500/30' : 'bg-amber-50 border-amber-200'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div className="w-9 h-9 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 shrink-0">
-                          <Film className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <span className="text-[11px] font-bold text-amber-500 block">
-                            الحصة التعريفية لشرح المنصة
-                          </span>
-                          <h2 className={`text-sm sm:text-lg font-black leading-snug ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                            {effectiveIntroLesson.title || 'الحصة التعريفية لشرح المنصة'}
-                          </h2>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          pauseAllVideos();
-                          setIsShowingIntroOnLeft(false);
-                        }}
-                        className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer shrink-0 ${
-                          isDarkMode
-                            ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                            : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-200'
-                        }`}
-                      >
-                        <span>العودة لشروحات المصادر</span>
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div
-                      className={`aspect-video w-full rounded-xl overflow-hidden relative border ${
-                        isDarkMode ? 'bg-[#060911] border-slate-800' : 'bg-[#eef3f9] border-slate-200'
+                      className={`aspect-video w-full relative ${
+                        isDarkMode ? 'bg-[#050810]' : 'bg-slate-100'
                       }`}
                     >
                       {effectiveIntroLesson.videoUrl ? (
@@ -3642,34 +2898,55 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           logoUrl={systemSettings.logoUrl}
                           watermarkContent={
                             <div
-                              className={`absolute top-3 left-3 z-10 pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded-xl border select-none ${
+                              className={`absolute top-3 left-3 z-10 pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded-lg border select-none ${
                                 isDarkMode
-                                  ? 'bg-black/80 border-white/20 text-white'
-                                  : 'bg-white/95 border-slate-200 text-slate-900'
+                                  ? 'bg-[#070B14]/85 border-[#1E3A5F] text-white'
+                                  : 'bg-white/95 border-blue-200 text-slate-900'
                               }`}
                             >
-                              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary} />
-                              <span className={`text-[11px] font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                                أقسام رعد
-                              </span>
+                              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor="#1D4ED8" />
+                              <span className="text-[11px] font-bold">أقسام رعد</span>
                             </div>
                           }
                         />
                       ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center text-slate-500 space-y-2">
-                          <Video className="w-12 h-12 stroke-[1.5] opacity-40" />
-                          <p className="text-sm font-bold">لم يتم رفع فيديو الحصة التعريفية بعد من لوحة التحكم</p>
+                        <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center text-[#94A3B8] space-y-2">
+                          <Video className="w-10 h-10 opacity-45" />
+                          <p className="text-sm font-bold">لم يتم رفع فيديو الحصة التعريفية بعد</p>
                         </div>
                       )}
                     </div>
 
-                    {effectiveIntroLesson.description && (
-                      <div className="mt-4">
-                        <p className={`text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                          {effectiveIntroLesson.description}
-                        </p>
+                    {/* Unified Control Bar for Intro Video */}
+                    <div
+                      className={`px-4 py-3 border-t flex flex-wrap items-center justify-between gap-3 ${
+                        isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]' : 'border-blue-100 bg-[#F4F7FC]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className={`text-[11px] font-semibold ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+                          الحصة التعريفية
+                        </div>
+                        <h2 className={`text-sm sm:text-base font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                          {effectiveIntroLesson.title || 'شرح وتوجيهات المنصة'}
+                        </h2>
                       </div>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pauseAllVideos();
+                          setIsShowingIntroOnLeft(false);
+                        }}
+                        className={`h-9 px-3.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                          isDarkMode
+                            ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#E2E8F0] hover:border-[#38BDF8]'
+                            : 'bg-white border-blue-200 text-slate-800 hover:border-[#1D4ED8]'
+                        }`}
+                      >
+                        <span>العودة للدروس</span>
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ) : resolvedPlacement === 'inside_button' && leftStageAttachment ? (
                   leftStageAttachment.kind === 'exam' ? (() => {
@@ -3684,202 +2961,107 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         : t.examSystemStandardTitle;
                     return (
                       <div
-                        data-bg-surface={bgSurface?.tone}
-                        style={
-                          bgSurface
-                            ? {
-                                backgroundColor: bgSurface.menuBg,
-                                borderColor: bgSurface.menuBorder,
-                                color: bgSurface.textPrimary,
-                                backdropFilter: 'blur(12px)',
-                              }
-                            : undefined
-                        }
-                        className={`rounded-2xl border overflow-hidden p-4 md:p-6 space-y-5 transition-all ${
-                          bgSurface
-                            ? ''
-                            : isDarkMode
-                            ? 'bg-[#0f1623] border-amber-500/35'
-                            : 'bg-white border-amber-200 shadow-sm'
+                        className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${
+                          isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
                         }`}
                       >
-                        {/* Header Strip */}
-                        <div
-                          className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border ${
-                            isDarkMode ? 'bg-[#0b1120] border-amber-500/25' : 'bg-amber-50/70 border-amber-200'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div
-                              data-preserve-colors="true"
-                              className="w-10 h-10 rounded-xl bg-amber-500 flex items-center justify-center text-slate-950 shrink-0 shadow-sm"
-                            >
-                              <Award className="w-5 h-5" />
-                            </div>
-                            <div className="min-w-0">
-                              <span className="text-[11px] font-black text-amber-500 block">
-                                تفاصيل الاختبار المربوط بالفيديو
-                              </span>
-                              <h2 className={`text-base sm:text-xl font-black leading-snug ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                                {exItem.title}
-                              </h2>
-                            </div>
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#1E3A5F]/60">
+                          <div className="min-w-0 flex-1">
+                            <span className={`text-[11px] font-bold block ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+                              اختبار مرتبط بالفيديو
+                            </span>
+                            <h2 className={`text-base sm:text-lg font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                              {exItem.title}
+                            </h2>
                           </div>
-
                           <button
                             type="button"
                             onClick={() => setLeftStageAttachment(null)}
-                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer shrink-0 ${
+                            className={`h-9 px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
                               isDarkMode
-                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                                : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-200'
+                                ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0] hover:border-[#38BDF8]'
+                                : 'bg-slate-50 border-slate-200 text-slate-800'
                             }`}
                           >
                             <span>العودة للفيديو</span>
-                            <X className="w-4 h-4" />
+                            <X className="w-3.5 h-3.5" />
                           </button>
                         </div>
 
-                        {/* Stats Summary Strip */}
-                        <div className="grid grid-cols-3 gap-3">
-                          <div className={`p-3 rounded-xl border text-center ${isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                            <div className="text-[11px] font-bold text-slate-400">عدد الأسئلة</div>
-                            <div className={`text-lg font-black tabular-nums mt-0.5 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                              {exItem.questions?.length || 0} سؤال
-                            </div>
-                          </div>
-                          <div className={`p-3 rounded-xl border text-center ${isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                            <div className="text-[11px] font-bold text-slate-400">المدة الزمنية</div>
-                            <div className={`text-lg font-black tabular-nums mt-0.5 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                              {exItem.durationMinutes || 15} دقيقة
-                            </div>
-                          </div>
-                          <div className={`p-3 rounded-xl border text-center ${isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                            <div className="text-[11px] font-bold text-slate-400">الهدف المطلوب</div>
-                            <div className="text-lg font-black tabular-nums mt-0.5 text-emerald-500">
-                              %{exItem.targetPercentage || 90}
-                            </div>
-                          </div>
+                        <div className={`text-xs font-semibold tabular-nums flex flex-wrap items-center gap-x-2 gap-y-1 ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
+                          <span>{exItem.questions?.length || 0} سؤال</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{exItem.durationMinutes || 15} دقيقة</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-emerald-400">الهدف {exItem.targetPercentage || 90}%</span>
                         </div>
 
-                        {exItem.description && (
-                          <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                            {exItem.description}
-                          </p>
-                        )}
-
-                        {/* Quick Per-System Selector with Independent Dark/Light Switch */}
-                        <div className="space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className={`text-xs font-black ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
-                              اختر نظام الاختبار ومظهره المستقل:
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenExamPrompt(exItem)}
-                              className="text-[11px] font-black text-sky-500 hover:underline cursor-pointer"
-                            >
-                              عرض الواجهة الموسعة للأنظمة ↗
-                            </button>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                            {(['nimr', 'blue', 'standard'] as const).map((sysId) => {
-                              const sysDark = (examSystemThemes[sysId] || 'dark') === 'dark';
-                              const active = leftExamSystem === sysId;
-                              const title =
-                                sysId === 'nimr'
-                                  ? t.examSystemNimrTitle
-                                  : sysId === 'blue'
-                                  ? t.examSystemBlueTitle
-                                  : t.examSystemStandardTitle;
-                              return (
-                                <div
-                                  key={sysId}
-                                  className={`rounded-xl border p-2.5 space-y-2 transition ${
-                                    active
-                                      ? isDarkMode
-                                        ? 'bg-slate-900 border-amber-400 ring-1 ring-amber-400/30'
-                                        : 'bg-amber-50/40 border-amber-500 ring-1 ring-amber-500/20'
-                                      : isDarkMode
-                                      ? 'bg-[#0b1120] border-slate-800'
-                                      : 'bg-slate-50 border-slate-200'
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {(['nimr', 'blue', 'standard'] as const).map((sysId) => {
+                            const sysDark = (examSystemThemes[sysId] || 'dark') === 'dark';
+                            const active = leftExamSystem === sysId;
+                            const title =
+                              sysId === 'nimr'
+                                ? t.examSystemNimrTitle
+                                : sysId === 'blue'
+                                ? t.examSystemBlueTitle
+                                : t.examSystemStandardTitle;
+                            return (
+                              <div
+                                key={sysId}
+                                className={`rounded-xl border p-2.5 flex items-center justify-between gap-2 ${
+                                  active
+                                    ? 'bg-[#1D4ED8]/20 border-[#38BDF8]'
+                                    : isDarkMode
+                                    ? 'bg-[#070B14] border-[#1E3A5F]'
+                                    : 'bg-slate-50 border-slate-200'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setLeftExamSystem(sysId)}
+                                  className={`text-xs font-bold truncate cursor-pointer text-right flex-1 ${
+                                    isDarkMode ? 'text-white' : 'text-slate-900'
                                   }`}
                                 >
-                                  <div className="flex items-center justify-between gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => setLeftExamSystem(sysId)}
-                                      className={`text-xs font-black truncate cursor-pointer ${
-                                        active
-                                          ? isDarkMode
-                                            ? 'text-amber-300'
-                                            : 'text-amber-900'
-                                          : isDarkMode
-                                          ? 'text-slate-200'
-                                          : 'text-slate-800'
-                                      }`}
-                                    >
-                                      {title}
-                                    </button>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectExamThemeForSystem(sysId, 'dark')}
-                                        className={`p-1 rounded-md border cursor-pointer ${
-                                          sysDark
-                                            ? 'bg-slate-800 border-slate-600 text-amber-300'
-                                            : 'border-transparent text-slate-400'
-                                        }`}
-                                        title="ليلي"
-                                      >
-                                        <Moon className="w-3 h-3" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectExamThemeForSystem(sysId, 'light')}
-                                        className={`p-1 rounded-md border cursor-pointer ${
-                                          !sysDark
-                                            ? 'bg-white border-slate-300 text-amber-600 shadow-2xs'
-                                            : 'border-transparent text-slate-400'
-                                        }`}
-                                        title="نهاري"
-                                      >
-                                        <Sun className="w-3 h-3" />
-                                      </button>
-                                    </div>
-                                  </div>
+                                  {title}
+                                </button>
+                                <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     type="button"
-                                    onClick={() => setLeftExamSystem(sysId)}
-                                    className={`w-full py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
-                                      active
-                                        ? 'bg-amber-500 text-slate-950'
-                                        : isDarkMode
-                                        ? 'bg-slate-800 text-slate-300'
-                                        : 'bg-white border border-slate-200 text-slate-700'
+                                    onClick={() => handleSelectExamThemeForSystem(sysId, 'dark')}
+                                    className={`p-1 rounded-md border cursor-pointer ${
+                                      sysDark ? 'bg-[#0F1B33] border-[#38BDF8]/50 text-[#38BDF8]' : 'border-transparent text-slate-400'
                                     }`}
+                                    title="ليلي"
                                   >
-                                    {active ? 'مُحدد ✓' : 'تحديد'}
+                                    <Moon className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectExamThemeForSystem(sysId, 'light')}
+                                    className={`p-1 rounded-md border cursor-pointer ${
+                                      !sysDark ? 'bg-white border-blue-300 text-amber-500' : 'border-transparent text-slate-400'
+                                    }`}
+                                    title="نهاري"
+                                  >
+                                    <Sun className="w-3 h-3" />
                                   </button>
                                 </div>
-                              );
-                            })}
-                          </div>
+                              </div>
+                            );
+                          })}
                         </div>
 
-                        {/* Result Display Mode Switch */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <button
                             type="button"
                             onClick={() => setLeftExamResultMode('immediate')}
-                            className={`px-3.5 py-2.5 rounded-xl border text-right text-xs font-bold transition cursor-pointer ${
+                            className={`px-3 py-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
                               leftExamResultMode === 'immediate'
-                                ? isDarkMode
-                                  ? 'bg-sky-500/15 border-sky-400 text-sky-200'
-                                  : 'bg-blue-50 border-blue-600 text-blue-900'
+                                ? 'bg-[#1D4ED8]/20 border-[#38BDF8] text-[#38BDF8]'
                                 : isDarkMode
-                                ? 'bg-[#0b1120] border-slate-800 text-slate-300'
+                                ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1]'
                                 : 'bg-slate-50 border-slate-200 text-slate-700'
                             }`}
                           >
@@ -3888,13 +3070,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           <button
                             type="button"
                             onClick={() => setLeftExamResultMode('my_results')}
-                            className={`px-3.5 py-2.5 rounded-xl border text-right text-xs font-bold transition cursor-pointer ${
+                            className={`px-3 py-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
                               leftExamResultMode === 'my_results'
-                                ? isDarkMode
-                                  ? 'bg-emerald-500/15 border-emerald-400 text-emerald-200'
-                                  : 'bg-emerald-50 border-emerald-600 text-emerald-900'
+                                ? 'bg-emerald-500/15 border-emerald-400 text-emerald-300'
                                 : isDarkMode
-                                ? 'bg-[#0b1120] border-slate-800 text-slate-300'
+                                ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1]'
                                 : 'bg-slate-50 border-slate-200 text-slate-700'
                             }`}
                           >
@@ -3902,52 +3082,28 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           </button>
                         </div>
 
-                        {/* Primary Enter Exam Action Buttons */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <button
                             type="button"
                             disabled={isStartingExam}
                             onClick={() =>
-                              confirmStartExamDirect(
-                                exItem,
-                                true,
-                                leftExamSystem,
-                                activeSysMode === 'dark',
-                                leftExamResultMode
-                              )
+                              confirmStartExamDirect(exItem, true, leftExamSystem, activeSysMode === 'dark', leftExamResultMode)
                             }
-                            data-preserve-colors="true"
-                            className="py-3.5 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-md cursor-pointer disabled:opacity-60"
+                            className="h-11 px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                           >
                             <Clock className="w-4 h-4" />
-                            <span>
-                              {isStartingExam
-                                ? 'جاري الدخول...'
-                                : `${t.startTimedExamPrefix} (${activeSysLabel})`}
-                            </span>
+                            <span>{isStartingExam ? 'جاري الدخول...' : `${t.startTimedExamPrefix} (${activeSysLabel})`}</span>
                           </button>
-
                           <button
                             type="button"
                             disabled={isStartingExam}
                             onClick={() =>
-                              confirmStartExamDirect(
-                                exItem,
-                                false,
-                                leftExamSystem,
-                                activeSysMode === 'dark',
-                                leftExamResultMode
-                              )
+                              confirmStartExamDirect(exItem, false, leftExamSystem, activeSysMode === 'dark', leftExamResultMode)
                             }
-                            data-preserve-colors="true"
-                            className="py-3.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-md cursor-pointer disabled:opacity-60"
+                            className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                           >
                             <Sparkles className="w-4 h-4" />
-                            <span>
-                              {isStartingExam
-                                ? 'جاري الدخول...'
-                                : `${t.startUntimedExamPrefix} (${activeSysLabel})`}
-                            </span>
+                            <span>{isStartingExam ? 'جاري الدخول...' : `${t.startUntimedExamPrefix} (${activeSysLabel})`}</span>
                           </button>
                         </div>
                       </div>
@@ -3957,128 +3113,72 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     const fileLink = flItem.url || flItem.fileData;
                     return (
                       <div
-                        data-bg-surface={bgSurface?.tone}
-                        style={
-                          bgSurface
-                            ? {
-                                backgroundColor: bgSurface.menuBg,
-                                borderColor: bgSurface.menuBorder,
-                                color: bgSurface.textPrimary,
-                                backdropFilter: 'blur(12px)',
-                              }
-                            : undefined
-                        }
-                        className={`rounded-2xl border overflow-hidden p-4 md:p-6 space-y-5 transition-all ${
-                          bgSurface
-                            ? ''
-                            : isDarkMode
-                            ? 'bg-[#0f1623] border-emerald-500/35'
-                            : 'bg-white border-emerald-200 shadow-sm'
+                        className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${
+                          isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
                         }`}
                       >
-                        <div
-                          className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border ${
-                            isDarkMode ? 'bg-[#0b1120] border-emerald-500/25' : 'bg-emerald-50/70 border-emerald-200'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div
-                              data-preserve-colors="true"
-                              className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center text-white shrink-0 shadow-sm"
-                            >
-                              <FileText className="w-5 h-5" />
-                            </div>
-                            <div className="min-w-0">
-                              <span className="text-[11px] font-black text-emerald-500 block">
-                                تفاصيل الملف المرفق بالفيديو
-                              </span>
-                              <h2 className={`text-base sm:text-xl font-black leading-snug ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                                {flItem.title || flItem.fileName || 'ملف الشرح والملخص'}
-                              </h2>
-                            </div>
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#1E3A5F]/60">
+                          <div className="min-w-0 flex-1">
+                            <span className="text-[11px] font-bold text-emerald-400 block">
+                              ملف مرفق بالفيديو
+                            </span>
+                            <h2 className={`text-base sm:text-lg font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                              {flItem.title || flItem.fileName || 'ملف الشرح والملخص'}
+                            </h2>
                           </div>
-
                           <button
                             type="button"
                             onClick={() => setLeftStageAttachment(null)}
-                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer shrink-0 ${
+                            className={`h-9 px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
                               isDarkMode
-                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                                : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-200'
+                                ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0] hover:border-[#38BDF8]'
+                                : 'bg-slate-50 border-slate-200 text-slate-800'
                             }`}
                           >
                             <span>العودة للفيديو</span>
-                            <X className="w-4 h-4" />
+                            <X className="w-3.5 h-3.5" />
                           </button>
                         </div>
 
-                        <div
-                          className={`p-4 sm:p-5 rounded-2xl border space-y-3 ${
-                            isDarkMode ? 'bg-[#0b1120] border-slate-800' : 'bg-slate-50 border-slate-200'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                            <span className={isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}>
-                              ملف جاهز للحل والكتابة والتصفح الفوري
-                            </span>
-                            <span
-                              className={`px-2.5 py-1 rounded-lg border text-[11px] tabular-nums ${
-                                isDarkMode
-                                  ? 'bg-slate-900 border-slate-700 text-slate-300'
-                                  : 'bg-white border-slate-300 text-slate-700'
-                              }`}
-                            >
-                              {flItem.fileSize || 'PDF / مرفق'}
-                            </span>
-                          </div>
-                          <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                            {flItem.description ||
-                              'يمكنك فتح الملف والكتابة عليه مباشرة داخل المنصة مع حفظ ملاحظاتك تلقائياً، أو تحميله وفتحه في نافذة مستقلة.'}
-                          </p>
-                        </div>
+                        <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
+                          {flItem.description || 'يمكنك فتح الملف والكتابة عليه مباشرة داخل المنصة أو تحميله.'}
+                        </p>
 
-                        {fileLink ? (
-                          <div className="flex flex-wrap items-center gap-3">
+                        {fileLink && (
+                          <div className="flex flex-wrap items-center gap-2.5">
                             <button
                               type="button"
                               onClick={() => setViewingFile(flItem)}
-                              data-preserve-colors="true"
-                              className="flex-1 min-w-[220px] py-3.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-md cursor-pointer"
+                              className="h-11 flex-1 min-w-[200px] px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                             >
                               <BookOpen className="w-4 h-4" />
-                              <span>الدخول للملف والكتابة والحل داخله</span>
+                              <span>الدخول للملف والكتابة داخله</span>
                             </button>
-
                             <a
                               href={fileLink}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className={`py-3.5 px-4 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                              className={`h-11 px-4 rounded-xl border font-bold text-xs flex items-center gap-1.5 ${
                                 isDarkMode
-                                  ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-                                  : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                                  ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0] hover:border-[#38BDF8]'
+                                  : 'bg-slate-50 border-slate-200 text-slate-800'
                               }`}
                             >
                               <ExternalLink className="w-4 h-4" />
                               <span>فتح خارجياً</span>
                             </a>
-
                             <a
                               href={fileLink}
                               download={flItem.fileName || 'document.pdf'}
-                              className={`py-3.5 px-4 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                              className={`h-11 px-4 rounded-xl border font-bold text-xs flex items-center gap-1.5 ${
                                 isDarkMode
-                                  ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-emerald-300'
-                                  : 'bg-white hover:bg-slate-100 border-slate-300 text-emerald-700'
+                                  ? 'bg-[#070B14] border-[#1E3A5F] text-[#38BDF8] hover:border-[#38BDF8]'
+                                  : 'bg-slate-50 border-slate-200 text-[#1D4ED8]'
                               }`}
                             >
                               <Download className="w-4 h-4" />
                               <span>تحميل</span>
                             </a>
-                          </div>
-                        ) : (
-                          <div className="p-4 rounded-xl bg-slate-800/40 text-center text-xs font-bold text-slate-400">
-                            الملف غير متاح للتحميل حالياً.
                           </div>
                         )}
                       </div>
@@ -4088,111 +3188,101 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   if (!activeVideoItem) {
                     return (
                       <div
-                        data-bg-surface={bgSurface?.tone}
-                        style={
-                          bgSurface
-                            ? {
-                                backgroundColor: bgSurface.menuBg,
-                                borderColor: bgSurface.menuBorder,
-                                color: bgSurface.textPrimary,
-                                backdropFilter: 'blur(12px)',
-                              }
-                            : undefined
-                        }
-                        className={`h-96 rounded-2xl border flex flex-col items-center justify-center p-8 text-center space-y-3 ${
-                          bgSurface
-                            ? ''
-                            : isDarkMode
-                            ? 'bg-[#0f1623] border-slate-800 text-slate-400'
-                            : 'bg-white border-slate-200 text-slate-500'
+                        className={`h-64 sm:h-80 rounded-2xl border flex flex-col items-center justify-center p-8 text-center space-y-2.5 ${
+                          isDarkMode
+                            ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#94A3B8]'
+                            : 'bg-white border-blue-200 text-slate-500'
                         }`}
                       >
-                        <Video className="w-12 h-12 stroke-[1.5] opacity-50" />
-                        <div>
-                          <h3 className="font-bold text-sm">{t.pickVideoTitle}</h3>
-                          <p className="text-xs">{t.pickVideoDesc}</p>
-                        </div>
+                        <Video className="w-10 h-10 opacity-45" />
+                        <h3 className={`font-bold text-sm ${isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-900'}`}>
+                          {t.pickVideoTitle}
+                        </h3>
+                        <p className="text-xs max-w-sm">{t.pickVideoDesc}</p>
                       </div>
                     );
                   }
 
                   const isWatched = optimisticWatchedVideoSet.has(activeVideoItem.id);
+                  const isYouTubeVideo = /(?:youtu\.be\/|(?:www\.|m\.)?youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i.test(
+                    resolveVideoUrl(activeVideoItem.url || '')
+                  );
 
                   return (
                     <div
-                      data-bg-surface={bgSurface?.tone}
-                      style={
-                        bgSurface
-                          ? {
-                              backgroundColor: bgSurface.menuBg,
-                              borderColor: bgSurface.menuBorder,
-                              color: bgSurface.textPrimary,
-                              backdropFilter: 'blur(12px)',
-                            }
-                          : undefined
-                      }
-                      className={`rounded-2xl border overflow-hidden p-3.5 md:p-4 space-y-2 transition-all ${
-                        bgSurface
-                          ? ''
-                          : isDarkMode
-                          ? 'bg-[#0f1623] border-slate-800'
-                          : 'bg-white border-slate-200 shadow-sm'
+                      className={`rounded-2xl border overflow-hidden ${
+                        isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
                       }`}
                     >
-                      {/* Stage Top Header: Clear Video Title Directly Above Player + Context & Controls */}
+                      {/* Embedded Video Stage */}
                       <div
-                        style={
-                          bgSurface
-                            ? {
-                                backgroundColor: bgSurface.menuItemBg,
-                                borderColor: bgSurface.menuBorder,
-                              }
-                            : undefined
-                        }
-                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border ${
-                          bgSurface
-                            ? ''
-                            : isDarkMode
-                            ? 'bg-[#0b1120] border-slate-800'
-                            : 'bg-slate-50/90 border-slate-200'
+                        className={`aspect-video w-full relative ${
+                          isDarkMode ? 'bg-[#050810]' : 'bg-slate-100'
                         }`}
                       >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center gap-2 text-[11px] font-bold flex-wrap">
-                            <span className={isDarkMode ? 'text-slate-400' : 'text-slate-500'}>
-                              {selectedSectionObj?.title}
-                            </span>
-                            <span className={isDarkMode ? 'text-slate-600' : 'text-slate-400'}>·</span>
-                            <span
-                              style={{ color: activeTheme?.accent || activeTheme?.primary || '#3b82f6' }}
-                              className="inline-flex items-center gap-1 font-extrabold truncate"
+                        <SmartVideoPlayer
+                          key={`lesson-${activeVideoItem.id}-${activeVideoItem.url || ''}`}
+                          url={activeVideoItem.url || ''}
+                          backupUrl={activeVideoItem.backupUrl}
+                          title={activeVideoItem.title}
+                          isDarkMode={isDarkMode}
+                          logoUrl={systemSettings.logoUrl}
+                          pipTrigger={lessonPipTrigger}
+                          pipActionRef={lessonPipActionRef}
+                          onEnded={() => handleVideoEnded(activeVideoItem.id)}
+                          watermarkContent={
+                            <div
+                              className={`absolute top-3 left-3 z-10 pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded-lg border select-none ${
+                                isDarkMode
+                                  ? 'bg-[#070B14]/85 border-[#1E3A5F] text-white'
+                                  : 'bg-white/95 border-blue-200 text-slate-900'
+                              }`}
                             >
-                              <Folder className="w-3 h-3 shrink-0" />
-                              <span>{selectedResourceObj?.title || 'عام'}</span>
+                              <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor="#1D4ED8" />
+                              <span className="text-[11px] font-bold">أقسام رعد</span>
+                            </div>
+                          }
+                        />
+                      </div>
+
+                      {/* SINGLE UNIFIED VIDEO CONTROL BAR (Title + Breadcrumb + PiP + Confirm Watch) */}
+                      <div
+                        className={`px-4 py-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]' : 'border-blue-100 bg-[#F4F7FC]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div
+                            className={`text-[11px] font-semibold flex items-center gap-1.5 flex-wrap ${
+                              isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'
+                            }`}
+                          >
+                            <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className={isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}>
+                              {formatDisplayLabel(selectedResourceObj?.title) || 'عام'}
                             </span>
-                            <span className={isDarkMode ? 'text-slate-600' : 'text-slate-400'}>·</span>
+                            <span aria-hidden="true">·</span>
                             {isWatched ? (
-                              <span className="text-[11px] font-bold text-emerald-500 inline-flex items-center gap-1 shrink-0">
+                              <span className="text-emerald-400 inline-flex items-center gap-1">
                                 <CheckCircle className="w-3.5 h-3.5" />
                                 <span>تمت المشاهدة</span>
                               </span>
                             ) : (
-                              <span className="text-[11px] font-bold text-amber-500 shrink-0">غير مؤكد</span>
+                              <span>غير مؤكد</span>
                             )}
                           </div>
                           <h2
-                            className={`text-base sm:text-xl font-black leading-snug tracking-tight ${
-                              isDarkMode ? 'text-white' : 'text-slate-950'
+                            className={`text-sm sm:text-base font-bold leading-snug truncate ${
+                              isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'
                             }`}
                           >
                             {activeVideoItem.title}
                           </h2>
                         </div>
 
-                        <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto shrink-0">
-                          {!/(?:youtu\.be\/|(?:www\.|m\.)?youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i.test(
-                            resolveVideoUrl(activeVideoItem.url || '')
-                          ) && (
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {!isYouTubeVideo && (
                             <button
                               type="button"
                               onClick={() => {
@@ -4202,14 +3292,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   setLessonPipTrigger((prev) => prev + 1);
                                 }
                               }}
-                              className={`flex-1 sm:flex-initial justify-center px-3 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+                              className={`h-9 px-3 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer border whitespace-nowrap ${
                                 isDarkMode
-                                  ? 'bg-[#101726] hover:bg-slate-800 text-slate-200 border-slate-700'
-                                  : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
+                                  ? 'bg-[#0F1B33] hover:bg-[#142544] text-[#E2E8F0] border-[#1E3A5F] hover:border-[#38BDF8]/60'
+                                  : 'bg-white hover:bg-blue-50 text-slate-800 border-blue-200'
                               }`}
                               title="تشغيل الفيديو في نافذة عائمة (PiP)"
                             >
-                              <PictureInPicture2 className="w-4 h-4 text-amber-400" />
+                              <PictureInPicture2 className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
                               <span>نافذة عائمة (PiP)</span>
                             </button>
                           )}
@@ -4218,22 +3308,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             type="button"
                             onClick={() => handleToggleWatchVideo(activeVideoItem.id)}
                             data-preserve-colors="true"
-                            className={`flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                            className={`h-9 px-3.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                               isWatched
-                                ? 'bg-emerald-600 hover:bg-rose-600 text-white group cursor-pointer'
-                                : 'text-white hover:opacity-90 cursor-pointer'
+                                ? 'bg-emerald-600 hover:bg-rose-600 text-white group'
+                                : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
                             }`}
-                            style={
-                              !isWatched
-                                ? { backgroundColor: activeTheme?.primary || '#2563eb' }
-                                : {}
-                            }
-                            title={isWatched ? 'انقر لإلغاء تأكيد المشاهدة والتقدم' : 'انقر لتأكيد مشاهدة الفيديو'}
+                            title={isWatched ? 'انقر لإلغاء تأكيد المشاهدة' : 'انقر لتأكيد مشاهدة الفيديو'}
                           >
                             {isWatched ? (
                               <>
                                 <CheckCircle className="w-4 h-4 group-hover:hidden" />
-                                <span className="group-hover:hidden">تم تأكيد المشاهدة ✓</span>
+                                <span className="group-hover:hidden">تم تأكيد المشاهدة</span>
                                 <X className="w-4 h-4 hidden group-hover:inline" />
                                 <span className="hidden group-hover:inline">{t.cancelWatchBtn}</span>
                               </>
@@ -4247,450 +3332,524 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         </div>
                       </div>
 
-                  {/* Video Container with Smart Smooth Player and Platform Logo Watermark */}
-                  <div
-                    className={`aspect-video w-full rounded-xl overflow-hidden relative border ${
-                      isDarkMode ? 'bg-[#060911] border-slate-800' : 'bg-[#eef3f9] border-slate-200'
-                    }`}
-                  >
-                    <SmartVideoPlayer
-                      key={`lesson-${activeVideoItem.id}-${activeVideoItem.url || ''}`}
-                      url={activeVideoItem.url || ''}
-                      backupUrl={activeVideoItem.backupUrl}
-                      title={activeVideoItem.title}
-                      isDarkMode={isDarkMode}
-                      logoUrl={systemSettings.logoUrl}
-                      pipTrigger={lessonPipTrigger}
-                      pipActionRef={lessonPipActionRef}
-                      onEnded={() => handleVideoEnded(activeVideoItem.id)}
-                      watermarkContent={
-                        <div
-                          className={`absolute top-3 left-3 z-10 pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded-xl border select-none opacity-90 group-hover:opacity-100 transition-opacity ${
-                            isDarkMode
-                              ? 'bg-black/80 border-white/20 text-white'
-                              : 'bg-white/95 border-slate-200 text-slate-900'
-                          }`}
-                        >
-                          <BrandLogo customLogoUrl={systemSettings.logoUrl} size="xs" primaryColor={activeTheme?.primary} />
-                          <span className={`text-[11px] font-bold tracking-wide ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                            أقسام رعد
-                          </span>
-                        </div>
-                      }
-                    />
-                  </div>
-
-                  {/* Video Details & Footer Strip */}
-                  <div className="space-y-1.5 pt-0.5">
-                    {activeVideoItem.description && (
-                      <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                        {activeVideoItem.description}
-                      </p>
-                    )}
-
-                    <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
-                      isDarkMode ? 'border-slate-800/70 text-slate-300' : 'border-slate-200 text-slate-700 font-semibold'
-                    }`}>
-                      <span className="inline-flex items-center gap-1.5 font-bold">
-                        <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: activeTheme?.primary || '#2563eb' }} />
-                        <span>المصدر:</span>
-                        <span style={{ color: activeTheme?.accent || activeTheme?.primary || '#2563eb' }}>
-                          {selectedResourceObj?.title || 'عام'}
-                        </span>
-                      </span>
-                      <span className={isDarkMode ? 'text-amber-400 font-bold' : 'text-amber-600 font-bold'}>
-                        منصة أقسام رعد — تعلم بتركيز واتقان
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* ================= مؤقت المذاكرة المركزي بين الفيديو والملحقات ================= */}
-                  <div className={`pt-1.5 border-t ${
-                    isDarkMode ? 'border-slate-800/70' : 'border-slate-200/80'
-                  }`}>
-                    <LessonStudyTimer
-                      videoId={activeVideoItem.id}
-                      isDarkMode={isDarkMode}
-                      primaryColor={activeTheme?.primary || '#2563eb'}
-                      accentColor={activeTheme?.accent || '#38bdf8'}
-                    />
-                  </div>
-
-                  {/* ================= الملحقات المربوطة بالفيديو (وضع تحت الفيديو — تصميم متجدد بدون زر طي) ================= */}
-                  {resolvedPlacement === 'below_video' && (linkedExams.length > 0 || linkedFiles.length > 0) && (
-                    <div
-                      className={`pt-4 mt-2 border-t space-y-4 ${
-                        isDarkMode ? 'border-slate-800/80' : 'border-slate-200/90'
-                      }`}
-                    >
-                      {/* Creative Studio Header with Geometric Accent */}
-                      <div
-                        className={`rounded-2xl border p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 relative overflow-hidden ${
-                          isDarkMode
-                            ? 'bg-gradient-to-l from-[#0f192d] via-[#0d1424] to-[#111b2e] border-slate-700/80'
-                            : 'bg-gradient-to-l from-slate-50 via-white to-blue-50/40 border-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 relative z-10">
-                          <div
-                            data-preserve-colors="true"
-                            className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md"
-                            style={{
-                              background: `linear-gradient(135deg, ${activeTheme?.primary || '#2563eb'}, ${
-                                activeTheme?.accent || activeTheme?.secondary || '#1d4ed8'
-                              })`,
-                            }}
-                          >
-                            <Layers className="w-5 h-5 text-white" />
-                          </div>
-                          <div>
-                            <h3
-                              className={`text-sm sm:text-base font-black tracking-tight leading-snug ${
-                                isDarkMode ? 'text-white' : 'text-slate-950'
-                              }`}
-                            >
-                              محطة التطبيق والملخصات للدرس
-                            </h3>
-                            <p
-                              className={`text-[11px] font-medium ${
-                                isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                              }`}
-                            >
-                              ابدأ التدريب التفاعلي أو افتح ملف الشرح لتثبيت كل فكرة فوراً
+                      {/* Optional Description & Study Timer */}
+                      {(activeVideoItem.description || true) && (
+                        <div className={`px-4 py-3 border-t space-y-3 ${isDarkMode ? 'border-[#1E3A5F]/60' : 'border-blue-100'}`}>
+                          {activeVideoItem.description && (
+                            <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
+                              {activeVideoItem.description}
                             </p>
-                          </div>
+                          )}
+                          <LessonStudyTimer
+                            videoId={activeVideoItem.id}
+                            isDarkMode={isDarkMode}
+                            primaryColor="#1D4ED8"
+                            accentColor="#38BDF8"
+                          />
                         </div>
+                      )}
 
+                      {/* Linked Attachments (below_video mode) — Clean Royal Navy Row */}
+                      {resolvedPlacement === 'below_video' && (linkedExams.length > 0 || linkedFiles.length > 0) && (
                         <div
-                          className={`flex items-center gap-2.5 text-[11px] font-black tabular-nums relative z-10 px-3 py-1.5 rounded-xl border ${
-                            isDarkMode
-                              ? 'bg-slate-900/80 border-slate-700/80 text-slate-200'
-                              : 'bg-white border-slate-200 text-slate-800 shadow-2xs'
+                          className={`px-4 py-3.5 border-t space-y-2.5 ${
+                            isDarkMode ? 'border-[#1E3A5F]/70 bg-[#070B14]/45' : 'border-blue-100 bg-[#F4F7FC]/60'
                           }`}
                         >
-                          {linkedExams.length > 0 && (
-                            <span className="inline-flex items-center gap-1">
-                              <Award
-                                style={linkedExamTheme.iconStyle}
-                                className={`w-3.5 h-3.5 ${linkedExamTheme.iconColor}`}
-                              />
-                              <span>
-                                {linkedExams.length} {linkedExams.length === 1 ? 'اختبار' : 'اختبارات'}
-                              </span>
+                          <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                            <span className={isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-900'}>
+                              ملحقات الدرس المرتبطة
                             </span>
-                          )}
-                          {linkedExams.length > 0 && linkedFiles.length > 0 && (
-                            <span className={isDarkMode ? 'text-slate-600' : 'text-slate-300'} aria-hidden="true">
-                              ·
+                            <span className={`tabular-nums text-[11px] font-semibold ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                              {linkedExams.length} اختبار · {linkedFiles.length} ملف
                             </span>
-                          )}
-                          {linkedFiles.length > 0 && (
-                            <span className="inline-flex items-center gap-1">
-                              <FileText
-                                style={linkedFileTheme.iconStyle}
-                                className={`w-3.5 h-3.5 ${linkedFileTheme.iconColor}`}
-                              />
-                              <span>
-                                {linkedFiles.length} {linkedFiles.length === 1 ? 'ملف' : 'ملفات'}
-                              </span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                          </div>
 
-                      {/* Responsive Architectural Bento Cards */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {/* بطاقات الاختبارات المربوطة */}
-                        {linkedExams.map((linkedEx) => {
-                          const needsLightCtaText = !linkedExamTheme.button.includes('text-slate-950');
-                          return (
-                            <div
-                              key={linkedEx.id}
-                              style={linkedExamTheme.cardStyle}
-                              className={`raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-200 group relative overflow-hidden ${linkedExamTheme.cardBg}`}
-                            >
-                              {/* Top Colored Structural Bar */}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            {linkedExams.map((linkedEx) => (
                               <div
-                                className="absolute top-0 left-0 right-0 h-1"
-                                style={{
-                                  background: `linear-gradient(90deg, ${
-                                    activeTheme?.accent || activeTheme?.primary || '#f59e0b'
-                                  }, transparent)`,
-                                }}
-                              />
-
-                              {/* Subtle Corner Geometric SVG Motif */}
-                              <svg
-                                aria-hidden="true"
-                                viewBox="0 0 120 120"
-                                className="pointer-events-none absolute -bottom-5 -left-5 w-28 h-28 opacity-[0.07] text-amber-400"
-                              >
-                                <circle cx="60" cy="60" r="46" fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray="6 6" />
-                                <polygon points="60,22 92,82 28,82" fill="none" stroke="currentColor" strokeWidth="2" />
-                              </svg>
-
-                              <div className="relative z-10 space-y-3 pt-1">
-                                <div className="flex items-start justify-between gap-3">
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div
-                                      style={linkedExamTheme.badgeStyle}
-                                      className={`raad-attachment-icon w-11 h-11 rounded-xl ${linkedExamTheme.badgeBg} border ${linkedExamTheme.badgeBorder} flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105`}
-                                    >
-                                      <Award
-                                        style={linkedExamTheme.iconStyle}
-                                        className={`w-5 h-5 ${linkedExamTheme.iconColor}`}
-                                      />
-                                    </div>
-                                    <div className="min-w-0">
-                                      <span
-                                        style={linkedExamTheme.accentStyle}
-                                        className={`text-[11px] font-black block ${linkedExamTheme.badgeText}`}
-                                      >
-                                        اختبار تفاعلي مربوط
-                                      </span>
-                                      <div
-                                        className={`flex items-center gap-2 text-[11px] font-bold tabular-nums mt-0.5 ${
-                                          isDarkMode ? 'text-slate-300' : 'text-slate-600'
-                                        }`}
-                                      >
-                                        <span className="inline-flex items-center gap-1">
-                                          <HelpCircle className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                                          <span>{linkedEx.questions?.length || 0} سؤال</span>
-                                        </span>
-                                        <span className="opacity-40">·</span>
-                                        <span className="inline-flex items-center gap-1">
-                                          <Clock className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                                          <span>{linkedEx.durationMinutes || 15} د</span>
-                                        </span>
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  <span
-                                    className={`text-[10px] font-black px-2 py-1 rounded-lg border shrink-0 tabular-nums ${
-                                      isDarkMode
-                                        ? 'bg-slate-900/80 border-slate-700 text-amber-300'
-                                        : 'bg-white border-slate-200 text-amber-800'
-                                    }`}
-                                  >
-                                    الهدف {linkedEx.targetPercentage || 90}%
-                                  </span>
-                                </div>
-
-                                <div className="space-y-1">
-                                  <h4
-                                    className={`text-[15px] sm:text-base font-black leading-snug tracking-tight ${
-                                      isDarkMode ? 'text-white' : 'text-slate-950'
-                                    } ${linkedExamTheme.titleHover}`}
-                                  >
-                                    {linkedEx.title}
-                                  </h4>
-                                  {linkedEx.description && (
-                                    <p
-                                      className={`text-xs leading-relaxed line-clamp-2 ${
-                                        isDarkMode ? 'text-slate-300' : 'text-slate-600'
-                                      }`}
-                                    >
-                                      {linkedEx.description}
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div
-                                className={`relative z-10 pt-3 border-t flex items-center justify-between gap-2.5 ${
-                                  isDarkMode ? 'border-white/10' : 'border-slate-200/80'
+                                key={linkedEx.id}
+                                className={`rounded-xl border p-3 flex items-center justify-between gap-3 ${
+                                  isDarkMode
+                                    ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/55'
+                                    : 'bg-white border-blue-200 hover:border-[#1D4ED8]/50'
                                 }`}
                               >
-                                <span
-                                  className={`text-[11px] font-bold inline-flex items-center gap-1 ${
-                                    isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                                  }`}
-                                >
-                                  <Target className="w-3.5 h-3.5 shrink-0" />
-                                  <span>تصحيح وتحليل فوري</span>
-                                </span>
-
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-8 h-8 rounded-lg bg-[#1D4ED8]/15 text-[#38BDF8] flex items-center justify-center shrink-0">
+                                    <Award className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                                      {linkedEx.title}
+                                    </div>
+                                    <div className={`text-[11px] tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                                      {linkedEx.questions?.length || 0} سؤال · {linkedEx.durationMinutes || 15} د
+                                    </div>
+                                  </div>
+                                </div>
                                 <button
                                   type="button"
                                   onClick={() => handleOpenExamPrompt(linkedEx)}
-                                  data-preserve-colors={needsLightCtaText ? 'true' : undefined}
-                                  style={linkedExamTheme.buttonStyle}
-                                  className={`group/btn py-2 px-4 rounded-xl ${linkedExamTheme.button} font-black text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm`}
+                                  className="h-8 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold shrink-0 cursor-pointer whitespace-nowrap"
                                 >
-                                  <span>{t.startExamBtn}</span>
-                                  <ChevronLeft className="w-3.5 h-3.5 shrink-0 transition-transform duration-200 group-hover/btn:-translate-x-0.5" />
+                                  ابدأ
                                 </button>
                               </div>
-                            </div>
-                          );
-                        })}
+                            ))}
 
-                        {/* بطاقات الملفات المربوطة */}
-                        {linkedFiles.map((linkedFl) => {
-                          const fileLink = linkedFl.url || linkedFl.fileData;
-                          const needsLightFileCtaText = !linkedFileTheme.button.includes('text-slate-950');
-                          return (
-                            <div
-                              key={linkedFl.id}
-                              style={linkedFileTheme.cardStyle}
-                              onClick={
-                                fileLink
-                                  ? () => {
-                                      pauseAllVideos();
-                                      setFileForOpenChoice(linkedFl);
-                                    }
-                                  : undefined
-                              }
-                              className={`raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all duration-200 group relative overflow-hidden ${
-                                fileLink ? 'cursor-pointer' : ''
-                              } ${linkedFileTheme.cardBg}`}
-                            >
-                              <div
-                                className="absolute top-0 left-0 right-0 h-1"
-                                style={{
-                                  background: `linear-gradient(90deg, ${
-                                    activeTheme?.primary || '#10b981'
-                                  }, transparent)`,
-                                }}
-                              />
-
-                              <svg
-                                aria-hidden="true"
-                                viewBox="0 0 120 120"
-                                className="pointer-events-none absolute -bottom-5 -left-5 w-28 h-28 opacity-[0.07] text-emerald-400"
-                              >
-                                <rect x="26" y="20" width="68" height="80" rx="10" fill="none" stroke="currentColor" strokeWidth="2.5" />
-                                <line x1="40" y1="45" x2="80" y2="45" stroke="currentColor" strokeWidth="2.5" />
-                                <line x1="40" y1="62" x2="72" y2="62" stroke="currentColor" strokeWidth="2.5" />
-                              </svg>
-
-                              <div className="relative z-10 space-y-3 pt-1">
-                                <div className="flex items-start justify-between gap-3">
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <div
-                                      style={linkedFileTheme.badgeStyle}
-                                      className={`raad-attachment-icon w-11 h-11 rounded-xl ${linkedFileTheme.badgeBg} border ${linkedFileTheme.badgeBorder} flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105`}
-                                    >
-                                      <FileText
-                                        style={linkedFileTheme.iconStyle}
-                                        className={`w-5 h-5 ${linkedFileTheme.iconColor}`}
-                                      />
+                            {linkedFiles.map((linkedFl) => {
+                              const fileLink = linkedFl.url || linkedFl.fileData;
+                              return (
+                                <div
+                                  key={linkedFl.id}
+                                  className={`rounded-xl border p-3 flex items-center justify-between gap-3 ${
+                                    isDarkMode
+                                      ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/55'
+                                      : 'bg-white border-blue-200 hover:border-[#1D4ED8]/50'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="w-8 h-8 rounded-lg bg-emerald-500/12 text-emerald-400 flex items-center justify-center shrink-0">
+                                      <FileText className="w-4 h-4" />
                                     </div>
                                     <div className="min-w-0">
-                                      <span
-                                        style={linkedFileTheme.accentStyle}
-                                        className={`text-[11px] font-black block ${linkedFileTheme.badgeText}`}
-                                      >
-                                        ملف ملخص ومذكرة
-                                      </span>
-                                      <div
-                                        className={`flex items-center gap-1.5 text-[11px] font-bold tabular-nums mt-0.5 ${
-                                          isDarkMode ? 'text-slate-300' : 'text-slate-600'
-                                        }`}
-                                      >
-                                        <CheckCircle className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                                        <span>جاهز للقراءة والكتابة والتحميل</span>
+                                      <div className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                                        {linkedFl.title || linkedFl.fileName || 'ملف الشرح'}
+                                      </div>
+                                      <div className={`text-[11px] tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                                        {linkedFl.fileSize || 'PDF'}
                                       </div>
                                     </div>
                                   </div>
-
-                                  <span
-                                    className={`text-[10px] font-black px-2 py-1 rounded-lg border shrink-0 tabular-nums ${
-                                      isDarkMode
-                                        ? 'bg-slate-900/80 border-slate-700 text-emerald-300'
-                                        : 'bg-white border-slate-200 text-emerald-800'
-                                    }`}
-                                  >
-                                    {linkedFl.fileSize || 'PDF'}
-                                  </span>
-                                </div>
-
-                                <div className="space-y-1">
-                                  <h4
-                                    className={`text-[15px] sm:text-base font-black leading-snug tracking-tight ${
-                                      isDarkMode ? 'text-white' : 'text-slate-950'
-                                    } ${linkedFileTheme.titleHover}`}
-                                  >
-                                    {linkedFl.title || linkedFl.fileName || 'ملف الشرح والملخص'}
-                                  </h4>
-                                  <p
-                                    className={`text-xs leading-relaxed line-clamp-2 ${
-                                      isDarkMode ? 'text-slate-300' : 'text-slate-600'
-                                    }`}
-                                  >
-                                    {linkedFl.description ||
-                                      'ملخص ومذكرة مراجعة مرفقة مع هذا الفيديو لتثبيت الأفكار الرئيسية.'}
-                                  </p>
-                                </div>
-                              </div>
-
-                              <div
-                                className={`relative z-10 pt-3 border-t flex flex-wrap items-center justify-between gap-2 ${
-                                  isDarkMode ? 'border-white/10' : 'border-slate-200/80'
-                                }`}
-                              >
-                                {fileLink ? (
-                                  <>
+                                  {fileLink && (
                                     <button
                                       type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
+                                      onClick={() => {
                                         pauseAllVideos();
                                         setFileForOpenChoice(linkedFl);
                                       }}
-                                      data-preserve-colors={needsLightFileCtaText ? 'true' : undefined}
-                                      style={linkedFileTheme.buttonStyle}
-                                      className={`group/btn flex-1 py-2 px-3.5 rounded-xl ${linkedFileTheme.button} font-black text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm`}
-                                    >
-                                      <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                                      <span>فتح وقراءة الملف</span>
-                                      <ChevronLeft className="w-3.5 h-3.5 shrink-0 transition-transform duration-200 group-hover/btn:-translate-x-0.5" />
-                                    </button>
-
-                                    <a
-                                      href={fileLink}
-                                      download={linkedFl.fileName || 'document.pdf'}
-                                      onClick={(e) => e.stopPropagation()}
-                                      style={linkedFileTheme.badgeStyle}
-                                      className={`py-2 px-3 rounded-xl border transition flex items-center justify-center gap-1 shrink-0 cursor-pointer font-black text-xs whitespace-nowrap ${
+                                      className={`h-8 px-3 rounded-lg border text-xs font-bold shrink-0 cursor-pointer whitespace-nowrap ${
                                         isDarkMode
-                                          ? `bg-slate-900/90 hover:bg-slate-800 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
-                                          : `bg-white hover:bg-slate-100 ${linkedFileTheme.iconColor} ${linkedFileTheme.badgeBorder}`
+                                          ? 'bg-[#070B14] border-[#38BDF8]/40 text-[#38BDF8] hover:bg-[#1D4ED8] hover:text-white'
+                                          : 'bg-blue-50 border-blue-200 text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white'
                                       }`}
-                                      title="تحميل الملف للجهاز"
-                                      aria-label="تحميل الملف للجهاز"
                                     >
-                                      <Download className="w-3.5 h-3.5 shrink-0" />
-                                      <span>تحميل</span>
-                                    </a>
-                                  </>
-                                ) : (
-                                  <div
-                                    className={`w-full py-2 px-3 rounded-xl font-bold text-xs text-center ${
-                                      isDarkMode
-                                        ? 'bg-slate-800/80 text-slate-400'
-                                        : 'bg-slate-100 text-slate-700 border border-slate-200'
-                                    }`}
-                                  >
-                                    الملف متوفر للمشاهدة
+                                      فتح
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </section>
+
+              {/* 2. UNIFIED 4-TAB CONTENT PANEL: فيديوهات | اختبارات | ملفات | بحث سريع */}
+              {effectiveResourceId && (
+                <section
+                  className={`rounded-2xl border overflow-hidden ${
+                    isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
+                  }`}
+                >
+                  {/* 4 Clean Tabs Bar */}
+                  <div
+                    role="tablist"
+                    aria-label="محتوى المصدر"
+                    className={`px-3 pt-2.5 border-b flex items-center justify-between gap-2 overflow-x-auto ${
+                      isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]' : 'border-blue-100 bg-[#F4F7FC]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!isQuickSearchTabActive && activeTab === 'videos'}
+                        onClick={() => {
+                          setIsQuickSearchTabActive(false);
+                          pauseAllVideos();
+                          setActiveTab('videos');
+                        }}
+                        className={`px-3.5 py-2.5 text-xs sm:text-[13px] font-bold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                          !isQuickSearchTabActive && activeTab === 'videos'
+                            ? isDarkMode
+                              ? 'border-[#38BDF8] text-[#38BDF8]'
+                              : 'border-[#1D4ED8] text-[#1D4ED8]'
+                            : isDarkMode
+                            ? 'border-transparent text-[#94A3B8] hover:text-white'
+                            : 'border-transparent text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <PlayCircle className="w-4 h-4 shrink-0" />
+                        <span>فيديوهات</span>
+                        <span className="tabular-nums opacity-75">({resourceVideos.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!isQuickSearchTabActive && activeTab === 'exams'}
+                        onClick={() => {
+                          setIsQuickSearchTabActive(false);
+                          pauseAllVideos();
+                          setActiveTab('exams');
+                        }}
+                        className={`px-3.5 py-2.5 text-xs sm:text-[13px] font-bold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                          !isQuickSearchTabActive && activeTab === 'exams'
+                            ? isDarkMode
+                              ? 'border-[#38BDF8] text-[#38BDF8]'
+                              : 'border-[#1D4ED8] text-[#1D4ED8]'
+                            : isDarkMode
+                            ? 'border-transparent text-[#94A3B8] hover:text-white'
+                            : 'border-transparent text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Award className="w-4 h-4 shrink-0" />
+                        <span>اختبارات</span>
+                        <span className="tabular-nums opacity-75">({resourceExams.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!isQuickSearchTabActive && activeTab === 'files'}
+                        onClick={() => {
+                          setIsQuickSearchTabActive(false);
+                          pauseAllVideos();
+                          setActiveTab('files');
+                        }}
+                        className={`px-3.5 py-2.5 text-xs sm:text-[13px] font-bold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                          !isQuickSearchTabActive && activeTab === 'files'
+                            ? isDarkMode
+                              ? 'border-[#38BDF8] text-[#38BDF8]'
+                              : 'border-[#1D4ED8] text-[#1D4ED8]'
+                            : isDarkMode
+                            ? 'border-transparent text-[#94A3B8] hover:text-white'
+                            : 'border-transparent text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <FileText className="w-4 h-4 shrink-0" />
+                        <span>ملفات</span>
+                        <span className="tabular-nums opacity-75">({resourceFiles.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isQuickSearchTabActive}
+                        onClick={() => setIsQuickSearchTabActive(true)}
+                        className={`px-3.5 py-2.5 text-xs sm:text-[13px] font-bold border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                          isQuickSearchTabActive
+                            ? isDarkMode
+                              ? 'border-[#38BDF8] text-[#38BDF8]'
+                              : 'border-[#1D4ED8] text-[#1D4ED8]'
+                            : isDarkMode
+                            ? 'border-transparent text-[#94A3B8] hover:text-white'
+                            : 'border-transparent text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Search className="w-4 h-4 shrink-0" />
+                        <span>بحث سريع</span>
+                      </button>
+                    </div>
+
+                    {!isQuickSearchTabActive && activeTab === 'videos' && resourceVideos.length > 0 && (
+                      <span
+                        className={`hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums pb-2 shrink-0 ${
+                          isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'
+                        }`}
+                      >
+                        <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>
+                          {watchedResourceVideosCount} / {resourceVideos.length} مشاهَد
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Active Tab Content */}
+                  <div className="p-3 sm:p-4 max-h-[520px] overflow-y-auto overscroll-contain space-y-2">
+                    {isQuickSearchTabActive ? (
+                      <div className="space-y-3">
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <div
+                            className={`flex-1 flex items-center gap-2 px-3 py-2.5 rounded-xl border ${
+                              isDarkMode
+                                ? 'bg-[#070B14] border-[#1E3A5F] focus-within:border-[#38BDF8] text-[#F1F5F9]'
+                                : 'bg-[#F4F7FC] border-blue-200 focus-within:border-[#1D4ED8] text-slate-900'
+                            }`}
+                          >
+                            <Search className="w-4 h-4 text-[#38BDF8] shrink-0" />
+                            <input
+                              type="text"
+                              value={curriculumSearchQuery}
+                              onChange={(e) => setCurriculumSearchQuery(e.target.value)}
+                              placeholder="ابحث داخل فيديوهات واختبارات وملفات هذا المصدر..."
+                              className="w-full bg-transparent outline-none text-xs sm:text-sm font-medium placeholder:text-[#64748B]"
+                            />
+                            {curriculumSearchQuery && (
+                              <button
+                                type="button"
+                                onClick={() => setCurriculumSearchQuery('')}
+                                className="text-[#94A3B8] hover:text-white cursor-pointer"
+                                aria-label="مسح البحث"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => navigateTo('/features')}
+                            className={`h-10 px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                              isDarkMode
+                                ? 'bg-[#070B14] border-[#1E3A5F] text-[#38BDF8] hover:border-[#38BDF8]'
+                                : 'bg-white border-blue-200 text-[#1D4ED8] hover:border-[#1D4ED8]'
+                            }`}
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span>البحث الشامل بالصور</span>
+                          </button>
+                        </div>
+
+                        {(() => {
+                          const q = curriculumSearchQuery.trim().toLowerCase();
+                          const matchedVideos = q
+                            ? resourceVideos.filter((v) => (v.title || '').toLowerCase().includes(q))
+                            : resourceVideos.slice(0, 6);
+                          const matchedExams = q
+                            ? resourceExams.filter((ex) => (ex.title || '').toLowerCase().includes(q))
+                            : resourceExams.slice(0, 4);
+                          const matchedFiles = q
+                            ? resourceFiles.filter((fl) => (fl.title || fl.fileName || '').toLowerCase().includes(q))
+                            : resourceFiles.slice(0, 4);
+
+                          if (matchedVideos.length === 0 && matchedExams.length === 0 && matchedFiles.length === 0) {
+                            return (
+                              <div className={`py-8 text-center text-xs font-semibold ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                                لا توجد نتائج مطابقة داخل هذا المصدر
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-3">
+                              {matchedVideos.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <div className={`text-[11px] font-bold px-1 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+                                    الفيديوهات ({matchedVideos.length})
+                                  </div>
+                                  {matchedVideos.map((v, vIdx) => (
+                                    <MemoVideoRow
+                                      key={v.id}
+                                      video={v}
+                                      idx={vIdx}
+                                      isWatched={optimisticWatchedVideoSet.has(v.id)}
+                                      isCurrent={activeVideo?.id === v.id}
+                                      isDarkMode={isDarkMode}
+                                      bgSurface={bgSurface}
+                                      onSelect={handleSelectVideo}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                              {matchedExams.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <div className={`text-[11px] font-bold px-1 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+                                    الاختبارات ({matchedExams.length})
+                                  </div>
+                                  {matchedExams.map((ex, exIdx) => (
+                                    <MemoExamRow
+                                      key={ex.id}
+                                      exam={ex}
+                                      idx={exIdx}
+                                      isDarkMode={isDarkMode}
+                                      bgSurface={bgSurface}
+                                      readyBadgeText={t.readyForFullMarkBadge}
+                                      startBtnText={t.startExamBtn}
+                                      onStart={handleOpenExamPrompt}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                              {matchedFiles.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <div className={`text-[11px] font-bold px-1 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+                                    الملفات ({matchedFiles.length})
+                                  </div>
+                                  {matchedFiles.map((file, fIdx) => (
+                                    <MemoFileRow
+                                      key={file.id}
+                                      file={file}
+                                      idx={fIdx}
+                                      isDarkMode={isDarkMode}
+                                      bgSurface={bgSurface}
+                                      onSelectFile={(selectedFile) => {
+                                        pauseAllVideos();
+                                        setFileForOpenChoice(selectedFile);
+                                      }}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ) : activeTab === 'videos' ? (
+                      resourceVideos.length === 0 ? (
+                        <div className={`py-8 text-center text-xs font-semibold ${isDarkMode ? 'text-[#64748B]' : 'text-slate-500'}`}>
+                          {t.noVideosMsg}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {resourceVideos.map((v, vIdx) => {
+                            const isCurrentVideo = activeVideo?.id === v.id;
+                            const showInsideButtonTree =
+                              resolvedPlacement === 'inside_button' &&
+                              isCurrentVideo &&
+                              (linkedExams.length > 0 || linkedFiles.length > 0);
+                            return (
+                              <div key={v.id} className="space-y-1.5">
+                                <MemoVideoRow
+                                  video={v}
+                                  idx={vIdx}
+                                  isWatched={optimisticWatchedVideoSet.has(v.id)}
+                                  isCurrent={isCurrentVideo}
+                                  isDarkMode={isDarkMode}
+                                  bgSurface={bgSurface}
+                                  onSelect={handleSelectVideo}
+                                />
+
+                                {showInsideButtonTree && (
+                                  <div className="mr-4 space-y-1.5 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setIsVideoAttachmentsExpanded((prev) => !prev)}
+                                      className={`w-full px-3 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-between cursor-pointer ${
+                                        isDarkMode
+                                          ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1]'
+                                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                                      }`}
+                                    >
+                                      <span>
+                                        {isVideoAttachmentsExpanded ? 'طي الملحقات' : 'عرض الملحقات'} ({linkedExams.length + linkedFiles.length})
+                                      </span>
+                                      {isVideoAttachmentsExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                    </button>
+                                    {isVideoAttachmentsExpanded && (
+                                      <div className="space-y-1.5">
+                                        {linkedExams.map((linkedEx) => (
+                                          <button
+                                            key={linkedEx.id}
+                                            type="button"
+                                            onClick={() => {
+                                              pauseAllVideos();
+                                              setIsShowingIntroOnLeft(false);
+                                              const latest = contentItems.find((i) => i.id === linkedEx.id) || linkedEx;
+                                              if (Array.isArray(latest.questions) && latest.questions.length > 0) {
+                                                void prewarmExamImagePacks(latest.questions);
+                                              }
+                                              setLeftStageAttachment({ kind: 'exam', item: latest });
+                                            }}
+                                            className={`w-full px-3 py-2 rounded-lg border text-right flex items-center justify-between gap-2 text-xs font-bold cursor-pointer ${
+                                              isDarkMode
+                                                ? 'bg-[#070B14] border-[#1E3A5F] hover:border-[#38BDF8] text-[#F1F5F9]'
+                                                : 'bg-white border-blue-200 hover:border-[#1D4ED8] text-slate-900'
+                                            }`}
+                                          >
+                                            <span className="truncate flex items-center gap-2">
+                                              <Award className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                                              <span className="truncate">{linkedEx.title}</span>
+                                            </span>
+                                            <ChevronLeft className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                                          </button>
+                                        ))}
+                                        {linkedFiles.map((linkedFl) => (
+                                          <button
+                                            key={linkedFl.id}
+                                            type="button"
+                                            onClick={() => {
+                                              pauseAllVideos();
+                                              setIsShowingIntroOnLeft(false);
+                                              setLeftStageAttachment({ kind: 'file', item: linkedFl });
+                                            }}
+                                            className={`w-full px-3 py-2 rounded-lg border text-right flex items-center justify-between gap-2 text-xs font-bold cursor-pointer ${
+                                              isDarkMode
+                                                ? 'bg-[#070B14] border-[#1E3A5F] hover:border-[#38BDF8] text-[#F1F5F9]'
+                                                : 'bg-white border-blue-200 hover:border-[#1D4ED8] text-slate-900'
+                                            }`}
+                                          >
+                                            <span className="truncate flex items-center gap-2">
+                                              <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                              <span className="truncate">{linkedFl.title || linkedFl.fileName || 'ملف الشرح'}</span>
+                                            </span>
+                                            <ChevronLeft className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
+                      )
+                    ) : activeTab === 'exams' ? (
+                      resourceExams.length === 0 ? (
+                        <div className={`py-8 text-center text-xs font-semibold ${isDarkMode ? 'text-[#64748B]' : 'text-slate-500'}`}>
+                          {t.noExamsMsg}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {resourceExams.map((ex, exIdx) => (
+                            <MemoExamRow
+                              key={ex.id}
+                              exam={ex}
+                              idx={exIdx}
+                              isDarkMode={isDarkMode}
+                              bgSurface={bgSurface}
+                              readyBadgeText={t.readyForFullMarkBadge}
+                              startBtnText={t.startExamBtn}
+                              onStart={handleOpenExamPrompt}
+                            />
+                          ))}
+                        </div>
+                      )
+                    ) : resourceFiles.length === 0 ? (
+                      <div className={`py-8 text-center text-xs font-semibold ${isDarkMode ? 'text-[#64748B]' : 'text-slate-500'}`}>
+                        {t.noFilesMsg}
                       </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+                    ) : (
+                      <div className="space-y-2">
+                        {resourceFiles.map((file, fIdx) => (
+                          <MemoFileRow
+                            key={file.id}
+                            file={file}
+                            idx={fIdx}
+                            isDarkMode={isDarkMode}
+                            bgSurface={bgSurface}
+                            onSelectFile={(selectedFile) => {
+                              pauseAllVideos();
+                              setFileForOpenChoice(selectedFile);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+            </div>
           </div>
-        </div>
-      </main>
-    </>
-  )}
+        </main>
+      )}
 
       {/* ================= PLATFORM FOOTER AT THE VERY BOTTOM ================= */}
       <div data-transparent-overlay="true" className="relative z-10">
