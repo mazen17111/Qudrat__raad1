@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Calendar, Pencil, Trash2, X, Sparkles, Check } from 'lucide-react';
+import { Calendar, Pencil, Trash2, X, Sparkles, Check, ChevronLeft } from 'lucide-react';
 import { StudentUser } from '../types';
 import { useDialect } from '../utils/dialect';
 
@@ -403,9 +403,9 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
         }
         className={
           compactWorkspace
-            ? `relative w-full h-11 sm:h-12 rounded-xl border px-3.5 text-right transition-colors cursor-pointer group flex items-center justify-between gap-2 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+            ? `relative w-full h-[58px] rounded-2xl border px-3.5 text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                 isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 hover:bg-[#142544] text-[#F1F5F9]'
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/70 hover:bg-[#142544] text-[#F1F5F9]'
                   : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
               }`
             : `relative w-full h-full min-h-[56px] rounded-xl border px-3 py-2 text-right transition cursor-pointer group flex flex-col justify-center ${
@@ -417,35 +417,44 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
       >
         {compactWorkspace ? (
           <>
-            <div className="flex items-center gap-2 min-w-0">
-              <Calendar
-                className={`w-4 h-4 shrink-0 ${
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
                   daysRemaining === 0
-                    ? 'text-emerald-400'
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
                     : daysRemaining !== null && daysRemaining <= 3
-                    ? 'text-rose-400'
+                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-400'
                     : isDarkMode
-                    ? 'text-[#38BDF8]'
-                    : 'text-[#1D4ED8]'
+                    ? 'bg-[#1D4ED8]/18 border-[#38BDF8]/30 text-[#38BDF8]'
+                    : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                 }`}
-              />
-              <span className="text-xs sm:text-[13px] font-bold truncate">
-                {daysRemaining === null
-                  ? 'تاريخ الاختبار'
-                  : daysRemaining > 0
-                  ? `الاختبار بعد ${daysRemaining} يوم`
-                  : daysRemaining === 0
-                  ? 'يوم الاختبار!'
-                  : 'تحديث تاريخ الاختبار'}
+              >
+                <Calendar className="w-4 h-4 shrink-0" />
+              </span>
+              <span className="min-w-0 flex flex-col leading-tight">
+                <span className="text-xs sm:text-[13px] font-bold truncate">
+                  {daysRemaining === null
+                    ? 'تاريخ الاختبار'
+                    : daysRemaining > 0
+                    ? `بعد ${daysRemaining} يوم`
+                    : daysRemaining === 0
+                    ? 'يوم الاختبار!'
+                    : 'تحديث الموعد'}
+                </span>
+                <span
+                  className={`text-[10px] sm:text-[11px] font-medium truncate mt-0.5 tabular-nums ${
+                    isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'
+                  }`}
+                >
+                  {daysRemaining === null ? 'حدد موعدك الآن' : formattedSavedDate || 'تعديل الموعد'}
+                </span>
               </span>
             </div>
-            <span
-              className={`text-[11px] font-semibold tabular-nums shrink-0 ${
-                isDarkMode ? 'text-[#94A3B8] group-hover:text-[#38BDF8]' : 'text-slate-500 group-hover:text-[#1D4ED8]'
+            <ChevronLeft
+              className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${
+                isDarkMode ? 'text-[#64748B] group-hover:text-[#38BDF8]' : 'text-slate-400 group-hover:text-[#1D4ED8]'
               }`}
-            >
-              {daysRemaining === null ? 'تحديد' : formattedSavedDate || 'تعديل'}
-            </span>
+            />
           </>
         ) : (
           <>
