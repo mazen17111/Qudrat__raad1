@@ -71,7 +71,6 @@ import {
   CourseItem,
   CourseThemeColor,
   ExamSystemType,
-  AttachmentsPlacement,
   StudyBookmarkEntry,
 } from '../types';
 import {
@@ -138,10 +137,6 @@ import {
 } from '../utils/examThemePreference';
 import { getCachedExamAttempts } from '../utils/examAttemptsCache';
 import {
-  loadSavedAttachmentsPlacement,
-  saveAttachmentsPlacement,
-} from '../utils/attachmentsPlacement';
-import {
   loadCourseStudyBookmark,
   saveCourseStudyBookmark,
 } from '../utils/studyProgressBookmark';
@@ -187,8 +182,6 @@ interface StudentHomeProps {
   onSelectBorderRadiusStyle?: (style: 'rounded' | 'sharp') => void;
   backgroundTheme?: PortalBackgroundTheme;
   customBackgroundHex?: string;
-  attachmentsPlacement?: AttachmentsPlacement;
-  onSelectAttachmentsPlacement?: (placement: AttachmentsPlacement) => void;
   onSaveExamSystemThemes?: (themesMap: Partial<Record<ExamSystemType, ExamThemeMode>>) => void;
   onSaveStudyBookmark?: (courseId: string, entry: StudyBookmarkEntry) => void;
   onMarkNotificationsRead?: (allReadIds: string[]) => void;
@@ -749,8 +742,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   onSelectBorderRadiusStyle,
   backgroundTheme = 'natural',
   customBackgroundHex,
-  attachmentsPlacement,
-  onSelectAttachmentsPlacement,
   onSaveExamSystemThemes,
   onSaveStudyBookmark,
   onMarkNotificationsRead,
@@ -878,33 +869,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     );
   }, [currentUser.id, currentUser.preferredExamSystemThemes, isDarkMode]);
   const [selectedResultDisplayMode, setSelectedResultDisplayMode] = useState<'immediate' | 'my_results'>('immediate');
-
-  const resolvedPlacement: AttachmentsPlacement = useMemo(
-    () =>
-      attachmentsPlacement ??
-      loadSavedAttachmentsPlacement(currentUser.id, currentUser.preferredAttachmentsPlacement),
-    [attachmentsPlacement, currentUser.id, currentUser.preferredAttachmentsPlacement]
-  );
-
-  const handleSelectPlacement = useCallback(
-    (next: AttachmentsPlacement) => {
-      saveAttachmentsPlacement(next, currentUser.id);
-      onSelectAttachmentsPlacement?.(next);
-    },
-    [currentUser.id, onSelectAttachmentsPlacement]
-  );
-
-  // Inside-button mode states
-  const [isVideoAttachmentsExpanded, setIsVideoAttachmentsExpanded] = useState<boolean>(true);
-  const [leftStageAttachment, setLeftStageAttachment] = useState<
-    { kind: 'exam'; item: ContentItem } | { kind: 'file'; item: ContentItem } | null
-  >(null);
-
-  useEffect(() => {
-    if (resolvedPlacement === 'below_video') {
-      setLeftStageAttachment(null);
-    }
-  }, [resolvedPlacement]);
 
   const handleOpenExamPrompt = (exam: ContentItem) => {
     const freshExam =
@@ -1426,8 +1390,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     pauseAllVideos();
     manualVideoChosenRef.current = true;
     setIsShowingIntroOnLeft(false);
-    setLeftStageAttachment(null);
-    setIsVideoAttachmentsExpanded(true);
     setActiveVideo({
       ...vid,
       url: resolveVideoUrl(vid),
@@ -2047,7 +2009,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     (sectionId: string) => {
       pauseAllVideos();
       manualVideoChosenRef.current = true;
-      setLeftStageAttachment(null);
       setIsShowingIntroOnLeft(false);
       setSelectedSectionId(sectionId);
       setSelectedExamId('');
@@ -2070,7 +2031,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     (resourceId: string) => {
       pauseAllVideos();
       manualVideoChosenRef.current = true;
-      setLeftStageAttachment(null);
       setIsShowingIntroOnLeft(false);
       setSelectedResourceId(resourceId);
       setSelectedExamId('');
@@ -2469,8 +2429,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               onSelectBorderRadiusStyle={onSelectBorderRadiusStyle}
               backgroundTheme={backgroundTheme}
               customBackgroundHex={customBackgroundHex}
-              attachmentsPlacement={resolvedPlacement}
-              onSelectAttachmentsPlacement={handleSelectPlacement}
               isDarkMode={isDarkMode}
             />
           </div>
@@ -3010,7 +2968,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   type="button"
                   onClick={() => {
                     pauseAllVideos();
-                    setLeftStageAttachment(null);
                     setIsShowingIntroOnLeft(true);
                     const el = document.getElementById('left-video-player-container');
                     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3044,7 +3001,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   aria-selected={activeTab === 'videos'}
                   onClick={() => {
                     setIsShowingIntroOnLeft(false);
-                    setLeftStageAttachment(null);
                     setActiveTab('videos');
                   }}
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
@@ -3077,7 +3033,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   onClick={() => {
                     pauseAllVideos();
                     setIsShowingIntroOnLeft(false);
-                    setLeftStageAttachment(null);
                     setActiveTab('exams');
                   }}
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
@@ -3110,7 +3065,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   onClick={() => {
                     pauseAllVideos();
                     setIsShowingIntroOnLeft(false);
-                    setLeftStageAttachment(null);
                     setActiveTab('files');
                   }}
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
@@ -3836,6 +3790,157 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {/* AUTOMATIC LINKED ATTACHMENTS BAR BELOW VIDEO PLAYER (HIDDEN WHEN EMPTY) */}
+                    {(linkedExams.length > 0 || linkedFiles.length > 0) && (
+                      <div
+                        aria-label="ملحقات الدرس"
+                        className={`px-4 py-3.5 border-t space-y-2.5 ${
+                          isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]/90' : 'border-blue-100 bg-[#F4F7FC]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Layers className={`w-3.5 h-3.5 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                            <h3 className={`text-xs font-bold truncate ${isDarkMode ? 'text-[#E2E8F0]' : 'text-slate-800'}`}>
+                              ملحقات هذا الفيديو
+                            </h3>
+                          </div>
+                          <span className={`text-[11px] font-semibold tabular-nums shrink-0 ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                            {linkedExams.length + linkedFiles.length} ملحق
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {linkedFiles.map((file) => {
+                            const fileLink = file.url || file.fileData;
+                            const cleanTitle = formatContentTitle(file.title, 'ملف الشرح والملخص');
+                            return (
+                              <div
+                                key={`attached-file-${file.id}`}
+                                className={`rounded-xl border p-3 flex items-center justify-between gap-2.5 transition-colors ${
+                                  isDarkMode
+                                    ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/60'
+                                    : 'bg-white border-blue-200 hover:border-[#1D4ED8]/50'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                  <div
+                                    className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                                      isDarkMode
+                                        ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400'
+                                        : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    }`}
+                                  >
+                                    <FileText className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-[10px] font-bold text-emerald-400 leading-none mb-1">
+                                      ملف · {file.fileSize || 'مستند PDF'}
+                                    </div>
+                                    <div className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                                      {cleanTitle}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {fileLink && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          pauseAllVideos();
+                                          setViewingFile(file);
+                                        }}
+                                        className="h-8 px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                                        title="فتح الملف"
+                                      >
+                                        <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                                        <span>فتح</span>
+                                      </button>
+                                      <a
+                                        href={fileLink}
+                                        download={file.fileName || 'document.pdf'}
+                                        className={`h-8 w-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                                          isDarkMode
+                                            ? 'bg-[#070B14] border-[#1E3A5F] text-[#38BDF8] hover:border-[#38BDF8]'
+                                            : 'bg-slate-50 border-blue-200 text-[#1D4ED8] hover:bg-blue-50'
+                                        }`}
+                                        title="تحميل الملف"
+                                        aria-label={`تحميل ${cleanTitle}`}
+                                      >
+                                        <Download className="w-3.5 h-3.5" />
+                                      </a>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+
+                          {linkedExams.map((ex) => {
+                            const cleanTitle = formatContentTitle(ex.title, 'اختبار مرتبط بالدرس');
+                            const bestPct = examBestScoreMap.has(ex.id)
+                              ? examBestScoreMap.get(ex.id)!
+                              : null;
+                            return (
+                              <div
+                                key={`attached-exam-${ex.id}`}
+                                className={`rounded-xl border p-3 flex items-center justify-between gap-2.5 transition-colors ${
+                                  isDarkMode
+                                    ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/60'
+                                    : 'bg-white border-blue-200 hover:border-[#1D4ED8]/50'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                  <div
+                                    className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                                      bestPct !== null
+                                        ? isDarkMode
+                                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                                          : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                        : isDarkMode
+                                        ? 'bg-[#1D4ED8]/18 border-[#38BDF8]/35 text-[#38BDF8]'
+                                        : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+                                    }`}
+                                  >
+                                    {bestPct !== null ? <CheckCircle className="w-4 h-4" /> : <Award className="w-4 h-4" />}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div
+                                      className={`text-[10px] font-bold tabular-nums leading-none mb-1 ${
+                                        bestPct !== null
+                                          ? 'text-emerald-400'
+                                          : isDarkMode
+                                          ? 'text-[#38BDF8]'
+                                          : 'text-[#1D4ED8]'
+                                      }`}
+                                    >
+                                      اختبار · {ex.questions?.length || 0} سؤال · {ex.durationMinutes || 15} د
+                                      {bestPct !== null ? ` · ${bestPct}%` : ''}
+                                    </div>
+                                    <div className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                                      {cleanTitle}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenExamPrompt(ex)}
+                                  data-preserve-colors="true"
+                                  className="h-8 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <Play className="w-3 h-3 fill-current shrink-0" />
+                                  <span>ابدأ</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}

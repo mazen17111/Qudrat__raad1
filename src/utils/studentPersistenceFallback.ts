@@ -746,11 +746,6 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
       : typeof backup.preferredDarkMode === 'boolean'
       ? backup.preferredDarkMode
       : undefined;
-  const mergedAttachmentsPlacement = pickPref(
-    backup.preferredAttachmentsPlacement,
-    user.preferredAttachmentsPlacement,
-    (v) => v === 'inside_button' || v === 'below_video'
-  );
   const mergedExamSystemThemes =
     localPrefsNewer && backup.preferredExamSystemThemes
       ? { ...(user.preferredExamSystemThemes || {}), ...backup.preferredExamSystemThemes }
@@ -807,7 +802,6 @@ export function mergeUserWithPersistentProfile(user: StudentUser): StudentUser {
     ...(mergedCustomBgHex ? { preferredCustomBackgroundHex: mergedCustomBgHex } : {}),
     ...(mergedBorderRadius ? { preferredBorderRadius: mergedBorderRadius } : {}),
     ...(typeof mergedDarkMode === 'boolean' ? { preferredDarkMode: mergedDarkMode } : {}),
-    ...(mergedAttachmentsPlacement ? { preferredAttachmentsPlacement: mergedAttachmentsPlacement } : {}),
     ...(mergedExamSystemThemes && Object.keys(mergedExamSystemThemes).length > 0
       ? { preferredExamSystemThemes: mergedExamSystemThemes }
       : {}),
@@ -1222,12 +1216,6 @@ export function savePersistentStudentProfile(user: StudentUser): void {
           ...(existingBackup.examCountdownStartDate
             ? { examCountdownStartDate: existingBackup.examCountdownStartDate }
             : {}),
-        }
-      : {}),
-    ...(user.preferredAttachmentsPlacement || existingBackup?.preferredAttachmentsPlacement
-      ? {
-          preferredAttachmentsPlacement:
-            user.preferredAttachmentsPlacement || existingBackup?.preferredAttachmentsPlacement,
         }
       : {}),
     ...((user.preferredExamSystemThemes || existingBackup?.preferredExamSystemThemes)

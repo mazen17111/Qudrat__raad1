@@ -2,7 +2,6 @@ import { doc, getDoc, getDocFromServer, setDoc } from 'firebase/firestore';
 import { db, isQuotaExceededActive, OperationType, runResilientFirestoreWrite } from '../firebase';
 import { clearMistakesFolderMap } from '../mistakesService';
 import { StudentUser } from '../types';
-import { ATTACHMENTS_PLACEMENT_STORAGE_KEY } from './attachmentsPlacement';
 import {
   PORTAL_BACKGROUND_STORAGE_KEY,
   PORTAL_CUSTOM_BG_HEX_KEY,
@@ -1246,7 +1245,6 @@ export async function wipeAllClientDataForDeletedStudent(target: {
       localStorage.removeItem(BORDER_RADIUS_STORAGE_KEY);
       localStorage.removeItem('raad_exam_theme_manual_mode');
       localStorage.removeItem(EXAM_SYSTEM_THEMES_STORAGE_KEY);
-      localStorage.removeItem(ATTACHMENTS_PLACEMENT_STORAGE_KEY);
       localStorage.removeItem('raad_exam_date');
       localStorage.removeItem('raad_student_exam_date');
       localStorage.removeItem('raad_student_exam_start');
