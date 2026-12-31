@@ -4,6 +4,7 @@ export type ExamThemeMode = 'dark' | 'light';
 
 export const EXAM_THEME_MANUAL_STORAGE_KEY = 'raad_exam_theme_manual_mode';
 export const EXAM_SYSTEM_THEMES_STORAGE_KEY = 'raad_exam_system_themes_v2';
+export const PREFERRED_EXAM_SYSTEM_STORAGE_KEY = 'raad_preferred_exam_system_v1';
 
 /**
  * Smart default theme per exam system when student has not manually saved a preference:
@@ -159,3 +160,42 @@ export function resolveExamTheme(
     isManual: false,
   };
 }
+
+function getPreferredSystemKey(userId?: string): string {
+  const cleanId = typeof userId === 'string' ? userId.trim() : '';
+  return cleanId ? `${PREFERRED_EXAM_SYSTEM_STORAGE_KEY}_${cleanId}` : PREFERRED_EXAM_SYSTEM_STORAGE_KEY;
+}
+
+/**
+ * Loads the student's preferred exam system from localStorage (defaults to 'nimr').
+ */
+export function loadPreferredExamSystem(userId?: string): ExamSystemType {
+  if (typeof window === 'undefined') return 'nimr';
+  try {
+    if (userId) {
+      const scoped = window.localStorage.getItem(getPreferredSystemKey(userId));
+      if (scoped === 'nimr' || scoped === 'blue' || scoped === 'standard') {
+        return scoped;
+      }
+    }
+    const globalVal = window.localStorage.getItem(PREFERRED_EXAM_SYSTEM_STORAGE_KEY);
+    if (globalVal === 'nimr' || globalVal === 'blue' || globalVal === 'standard') {
+      return globalVal;
+    }
+  } catch {}
+  return 'nimr';
+}
+
+/**
+ * Saves the student's preferred exam system locally without any Firestore read/write.
+ */
+export function savePreferredExamSystem(system: ExamSystemType, userId?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PREFERRED_EXAM_SYSTEM_STORAGE_KEY, system);
+    if (userId) {
+      window.localStorage.setItem(getPreferredSystemKey(userId), system);
+    }
+  } catch {}
+}
+
