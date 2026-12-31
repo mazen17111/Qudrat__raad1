@@ -1102,14 +1102,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (!prev) {
         byId.set(cleanId, u);
       } else {
-        const mergedCourses = Array.from(
-          new Set([...(prev.enrolledCourseIds || []), ...(u.enrolledCourseIds || [])].filter(Boolean))
-        );
+        const prevAdminMs = parseIsoTimestampMs(prev.adminEnrolledUpdatedAt);
+        const nextAdminMs = parseIsoTimestampMs(u.adminEnrolledUpdatedAt);
+        let mergedCourses: string[];
+        if (prevAdminMs > 0 || nextAdminMs > 0) {
+          mergedCourses = nextAdminMs >= prevAdminMs
+            ? Array.from(new Set((u.enrolledCourseIds || []).filter(Boolean)))
+            : Array.from(new Set((prev.enrolledCourseIds || []).filter(Boolean)));
+        } else {
+          mergedCourses = Array.from(
+            new Set([...(prev.enrolledCourseIds || []), ...(u.enrolledCourseIds || [])].filter(Boolean))
+          );
+        }
         byId.set(cleanId, {
           ...prev,
           ...u,
           id: cleanId,
           enrolledCourseIds: mergedCourses,
+          ...(prevAdminMs > nextAdminMs ? { adminEnrolledUpdatedAt: prev.adminEnrolledUpdatedAt } : {}),
         });
       }
     }
@@ -1140,8 +1150,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     studentId: string,
     statePatch: Partial<StudentUser>,
     firestorePatch: Record<string, any> = statePatch
-  ) => {
-    const nowIso = new Date().toISOString();
+  ): Promise<{ synced: boolean; error?: string; student?: StudentUser }> => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const isEnrollmentEdit = Array.isArray(statePatch.enrolledCourseIds);
     const enrichedStatePatch: Partial<StudentUser> = {
       ...statePatch,
@@ -1166,7 +1177,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
         updatedStudentRef = nextStudent;
         if (isEnrollmentEdit) {
-          saveAccountEnrolledCourses(nextStudent, statePatch.enrolledCourseIds!);
+          saveAccountEnrolledCourses(nextStudent, statePatch.enrolledCourseIds!, nowMs);
         }
         savePersistentStudentProfile(nextStudent);
         pushStudentToServerDirectorySilent(nextStudent, {
@@ -1204,6 +1215,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     }
 
+    let synced = false;
+    let lastError: string | undefined;
+
     if (!studentId.startsWith('tg_')) {
       const cleanFullUser: Record<string, any> = {};
       if (updatedStudentRef) {
@@ -1218,7 +1232,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         `users/${studentId}`,
         6500
       );
+      synced = Boolean(writeRes.synced);
       if (!writeRes.synced) {
+        lastError = (writeRes as any).error;
         queuePendingUserPatch({ userId: studentId, fields: cleanFirestorePatch });
       }
     } else if (!isQuotaExceededActive()) {
@@ -1232,7 +1248,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2200)),
           ]);
           if (tgSnap && !tgSnap.empty) {
-            await Promise.all(
+            const results = await Promise.all(
               tgSnap.docs.map(async (d) => {
                 const tgWriteRes = await runResilientFirestoreWrite(
                   () => setDoc(doc(db, 'users', d.id), cleanFirestorePatch, { merge: true }),
@@ -1243,23 +1259,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 if (!tgWriteRes.synced) {
                   queuePendingUserPatch({ userId: d.id, fields: cleanFirestorePatch });
                 }
+                return Boolean(tgWriteRes.synced);
               })
             );
+            synced = results.every(Boolean);
           } else if (updatedStudentRef) {
             const cleanFullUser: Record<string, any> = {};
             for (const [k, v] of Object.entries({ ...updatedStudentRef, ...cleanFirestorePatch })) {
               if (v !== undefined) cleanFullUser[k] = v;
             }
-            await runResilientFirestoreWrite(
+            const writeRes = await runResilientFirestoreWrite(
               () => setDoc(doc(db, 'users', studentId), cleanFullUser, { merge: true }),
               OperationType.WRITE,
               `users/${studentId}`,
               6500
             );
+            synced = Boolean(writeRes.synced);
+            if (!writeRes.synced) {
+              lastError = (writeRes as any).error;
+              queuePendingUserPatch({ userId: studentId, fields: cleanFirestorePatch });
+            }
           }
-        } catch {}
+        } catch (err: any) {
+          lastError = err?.message || 'Firestore write failed';
+        }
       }
     }
+    return { synced, error: lastError, student: updatedStudentRef };
   };
 
   // Persist global system settings immediately locally + broadcast cross-tab/cross-browser + resilient Firestore merge
@@ -3334,19 +3360,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     targetStudent: StudentUser,
     nextCourses: string[]
   ) => {
+    const cleanNextCourses = Array.from(new Set(nextCourses.filter(Boolean)));
     setIsSavingStudentActivation(true);
-    setStudentForCourseActivation(null);
-    notifySave(`تم تفعيل الكورسات للطالب "${targetStudent.name}" بنجاح ⚡`);
     try {
-      await persistStudentPatch(
+      const res = await persistStudentPatch(
         targetStudent.id,
         {
-          enrolledCourseIds: nextCourses,
+          enrolledCourseIds: cleanNextCourses,
         },
         {
-          enrolledCourseIds: nextCourses,
+          enrolledCourseIds: cleanNextCourses,
         }
       );
+      setStudentForCourseActivation(null);
+      if (res.synced) {
+        notifySave(`تم حفظ صلاحيات الدورات للطالب "${targetStudent.name}" في قاعدة البيانات بنجاح ✅`, {
+          subtitle:
+            cleanNextCourses.length > 0
+              ? `الدورات المفعّلة الآن: ${cleanNextCourses.length}`
+              : 'تم إغلاق جميع الدورات عن هذا الطالب',
+          variant: 'success',
+          durationMs: 4500,
+        });
+      } else {
+        notifySave(`تعذر تأكيد الحفظ في قاعدة البيانات للطالب "${targetStudent.name}"`, {
+          subtitle: 'تم حفظ التعديل محلياً وسيتزامن تلقائياً عند توفر الاتصال',
+          variant: 'warning',
+          durationMs: 6500,
+        });
+      }
+    } catch {
+      notifySave(`حدث خطأ أثناء حفظ صلاحيات الدورات للطالب "${targetStudent.name}"`, {
+        variant: 'error',
+        durationMs: 5500,
+      });
     } finally {
       setIsSavingStudentActivation(false);
     }

@@ -77,6 +77,64 @@
   }
 }
 
+/* Dynamic student-selected theme utilities (lightweight, high-contrast in Dark & Light modes) */
+.raad-theme-btn {
+  background-color: var(--raad-theme-primary, #1d4ed8) !important;
+  border-color: var(--raad-theme-accent, #38bdf8) !important;
+  color: var(--raad-theme-contrast, #ffffff) !important;
+}
+.raad-theme-btn:hover {
+  background-color: var(--raad-theme-secondary, #1e40af) !important;
+}
+
+.raad-theme-chip-active {
+  background-color: var(--raad-theme-soft-bg, rgba(29, 78, 216, 0.18)) !important;
+  border-color: var(--raad-theme-accent, #38bdf8) !important;
+  color: var(--raad-theme-accent, #e0f2fe) !important;
+}
+html.light .raad-theme-chip-active,
+.light .raad-theme-chip-active {
+  background-color: var(--raad-theme-soft-bg-light, rgba(29, 78, 216, 0.1)) !important;
+  border-color: var(--raad-theme-primary, #1d4ed8) !important;
+  color: var(--raad-theme-text-light, #1d4ed8) !important;
+}
+
+.raad-theme-accent-text {
+  color: var(--raad-theme-accent, #38bdf8) !important;
+}
+html.light .raad-theme-accent-text,
+.light .raad-theme-accent-text {
+  color: var(--raad-theme-text-light, #1d4ed8) !important;
+}
+
+.raad-theme-icon-tile {
+  background-color: var(--raad-theme-soft-bg, rgba(29, 78, 216, 0.18));
+  border-color: var(--raad-theme-border, rgba(56, 189, 248, 0.35));
+  color: var(--raad-theme-accent, #38bdf8);
+}
+html.light .raad-theme-icon-tile,
+.light .raad-theme-icon-tile {
+  background-color: var(--raad-theme-soft-bg-light, rgba(29, 78, 216, 0.1));
+  border-color: var(--raad-theme-border, rgba(29, 78, 216, 0.3));
+  color: var(--raad-theme-text-light, #1d4ed8);
+}
+
+.raad-theme-progress {
+  background: linear-gradient(90deg, var(--raad-theme-primary, #1d4ed8) 0%, var(--raad-theme-accent, #38bdf8) 100%);
+}
+
+.raad-theme-focus:focus-within {
+  border-color: var(--raad-theme-accent, #38bdf8) !important;
+}
+html.light .raad-theme-focus:focus-within,
+.light .raad-theme-focus:focus-within {
+  border-color: var(--raad-theme-primary, #1d4ed8) !important;
+}
+
+.raad-theme-border-hover:hover {
+  border-color: var(--raad-theme-border-hover, rgba(56, 189, 248, 0.65)) !important;
+}
+
 .raad-card-interactive:active {
   transform: scale(0.985);
 }

@@ -194,20 +194,11 @@ interface StudentHomeProps {
 }
 
 /**
- * Converts internal/underscore section or resource labels into clean Arabic display titles
- * without mutating stored IDs or Firestore records.
+ * Returns section or resource labels exactly as entered in the database
+ * without automatic renaming or rewriting underscores.
  */
 function formatDisplayLabel(raw?: string | null): string {
-  const value = String(raw || '').trim();
-  if (!value) return '';
-  if (/^أقسام[\s_-]*لم[\s_-]*تشرح$/u.test(value)) {
-    return 'أقسام قيد الشرح';
-  }
-  return value
-    .replace(/أقسام[\s_-]*لم[\s_-]*تشرح/gu, 'أقسام قيد الشرح')
-    .replace(/_/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  return String(raw || '').trim();
 }
 
 /**
@@ -254,9 +245,7 @@ const MemoSectionButton = React.memo<{
       data-preserve-colors={isSecActive ? 'true' : undefined}
       className={`raad-section-row relative w-full px-3 py-2.5 rounded-xl text-right transition-colors flex items-start justify-between gap-2.5 cursor-pointer border min-h-[52px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
         isSecActive
-          ? isDarkMode
-            ? 'bg-[#1D4ED8]/22 border-[#38BDF8]/70 text-[#F1F5F9]'
-            : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
+          ? 'raad-theme-chip-active'
           : bgSurface
           ? 'hover:opacity-95'
           : isDarkMode
@@ -276,7 +265,7 @@ const MemoSectionButton = React.memo<{
         <span
           className={`mt-0.5 w-6 h-6 rounded-lg text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0 ${
             isSecActive
-              ? 'bg-[#1D4ED8] text-white'
+              ? 'raad-theme-btn border-transparent'
               : isDarkMode
               ? 'bg-[#070B14] text-[#94A3B8] border border-[#1E3A5F]'
               : 'bg-slate-100 text-slate-600 border border-slate-200'
@@ -285,15 +274,13 @@ const MemoSectionButton = React.memo<{
           {String(sec.order || idx + 1).padStart(2, '0')}
         </span>
         <div className="min-w-0 flex-1">
-          <div className={`text-xs sm:text-[13px] font-bold truncate leading-snug ${isSecActive ? (isDarkMode ? 'text-white' : 'text-[#1E3A8A]') : ''}`}>
+          <div className={`text-xs sm:text-[13px] font-bold truncate leading-snug ${isSecActive ? (isDarkMode ? 'text-white' : 'text-slate-950') : ''}`}>
             {displayTitle}
           </div>
           <div
             className={`text-[11px] font-medium tabular-nums truncate mt-0.5 ${
               isSecActive
-                ? isDarkMode
-                  ? 'text-[#BAE6FD]'
-                  : 'text-[#1D4ED8]'
+                ? 'raad-theme-accent-text'
                 : isDarkMode
                 ? 'text-[#64748B]'
                 : 'text-slate-500'
@@ -306,9 +293,7 @@ const MemoSectionButton = React.memo<{
       <ChevronLeft
         className={`w-3.5 h-3.5 mt-1 shrink-0 transition-transform ${
           isSecActive
-            ? isDarkMode
-              ? 'text-[#38BDF8] -translate-x-0.5'
-              : 'text-[#1D4ED8] -translate-x-0.5'
+            ? 'raad-theme-accent-text -translate-x-0.5'
             : isDarkMode
             ? 'text-[#475569]'
             : 'text-slate-400'
@@ -349,9 +334,7 @@ const MemoResourceRow = React.memo<{
       data-preserve-colors={isSelected ? 'true' : undefined}
       className={`relative w-full px-3 py-2.5 rounded-xl text-right transition-colors cursor-pointer border flex items-center justify-between gap-2.5 min-h-[52px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
         isSelected
-          ? isDarkMode
-            ? 'bg-[#1D4ED8] border-[#38BDF8]/80 text-white'
-            : 'bg-[#1D4ED8] border-[#1E40AF] text-white'
+          ? 'raad-theme-btn'
           : bgSurface
           ? 'hover:opacity-95'
           : isDarkMode
@@ -441,14 +424,12 @@ const MemoVideoRow = React.memo<{
       }}
       className={`raad-list-row w-full p-2.5 text-right cursor-pointer flex items-center justify-between gap-2.5 transition-colors rounded-xl border min-h-[64px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
         isCurrent
-          ? isDarkMode
-            ? 'bg-[#1D4ED8]/22 border-[#38BDF8] text-white'
-            : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
+          ? 'raad-theme-chip-active'
           : bgSurface
           ? 'hover:opacity-95'
           : isDarkMode
-          ? 'bg-[#070B14]/70 border-[#1E3A5F]/80 hover:bg-[#142544]/75 hover:border-[#38BDF8]/55 text-[#CBD5E1]'
-          : 'bg-[#F8FAFC] border-blue-100 hover:bg-blue-50/60 hover:border-blue-300 text-slate-900'
+          ? 'bg-[#070B14]/70 border-[#1E3A5F]/80 hover:bg-[#142544]/75 raad-theme-border-hover text-[#CBD5E1]'
+          : 'bg-[#F8FAFC] border-blue-100 hover:bg-blue-50/60 raad-theme-border-hover text-slate-900'
       }`}
       style={
         !isCurrent && bgSurface
@@ -463,7 +444,7 @@ const MemoVideoRow = React.memo<{
         <span
           className={`mt-0.5 w-7 h-7 rounded-lg text-[11px] font-bold tabular-nums shrink-0 flex items-center justify-center ${
             isCurrent
-              ? 'bg-[#1D4ED8] text-white'
+              ? 'raad-theme-btn border-transparent'
               : isWatched
               ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
               : isDarkMode
@@ -484,7 +465,7 @@ const MemoVideoRow = React.memo<{
               isCurrent
                 ? isDarkMode
                   ? 'text-white'
-                  : 'text-[#1E3A8A]'
+                  : 'text-slate-950'
                 : isDarkMode
                 ? 'text-[#F1F5F9]'
                 : 'text-slate-950'
@@ -502,7 +483,7 @@ const MemoVideoRow = React.memo<{
             {isWatched ? (
               <span className="text-emerald-400 font-semibold">مشاهَد</span>
             ) : isCurrent ? (
-              <span className={`font-semibold ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+              <span className="font-semibold raad-theme-accent-text">
                 قيد التشغيل
               </span>
             ) : (
@@ -519,12 +500,12 @@ const MemoVideoRow = React.memo<{
           onSelect(video);
         }}
         data-preserve-colors={isCurrent ? 'true' : undefined}
-        className={`h-8 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap transition-colors ${
+        className={`h-8 px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap transition-colors border ${
           isCurrent
-            ? 'bg-[#1D4ED8] text-white'
+            ? 'raad-theme-btn'
             : isDarkMode
-            ? 'bg-[#0F1B33] border border-[#1E3A5F] text-[#38BDF8] hover:bg-[#1D4ED8] hover:text-white hover:border-[#38BDF8]'
-            : 'bg-white border border-blue-200 text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white'
+            ? 'bg-[#0F1B33] border-[#1E3A5F] raad-theme-accent-text raad-theme-border-hover'
+            : 'bg-white border-blue-200 raad-theme-accent-text raad-theme-border-hover'
         }`}
         aria-label={`تشغيل ${cleanTitle}`}
       >
@@ -576,14 +557,12 @@ const MemoExamRow = React.memo<{
         onPreview ? 'cursor-pointer' : ''
       } ${
         isSelected
-          ? isDarkMode
-            ? 'bg-[#1D4ED8]/20 border-[#38BDF8] text-white'
-            : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
+          ? 'raad-theme-chip-active'
           : bgSurface
           ? ''
           : isDarkMode
-          ? 'bg-[#070B14]/70 border-[#1E3A5F] hover:border-[#38BDF8]/55'
-          : 'bg-slate-50/75 border-slate-200 hover:border-blue-300'
+          ? 'bg-[#070B14]/70 border-[#1E3A5F] raad-theme-border-hover'
+          : 'bg-slate-50/75 border-slate-200 raad-theme-border-hover'
       }`}
     >
       <div className="flex items-start gap-2.5 min-w-0">
@@ -593,9 +572,7 @@ const MemoExamRow = React.memo<{
               ? isDarkMode
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-              : isDarkMode
-              ? 'bg-[#1D4ED8]/15 border-[#38BDF8]/30 text-[#38BDF8]'
-              : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+              : 'raad-theme-icon-tile'
           }`}
         >
           {isCompleted ? <CheckCircle className="w-4 h-4" /> : <Award className="w-4 h-4" />}
@@ -624,7 +601,7 @@ const MemoExamRow = React.memo<{
           onStart(exam);
         }}
         data-preserve-colors="true"
-        className="h-8 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap w-full"
+        className="raad-theme-btn h-8 px-3 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap w-full"
       >
         <Play className="w-3 h-3 fill-current" />
         <span>{startBtnText}</span>
@@ -664,23 +641,19 @@ const MemoFileRow = React.memo<{
       }
       className={`raad-list-row p-3 rounded-xl border flex items-center justify-between gap-2.5 text-xs cursor-pointer transition-colors ${
         isSelected
-          ? isDarkMode
-            ? 'bg-[#1D4ED8]/20 border-[#38BDF8] text-white'
-            : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
+          ? 'raad-theme-chip-active'
           : bgSurface
           ? 'hover:opacity-95'
           : isDarkMode
-          ? 'bg-[#070B14]/70 border-[#1E3A5F] hover:border-[#38BDF8]/55'
-          : 'bg-slate-50/75 border-slate-200 hover:border-blue-300'
+          ? 'bg-[#070B14]/70 border-[#1E3A5F] raad-theme-border-hover'
+          : 'bg-slate-50/75 border-slate-200 raad-theme-border-hover'
       }`}
     >
       <div className="flex items-center gap-2.5 min-w-0">
         <div
           className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
             isSelected
-              ? isDarkMode
-                ? 'bg-[#1D4ED8] border-[#38BDF8] text-white'
-                : 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
+              ? 'raad-theme-btn'
               : isDarkMode
               ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-400'
               : 'bg-emerald-50 border-emerald-200 text-emerald-700'
@@ -707,8 +680,8 @@ const MemoFileRow = React.memo<{
           }}
           className={`min-h-[36px] px-3.5 rounded-lg border font-bold text-xs flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer whitespace-nowrap ${
             isDarkMode
-              ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8] hover:bg-[#1D4ED8] hover:text-white'
-              : 'bg-white border-blue-200 text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white'
+              ? 'bg-[#0F1B33] border-[#1E3A5F] raad-theme-accent-text raad-theme-border-hover'
+              : 'bg-white border-blue-200 raad-theme-accent-text raad-theme-border-hover'
           }`}
         >
           <BookOpen className="w-3.5 h-3.5" />
@@ -2094,17 +2067,6 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     return { totalVideos, watchedVideos, percent };
   }, [courseContentItems, optimisticWatchedVideoSet]);
 
-  const studentHandle = useMemo(() => {
-    const tg = String(currentUser.telegramUsername || '').trim().replace(/^@+/, '');
-    if (tg) return `@${tg}`;
-    const emailLocal = String(currentUser.email || '').split('@')[0]?.trim();
-    if (emailLocal && !/^\d+$/.test(emailLocal)) return `@${emailLocal}`;
-    return currentUser.name;
-  }, [currentUser.telegramUsername, currentUser.email, currentUser.name]);
-
-  const studentAvatarUrl =
-    currentUser.avatarUrl || currentUser.photoUrl || currentUser.telegramPhotoUrl || '';
-
   const useCustomBgCanvas = Boolean(backgroundTheme && backgroundTheme !== 'natural');
 
   const activeVideoItem = useMemo(() => {
@@ -2319,70 +2281,27 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   aria-label="نسبة إنجاز الدورة"
                 >
                   <div
-                    className="h-full rounded-full transition-all duration-300"
+                    className="raad-theme-progress h-full rounded-full transition-all duration-300"
                     style={{
                       width: `${Math.max(courseProgressStats.percent > 0 ? 4 : 0, courseProgressStats.percent)}%`,
-                      background: 'linear-gradient(90deg, #1D4ED8 0%, #38BDF8 100%)',
                     }}
                   />
                 </div>
-                <span
-                  className={`text-xs font-bold tabular-nums whitespace-nowrap ${
-                    isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'
-                  }`}
-                >
+                <span className="raad-theme-accent-text text-xs font-bold tabular-nums whitespace-nowrap">
                   {courseProgressStats.percent}%
                 </span>
               </div>
             )}
           </div>
 
-          {/* Right/End Cluster: Student Card + Quick Raad AI + Utility Controls */}
+          {/* Left/End Cluster (RTL): Single Clean Row — Quick Raad AI + Notifications + Dark/Light + Profile Dropdown */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* Student Identity Card */}
-            <div
-              className={`hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl border ${
-                isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#F1F5F9]'
-                  : 'bg-[#F4F7FC] border-blue-200 text-slate-900'
-              }`}
-              title={`${currentUser.name} (${studentHandle})`}
-            >
-              {studentAvatarUrl ? (
-                <img
-                  src={studentAvatarUrl}
-                  alt={currentUser.name}
-                  referrerPolicy="no-referrer"
-                  className="w-7 h-7 rounded-lg object-cover shrink-0 border border-[#38BDF8]/30"
-                />
-              ) : (
-                <div className="w-7 h-7 rounded-lg bg-[#1D4ED8] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                  {(currentUser.name || 'ط').trim().charAt(0)}
-                </div>
-              )}
-              <div className="min-w-0 leading-tight max-w-[130px] lg:max-w-[165px]">
-                <div className="text-[11px] font-bold truncate">{currentUser.name}</div>
-                <div
-                  dir="ltr"
-                  className={`text-[10px] font-medium truncate text-right ${
-                    isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'
-                  }`}
-                >
-                  {studentHandle}
-                </div>
-              </div>
-            </div>
-
             {/* Quick Raad AI Header Button */}
             <button
               type="button"
               onClick={() => openRaadAiWidget()}
               aria-label="فتح مساعد رعد AI"
-              className={`h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
-                isDarkMode
-                  ? 'bg-[#1D4ED8] border-[#38BDF8]/60 text-white hover:bg-[#1E40AF]'
-                  : 'bg-[#1D4ED8] border-[#1D4ED8] text-white hover:bg-[#1E40AF]'
-              }`}
+              className="raad-theme-btn h-9 sm:h-10 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
             >
               <Bot className="w-4 h-4 shrink-0" />
               <span>رعد AI</span>
@@ -2443,14 +2362,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               }`}
             >
               <div
-                className="h-full rounded-full"
+                className="raad-theme-progress h-full rounded-full"
                 style={{
                   width: `${Math.max(courseProgressStats.percent > 0 ? 4 : 0, courseProgressStats.percent)}%`,
-                  background: 'linear-gradient(90deg, #1D4ED8 0%, #38BDF8 100%)',
                 }}
               />
             </div>
-            <span className={`text-[11px] font-bold tabular-nums shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+            <span className="raad-theme-accent-text text-[11px] font-bold tabular-nums shrink-0">
               {courseProgressStats.percent}%
             </span>
           </div>
@@ -2474,20 +2392,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             <button
               type="button"
               onClick={() => navigateTo('/features')}
-              className={`h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+              className={`raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                 isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/70 hover:bg-[#142544] text-[#F1F5F9]'
-                  : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:bg-[#142544] text-[#F1F5F9]'
+                  : 'bg-white border-blue-200 hover:bg-blue-50/70 text-slate-900'
               }`}
             >
               <span className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                    isDarkMode
-                      ? 'bg-[#1D4ED8]/18 border-[#38BDF8]/30 text-[#38BDF8]'
-                      : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
-                  }`}
-                >
+                <span className="raad-theme-icon-tile w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border">
                   <Sparkles className="w-4 h-4 shrink-0" />
                 </span>
                 <span className="min-w-0 flex flex-col leading-tight">
@@ -2497,27 +2409,21 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </span>
                 </span>
               </span>
-              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B] group-hover:text-[#38BDF8]' : 'text-slate-400 group-hover:text-[#1D4ED8]'}`} />
+              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
             </button>
 
             {/* 2. مجلداتي */}
             <button
               type="button"
               onClick={() => navigateTo('/folders')}
-              className={`h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+              className={`raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                 isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/70 hover:bg-[#142544] text-[#F1F5F9]'
-                  : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:bg-[#142544] text-[#F1F5F9]'
+                  : 'bg-white border-blue-200 hover:bg-blue-50/70 text-slate-900'
               }`}
             >
               <span className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                    isDarkMode
-                      ? 'bg-[#1D4ED8]/18 border-[#38BDF8]/30 text-[#38BDF8]'
-                      : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
-                  }`}
-                >
+                <span className="raad-theme-icon-tile w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border">
                   <Folder className="w-4 h-4 shrink-0" />
                 </span>
                 <span className="min-w-0 flex flex-col leading-tight">
@@ -2527,27 +2433,21 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </span>
                 </span>
               </span>
-              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B] group-hover:text-[#38BDF8]' : 'text-slate-400 group-hover:text-[#1D4ED8]'}`} />
+              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
             </button>
 
             {/* 3. إحصائياتي */}
             <button
               type="button"
               onClick={() => navigateTo('/stats')}
-              className={`h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+              className={`raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                 isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/70 hover:bg-[#142544] text-[#F1F5F9]'
-                  : 'bg-white border-blue-200 hover:border-[#1D4ED8]/60 hover:bg-blue-50/70 text-slate-900'
+                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:bg-[#142544] text-[#F1F5F9]'
+                  : 'bg-white border-blue-200 hover:bg-blue-50/70 text-slate-900'
               }`}
             >
               <span className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                    isDarkMode
-                      ? 'bg-[#1D4ED8]/18 border-[#38BDF8]/30 text-[#38BDF8]'
-                      : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
-                  }`}
-                >
+                <span className="raad-theme-icon-tile w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border">
                   <BarChart3 className="w-4 h-4 shrink-0" />
                 </span>
                 <span className="min-w-0 flex flex-col leading-tight">
@@ -2557,7 +2457,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   </span>
                 </span>
               </span>
-              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B] group-hover:text-[#38BDF8]' : 'text-slate-400 group-hover:text-[#1D4ED8]'}`} />
+              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
             </button>
 
             {/* 4. تاريخ الاختبار */}
@@ -2859,10 +2759,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           >
             <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5 raad-sections-scroll">
               <div
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl shrink-0 border text-xs font-bold whitespace-nowrap ${
+                className={`raad-theme-accent-text flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl shrink-0 border text-xs font-bold whitespace-nowrap ${
                   isDarkMode
-                    ? 'bg-[#070B14] border-[#1E3A5F] text-[#38BDF8]'
-                    : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+                    ? 'bg-[#070B14] border-[#1E3A5F]'
+                    : 'bg-blue-50 border-blue-200'
                 }`}
               >
                 <Layers className="w-3.5 h-3.5 shrink-0" />
@@ -2881,15 +2781,15 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       onClick={() => handleSelectSection(sec.id)}
                       className={`h-9 px-3.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                         isSecActive
-                          ? 'bg-[#1D4ED8] border-[#38BDF8] text-white'
+                          ? 'raad-theme-btn'
                           : isDarkMode
-                          ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] hover:border-[#38BDF8]/65 hover:text-white'
-                          : 'bg-[#F4F7FC] border-blue-100 text-slate-700 hover:border-blue-300 hover:text-slate-950'
+                          ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
+                          : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover hover:text-slate-950'
                       }`}
                     >
                       <span
                         className={`text-[10px] font-bold tabular-nums opacity-80 ${
-                          isSecActive ? 'text-blue-100' : isDarkMode ? 'text-[#64748B]' : 'text-slate-400'
+                          isSecActive ? 'opacity-90' : isDarkMode ? 'text-[#64748B]' : 'text-slate-400'
                         }`}
                       >
                         {String(sIdx + 1).padStart(2, '0')}
@@ -2899,7 +2799,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         <span
                           className={`text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                             isSecActive
-                              ? 'bg-white/20 text-white'
+                              ? 'bg-white/20'
                               : isDarkMode
                               ? 'bg-[#0F1B33] text-[#94A3B8]'
                               : 'bg-white text-slate-600 border border-blue-100'
@@ -2930,7 +2830,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'
                   }`}
                 >
-                  <Folder className={`w-3.5 h-3.5 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                  <Folder className="raad-theme-accent-text w-3.5 h-3.5 shrink-0" />
                   <span>المصادر:</span>
                 </span>
 
@@ -2948,12 +2848,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         onClick={() => handleSelectResource(res.id)}
                         className={`h-8 px-3 rounded-lg border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                           isActive
-                            ? isDarkMode
-                              ? 'bg-[#1D4ED8]/25 border-[#38BDF8] text-[#E0F2FE]'
-                              : 'bg-blue-50 border-[#1D4ED8] text-[#1D4ED8]'
+                            ? 'raad-theme-chip-active'
                             : isDarkMode
-                            ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] hover:border-[#38BDF8]/55 hover:text-white'
-                            : 'bg-[#F4F7FC] border-blue-100 text-slate-700 hover:border-blue-300'
+                            ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
+                            : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
                         }`}
                       >
                         {formatDisplayLabel(res.title)}
@@ -2974,10 +2872,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   }}
                   className={`h-8 px-3 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     isShowingIntroOnLeft
-                      ? 'bg-[#1D4ED8] border-[#38BDF8] text-white'
+                      ? 'raad-theme-btn'
                       : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0] hover:border-[#38BDF8]'
-                      : 'bg-blue-50 border-blue-200 text-[#1D4ED8] hover:bg-blue-100'
+                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0] raad-theme-border-hover'
+                      : 'bg-blue-50 border-blue-200 raad-theme-accent-text hover:bg-blue-100'
                   }`}
                 >
                   <Film className="w-3.5 h-3.5 shrink-0" />
@@ -3005,18 +2903,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   }}
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     activeTab === 'videos'
-                      ? 'bg-[#1D4ED8] border-[#38BDF8] text-white'
+                      ? 'raad-theme-btn'
                       : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
-                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 hover:border-blue-300'
+                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
+                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
                   }`}
                 >
-                  <PlayCircle className={`w-4 h-4 shrink-0 ${activeTab === 'videos' ? 'text-white' : isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                  <PlayCircle className={`w-4 h-4 shrink-0 ${activeTab === 'videos' ? '' : 'raad-theme-accent-text'}`} />
                   <span>فيديوهات</span>
                   <span
                     className={`text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                       activeTab === 'videos'
-                        ? 'bg-white/20 text-white'
+                        ? 'bg-white/20'
                         : isDarkMode
                         ? 'bg-[#0F1B33] text-[#94A3B8]'
                         : 'bg-white text-slate-600 border border-blue-100'
@@ -3037,18 +2935,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   }}
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     activeTab === 'exams'
-                      ? 'bg-[#1D4ED8] border-[#38BDF8] text-white'
+                      ? 'raad-theme-btn'
                       : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
-                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 hover:border-blue-300'
+                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
+                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
                   }`}
                 >
-                  <Award className={`w-4 h-4 shrink-0 ${activeTab === 'exams' ? 'text-white' : isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                  <Award className={`w-4 h-4 shrink-0 ${activeTab === 'exams' ? '' : 'raad-theme-accent-text'}`} />
                   <span>اختبارات</span>
                   <span
                     className={`text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                       activeTab === 'exams'
-                        ? 'bg-white/20 text-white'
+                        ? 'bg-white/20'
                         : isDarkMode
                         ? 'bg-[#0F1B33] text-[#94A3B8]'
                         : 'bg-white text-slate-600 border border-blue-100'
@@ -3069,18 +2967,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   }}
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     activeTab === 'files'
-                      ? 'bg-[#1D4ED8] border-[#38BDF8] text-white'
+                      ? 'raad-theme-btn'
                       : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-white'
-                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 hover:border-blue-300'
+                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
+                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
                   }`}
                 >
-                  <FileText className={`w-4 h-4 shrink-0 ${activeTab === 'files' ? 'text-white' : 'text-emerald-400'}`} />
+                  <FileText className={`w-4 h-4 shrink-0 ${activeTab === 'files' ? '' : 'text-emerald-400'}`} />
                   <span>ملفات</span>
                   <span
                     className={`text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                       activeTab === 'files'
-                        ? 'bg-white/20 text-white'
+                        ? 'bg-white/20'
                         : isDarkMode
                         ? 'bg-[#0F1B33] text-[#94A3B8]'
                         : 'bg-white text-slate-600 border border-blue-100'
@@ -3120,11 +3018,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     {activeTab === 'exams' ? (
-                      <Award className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                      <Award className="raad-theme-accent-text w-4 h-4 shrink-0" />
                     ) : activeTab === 'files' ? (
                       <FileText className="w-4 h-4 shrink-0 text-emerald-400" />
                     ) : (
-                      <PlayCircle className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                      <PlayCircle className="raad-theme-accent-text w-4 h-4 shrink-0" />
                     )}
                     <h3 className={`text-sm font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                       {activeTab === 'exams'
@@ -3150,13 +3048,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
 
                 {/* Quick Search Inside Active Tab List */}
                 <div
-                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border ${
+                  className={`raad-theme-focus flex items-center gap-2 px-3 py-2 rounded-xl border ${
                     isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] focus-within:border-[#38BDF8] text-[#F1F5F9]'
-                      : 'bg-white border-blue-200 focus-within:border-[#1D4ED8] text-slate-900'
+                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#F1F5F9]'
+                      : 'bg-white border-blue-200 text-slate-900'
                   }`}
                 >
-                  <Search className={`w-3.5 h-3.5 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                  <Search className="raad-theme-accent-text w-3.5 h-3.5 shrink-0" />
                   <input
                     type="text"
                     value={videoPlaylistQuery}
@@ -3358,7 +3256,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className={`text-[11px] font-semibold ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+                      <div className="raad-theme-accent-text text-[11px] font-semibold">
                         الحصة التعريفية
                       </div>
                       <h2 className={`text-sm sm:text-base font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
@@ -3402,11 +3300,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       >
                         <div className="flex items-start justify-between gap-4 flex-wrap">
                           <div className="space-y-2 min-w-0 flex-1">
-                            <div
-                              className={`text-xs font-bold flex items-center gap-1.5 flex-wrap ${
-                                isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'
-                              }`}
-                            >
+                            <div className="raad-theme-accent-text text-xs font-bold flex items-center gap-1.5 flex-wrap">
                               <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
                               <span aria-hidden="true">·</span>
                               <span>{formatDisplayLabel(selectedResourceObj?.title) || 'عام'}</span>
@@ -3429,9 +3323,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 ${
                               bestPct !== null
                                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                                : isDarkMode
-                                ? 'bg-[#1D4ED8]/18 border-[#38BDF8]/35 text-[#38BDF8]'
-                                : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+                                : 'raad-theme-icon-tile'
                             }`}
                           >
                             {bestPct !== null ? <CheckCircle className="w-6 h-6" /> : <Award className="w-6 h-6" />}
@@ -3491,7 +3383,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             type="button"
                             onClick={() => handleOpenExamPrompt(activeExamPreview)}
                             data-preserve-colors="true"
-                            className="h-11 px-6 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            className="raad-theme-btn h-11 px-6 rounded-xl border font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                           >
                             <Play className="w-4 h-4 fill-current" />
                             <span>{t.startExamBtn}</span>
@@ -3590,7 +3482,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             <button
                               type="button"
                               onClick={() => setViewingFile(activeFilePreview)}
-                              className="h-11 flex-1 min-w-[200px] px-5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                              className="raad-theme-btn h-11 flex-1 min-w-[200px] px-5 rounded-xl border font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
                             >
                               <BookOpen className="w-4 h-4 shrink-0" />
                               <span>الدخول للملف والكتابة داخله</span>
@@ -3599,10 +3491,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               href={fileLink}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className={`h-11 px-4 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-colors ${
+                              className={`raad-theme-border-hover h-11 px-4 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-colors ${
                                 isDarkMode
-                                  ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0] hover:border-[#38BDF8]'
-                                  : 'bg-white border-blue-200 text-slate-800 hover:border-[#1D4ED8]'
+                                  ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0]'
+                                  : 'bg-white border-blue-200 text-slate-800'
                               }`}
                             >
                               <ExternalLink className="w-4 h-4 shrink-0" />
@@ -3611,10 +3503,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             <a
                               href={fileLink}
                               download={activeFilePreview.fileName || 'document.pdf'}
-                              className={`h-11 px-4 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-colors ${
+                              className={`raad-theme-accent-text raad-theme-border-hover h-11 px-4 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-colors ${
                                 isDarkMode
-                                  ? 'bg-[#070B14] border-[#1E3A5F] text-[#38BDF8] hover:border-[#38BDF8]'
-                                  : 'bg-white border-blue-200 text-[#1D4ED8] hover:border-[#1D4ED8]'
+                                  ? 'bg-[#070B14] border-[#1E3A5F]'
+                                  : 'bg-white border-blue-200'
                               }`}
                             >
                               <Download className="w-4 h-4 shrink-0" />
@@ -3718,7 +3610,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         >
                           <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
                           <span aria-hidden="true">·</span>
-                          <span className={isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}>
+                          <span className="raad-theme-accent-text">
                             {formatDisplayLabel(selectedResourceObj?.title) || 'عام'}
                           </span>
                           <span aria-hidden="true">·</span>
@@ -3758,7 +3650,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                             }`}
                             title="تشغيل الفيديو في نافذة عائمة (PiP)"
                           >
-                            <PictureInPicture2 className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                            <PictureInPicture2 className="raad-theme-accent-text w-4 h-4 shrink-0" />
                             <span>نافذة عائمة (PiP)</span>
                           </button>
                         )}
@@ -3767,10 +3659,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           type="button"
                           onClick={() => handleToggleWatchVideo(activeVideoItem.id)}
                           data-preserve-colors="true"
-                          className={`h-9 px-4 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                          className={`h-9 px-4 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap border ${
                             isWatched
-                              ? 'bg-emerald-600 hover:bg-rose-600 text-white group'
-                              : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
+                              ? 'bg-emerald-600 hover:bg-rose-600 border-emerald-500 text-white group'
+                              : 'raad-theme-btn'
                           }`}
                           title={isWatched ? 'انقر لإلغاء تأكيد المشاهدة' : 'انقر لتأكيد مشاهدة الفيديو'}
                         >
@@ -3801,7 +3693,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <Layers className={`w-3.5 h-3.5 shrink-0 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`} />
+                            <Layers className="raad-theme-accent-text w-3.5 h-3.5 shrink-0" />
                             <h3 className={`text-xs font-bold truncate ${isDarkMode ? 'text-[#E2E8F0]' : 'text-slate-800'}`}>
                               ملحقات هذا الفيديو
                             </h3>
@@ -3853,7 +3745,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                           pauseAllVideos();
                                           setViewingFile(file);
                                         }}
-                                        className="h-8 px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                                        className="raad-theme-btn h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
                                         title="فتح الملف"
                                       >
                                         <BookOpen className="w-3.5 h-3.5 shrink-0" />
@@ -3862,10 +3754,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                       <a
                                         href={fileLink}
                                         download={file.fileName || 'document.pdf'}
-                                        className={`h-8 w-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
+                                        className={`raad-theme-accent-text raad-theme-border-hover h-8 w-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
                                           isDarkMode
-                                            ? 'bg-[#070B14] border-[#1E3A5F] text-[#38BDF8] hover:border-[#38BDF8]'
-                                            : 'bg-slate-50 border-blue-200 text-[#1D4ED8] hover:bg-blue-50'
+                                            ? 'bg-[#070B14] border-[#1E3A5F]'
+                                            : 'bg-slate-50 border-blue-200'
                                         }`}
                                         title="تحميل الملف"
                                         aria-label={`تحميل ${cleanTitle}`}
@@ -3900,9 +3792,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                         ? isDarkMode
                                           ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
                                           : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                        : isDarkMode
-                                        ? 'bg-[#1D4ED8]/18 border-[#38BDF8]/35 text-[#38BDF8]'
-                                        : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+                                        : 'raad-theme-icon-tile'
                                     }`}
                                   >
                                     {bestPct !== null ? <CheckCircle className="w-4 h-4" /> : <Award className="w-4 h-4" />}
@@ -3912,9 +3802,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                       className={`text-[10px] font-bold tabular-nums leading-none mb-1 ${
                                         bestPct !== null
                                           ? 'text-emerald-400'
-                                          : isDarkMode
-                                          ? 'text-[#38BDF8]'
-                                          : 'text-[#1D4ED8]'
+                                          : 'raad-theme-accent-text'
                                       }`}
                                     >
                                       اختبار · {ex.questions?.length || 0} سؤال · {ex.durationMinutes || 15} د
@@ -3930,7 +3818,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                   type="button"
                                   onClick={() => handleOpenExamPrompt(ex)}
                                   data-preserve-colors="true"
-                                  className="h-8 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                                  className="raad-theme-btn h-8 px-3 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                                 >
                                   <Play className="w-3 h-3 fill-current shrink-0" />
                                   <span>ابدأ</span>

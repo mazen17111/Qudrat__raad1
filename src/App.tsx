@@ -163,9 +163,11 @@ import {
 import { DialectProvider } from './utils/dialect';
 import {
   getEffectiveCourseTheme,
+  getThemeContrastTextColor,
   loadSavedCustomThemeHex,
   normalizeThemeHex,
   saveCustomThemeHex,
+  shadeThemeHex,
 } from './utils/courseThemes';
 import {
   PortalBackgroundTheme,
@@ -238,6 +240,48 @@ function resolvePreferredThemeColorForUser(user?: Partial<StudentUser> | null): 
   return remoteColor || localColor || 'default';
 }
 
+function buildRaadThemeCssVars(
+  color: CourseThemeColor,
+  defaultTheme: SystemSettings['activeTheme'],
+  customHex?: string
+): Record<string, string> {
+  const effective = getEffectiveCourseTheme(color, defaultTheme, customHex);
+  const isDefault = !color || color === 'default';
+  const isBlack = color === 'black';
+  const primary = isDefault ? '#1d4ed8' : isBlack ? '#334155' : effective.primary || '#1d4ed8';
+  const secondary = isDefault ? '#1e40af' : isBlack ? '#1e293b' : shadeThemeHex(primary, -0.18);
+  const accent = isDefault ? '#38bdf8' : isBlack ? '#e2e8f0' : shadeThemeHex(primary, 0.34);
+  const textLight = isDefault ? '#1d4ed8' : isBlack ? '#0f172a' : shadeThemeHex(primary, -0.22);
+  const contrast = isBlack ? '#ffffff' : getThemeContrastTextColor(primary);
+  const clean = primary.replace('#', '');
+  let r = 29;
+  let g = 78;
+  let b = 216;
+  if (clean.length === 6) {
+    const parsedR = parseInt(clean.slice(0, 2), 16);
+    const parsedG = parseInt(clean.slice(2, 4), 16);
+    const parsedB = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(parsedR) && !Number.isNaN(parsedG) && !Number.isNaN(parsedB)) {
+      r = parsedR;
+      g = parsedG;
+      b = parsedB;
+    }
+  }
+  return {
+    '--raad-theme-primary': primary,
+    '--raad-theme-secondary': secondary,
+    '--raad-theme-accent': accent,
+    '--raad-theme-text-light': textLight,
+    '--raad-theme-contrast': contrast,
+    '--raad-theme-soft-bg': `rgba(${r}, ${g}, ${b}, 0.16)`,
+    '--raad-theme-soft-bg-light': `rgba(${r}, ${g}, ${b}, 0.1)`,
+    '--raad-theme-border': `rgba(${r}, ${g}, ${b}, 0.52)`,
+    '--raad-theme-border-hover': `rgba(${r}, ${g}, ${b}, 0.72)`,
+    '--raad-theme-glow': `rgba(${r}, ${g}, ${b}, 0.25)`,
+    '--raad-theme-glow-soft': `rgba(${r}, ${g}, ${b}, 0.14)`,
+  };
+}
+
 function applyDocumentThemeVarsSync(params: {
   color: CourseThemeColor;
   customHex?: string;
@@ -254,26 +298,8 @@ function applyDocumentThemeVarsSync(params: {
   root.classList.toggle('light', !effectiveDark);
   root.classList.toggle('theme-black', Boolean(hasUser && !isAdminOpen && color === 'black'));
 
-  const effective = getEffectiveCourseTheme(color, defaultTheme, customHex);
-  const hex = color === 'black' ? '#cbd5e1' : effective.primary || '#2563eb';
-  const clean = hex.replace('#', '');
-  let r = 37;
-  let g = 99;
-  let b = 235;
-  if (clean.length === 6) {
-    const parsedR = parseInt(clean.slice(0, 2), 16);
-    const parsedG = parseInt(clean.slice(2, 4), 16);
-    const parsedB = parseInt(clean.slice(4, 6), 16);
-    if (!Number.isNaN(parsedR) && !Number.isNaN(parsedG) && !Number.isNaN(parsedB)) {
-      r = parsedR;
-      g = parsedG;
-      b = parsedB;
-    }
-  }
-  root.style.setProperty('--raad-theme-primary', hex);
-  root.style.setProperty('--raad-theme-border-hover', `rgba(${r}, ${g}, ${b}, 0.65)`);
-  root.style.setProperty('--raad-theme-glow', `rgba(${r}, ${g}, ${b}, 0.28)`);
-  root.style.setProperty('--raad-theme-glow-soft', `rgba(${r}, ${g}, ${b}, 0.16)`);
+  const vars = buildRaadThemeCssVars(color, defaultTheme, customHex);
+  Object.entries(vars).forEach(([k, v]) => root.style.setProperty(k, v));
 }
 
 interface TelegramRedirectPayload {
@@ -1411,11 +1437,16 @@ export default function App() {
     };
     void verifyLifecycle();
 
-    // Hydrate any enrollments saved in IndexedDB (0 Firestore reads unless new IDs found)
+    // Hydrate any enrollments saved in IndexedDB (0 Firestore reads; NEVER override explicit admin enrollment edits)
     void loadAccountEnrolledCoursesFromIdb(currentUser).then((idbCourseIds) => {
       if (isLoggingOutRef.current || authEpochRef.current !== activeEpoch || idbCourseIds.length === 0) return;
       setCurrentUser((prev) => {
         if (!prev || prev.id !== uid) return prev;
+        if (prev.adminEnrolledUpdatedAt) {
+          // Admin explicitly set this student's enrolled courses — keep IDB synced with authoritative list instead of re-adding removed courses
+          saveAccountEnrolledCourses(prev, prev.enrolledCourseIds || [], Date.parse(prev.adminEnrolledUpdatedAt) || undefined);
+          return prev;
+        }
         const currentSet = new Set(prev.enrolledCourseIds || []);
         const hasMissing = idbCourseIds.some((cid) => !currentSet.has(cid));
         if (!hasMissing) return prev;
@@ -1760,10 +1791,11 @@ export default function App() {
           saveStudentSessionDurable(finalUser);
           pushStudentToServerDirectorySilent(finalUser);
 
+          const remoteAdminEnrolled = Boolean((rawRemote as any)?.adminEnrolledUpdatedAt);
           const remoteEnrolledCount = Array.isArray(rawRemote.enrolledCourseIds)
             ? rawRemote.enrolledCourseIds.length
             : 0;
-          if ((finalUser.enrolledCourseIds?.length || 0) > remoteEnrolledCount) {
+          if (!remoteAdminEnrolled && (finalUser.enrolledCourseIds?.length || 0) > remoteEnrolledCount) {
             const extraCourses = finalUser.enrolledCourseIds || [];
             const res = await runResilientFirestoreWrite(
               () =>
@@ -2427,11 +2459,12 @@ export default function App() {
       markUserProfileSynced(syncedUser.id);
     }
 
+    const incomingHasAdminEnroll = Boolean((user as any)?.adminEnrolledUpdatedAt);
     const incomingEnrollCount = Array.isArray(user.enrolledCourseIds) ? user.enrolledCourseIds.length : 0;
     const syncedEnrollCount = Array.isArray(syncedUser.enrolledCourseIds)
       ? syncedUser.enrolledCourseIds.length
       : 0;
-    if (syncedEnrollCount > incomingEnrollCount) {
+    if (!incomingHasAdminEnroll && syncedEnrollCount > incomingEnrollCount) {
       if (!syncedUser.id.startsWith('tg_')) {
         void runResilientFirestoreWrite(
           () =>
@@ -3121,28 +3154,7 @@ export default function App() {
   }, []);
 
   const themeCssVars = useMemo(() => {
-    const effective = getEffectiveCourseTheme(courseThemeColor, systemSettings.activeTheme, customThemeHex);
-    const hex = courseThemeColor === 'black' ? '#cbd5e1' : effective.primary || '#2563eb';
-    const clean = hex.replace('#', '');
-    let r = 37;
-    let g = 99;
-    let b = 235;
-    if (clean.length === 6) {
-      const parsedR = parseInt(clean.slice(0, 2), 16);
-      const parsedG = parseInt(clean.slice(2, 4), 16);
-      const parsedB = parseInt(clean.slice(4, 6), 16);
-      if (!Number.isNaN(parsedR) && !Number.isNaN(parsedG) && !Number.isNaN(parsedB)) {
-        r = parsedR;
-        g = parsedG;
-        b = parsedB;
-      }
-    }
-    return {
-      '--raad-theme-primary': hex,
-      '--raad-theme-border-hover': `rgba(${r}, ${g}, ${b}, 0.65)`,
-      '--raad-theme-glow': `rgba(${r}, ${g}, ${b}, 0.28)`,
-      '--raad-theme-glow-soft': `rgba(${r}, ${g}, ${b}, 0.16)`,
-    } as React.CSSProperties;
+    return buildRaadThemeCssVars(courseThemeColor, systemSettings.activeTheme, customThemeHex) as React.CSSProperties;
   }, [courseThemeColor, customThemeHex, systemSettings.activeTheme]);
 
   return (

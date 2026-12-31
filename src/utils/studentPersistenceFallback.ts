@@ -486,14 +486,15 @@ function parseTimestampMs(val: unknown): number {
  */
 export function saveAccountEnrolledCourses(
   identity: StudentIdentityKeysInput,
-  courseIds: string[]
+  courseIds: string[],
+  explicitUpdatedAtMs?: number
 ): string[] {
   const normalized = normalizeCourseIds(courseIds);
   const keys = buildIdentityKeys(identity);
   if (keys.length === 0) return normalized;
 
   const store = readJsonRecord<EnrollmentRecord>(PERSISTENT_ENROLLMENTS_KEY);
-  const now = Date.now();
+  const now = typeof explicitUpdatedAtMs === 'number' && explicitUpdatedAtMs > 0 ? explicitUpdatedAtMs : Date.now();
   for (const key of keys) {
     store[key] = { courseIds: normalized, updatedAt: now };
     if (typeof window !== 'undefined') {
