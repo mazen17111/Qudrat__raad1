@@ -1,6 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 
-export type RaadAiAction = 'chat' | 'explain' | 'generate_quiz' | 'study_plan';
+export type RaadAiAction =
+  | 'chat'
+  | 'explain'
+  | 'generate_quiz'
+  | 'study_plan'
+  | 'extract_question_ocr';
 
 export interface RaadAiResponse {
   status: number;
@@ -13,6 +18,7 @@ const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB after client compression
 const MAX_MESSAGE_CHARS = 2400;
 const MAX_HISTORY_ITEMS = 4;
 const MAX_HISTORY_ITEM_CHARS = 650;
+const MAX_CONTEXT_SNAPSHOT_CHARS = 1800;
 const UPSTREAM_TIMEOUT_MS = 90_000;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQ = 15;
@@ -72,6 +78,12 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
 function sanitizeText(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value.replace(/\0/g, '').trim().slice(0, maxLen);
+}
+
+function normalizeArabicDigitsServer(raw: string): string {
+  return raw
+    .replace(/[٠١٢٣٤٥٦٧٨٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰۱۲۳۴۵۶۷۸۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
 }
 
 /** Lightweight server-side cleanup so replies/quizzes/plans never ship broken LaTeX. */
@@ -295,13 +307,103 @@ function formatUpstreamError(err: unknown): RaadAiResponse {
   };
 }
 
-// Concise instruction: fast completion + strict ban on LaTeX & broken symbols
+/** Formats the lightweight platform & student snapshot into clean Arabic facts for the model. */
+function formatContextSnapshotForSystem(rawSnapshot: unknown): string {
+  if (!rawSnapshot || typeof rawSnapshot !== 'object') return '';
+  const snap = rawSnapshot as Record<string, unknown>;
+  const lines: string[] = [];
+
+  if (snap.platform && typeof snap.platform === 'object') {
+    const p = snap.platform as Record<string, unknown>;
+    const totalSections = Number(p.totalSections);
+    const totalResources = Number(p.totalResources);
+    const totalExams = Number(p.totalExams);
+    const totalQuestions = Number(p.totalQuestions);
+    const names = Array.isArray(p.sectionNames)
+      ? p.sectionNames.map((n) => sanitizeText(n, 60)).filter(Boolean).slice(0, 40)
+      : [];
+    const pParts: string[] = [];
+    if (Number.isFinite(totalSections) && totalSections >= 0) {
+      pParts.push(`عدد أقسام المنصة الحالية: ${totalSections}`);
+    }
+    if (names.length > 0) {
+      pParts.push(`أسماء الأقسام: ${names.join('، ')}`);
+    }
+    if (Number.isFinite(totalResources) && totalResources > 0) {
+      pParts.push(`عدد المصادر: ${totalResources}`);
+    }
+    if (Number.isFinite(totalExams) && totalExams > 0) {
+      pParts.push(`عدد الاختبارات: ${totalExams}`);
+    }
+    if (Number.isFinite(totalQuestions) && totalQuestions > 0) {
+      pParts.push(`إجمالي الأسئلة: ${totalQuestions}`);
+    }
+    if (pParts.length > 0) {
+      lines.push(`إحصائيات المنصة الفعلية: ${pParts.join(' | ')}`);
+    }
+  }
+
+  if (snap.student && typeof snap.student === 'object') {
+    const s = snap.student as Record<string, unknown>;
+    const sParts: string[] = [];
+    const studentName = sanitizeText(s.name, 60);
+    if (studentName) sParts.push(`اسم الطالب: ${studentName}`);
+
+    const totalAttempts = Number(s.totalAttempts);
+    if (Number.isFinite(totalAttempts)) {
+      sParts.push(`عدد الاختبارات المكتملة: ${totalAttempts}`);
+    }
+    if (Number.isFinite(Number(s.averageScore)) && totalAttempts > 0) {
+      sParts.push(`متوسط الدرجات: ${Math.round(Number(s.averageScore))}%`);
+    }
+    if (Number.isFinite(Number(s.bestScore)) && totalAttempts > 0) {
+      sParts.push(`أعلى درجة: ${Math.round(Number(s.bestScore))}%`);
+    }
+    if (Number.isFinite(Number(s.totalCorrect)) && totalAttempts > 0) {
+      sParts.push(`الإجابات الصحيحة: ${Math.round(Number(s.totalCorrect))}`);
+    }
+    if (Number.isFinite(Number(s.totalWrong)) && totalAttempts > 0) {
+      sParts.push(`الأسئلة الخاطئة: ${Math.round(Number(s.totalWrong))}`);
+    }
+
+    const formatList = (val: unknown) =>
+      Array.isArray(val)
+        ? val.map((x) => sanitizeText(x, 80)).filter(Boolean).slice(0, 12).join('، ')
+        : '';
+
+    const mastered = formatList(s.masteredSections);
+    const focus = formatList(s.focusSections);
+    const middle = formatList(s.middleSections);
+    const recent = formatList(s.recentAttempts);
+
+    if (mastered) sParts.push(`الأقسام التي أتقنها الطالب (لا تحتاج تركيزاً مكثفاً حالياً): ${mastered}`);
+    if (middle) sParts.push(`أقسام بمستوى متوسط: ${middle}`);
+    if (focus) sParts.push(`الأقسام التي يقل مستواه فيها وتحتاج تركيزاً: ${focus}`);
+    if (recent) sParts.push(`أحدث محاولاته: ${recent}`);
+
+    if (sParts.length > 0) {
+      lines.push(`إحصائيات الطالب الفعلية: ${sParts.join(' | ')}`);
+    }
+  }
+
+  return lines.join('\n').slice(0, MAX_CONTEXT_SNAPSHOT_CHARS);
+}
+
+// Concise instruction: fast completion + strict ban on LaTeX + live platform/student stats grounding
 const SYSTEM_INSTRUCTION_BASE = [
-  'أنت "رعد AI"، مساعد قدرات عربي سريع وواضح.',
+  'أنت "رعد AI"، مساعد قدرات عربي سريع وواضح في منصة أقسام رعد.',
   'ممنوع تماماً استخدام LaTeX أو رموز $ أو $$ أو \\text أو \\% أو \\times أو \\frac.',
   'اكتب المعادلات بنص عربي واضح فقط مثل: «20 × 5% = 1 ريال»، «20 - 1 = 19 ريال».',
-  'للتحيات والأسئلة القصيرة أجب بسطر أو سطرين. ولشرح المسائل: اختصر في 3 إلى 6 أسطر مرقمة مع التحقق من الحساب، ثم سطر مستقل يبدأ بـ "**الإجابة النهائية:**".',
+  'إذا سألك الطالب عن عدد أقسام المنصة أو أسمائها أو إحصائياته أو درجاته أو الأقسام التي أتقنها أو التي يجب التركيز عليها أو التي يضعف فيها، أجب بدقة تامة من قسم "البيانات الحية للمنصة والطالب" أدناه دون اختلاق أي أرقام غير موجودة فيه.',
+  'إذا لم تتوفر اختبارات مكتملة للطالب بعد، أخبره بلطف أن يجرّب اختباراً أولاً لتظهر له نقاط القوة والضعف.',
+  'للتحيات والأسئلة القصيرة أجب بسطر أو سطرين واضحين. ولشرح المسائل: اختصر في 3 إلى 6 أسطر مرقمة مع التحقق من الحساب، ثم سطر مستقل يبدأ بـ "**الإجابة النهائية:**".',
 ].join('\n');
+
+function buildSystemInstruction(contextSnapshot?: unknown): string {
+  const ctxBlock = formatContextSnapshotForSystem(contextSnapshot);
+  if (!ctxBlock) return SYSTEM_INSTRUCTION_BASE;
+  return `${SYSTEM_INSTRUCTION_BASE}\n\n[البيانات الحية للمنصة والطالب]\n${ctxBlock}`;
+}
 
 function buildPromptContents(params: {
   action: 'chat' | 'explain';
@@ -395,7 +497,7 @@ function preflightRequest(params: {
   const body = (params.body && typeof params.body === 'object' ? params.body : {}) as Record<string, unknown>;
   const action = String(body.action || '').trim() as RaadAiAction;
 
-  if (!['chat', 'explain', 'generate_quiz', 'study_plan'].includes(action)) {
+  if (!['chat', 'explain', 'generate_quiz', 'study_plan', 'extract_question_ocr'].includes(action)) {
     return {
       earlyResponse: {
         status: 400,
@@ -434,6 +536,100 @@ export async function handleRaadAiRequest(params: {
 
   const { ai, body, action } = pre;
 
+  // -------- ACTION: EXTRACT_QUESTION_OCR (accurate Gemini OCR for image search) --------
+  if (action === 'extract_question_ocr') {
+    const sanitizedImage = sanitizeImageInput(body.image);
+    if (!sanitizedImage || 'error' in sanitizedImage) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: sanitizedImage && 'error' in sanitizedImage ? sanitizedImage.error : 'يرجى إرفاق صورة صالحة للبحث.',
+        },
+      };
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: [
+                  'استخرج النص الدقيق للسؤال من الصورة بدقة عالية لأغراض البحث والمطابقة.',
+                  'ممنوع استخدام LaTeX أو رموز $ أو \\. حوّل الأرقام العربية الهندية (٠١٢٣٤٥٦٧٨٩) إلى أرقام قياسية (0123456789).',
+                  'أعد JSON فقط بهذا الشكل:',
+                  '{"questionText":"نص السؤال كاملاً كما يظهر","keywords":["كلمة مفتاحية"],"numbers":["رقم أو نسبة"],"options":["خيار إن وجد"]}',
+                ].join('\n'),
+              },
+              {
+                inlineData: {
+                  mimeType: sanitizedImage.mimeType,
+                  data: sanitizedImage.data,
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction:
+            'أنت محرك OCR عربي ورياضي دقيق للغاية. انسخ نص السؤال والأرقام والخيارات من الصورة كما هي بدون حل السؤال. أخرج كائن JSON صالحاً فقط.',
+          responseMimeType: 'application/json',
+        },
+      });
+
+      const rawText = extractGenerateContentText(response);
+      if (!rawText) {
+        return {
+          status: 502,
+          body: { ok: false, error: describeEmptyResponseReason(response) },
+        };
+      }
+
+      const parsed = extractSafeJsonObject(rawText);
+      const questionText = normalizeArabicDigitsServer(
+        cleanPlainMathServer(sanitizeText(parsed?.questionText, 1200))
+      );
+      const keywords = Array.isArray(parsed?.keywords)
+        ? parsed.keywords
+            .map((k) => normalizeArabicDigitsServer(cleanPlainMathServer(sanitizeText(k, 80))))
+            .filter(Boolean)
+            .slice(0, 18)
+        : [];
+      const numbers = Array.isArray(parsed?.numbers)
+        ? parsed.numbers
+            .map((n) => normalizeArabicDigitsServer(sanitizeText(String(n ?? ''), 40)))
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+      const options = Array.isArray(parsed?.options)
+        ? parsed.options
+            .map((o) => normalizeArabicDigitsServer(cleanPlainMathServer(sanitizeText(o, 180))))
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+
+      const combinedText = [questionText, ...options, ...keywords].filter(Boolean).join(' ').trim();
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          ocr: {
+            questionText,
+            keywords,
+            numbers,
+            options,
+            combinedText,
+          },
+        },
+      };
+    } catch (err) {
+      return formatUpstreamError(err);
+    }
+  }
+
   // -------- ACTION: CHAT / EXPLAIN (simple, stable JSON reply) --------
   if (action === 'explain' || action === 'chat') {
     const message = sanitizeText(body.message, MAX_MESSAGE_CHARS);
@@ -460,7 +656,7 @@ export async function handleRaadAiRequest(params: {
         model: GEMINI_MODEL,
         contents,
         config: {
-          systemInstruction: SYSTEM_INSTRUCTION_BASE,
+          systemInstruction: buildSystemInstruction(body.contextSnapshot),
         },
       });
       const rawReply = extractGenerateContentText(response);
@@ -597,11 +793,13 @@ export async function handleRaadAiRequest(params: {
   }
 
   const todayIso = new Date().toISOString().slice(0, 10);
+  const ctxHint = formatContextSnapshotForSystem(body.contextSnapshot);
   const planPrompt = [
     `أنشئ جدول مذاكرة قدرات عملي:`,
     `- اليوم: ${todayIso} | الاختبار: ${examDate} | المعدل: ${dailyHours} | المرحلة: ${stage}`,
     focusNotes ? `- ملاحظات: ${focusNotes}` : '',
-    `نظّم الخطة في 5 إلى 14 يوماً/مرحلة متوازنة بين الكمي واللفظي والمراجعة.`,
+    ctxHint ? `- سياق الطالب والمنصة: ${ctxHint}` : '',
+    `نظّم الخطة في 5 إلى 14 يوماً/مرحلة متوازنة بين الكمي واللفظي والمراجعة (مع التركيز على نقاط الضعف إن وجدت).`,
     `أعد JSON فقط بهذا الشكل:`,
     `{"title":"...","summary":"...","days":[{"day":1,"label":"اليوم 1","focus":"...","tasks":["..."],"tip":"..."}]}`,
   ]

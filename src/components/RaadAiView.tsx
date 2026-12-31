@@ -21,7 +21,10 @@ import {
   User,
   RotateCcw,
 } from 'lucide-react';
-import { ContentItem, ResourceItem, SectionItem, StudentUser } from '../types';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../firebase';
+import { ContentItem, ExamAttempt, ResourceItem, SectionItem, StudentUser } from '../types';
+import { getCachedExamAttempts, mergeRemoteExamAttempts } from '../utils/examAttemptsCache';
 import { SafeRaadAiText, cleanRaadAiMathText } from './SafeRaadAiText';
 import {
   RaadAiClientError,
@@ -31,6 +34,7 @@ import {
   buildImageExplanationCacheKey,
   buildLocalPlatformQuiz,
   buildQuizCacheKey,
+  buildRaadAiContextSnapshot,
   clearAllRaadThreads,
   compressImageForAi,
   createEmptyRaadThread,
@@ -55,6 +59,15 @@ export interface RaadAiViewProps {
   resources?: ResourceItem[];
   contentItems?: ContentItem[];
   onSelectExam?: (exam: ContentItem) => void;
+  compactMode?: boolean;
+  initialImage?: {
+    dataUrl: string;
+    mimeType: string;
+    label: string;
+    contentHash: string;
+  };
+  initialPrompt?: string;
+  onInitialPayloadConsumed?: () => void;
 }
 
 type ActiveToolPanel = 'none' | 'quiz' | 'study_plan' | 'saved_plans';
@@ -77,22 +90,32 @@ interface PendingRetryState {
 
 export const RaadAiView: React.FC<RaadAiViewProps> = ({
   isDarkMode,
+  currentUser,
   sections,
   resources,
   contentItems,
   onSelectExam,
+  compactMode = false,
+  initialImage,
+  initialPrompt,
+  onInitialPayloadConsumed,
 }) => {
-  // ---------------- Local Persistence State (0 Firestore ops) ----------------
+  const scopeUserId = currentUser?.id || null;
+
+  // ---------------- Local Persistence State (user-scoped, 0 onSnapshot) ----------------
   const [threads, setThreads] = useState<RaadAiThread[]>(() => {
-    const loaded = loadRaadThreads();
+    const loaded = loadRaadThreads(scopeUserId);
     return loaded.length > 0 ? loaded : [createEmptyRaadThread()];
   });
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    const loaded = loadRaadThreads();
+    const loaded = loadRaadThreads(scopeUserId);
     return loaded[0]?.id || '';
   });
   const [showThreadList, setShowThreadList] = useState(false);
-  const [savedPlans, setSavedPlans] = useState<RaadAiStudyPlan[]>(() => loadSavedStudyPlans());
+  const [savedPlans, setSavedPlans] = useState<RaadAiStudyPlan[]>(() => loadSavedStudyPlans(scopeUserId));
+  const [studentAttempts, setStudentAttempts] = useState<ExamAttempt[]>(() =>
+    scopeUserId ? getCachedExamAttempts(scopeUserId) : []
+  );
 
   // ---------------- Composer & Streaming State ----------------
   const [inputText, setInputText] = useState('');
@@ -143,6 +166,54 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   const activeThread =
     threads.find((t) => t.id === activeThreadId) || threads[0] || createEmptyRaadThread();
 
+  // One-time read-only sync of student exam attempts ONLY if local cache is empty (zero onSnapshot)
+  useEffect(() => {
+    if (!scopeUserId) {
+      setStudentAttempts([]);
+      return;
+    }
+    const cached = getCachedExamAttempts(scopeUserId);
+    setStudentAttempts(cached);
+    if (cached.length > 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'exam_attempts'), where('userId', '==', scopeUserId))
+        );
+        if (cancelled) return;
+        const fetched: ExamAttempt[] = [];
+        snap.forEach((d) => {
+          fetched.push({ id: d.id, ...(d.data() as Omit<ExamAttempt, 'id'>) });
+        });
+        if (fetched.length > 0) {
+          const merged = mergeRemoteExamAttempts(scopeUserId, fetched);
+          setStudentAttempts(merged);
+        }
+      } catch {
+        // Silently keep local cache if offline or quota-limited
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [scopeUserId]);
+
+  // Preload initial image/prompt when launched from Question Search ("اشرح الصورة مباشرة عبر رعد AI")
+  useEffect(() => {
+    if (!initialImage && !initialPrompt) return;
+    if (initialImage) {
+      setAttachedImage(initialImage);
+      setExplainMode(true);
+    }
+    if (typeof initialPrompt === 'string' && initialPrompt.trim()) {
+      setInputText(initialPrompt);
+    }
+    setActivePanel('none');
+    onInitialPayloadConsumed?.();
+  }, [initialImage, initialPrompt, onInitialPayloadConsumed]);
+
   useEffect(() => {
     if (!activeThreadId && threads[0]?.id) {
       setActiveThreadId(threads[0].id);
@@ -151,9 +222,9 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
 
   useEffect(() => {
     if (!streamingMsgId) {
-      saveRaadThreads(threads);
+      saveRaadThreads(threads, scopeUserId);
     }
-  }, [threads, streamingMsgId]);
+  }, [threads, streamingMsgId, scopeUserId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
@@ -326,7 +397,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
 
   const handleClearAllChats = () => {
     abortControllerRef.current?.abort();
-    clearAllRaadThreads();
+    clearAllRaadThreads(scopeUserId);
     const fresh = createEmptyRaadThread();
     setThreads([fresh]);
     setActiveThreadId(fresh.id);
@@ -472,12 +543,21 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       }
     }
 
+    const contextSnapshot = buildRaadAiContextSnapshot({
+      currentUser,
+      sections,
+      resources,
+      contentItems,
+      attempts: studentAttempts,
+    });
+
     await executeChatStream(
       targetId,
       {
         action: isExplain ? 'explain' : 'chat',
         message: cleanText,
         history: historyPayload,
+        contextSnapshot,
         image: currentImage
           ? {
               data: currentImage.dataUrl,
@@ -781,6 +861,14 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     const cleanNotes = planNotes.trim();
     setPlanNotes('');
 
+    const contextSnapshot = buildRaadAiContextSnapshot({
+      currentUser,
+      sections,
+      resources,
+      contentItems,
+      attempts: studentAttempts,
+    });
+
     await executeStudyPlanApi(
       targetId,
       {
@@ -789,6 +877,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         dailyHours: planDailyHours.trim(),
         stage: planStage,
         focusNotes: cleanNotes,
+        contextSnapshot,
       },
       { stage: planStage, examDate: planExamDate, dailyHours: planDailyHours.trim() }
     );
@@ -846,40 +935,42 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   ];
 
   return (
-    <div className="max-w-5xl mx-auto flex flex-col gap-3.5 pb-6" dir="rtl">
-      {/* Calm Luxury Navy Header Bar */}
-      <div className={`rounded-3xl border px-5 py-4 sm:px-6 ${topBarBg}`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div
-              className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 ${
-                isDarkMode
-                  ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8]'
-                  : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
-              }`}
-            >
-              <Sparkles className="w-6 h-6" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className={`text-lg sm:text-xl font-black tracking-tight ${headingColor}`}>
-                  رعد AI
-                </h3>
-                <span
-                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg border ${
-                    isDarkMode
-                      ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/35 text-[#BAE6FD]'
-                      : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
-                  }`}
-                >
-                  المساعد الذكي
-                </span>
+    <div className={`${compactMode ? 'w-full flex flex-col gap-2.5 pb-1' : 'max-w-5xl mx-auto flex flex-col gap-3.5 pb-6'}`} dir="rtl">
+      {/* Calm Luxury Navy Header Bar (streamlined in compactMode) */}
+      <div className={`rounded-3xl border ${compactMode ? 'px-3 py-2.5' : 'px-5 py-4 sm:px-6'} ${topBarBg}`}>
+        <div className={`flex ${compactMode ? 'items-center justify-between gap-2' : 'flex-col sm:flex-row sm:items-center justify-between gap-4'}`}>
+          {!compactMode && (
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 ${
+                  isDarkMode
+                    ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8]'
+                    : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+                }`}
+              >
+                <Sparkles className="w-6 h-6" />
               </div>
-              <p className={`text-xs mt-0.5 truncate ${mutedText}`}>
-                محادثاتك وجداولك وشروحاتك محفوظة محلياً على جهازك فقط
-              </p>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className={`text-lg sm:text-xl font-black tracking-tight ${headingColor}`}>
+                    رعد AI
+                  </h3>
+                  <span
+                    className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg border ${
+                      isDarkMode
+                        ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/35 text-[#BAE6FD]'
+                        : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
+                    }`}
+                  >
+                    المساعد الذكي
+                  </span>
+                </div>
+                <p className={`text-xs mt-0.5 truncate ${mutedText}`}>
+                  مرتبط بإحصائيات المنصة ودرجاتك، ومحفوظ محلياً على جهازك
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
@@ -995,7 +1086,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       </div>
 
       {/* 3 Shortcut Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+      <div className={`grid ${compactMode ? 'grid-cols-3 gap-1.5' : 'grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3'}`}>
         {quickActions.map((act) => {
           const Icon = act.icon;
           return (
@@ -1003,12 +1094,12 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
               key={act.id}
               type="button"
               onClick={act.onClick}
-              className={`min-h-[58px] px-4 py-3 rounded-2xl border text-right flex items-center gap-3 transition-colors cursor-pointer ${
+              className={`${compactMode ? 'min-h-[44px] px-2 py-2 flex-col justify-center text-center gap-1' : 'min-h-[58px] px-4 py-3 text-right gap-3'} rounded-2xl border flex items-center transition-colors cursor-pointer ${
                 act.active ? primaryBtn + ' border-transparent' : `${cardBg} hover:border-[#38BDF8]/60`
               }`}
             >
               <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                className={`${compactMode ? 'w-7 h-7' : 'w-9 h-9'} rounded-xl flex items-center justify-center shrink-0 border ${
                   act.active
                     ? 'bg-white/15 border-white/20 text-white'
                     : isDarkMode
@@ -1016,13 +1107,23 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                 }`}
               >
-                <Icon className="w-4 h-4" />
+                <Icon className={compactMode ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
               </div>
               <div className="min-w-0">
-                <div className="text-xs sm:text-[13px] font-black truncate">{act.label}</div>
-                <div className={`text-[11px] truncate ${act.active ? 'text-blue-100 font-bold' : mutedText}`}>
-                  {act.subtitle}
+                <div className={`${compactMode ? 'text-[10px]' : 'text-xs sm:text-[13px]'} font-black truncate`}>
+                  {compactMode
+                    ? act.id === 'quiz'
+                      ? 'اختبار مخصص'
+                      : act.id === 'explain'
+                      ? 'شرح مسألة'
+                      : 'جدول مذاكرة'
+                    : act.label}
                 </div>
+                {!compactMode && (
+                  <div className={`text-[11px] truncate ${act.active ? 'text-blue-100 font-bold' : mutedText}`}>
+                    {act.subtitle}
+                  </div>
+                )}
               </div>
             </button>
           );
@@ -1255,7 +1356,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setSavedPlans(deleteSavedStudyPlan(plan.id));
+                        setSavedPlans(deleteSavedStudyPlan(plan.id, scopeUserId));
                         showTempNotice('تم حذف الجدول المحفوظ.');
                       }}
                       className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer shrink-0"
@@ -1286,30 +1387,30 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       )}
 
       {/* ---------------- Main Royal Navy Chat Workspace ---------------- */}
-      <div className={`rounded-3xl border flex flex-col min-h-[420px] sm:min-h-[480px] overflow-hidden ${shellBg}`}>
-        <div className="flex-1 p-4 sm:p-6 space-y-4 overflow-y-auto max-h-[60vh]">
+      <div className={`rounded-3xl border flex flex-col ${compactMode ? 'min-h-[300px]' : 'min-h-[420px] sm:min-h-[480px]'} overflow-hidden ${shellBg}`}>
+        <div className={`flex-1 ${compactMode ? 'p-3 space-y-3 max-h-[42vh]' : 'p-4 sm:p-6 space-y-4 max-h-[60vh]'} overflow-y-auto`}>
           {activeThread.messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center py-10 px-4 space-y-5">
+            <div className={`h-full flex flex-col items-center justify-center text-center ${compactMode ? 'py-5 px-2 space-y-3' : 'py-10 px-4 space-y-5'}`}>
               <div
-                className={`w-16 h-16 rounded-3xl border flex items-center justify-center ${
+                className={`${compactMode ? 'w-12 h-12 rounded-2xl' : 'w-16 h-16 rounded-3xl'} border flex items-center justify-center ${
                   isDarkMode
                     ? 'bg-[#0F1B33] border-[#38BDF8]/40 text-[#38BDF8]'
                     : 'bg-blue-50 border-blue-200 text-[#1D4ED8]'
                 }`}
               >
-                <Sparkles className="w-8 h-8" />
+                <Sparkles className={compactMode ? 'w-6 h-6' : 'w-8 h-8'} />
               </div>
-              <div className="space-y-2 max-w-md">
-                <h4 className={`text-lg sm:text-2xl font-black ${headingColor}`}>أهلاً بك في رعد AI</h4>
-                <p className={`text-xs sm:text-sm leading-7 ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
-                  اطرح أي سؤال أو مسألة قدرات نصاً أو صورة (يمكنك اللصق بـ Ctrl+V)، أو استخدم الأزرار بالأعلى لإنشاء اختبار مخصص أو جدول مذاكرة.
+              <div className="space-y-1.5 max-w-md">
+                <h4 className={`${compactMode ? 'text-base' : 'text-lg sm:text-2xl'} font-black ${headingColor}`}>أهلاً بك في رعد AI</h4>
+                <p className={`text-xs leading-6 ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
+                  اسألني عن أي مسألة قدرات (نصاً أو صورة)، أو عن إحصائياتك والأقسام التي تحتاج التركيز عليها.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 max-w-2xl">
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1 max-w-2xl">
                 {[
+                  'ما هي إحصائياتي وما الأقسام التي أركز عليها؟',
+                  'كم عدد أقسام المنصة حالياً؟',
                   'اشرح لي قاعدة النسبة المئوية بأمثلة بسيطة',
-                  'كيف أرفع سرعتي في استيعاب المقروء؟',
-                  'فرّق بين التناظر اللفظي وإكمال الجمل',
                 ].map((prompt) => (
                   <button
                     key={prompt}
@@ -1489,7 +1590,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              const next = saveStudyPlanLocally(msg.studyPlan!);
+                              const next = saveStudyPlanLocally(msg.studyPlan!, scopeUserId);
                               setSavedPlans(next);
                               showTempNotice('تم حفظ الجدول محلياً في «جداولي».');
                             }}

@@ -1,4 +1,5 @@
-import { ContentItem, ExamQuestion, ResourceItem, SectionItem } from '../types';
+import { ContentItem, ExamAttempt, ExamQuestion, ResourceItem, SectionItem, StudentUser } from '../types';
+import { getCachedExamAttempts } from './examAttemptsCache';
 import {
   buildLocalQuestionIndex,
   normalizeArabicMathText,
@@ -69,6 +70,21 @@ function safeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function sanitizeScopeId(userId?: string | null): string {
+  const clean = String(userId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return clean.slice(0, 80);
+}
+
+function getScopedChatsKey(userId?: string | null): string {
+  const sid = sanitizeScopeId(userId);
+  return sid ? `${CHATS_STORAGE_KEY}_${sid}` : CHATS_STORAGE_KEY;
+}
+
+function getScopedSchedulesKey(userId?: string | null): string {
+  const sid = sanitizeScopeId(userId);
+  return sid ? `${SCHEDULES_STORAGE_KEY}_${sid}` : SCHEDULES_STORAGE_KEY;
+}
+
 export function createEmptyRaadThread(title = 'محادثة جديدة'): RaadAiThread {
   const now = new Date().toISOString();
   return {
@@ -80,9 +96,12 @@ export function createEmptyRaadThread(title = 'محادثة جديدة'): RaadAi
   };
 }
 
-export function loadRaadThreads(): RaadAiThread[] {
+export function loadRaadThreads(userId?: string | null): RaadAiThread[] {
   try {
-    const raw = localStorage.getItem(CHATS_STORAGE_KEY);
+    const scopedKey = getScopedChatsKey(userId);
+    const raw =
+      localStorage.getItem(scopedKey) ||
+      (scopedKey !== CHATS_STORAGE_KEY ? localStorage.getItem(CHATS_STORAGE_KEY) : null);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -94,7 +113,7 @@ export function loadRaadThreads(): RaadAiThread[] {
   }
 }
 
-export function saveRaadThreads(threads: RaadAiThread[]): void {
+export function saveRaadThreads(threads: RaadAiThread[], userId?: string | null): void {
   try {
     const trimmed = threads.slice(0, MAX_STORED_THREADS).map((t) => ({
       ...t,
@@ -104,23 +123,29 @@ export function saveRaadThreads(threads: RaadAiThread[]): void {
         text: String(m.text || '').slice(0, 8000),
       })),
     }));
-    localStorage.setItem(CHATS_STORAGE_KEY, JSON.stringify(trimmed));
+    localStorage.setItem(getScopedChatsKey(userId), JSON.stringify(trimmed));
   } catch {
     // Graceful ignore if storage quota is full
   }
 }
 
-export function clearAllRaadThreads(): void {
+export function clearAllRaadThreads(userId?: string | null): void {
   try {
-    localStorage.removeItem(CHATS_STORAGE_KEY);
+    localStorage.removeItem(getScopedChatsKey(userId));
+    if (!sanitizeScopeId(userId)) {
+      localStorage.removeItem(CHATS_STORAGE_KEY);
+    }
   } catch {
     // ignore
   }
 }
 
-export function loadSavedStudyPlans(): RaadAiStudyPlan[] {
+export function loadSavedStudyPlans(userId?: string | null): RaadAiStudyPlan[] {
   try {
-    const raw = localStorage.getItem(SCHEDULES_STORAGE_KEY);
+    const scopedKey = getScopedSchedulesKey(userId);
+    const raw =
+      localStorage.getItem(scopedKey) ||
+      (scopedKey !== SCHEDULES_STORAGE_KEY ? localStorage.getItem(SCHEDULES_STORAGE_KEY) : null);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -132,25 +157,73 @@ export function loadSavedStudyPlans(): RaadAiStudyPlan[] {
   }
 }
 
-export function saveStudyPlanLocally(plan: RaadAiStudyPlan): RaadAiStudyPlan[] {
-  const existing = loadSavedStudyPlans().filter((p) => p.id !== plan.id);
+export function saveStudyPlanLocally(plan: RaadAiStudyPlan, userId?: string | null): RaadAiStudyPlan[] {
+  const existing = loadSavedStudyPlans(userId).filter((p) => p.id !== plan.id);
   const next = [plan, ...existing].slice(0, MAX_STORED_SCHEDULES);
   try {
-    localStorage.setItem(SCHEDULES_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(getScopedSchedulesKey(userId), JSON.stringify(next));
   } catch {
     // ignore
   }
   return next;
 }
 
-export function deleteSavedStudyPlan(planId: string): RaadAiStudyPlan[] {
-  const next = loadSavedStudyPlans().filter((p) => p.id !== planId);
+export function deleteSavedStudyPlan(planId: string, userId?: string | null): RaadAiStudyPlan[] {
+  const next = loadSavedStudyPlans(userId).filter((p) => p.id !== planId);
   try {
-    localStorage.setItem(SCHEDULES_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(getScopedSchedulesKey(userId), JSON.stringify(next));
   } catch {
     // ignore
   }
   return next;
+}
+
+/**
+ * Purges ALL local Raad AI data (chats, study schedules, and cached records) for a deleted student.
+ */
+export function purgeAllRaadAiDataForStudent(candidateIds: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleanIds = candidateIds.map((id) => sanitizeScopeId(id)).filter(Boolean);
+    for (const cid of cleanIds) {
+      localStorage.removeItem(`${CHATS_STORAGE_KEY}_${cid}`);
+      localStorage.removeItem(`${SCHEDULES_STORAGE_KEY}_${cid}`);
+    }
+    // Also remove any unscoped Raad AI cache keys matching the deleted student on this device
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        cleanIds.some(
+          (cid) =>
+            k.startsWith(`raad_ai_`) && (k.endsWith(`_${cid}`) || k.includes(`_${cid}_`))
+        )
+      ) {
+        localStorage.removeItem(k);
+      }
+    }
+    // If deleting the active signed-in session on this browser, also clear global unscoped keys
+    try {
+      const activeRaw =
+        localStorage.getItem('raad_student_auth_session') ||
+        localStorage.getItem('raad_student_session');
+      if (activeRaw) {
+        const parsed = JSON.parse(activeRaw) as { id?: string; telegramId?: string | number };
+        const activeId = sanitizeScopeId(parsed?.id);
+        const activeTg = parsed?.telegramId ? sanitizeScopeId(`tg_${parsed.telegramId}`) : '';
+        if (cleanIds.some((cid) => cid === activeId || (activeTg && cid === activeTg))) {
+          localStorage.removeItem(CHATS_STORAGE_KEY);
+          localStorage.removeItem(SCHEDULES_STORAGE_KEY);
+          localStorage.removeItem(EXPLANATIONS_CACHE_KEY);
+          localStorage.removeItem(QUIZZES_CACHE_KEY);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  } catch {
+    // ignore
+  }
 }
 
 /**
@@ -603,3 +676,214 @@ export async function requestRaadAiReply(params: {
   }
   return reply;
 }
+
+// ---------------- Live Context Snapshot Builder (0 onSnapshot listeners) ----------------
+export interface RaadAiContextSnapshot {
+  platform: {
+    totalSections: number;
+    sectionNames: string[];
+    totalResources: number;
+    totalExams: number;
+    totalQuestions: number;
+  };
+  student?: {
+    name?: string;
+    totalAttempts: number;
+    averageScore: number;
+    bestScore: number;
+    totalCorrect: number;
+    totalWrong: number;
+    masteredSections: string[];
+    middleSections: string[];
+    focusSections: string[];
+    recentAttempts: string[];
+  };
+}
+
+export function buildRaadAiContextSnapshot(params: {
+  currentUser?: StudentUser | null;
+  sections?: SectionItem[];
+  resources?: ResourceItem[];
+  contentItems?: ContentItem[];
+  attempts?: ExamAttempt[];
+}): RaadAiContextSnapshot {
+  const sections = Array.isArray(params.sections) ? params.sections : [];
+  const resources = Array.isArray(params.resources) ? params.resources : [];
+  const contentItems = Array.isArray(params.contentItems) ? params.contentItems : [];
+
+  const exams = contentItems.filter((c) => c.type === 'exam');
+  const totalQuestions = exams.reduce(
+    (sum, ex) => sum + (Array.isArray(ex.questions) ? ex.questions.length : 0),
+    0
+  );
+
+  // Build quick lookup: examId -> sectionTitle
+  const sectionById = new Map<string, string>();
+  sections.forEach((s) => sectionById.set(s.id, s.title));
+  const resourceSectionMap = new Map<string, string>();
+  resources.forEach((r) => {
+    const secTitle = sectionById.get(r.sectionId) || r.title;
+    resourceSectionMap.set(r.id, secTitle);
+  });
+  const examMetaMap = new Map<string, { title: string; sectionTitle: string }>();
+  exams.forEach((ex) => {
+    examMetaMap.set(ex.id, {
+      title: ex.title || 'اختبار',
+      sectionTitle: resourceSectionMap.get(ex.resourceId) || 'عام',
+    });
+  });
+
+  const user = params.currentUser;
+  const cachedAttempts =
+    params.attempts && params.attempts.length > 0
+      ? params.attempts
+      : user?.id
+      ? getCachedExamAttempts(user.id)
+      : [];
+
+  if (!user) {
+    return {
+      platform: {
+        totalSections: sections.length,
+        sectionNames: sections.map((s) => s.title).filter(Boolean).slice(0, 40),
+        totalResources: resources.length,
+        totalExams: exams.length,
+        totalQuestions,
+      },
+    };
+  }
+
+  let totalCorrect = 0;
+  let totalWrong = 0;
+  let sumPct = 0;
+  let bestScore = 0;
+  const sectionBuckets = new Map<string, { sumPct: number; count: number; wrong: number }>();
+
+  for (const att of cachedAttempts) {
+    const totalQ = Math.max(0, Number(att.totalQuestions) || 0);
+    const score = Math.max(0, Number(att.score) || 0);
+    const pct =
+      Number.isFinite(Number(att.percentage)) && Number(att.percentage) >= 0
+        ? Math.min(100, Math.round(Number(att.percentage)))
+        : totalQ > 0
+        ? Math.round((score / totalQ) * 100)
+        : 0;
+    const wrong = Math.max(0, totalQ - score);
+    totalCorrect += score;
+    totalWrong += wrong;
+    sumPct += pct;
+    if (pct > bestScore) bestScore = pct;
+
+    const meta = examMetaMap.get(att.examId);
+    const secName = meta?.sectionTitle || (att.examTitle ? att.examTitle.split('—')[0].trim() : 'عام');
+    const prev = sectionBuckets.get(secName) || { sumPct: 0, count: 0, wrong: 0 };
+    sectionBuckets.set(secName, {
+      sumPct: prev.sumPct + pct,
+      count: prev.count + 1,
+      wrong: prev.wrong + wrong,
+    });
+  }
+
+  const masteredSections: string[] = [];
+  const middleSections: string[] = [];
+  const focusSections: string[] = [];
+
+  for (const [secName, stat] of sectionBuckets.entries()) {
+    const avg = Math.round(stat.sumPct / Math.max(1, stat.count));
+    const label = `${secName} (${avg}%)`;
+    if (avg >= 80) {
+      masteredSections.push(label);
+    } else if (avg >= 70) {
+      middleSections.push(label);
+    } else {
+      focusSections.push(label);
+    }
+  }
+
+  const recentAttempts = cachedAttempts.slice(0, 5).map((att) => {
+    const totalQ = Math.max(0, Number(att.totalQuestions) || 0);
+    const score = Math.max(0, Number(att.score) || 0);
+    const pct =
+      Number.isFinite(Number(att.percentage)) && Number(att.percentage) >= 0
+        ? Math.round(Number(att.percentage))
+        : totalQ > 0
+        ? Math.round((score / totalQ) * 100)
+        : 0;
+    const title = (att.examTitle || examMetaMap.get(att.examId)?.title || 'اختبار').slice(0, 42);
+    return `${title}: ${pct}% (أخطاء: ${Math.max(0, totalQ - score)})`;
+  });
+
+  return {
+    platform: {
+      totalSections: sections.length,
+      sectionNames: sections.map((s) => s.title).filter(Boolean).slice(0, 40),
+      totalResources: resources.length,
+      totalExams: exams.length,
+      totalQuestions,
+    },
+    student: {
+      name: user?.name || undefined,
+      totalAttempts: cachedAttempts.length,
+      averageScore: cachedAttempts.length > 0 ? Math.round(sumPct / cachedAttempts.length) : 0,
+      bestScore,
+      totalCorrect,
+      totalWrong,
+      masteredSections,
+      middleSections,
+      focusSections,
+      recentAttempts,
+    },
+  };
+}
+
+// ---------------- Gemini OCR Helper for Accurate Image Search ----------------
+export interface GeminiQuestionOcrResult {
+  questionText: string;
+  keywords: string[];
+  numbers: string[];
+  options: string[];
+  combinedText: string;
+}
+
+export async function extractQuestionOcrViaGemini(image: {
+  dataUrl: string;
+  mimeType: string;
+}): Promise<GeminiQuestionOcrResult> {
+  const data = await postRaadAiJson({
+    action: 'extract_question_ocr',
+    image: {
+      data: image.dataUrl,
+      mimeType: image.mimeType,
+    },
+  });
+  const o = (data.ocr && typeof data.ocr === 'object' ? data.ocr : {}) as Record<string, unknown>;
+  const questionText = typeof o.questionText === 'string' ? o.questionText.trim() : '';
+  const keywords = Array.isArray(o.keywords) ? o.keywords.map(String).filter(Boolean) : [];
+  const numbers = Array.isArray(o.numbers) ? o.numbers.map(String).filter(Boolean) : [];
+  const options = Array.isArray(o.options) ? o.options.map(String).filter(Boolean) : [];
+  const combinedText =
+    typeof o.combinedText === 'string' && o.combinedText.trim()
+      ? o.combinedText.trim()
+      : [questionText, ...options, ...keywords].filter(Boolean).join(' ').trim();
+  return { questionText, keywords, numbers, options, combinedText };
+}
+
+// ---------------- Global Floating Widget Event Bridge ----------------
+export interface OpenRaadAiWidgetDetail {
+  expanded?: boolean;
+  initialPrompt?: string;
+  initialImage?: {
+    dataUrl: string;
+    mimeType: string;
+    label: string;
+    contentHash: string;
+  };
+}
+
+export const OPEN_RAAD_AI_WIDGET_EVENT = 'raad-ai:open';
+
+export function openRaadAiWidget(detail?: OpenRaadAiWidgetDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<OpenRaadAiWidgetDetail>(OPEN_RAAD_AI_WIDGET_EVENT, { detail }));
+}
+

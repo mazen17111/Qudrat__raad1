@@ -151,6 +151,7 @@ import { StatsModal } from './StatsModal';
 import { FoldersModal } from './FoldersModal';
 import { FeaturesModal } from './FeaturesModal';
 import { CertificateModal } from './CertificateModal';
+import { RaadAiFloatingWidget } from './RaadAiFloatingWidget';
 import {
   CourseViewTab,
   getCourseRoutePath,
@@ -5081,30 +5082,27 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         />
       )}
 
-      {/* Subtle Floating Shortcut: رعد AI */}
-      {!showFeaturesModal &&
-        !showFoldersModal &&
-        !showIntroModal &&
-        !showCertificateModal &&
-        !viewingFile &&
-        !fileForOpenChoice &&
-        !activeExam &&
-        !examToStart && (
-          <button
-            type="button"
-            onClick={() => navigateTo('/features/raad-ai')}
-            aria-label="فتح مساعد رعد AI الذكي"
-            title="رعد AI — المساعد الذكي"
-            className={`fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 h-11 sm:h-12 px-3.5 sm:px-4 rounded-2xl border shadow-lg flex items-center gap-2 text-xs sm:text-sm font-black transition-colors cursor-pointer ${
-              isDarkMode
-                ? 'bg-[#0F1B33] border-[#38BDF8]/45 text-[#E0F2FE] hover:border-[#38BDF8] hover:bg-[#162849]'
-                : 'bg-white border-blue-300 text-[#1D4ED8] hover:border-[#1D4ED8] hover:bg-blue-50'
-            } ${activeVideo ? 'hidden sm:flex' : 'flex'}`}
-          >
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span>رعد AI</span>
-          </button>
+      {/* Floating Circular Robot Button (Bottom-Left) + Expandable Mini Panel: رعد AI */}
+      <RaadAiFloatingWidget
+        isDarkMode={isDarkMode}
+        currentUser={currentUser}
+        sections={accessiblePlatformSections}
+        resources={accessiblePlatformResources}
+        contentItems={accessiblePlatformContentItems}
+        onSelectExam={(exam) => {
+          pauseAllVideos();
+          handleOpenExamPrompt(exam);
+        }}
+        hideTrigger={Boolean(
+          showFoldersModal ||
+            showIntroModal ||
+            showCertificateModal ||
+            viewingFile ||
+            fileForOpenChoice ||
+            activeExam ||
+            examToStart
         )}
+      />
     </div>
   );
 };

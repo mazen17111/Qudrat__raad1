@@ -16,6 +16,7 @@ import { purgeStudentFoldersCompletely } from './studentFoldersStore';
 import { purgePersistentAccountData, saveAdminStudentsDirectoryIdb, loadAdminStudentsDirectoryIdb } from './studentPersistenceFallback';
 import { clearStudentActiveSessionOnlyAsync, readStudentSessionSync } from './studentSessionStore';
 import { removeCachedTelegramUser } from './telegramUserCache';
+import { purgeAllRaadAiDataForStudent } from './raadAiStorage';
 
 export type StudentLifecycleAction = 'normal_delete' | 'permanent_delete';
 
@@ -1040,6 +1041,8 @@ export async function wipeAllClientDataForDeletedStudent(target: {
 
   // Purge pending offline/retry Firestore sync entries immediately so deleted user patches/attempts never resurrect
   purgePendingSyncForUser(candidateIds);
+  // Purge all client-side «رعد AI» chats, schedules, and cached logs belonging to this student
+  purgeAllRaadAiDataForStudent(candidateIds);
 
   const safeAnnotationPrefixes = candidateIds.map(
     (cid) => `raad_file_ann_v1_${cid.replace(/[^a-zA-Z0-9_-]/g, '_')}_`

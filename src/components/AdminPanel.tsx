@@ -3617,10 +3617,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           emailAttemptsSnap?.forEach?.((d: any) => addRef('exam_attempts', d.id));
         }
 
+        const raadAiCollections = [
+          'raad_ai_chats',
+          'raad_ai_conversations',
+          'raad_ai_messages',
+          'raad_ai_records',
+          'raad_ai_schedules',
+          'raad_ai_history',
+          'raad_ai_logs',
+        ];
+
         await Promise.all(
           allCandidateRelationIds.map(async (relId) => {
             try {
-              const [attemptsSnap, foldersSnap, fqSnap, linkUserSnap] = await Promise.all([
+              const [attemptsSnap, foldersSnap, fqSnap, linkUserSnap, ...raadAiSnaps] = await Promise.all([
                 Promise.race([
                   getDocs(query(collection(db, 'exam_attempts'), where('userId', '==', relId))).catch(() => null),
                   new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
@@ -3637,11 +3647,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   getDocs(query(collection(db, 'telegram_phone_links'), where('userId', '==', relId))).catch(() => null),
                   new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
                 ]),
+                ...raadAiCollections.flatMap((colName) => [
+                  Promise.race([
+                    getDocs(query(collection(db, colName), where('userId', '==', relId))).catch(() => null),
+                    new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+                  ]).then((snap) => ({ colName, snap })),
+                  Promise.race([
+                    getDocs(query(collection(db, colName), where('studentId', '==', relId))).catch(() => null),
+                    new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500)),
+                  ]).then((snap) => ({ colName, snap })),
+                ]),
               ]);
               attemptsSnap?.forEach?.((d: any) => addRef('exam_attempts', d.id));
               foldersSnap?.forEach?.((d: any) => addRef('folders', d.id));
               fqSnap?.forEach?.((d: any) => addRef('folder_questions', d.id));
               linkUserSnap?.forEach?.((d: any) => addRef('telegram_phone_links', d.id));
+              raadAiSnaps.forEach(({ colName, snap }) => {
+                snap?.forEach?.((d: any) => addRef(colName, d.id));
+              });
             } catch {}
           })
         );

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Bot,
   Camera,
+  CheckCircle2,
   ClipboardPaste,
   ExternalLink,
   FileSearch,
@@ -19,6 +21,12 @@ import {
 } from 'lucide-react';
 import { ContentItem, ResourceItem, SectionItem } from '../types';
 import { ExamQuestionImage } from '../utils/examImagePack';
+import {
+  compressImageForAi,
+  extractQuestionOcrViaGemini,
+  GeminiQuestionOcrResult,
+  openRaadAiWidget,
+} from '../utils/raadAiStorage';
 import { subscribeCatalogUpdated } from '../utils/firestoreCache';
 import {
   clearAllOcrCache,
@@ -90,6 +98,152 @@ const EMPTY_OCR_PROGRESS: OcrProgressSnapshot = {
   currentLabel: '',
   errorMessage: '',
 };
+
+function extractNormalizedNumbers(raw: string): string[] {
+  const norm = normalizeArabicMathText(raw);
+  const matches = norm.match(/\d+(?:\.\d+)?/g) || [];
+  return Array.from(new Set(matches));
+}
+
+function matchRecordsByGeminiOcr(
+  ocr: GeminiQuestionOcrResult,
+  records: IndexedQuestionRecord[],
+  options: { sectionId: string; examId: string; topK?: number }
+): QuestionSearchResult[] {
+  const normQuestion = normalizeArabicMathText(ocr.questionText);
+  const normCombined = normalizeArabicMathText(ocr.combinedText);
+  const qTokens = Array.from(
+    new Set(
+      `${normQuestion} ${ocr.keywords.map(normalizeArabicMathText).join(' ')}`
+        .split(/\s+/)
+        .filter((t) => t.length >= 2)
+    )
+  );
+  const ocrNumbers = Array.from(
+    new Set([
+      ...ocr.numbers.flatMap((n) => extractNormalizedNumbers(n)),
+      ...extractNormalizedNumbers(ocr.combinedText),
+    ])
+  );
+  const ocrOptionsNorm = ocr.options
+    .map((o) => normalizeArabicMathText(o))
+    .filter((o) => o.length >= 1);
+
+  if (!normQuestion && qTokens.length === 0 && ocrNumbers.length === 0) {
+    return [];
+  }
+
+  const topK = options.topK ?? 12;
+  const results: QuestionSearchResult[] = [];
+
+  for (const record of records) {
+    if (options.sectionId !== 'all' && record.sectionId !== options.sectionId) continue;
+    if (options.examId !== 'all' && record.examId !== options.examId) continue;
+
+    const hayMain = `${record.normalizedQuestion} ${record.normalizedOcr}`.trim();
+    const hayAll = `${hayMain} ${record.normalizedOptions} ${record.normalizedExplanation} ${record.normalizedTitle}`.trim();
+    if (!hayAll) continue;
+
+    // 1) Exact / near-exact phrase hit
+    let phraseBonus = 0;
+    if (normQuestion.length >= 10) {
+      if (hayMain.includes(normQuestion)) {
+        phraseBonus = 52;
+      } else {
+        const prefix = normQuestion.slice(0, Math.min(28, normQuestion.length));
+        if (prefix.length >= 12 && hayMain.includes(prefix)) {
+          phraseBonus = 34;
+        }
+      }
+    }
+
+    // 2) Token overlap (question + keywords)
+    let matchedTokens = 0;
+    for (const tk of qTokens) {
+      if (hayMain.includes(tk) || record.normalizedOptions.includes(tk) || record.normalizedExplanation.includes(tk)) {
+        matchedTokens += 1;
+      } else if (tk.length >= 4 && hayAll.includes(tk.slice(0, tk.length - 1))) {
+        matchedTokens += 0.65;
+      }
+    }
+    const tokenRatio = qTokens.length > 0 ? matchedTokens / qTokens.length : 0;
+
+    // 3) Numeric match (critical for quant problems)
+    let matchedNumbers = 0;
+    if (ocrNumbers.length > 0) {
+      const recNums = new Set(extractNormalizedNumbers(hayAll));
+      for (const n of ocrNumbers) {
+        if (recNums.has(n)) matchedNumbers += 1;
+      }
+    }
+    const numRatio = ocrNumbers.length > 0 ? matchedNumbers / ocrNumbers.length : 0;
+
+    // 4) Options match bonus
+    let matchedOptions = 0;
+    if (ocrOptionsNorm.length > 0 && (record.normalizedOptions || record.normalizedOcr)) {
+      const optHay = `${record.normalizedOptions} ${record.normalizedOcr}`;
+      for (const opt of ocrOptionsNorm) {
+        if (opt.length >= 2 && optHay.includes(opt)) matchedOptions += 1;
+      }
+    }
+    const optBonus =
+      ocrOptionsNorm.length > 0 ? (matchedOptions / ocrOptionsNorm.length) * 18 : 0;
+
+    let score = phraseBonus + tokenRatio * 55 + numRatio * 24 + optBonus;
+    if (normQuestion && qTokens.length >= 3 && tokenRatio < 0.22 && phraseBonus === 0) {
+      score *= 0.45;
+    }
+
+    // Cap and filter out noise
+    const rounded = Math.round(Math.min(99, Math.max(0, score)));
+    if (rounded < 30) continue;
+
+    // Require either strong text overlap or phrase hit when numbers alone match
+    if (phraseBonus === 0 && tokenRatio < 0.25 && matchedOptions < 2) continue;
+
+    const confidence =
+      rounded >= 88 || phraseBonus >= 50
+        ? 'exact'
+        : rounded >= 65
+        ? 'strong'
+        : rounded >= 45
+        ? 'possible'
+        : 'weak';
+
+    const reasonParts: string[] = [];
+    if (phraseBonus >= 50) reasonParts.push('تطابق شبه كامل في نص السؤال');
+    else if (qTokens.length > 0 && matchedTokens > 0) {
+      reasonParts.push(`تطابق ${Math.round(tokenRatio * 100)}% من الكلمات المفتاحية`);
+    }
+    if (matchedNumbers > 0) {
+      reasonParts.push(`تطابق ${matchedNumbers}/${ocrNumbers.length} من الأرقام`);
+    }
+    if (matchedOptions > 0) {
+      reasonParts.push(`تطابق ${matchedOptions} خيارات`);
+    }
+
+    results.push({
+      record,
+      score: rounded,
+      rankScore: score + (record.kind === 'exam_question' ? 4 : 0),
+      matchType: 'image',
+      matchLabel:
+        confidence === 'exact'
+          ? 'تطابق مؤكد عبر النص'
+          : confidence === 'strong'
+          ? 'تطابق قوي'
+          : confidence === 'possible'
+          ? 'تطابق قريب'
+          : 'أقرب نتيجة',
+      matchReason: reasonParts.join(' · ') || 'مطابقة نصية ذكية من الصورة',
+      ocrSnippet: normCombined ? ocr.questionText || ocr.combinedText.slice(0, 120) : undefined,
+      ocrMatchScore: rounded,
+      confidence,
+    });
+  }
+
+  return results.sort((a, b) => b.rankScore - a.rankScore).slice(0, topK);
+}
 
 function renderHighlightedArabicText(
   text: string,
@@ -186,6 +340,12 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   // Image search state
   const [queryImageUrl, setQueryImageUrl] = useState<string | null>(null);
   const [queryImageName, setQueryImageName] = useState<string>('');
+  const [compressedQueryImage, setCompressedQueryImage] = useState<{
+    dataUrl: string;
+    mimeType: string;
+    label: string;
+    contentHash: string;
+  } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isMatchingImage, setIsMatchingImage] = useState(false);
   const [imageResults, setImageResults] = useState<QuestionSearchResult[]>([]);
@@ -542,56 +702,119 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
           return;
         }
 
-        // Layer 2 OCR fusion: if no exact 100% visual hit AND local OCR cache exists, read text from query image to rescue cropped screenshots
-        if (!hasExactVisualMatch && hasAnyCachedOcr) {
+        // Layer 2: Gemini Smart OCR extraction + fuzzy Arabic/numbers matching (with local Tesseract fallback)
+        if (!hasExactVisualMatch) {
           setIsQueryOcrRunning(true);
           setImageNotice(
             res.results.length === 0
-              ? 'لم يتحقق تطابق بصري مباشر — جاري قراءة نص الصورة المرفوعة لمطابقتها مع النصوص المفهرسة محلياً...'
-              : 'جاري قراءة نص الصورة المرفوعة لرفع دقة الترتيب...'
+              ? 'جاري استخراج نص السؤال والأرقام من الصورة بدقة عبر الذكاء الاصطناعي لمطابقتها...'
+              : 'جاري قراءة نص الصورة لتحسين ترتيب النتائج ونسب التطابق...'
           );
 
-          const extractedText = await extractOcrTextFromQueryImage(
-            dataUrl,
-            loadReadableImageElement,
-            { timeoutMs: 3500 }
-          );
+          let geminiOcr: GeminiQuestionOcrResult | null = null;
+          let fallbackExtractedText = '';
+
+          try {
+            const mimeMatch = dataUrl.match(/^data:([^;]+);base64,/);
+            geminiOcr = await extractQuestionOcrViaGemini({
+              dataUrl,
+              mimeType: mimeMatch?.[1] || 'image/jpeg',
+            });
+          } catch {
+            // Graceful fallback to local OCR if rate-limited or offline and cached OCR exists
+            if (hasAnyCachedOcr) {
+              fallbackExtractedText = await extractOcrTextFromQueryImage(
+                dataUrl,
+                loadReadableImageElement,
+                { timeoutMs: 3500 }
+              );
+            }
+          }
+
           if (activeImageMatchIdRef.current !== matchId) return;
           setIsQueryOcrRunning(false);
 
-          if (extractedText) {
-            setQueryOcrPreview(extractedText.slice(0, 120));
+          const extractedPreview = geminiOcr?.questionText || geminiOcr?.combinedText || fallbackExtractedText;
+          if (extractedPreview) {
+            setQueryOcrPreview(extractedPreview.slice(0, 140));
+          }
+
+          const mergedMap = new Map<string, QuestionSearchResult>();
+          for (const vr of res.results) {
+            mergedMap.set(vr.record.key, vr);
+          }
+
+          if (geminiOcr && (geminiOcr.questionText || geminiOcr.keywords.length > 0 || geminiOcr.numbers.length > 0)) {
+            const ocrMatches = matchRecordsByGeminiOcr(geminiOcr, targetRecords, {
+              sectionId: selectedSectionId,
+              examId: selectedExamId,
+              topK: 12,
+            });
+            for (const om of ocrMatches) {
+              const existing = mergedMap.get(om.record.key);
+              if (!existing) {
+                mergedMap.set(om.record.key, om);
+              } else {
+                const combinedScore = Math.min(99, Math.max(existing.score, om.score) + 4);
+                mergedMap.set(om.record.key, {
+                  ...existing,
+                  score: combinedScore,
+                  rankScore: Math.max(existing.rankScore, om.rankScore) + 12,
+                  confidence:
+                    combinedScore >= 88
+                      ? 'exact'
+                      : combinedScore >= 65
+                      ? 'strong'
+                      : existing.confidence,
+                  matchLabel: combinedScore >= 88 ? 'تطابق بصري ونصي مؤكد' : existing.matchLabel,
+                  matchReason: `${om.matchReason} · ${existing.matchReason}`,
+                  ocrSnippet: om.ocrSnippet || existing.ocrSnippet,
+                });
+              }
+            }
+          } else if (fallbackExtractedText && hasAnyCachedOcr) {
             const fused = await searchQuestionsByImageDataUrl(dataUrl, targetRecords, {
               sectionId: selectedSectionId,
               examId: selectedExamId,
-              queryOcrText: extractedText,
+              queryOcrText: fallbackExtractedText,
               topK: 12,
             });
             if (activeImageMatchIdRef.current !== matchId) return;
-
-            setImageResults(fused.results);
-            setDiagnosticImageResults([]);
-            setImageComparedCount(fused.comparedCount);
-            setImageTotalIndexedCount(fused.totalIndexedCount);
-            setImageBestScore(fused.bestScore);
-            setImageBestDistance(fused.bestDistance);
-
-            if (fused.results.length > 0) {
-              setImageNotice(
-                'تم دمج المطابقة البصرية (dHash + aHash + شبكة 12×12) مع النص المستخرج لرفع دقة الترتيب.'
-              );
-            } else {
-              setImageNotice(
-                `تمت مقارنة صورتك بصرياً ونصياً مع ${fused.comparedCount} صورة — لم توجد مطابقة واضحة. جرّب قص الرسمة أو السؤال فقط دون الهوامش الخارجية.`
-              );
+            for (const fr of fused.results) {
+              const existing = mergedMap.get(fr.record.key);
+              if (!existing || fr.rankScore > existing.rankScore) {
+                mergedMap.set(fr.record.key, fr);
+              }
             }
+          }
+
+          const finalResults = Array.from(mergedMap.values())
+            .sort((a, b) => b.rankScore - a.rankScore)
+            .slice(0, 12);
+
+          if (finalResults.length > 0) {
+            setImageResults(finalResults);
+            setDiagnosticImageResults([]);
+            setImageBestScore(finalResults[0].score);
+            setImageNotice(
+              geminiOcr
+                ? 'تم دمج قراءة النص والأرقام بالذكاء الاصطناعي مع المطابقة البصرية للحصول على أدق نتيجة.'
+                : 'تم دمج المطابقة البصرية مع النص المستخرج لرفع دقة الترتيب.'
+            );
+            return;
+          }
+
+          if (extractedPreview) {
+            setImageNotice(
+              'لم نجد تطابقاً مؤكداً داخل المنصة — يمكنك الضغط على «اشرح الصورة مباشرة عبر رعد AI» للحصول على حل فوري.'
+            );
             return;
           }
         }
 
         if (res.results.length === 0) {
           setImageNotice(
-            `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم توجد مطابقة واضحة (أعلى تشابه فعلي: ${res.bestScore}%). جرّب قص الرسمة فقط دون الهوامش الخارجية.`
+            `تمت مقارنة صورتك مع ${res.comparedCount} من أصل ${res.totalIndexedCount} صورة مفهرسة — لم توجد مطابقة واضحة (أعلى تشابه فعلي: ${res.bestScore}%). يمكنك شرح الصورة مباشرة عبر رعد AI.`
           );
         }
       } catch {
@@ -621,7 +844,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
   }, [selectedSectionId, selectedExamId]);
 
   const handleImageFile = useCallback(
-    (file: File | null | undefined) => {
+    async (file: File | null | undefined) => {
       if (!file) return;
       if (!file.type.startsWith('image/')) {
         setImageNotice('يرجى اختيار ملف صورة صالح (PNG / JPG / WebP).');
@@ -630,17 +853,30 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
       setImageNotice('');
       setActiveTab('image');
       setQueryImageName(file.name || 'صورة ملصقة');
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        if (!result) return;
-        setQueryImageUrl(result);
-        void runImageMatch(result);
-      };
-      reader.onerror = () => {
-        setImageNotice('تعذّرت قراءة ملف الصورة، حاول مجدداً.');
-      };
-      reader.readAsDataURL(file);
+      try {
+        const compressed = await compressImageForAi(file);
+        setCompressedQueryImage(compressed);
+        setQueryImageUrl(compressed.dataUrl);
+        void runImageMatch(compressed.dataUrl);
+      } catch {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          if (!result) return;
+          setCompressedQueryImage({
+            dataUrl: result,
+            mimeType: file.type || 'image/jpeg',
+            label: file.name || 'صورة السؤال',
+            contentHash: `${file.name}_${file.size}_${file.lastModified}`,
+          });
+          setQueryImageUrl(result);
+          void runImageMatch(result);
+        };
+        reader.onerror = () => {
+          setImageNotice('تعذّرت قراءة ملف الصورة، حاول مجدداً.');
+        };
+        reader.readAsDataURL(file);
+      }
     },
     [runImageMatch]
   );
@@ -693,6 +929,7 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     setIsQueryOcrRunning(false);
     setQueryOcrPreview('');
     setQueryImageUrl(null);
+    setCompressedQueryImage(null);
     setQueryImageName('');
     setImageResults([]);
     setDiagnosticImageResults([]);
@@ -705,6 +942,21 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
     if (fileInputRef.current) fileInputRef.current.value = '';
     if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
+
+  const handleExplainUploadedImageWithRaadAi = useCallback(() => {
+    if (!queryImageUrl) return;
+    const payload =
+      compressedQueryImage ?? {
+        dataUrl: queryImageUrl,
+        mimeType: queryImageUrl.match(/^data:([^;]+);base64,/)?.[1] || 'image/jpeg',
+        label: queryImageName || 'صورة السؤال',
+        contentHash: `img_${Date.now()}`,
+      };
+    openRaadAiWidget({
+      initialImage: payload,
+      initialPrompt: 'اشرح هذه المسألة خطوة بخطوة',
+    });
+  }, [compressedQueryImage, queryImageName, queryImageUrl]);
 
   const handleManualRefreshIndex = async () => {
     setImageNotice('');
@@ -1373,6 +1625,18 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                       <Trash2 className="w-3.5 h-3.5 shrink-0" />
                       <span>إزالة</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleExplainUploadedImageWithRaadAi}
+                      className={`min-h-[40px] px-4 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isDarkMode
+                          ? 'bg-[#1D4ED8] border-[#38BDF8]/60 text-white hover:bg-[#1E40AF]'
+                          : 'bg-[#1D4ED8] border-[#1D4ED8] text-white hover:bg-[#1E40AF]'
+                      }`}
+                    >
+                      <Bot className="w-4 h-4 shrink-0" />
+                      <span>اشرح الصورة مباشرة عبر رعد AI</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1546,6 +1810,53 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                       </p>
                     )}
 
+                    {/* Options with Correct Answer Highlighted (when question data is available) */}
+                    {record.question && Array.isArray(record.question.options) && record.question.options.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        {record.question.options.map((opt, optIdx) => {
+                          const isCorrect = optIdx === record.question?.correctOptionIndex;
+                          return (
+                            <div
+                              key={optIdx}
+                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center justify-between gap-2 ${
+                                isCorrect
+                                  ? isDarkMode
+                                    ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                                    : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                  : isDarkMode
+                                  ? 'bg-[#0A0B0E]/60 border-white/10 text-[#C8C2B8]'
+                                  : 'bg-stone-50 border-stone-200 text-stone-700'
+                              }`}
+                            >
+                              <span className="leading-snug">{opt}</span>
+                              {isCorrect && (
+                                <span className="flex items-center gap-1 shrink-0 text-[10px] font-black">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>الصحيحة</span>
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Explanation Preview (when available) */}
+                    {record.question?.explanation && (
+                      <p
+                        className={`text-[11px] leading-relaxed rounded-lg border px-2.5 py-1.5 ${
+                          isDarkMode
+                            ? 'bg-[#0F1B33]/80 border-[#38BDF8]/25 text-[#DBEAFE]'
+                            : 'bg-blue-50/80 border-blue-200 text-slate-800'
+                        }`}
+                      >
+                        <span className={`font-black ml-1 ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
+                          الشرح:
+                        </span>
+                        {record.question.explanation}
+                      </p>
+                    )}
+
                     {/* Match Score & Confidence Row */}
                     {!showSectionGallery ? (
                       <div className="pt-1 space-y-1.5">
@@ -1711,6 +2022,16 @@ export const QuestionSearchView: React.FC<QuestionSearchViewProps> = ({
                   أعلى تشابه فعلي تم قياسه: {imageBestScore}%
                   {imageBestDistance !== null ? ` · أقل مسافة فرق dHash: ${imageBestDistance}/64` : ''}
                 </p>
+              )}
+              {queryImageUrl && (
+                <button
+                  type="button"
+                  onClick={handleExplainUploadedImageWithRaadAi}
+                  className="mt-2 min-h-[44px] px-5 mx-auto rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors cursor-pointer bg-[#1D4ED8] border-[#38BDF8]/60 text-white hover:bg-[#1E40AF]"
+                >
+                  <Bot className="w-4 h-4 shrink-0" />
+                  <span>اشرح الصورة مباشرة عبر رعد AI</span>
+                </button>
               )}
               {selectedSectionId !== 'all' && (
                 <button

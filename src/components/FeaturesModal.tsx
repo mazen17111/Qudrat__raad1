@@ -37,6 +37,7 @@ import {
   normalizeExamQuestionsList,
 } from '../utils/examImagePack';
 import { getFeaturesRoutePath, navigateTo, useAppRoute } from '../utils/appRouter';
+import { openRaadAiWidget } from '../utils/raadAiStorage';
 import {
   StudentUser,
   SystemSettings,
@@ -1694,7 +1695,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Featured Card: رعد AI (Royal Navy & Electric Blue Identity) */}
               <div
-                onClick={() => setActiveView('raad_ai')}
+                onClick={() => openRaadAiWidget()}
                 className={`raad-card-interactive rounded-3xl border p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden transition-colors ${
                   isDarkMode
                     ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 text-[#F1F5F9]'
