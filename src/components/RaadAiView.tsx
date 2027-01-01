@@ -39,11 +39,12 @@ import {
   compressImageForAi,
   createEmptyRaadThread,
   deleteSavedStudyPlan,
-  enforceExactQuizSplitAndCount,
+  drawRandomQuantQuestionsFromPlatform,
   getCachedGeneratedQuiz,
   getCachedQuestionExplanation,
   loadRaadThreads,
   loadSavedStudyPlans,
+  mergeMixedQuizQuestions,
   postRaadAiJson,
   quizPayloadToContentItem,
   saveCachedGeneratedQuiz,
@@ -82,6 +83,8 @@ interface PendingRetryState {
     section: 'كمي' | 'لفظي' | 'مختلط';
     difficulty: string;
     topic?: string;
+    verbalCount?: number;
+    quantCount?: number;
   };
   planStage?: 'تأسيس' | 'حل وتدريب فقط';
   planExamDate?: string;
@@ -571,76 +574,118 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     );
   };
 
-  // ---------------- Execute Quiz Generation API ----------------
+  // ---------------- Execute Quiz Generation API (VERBAL ONLY via Gemini) ----------------
   const executeQuizApi = useCallback(
     async (
       targetId: string,
       payload: Record<string, unknown>,
-      quizMeta: { section: 'كمي' | 'لفظي' | 'مختلط'; difficulty: string; topic?: string }
+      quizMeta: {
+        section: 'كمي' | 'لفظي' | 'مختلط';
+        difficulty: string;
+        topic?: string;
+        verbalCount?: number;
+        quantCount?: number;
+      }
     ) => {
       if (inFlightRef.current || cooldownSecondsRef.current > 0) return;
+      // Hard client-side guard: never send a quant-only request to Gemini
+      if (quizMeta.section === 'كمي') return;
+
       inFlightRef.current = true;
       setIsSending(true);
       setPendingRetry(null);
       try {
-        const data = await postRaadAiJson(payload);
-        const q = (data.quiz && typeof data.quiz === 'object' ? data.quiz : {}) as Record<string, unknown>;
-        const rawQuestions = (Array.isArray(q.questions) ? q.questions : []) as ExamQuestion[];
-        if (rawQuestions.length === 0) {
-          throw new Error('لم يتم توليد أسئلة كافية. يرجى إعادة المحاولة.');
-        }
-
-        const requestedCount = Math.min(25, Math.max(3, Math.round(Number(payload.count) || rawQuestions.length)));
-        const normalized = enforceExactQuizSplitAndCount({
-          questions: rawQuestions,
-          section: quizMeta.section,
-          totalCount: requestedCount,
-          topic: quizMeta.topic,
-          sections,
-          resources,
-          contentItems,
+        const expectedVerbal =
+          quizMeta.verbalCount || Math.min(25, Math.max(1, Math.round(Number(payload.count) || 5)));
+        const data = await postRaadAiJson({
+          ...payload,
+          section: 'لفظي',
+          count: expectedVerbal,
         });
-        if (normalized.questions.length === 0) {
-          throw new Error('لم يتم توليد أسئلة كافية. يرجى إعادة المحاولة.');
+        const q = (data.quiz && typeof data.quiz === 'object' ? data.quiz : {}) as Record<string, unknown>;
+        const rawVerbal = ((Array.isArray(q.questions) ? q.questions : []) as ExamQuestion[])
+          .filter((item) => item && item.section !== 'كمي')
+          .slice(0, expectedVerbal)
+          .map((item) => ({ ...item, section: 'لفظي' as const }));
+
+        if (rawVerbal.length === 0) {
+          throw new Error('لم يتم توليد أسئلة لفظية كافية. يرجى إعادة المحاولة.');
         }
 
-        const mixedTitle =
-          quizMeta.section === 'مختلط'
-            ? `اختبار مختلط (${normalized.verbal} لفظي + ${normalized.quant} كمي)`
-            : String(q.title || `اختبار ${quizMeta.section} مخصص`);
+        // Cache ONLY the verbal AI portion so mixed quizzes always draw fresh shuffled platform quant images
+        const verbalCacheKey = buildQuizCacheKey({
+          section: 'لفظي',
+          count: expectedVerbal,
+          difficulty: quizMeta.difficulty,
+          topic: quizMeta.topic,
+        });
+        saveCachedGeneratedQuiz(verbalCacheKey, {
+          title: `اختبار لفظي${quizMeta.topic ? ` — ${quizMeta.topic}` : ''} (${rawVerbal.length} أسئلة)`,
+          description: `أسئلة لفظي تم توليدها عبر رعد AI • مستوى ${quizMeta.difficulty}`,
+          section: 'لفظي',
+          difficulty: quizMeta.difficulty,
+          topic: quizMeta.topic || undefined,
+          source: 'ai',
+          questions: rawVerbal,
+          breakdown: { verbal: rawVerbal.length, quant: 0 },
+          durationMinutes: Math.max(5, Math.ceil(rawVerbal.length * 1.5)),
+        });
+
+        if (quizMeta.section === 'مختلط') {
+          const requestedQuant = Math.max(0, quizMeta.quantCount ?? 0);
+          const quantDraw = drawRandomQuantQuestionsFromPlatform({
+            count: requestedQuant,
+            topic: quizMeta.topic,
+            sections,
+            resources,
+            contentItems,
+          });
+          const merged = mergeMixedQuizQuestions(rawVerbal, quantDraw.questions);
+          const mixedQuiz = {
+            title: `اختبار مختلط (${merged.verbal} لفظي + ${merged.quant} كمي)`,
+            description: `لفظي عبر رعد AI (${merged.verbal}) + كمي من صور واختبارات المنصة (${merged.quant}) • مستوى ${quizMeta.difficulty}`,
+            section: 'مختلط' as const,
+            difficulty: quizMeta.difficulty,
+            topic: quizMeta.topic || undefined,
+            source: 'hybrid' as const,
+            questions: merged.questions,
+            breakdown: { verbal: merged.verbal, quant: merged.quant },
+            durationMinutes: Math.max(5, Math.ceil(merged.questions.length * 1.5)),
+            notice: quantDraw.shortageMessage,
+          };
+
+          const noteSuffix = quantDraw.shortageMessage ? `\n\n⚠️ ${quantDraw.shortageMessage}` : '';
+          appendMessagesToThread(targetId, [
+            {
+              id: `a_quiz_${Date.now()}`,
+              role: 'assistant',
+              text: `أنشأت لك اختباراً مختلطاً (${mixedQuiz.questions.length} أسئلة: ${merged.verbal} لفظي من رعد AI + ${merged.quant} كمي من صور واختبارات المنصة).${noteSuffix}\n\nاضغط **ابدأ الاختبار الآن**.`,
+              createdAt: new Date().toISOString(),
+              quiz: mixedQuiz,
+            },
+          ]);
+          return;
+        }
 
         const aiQuiz = {
-          title: mixedTitle,
+          title: String(q.title || `اختبار لفظي${quizMeta.topic ? ` — ${quizMeta.topic}` : ''} (${rawVerbal.length} أسئلة)`),
           description: String(
-            q.description || `تم إنشاؤه عبر رعد AI • مستوى ${quizMeta.difficulty}`
+            q.description || `أسئلة لفظي تم توليدها عبر رعد AI • مستوى ${quizMeta.difficulty}`
           ),
-          section: quizMeta.section,
+          section: 'لفظي' as const,
           difficulty: quizMeta.difficulty,
           topic: quizMeta.topic || undefined,
           source: 'ai' as const,
-          questions: normalized.questions,
-          breakdown: { verbal: normalized.verbal, quant: normalized.quant },
-          durationMinutes: Math.max(5, Math.ceil(normalized.questions.length * 1.5)),
+          questions: rawVerbal,
+          breakdown: { verbal: rawVerbal.length, quant: 0 },
+          durationMinutes: Math.max(5, Math.ceil(rawVerbal.length * 1.5)),
         };
-
-        const qCacheKey = buildQuizCacheKey({
-          section: quizMeta.section,
-          count: requestedCount,
-          difficulty: quizMeta.difficulty,
-          topic: quizMeta.topic,
-        });
-        saveCachedGeneratedQuiz(qCacheKey, aiQuiz);
-
-        const summaryNote =
-          quizMeta.section === 'مختلط'
-            ? `${aiQuiz.questions.length} أسئلة: ${normalized.verbal} لفظي + ${normalized.quant} كمي`
-            : `${aiQuiz.questions.length} أسئلة`;
 
         appendMessagesToThread(targetId, [
           {
             id: `a_quiz_${Date.now()}`,
             role: 'assistant',
-            text: `أنشأت لك اختبار قدرات جديداً مخصصاً (${summaryNote}). اضغط **ابدأ الاختبار الآن**.`,
+            text: `أنشأت لك اختبار قدرات لفظي مخصصاً (${aiQuiz.questions.length} أسئلة). اضغط **ابدأ الاختبار الآن**.`,
             createdAt: new Date().toISOString(),
             quiz: aiQuiz,
           },
@@ -677,7 +722,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
         setIsSending(false);
       }
     },
-    [appendMessagesToThread]
+    [appendMessagesToThread, contentItems, resources, sections]
   );
 
   // ---------------- Execute Study Plan API ----------------
@@ -801,10 +846,61 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     );
     setActivePanel('none');
 
-    // Priority 1: local platform bank (0 Firestore reads, instant)
-    const localQuiz = buildLocalPlatformQuiz({
-      section: quizSection,
-      count: totalCount,
+    // ---------- CASE 1: كمي فقط — 100% from Platform Images & Exams (ZERO AI call) ----------
+    if (quizSection === 'كمي') {
+      const quantDraw = drawRandomQuantQuestionsFromPlatform({
+        count: totalCount,
+        topic: cleanTopic,
+        sections,
+        resources,
+        contentItems,
+      });
+
+      if (quantDraw.questions.length === 0) {
+        appendMessagesToThread(targetId, [
+          {
+            id: `a_quiz_empty_${Date.now()}`,
+            role: 'assistant',
+            text:
+              quantDraw.shortageMessage ||
+              'لا توجد أسئلة كمي مرفوعة حالياً في بنك المنصة. (تم منع توليد أسئلة الكمي نصياً بالذكاء الاصطناعي للحفاظ على دقة الاختبارات).',
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+        return;
+      }
+
+      const quantQuiz = {
+        title: `اختبار كمي${cleanTopic ? ` — ${cleanTopic}` : ''} (${quantDraw.questions.length} أسئلة)`,
+        description: `تم السحب عشوائياً من صور واختبارات الكمي المرفوعة في منصة أقسام رعد • مستوى ${quizDifficulty}`,
+        section: 'كمي' as const,
+        difficulty: quizDifficulty,
+        topic: cleanTopic || undefined,
+        source: 'local' as const,
+        questions: quantDraw.questions,
+        breakdown: { verbal: 0, quant: quantDraw.questions.length },
+        durationMinutes: Math.max(5, Math.ceil(quantDraw.questions.length * 1.5)),
+        notice: quantDraw.shortageMessage,
+      };
+
+      const noteSuffix = quantDraw.shortageMessage ? `\n\n⚠️ ${quantDraw.shortageMessage}` : '';
+      appendMessagesToThread(targetId, [
+        {
+          id: `a_quiz_${Date.now()}`,
+          role: 'assistant',
+          text: `سحبت لك ${quantQuiz.questions.length} أسئلة كمي عشوائياً وبدون تكرار من صور واختبارات المنصة (بدون استدعاء AI).${noteSuffix}\n\nاضغط **ابدأ الاختبار الآن** لفتحه فوراً.`,
+          createdAt: new Date().toISOString(),
+          quiz: quantQuiz,
+        },
+      ]);
+      return;
+    }
+
+    // ---------- CASE 2: لفظي فقط أو مختلط ----------
+    // Try local verbal bank first (0 API calls)
+    const localVerbalQuiz = buildLocalPlatformQuiz({
+      section: 'لفظي',
+      count: expectedVerbal,
       difficulty: quizDifficulty,
       topic: cleanTopic,
       sections,
@@ -812,49 +908,87 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       contentItems,
     });
 
-    if (localQuiz && localQuiz.questions.length === totalCount) {
-      const localSummary =
-        quizSection === 'مختلط' && localQuiz.breakdown
-          ? `${localQuiz.questions.length} أسئلة: ${localQuiz.breakdown.verbal} لفظي + ${localQuiz.breakdown.quant} كمي`
-          : `${localQuiz.questions.length} أسئلة`;
+    // Try cached verbal AI quiz second (0 API calls)
+    const verbalCacheKey = buildQuizCacheKey({
+      section: 'لفظي',
+      count: expectedVerbal,
+      difficulty: quizDifficulty,
+      topic: cleanTopic,
+    });
+    const cachedVerbal = getCachedGeneratedQuiz(verbalCacheKey);
+    const cachedVerbalValid =
+      cachedVerbal &&
+      cachedVerbal.questions.length === expectedVerbal &&
+      cachedVerbal.questions.every((q) => q.section !== 'كمي');
+
+    const readyVerbalQs = localVerbalQuiz?.questions
+      ? localVerbalQuiz.questions.slice(0, expectedVerbal)
+      : cachedVerbalValid && cachedVerbal
+      ? cachedVerbal.questions.slice(0, expectedVerbal)
+      : null;
+
+    if (readyVerbalQs && readyVerbalQs.length === expectedVerbal) {
+      if (quizSection === 'مختلط') {
+        const quantDraw = drawRandomQuantQuestionsFromPlatform({
+          count: expectedQuant,
+          topic: cleanTopic,
+          sections,
+          resources,
+          contentItems,
+        });
+        const merged = mergeMixedQuizQuestions(readyVerbalQs, quantDraw.questions);
+        const mixedQuiz = {
+          title: `اختبار مختلط (${merged.verbal} لفظي + ${merged.quant} كمي)`,
+          description: `${
+            localVerbalQuiz ? 'لفظي من بنك المنصة' : 'لفظي محفوظ من رعد AI'
+          } (${merged.verbal}) + كمي من صور واختبارات المنصة (${merged.quant}) • مستوى ${quizDifficulty}`,
+          section: 'مختلط' as const,
+          difficulty: quizDifficulty,
+          topic: cleanTopic || undefined,
+          source: (localVerbalQuiz ? 'local' : 'hybrid') as 'local' | 'hybrid',
+          questions: merged.questions,
+          breakdown: { verbal: merged.verbal, quant: merged.quant },
+          durationMinutes: Math.max(5, Math.ceil(merged.questions.length * 1.5)),
+          notice: quantDraw.shortageMessage,
+        };
+        const noteSuffix = quantDraw.shortageMessage ? `\n\n⚠️ ${quantDraw.shortageMessage}` : '';
+        appendMessagesToThread(targetId, [
+          {
+            id: `a_quiz_${Date.now()}`,
+            role: 'assistant',
+            text: `جهّزت لك اختباراً مختلطاً (${mixedQuiz.questions.length} أسئلة: ${merged.verbal} لفظي + ${merged.quant} كمي من صور واختبارات المنصة).${noteSuffix}\n\nاضغط **ابدأ الاختبار الآن**.`,
+            createdAt: new Date().toISOString(),
+            quiz: mixedQuiz,
+          },
+        ]);
+        return;
+      }
+
+      // لفظي فقط من البنك أو الكاش
+      const verbalQuiz = {
+        title: `اختبار لفظي${cleanTopic ? ` — ${cleanTopic}` : ''} (${readyVerbalQs.length} أسئلة)`,
+        description: `${
+          localVerbalQuiz ? 'من بنك منصة أقسام رعد المحلي' : 'اختبار لفظي محفوظ محلياً من رعد AI'
+        } • مستوى ${quizDifficulty}`,
+        section: 'لفظي' as const,
+        difficulty: quizDifficulty,
+        topic: cleanTopic || undefined,
+        source: (localVerbalQuiz ? 'local' : 'ai') as 'local' | 'ai',
+        questions: readyVerbalQs,
+        breakdown: { verbal: readyVerbalQs.length, quant: 0 },
+        durationMinutes: Math.max(5, Math.ceil(readyVerbalQs.length * 1.5)),
+      };
       appendMessagesToThread(targetId, [
         {
           id: `a_quiz_${Date.now()}`,
           role: 'assistant',
-          text: `جهّزت لك اختباراً من أسئلة منصة أقسام رعد المحلية مباشرة (${localSummary}). اضغط **ابدأ الاختبار الآن** لفتحه فوراً.`,
+          text: `${
+            localVerbalQuiz
+              ? `جهّزت لك اختباراً لفظياً من بنك المنصة (${verbalQuiz.questions.length} أسئلة).`
+              : `استرجعت لك اختباراً لفظياً محفوظاً محلياً (${verbalQuiz.questions.length} أسئلة) لتوفير الحصة.`
+          } اضغط **ابدأ الاختبار الآن**.`,
           createdAt: new Date().toISOString(),
-          quiz: localQuiz,
-        },
-      ]);
-      return;
-    }
-
-    // Priority 2: local AI quiz cache (0 API calls!) — verify exact count & split before serving
-    const quizCacheKey = buildQuizCacheKey({
-      section: quizSection,
-      count: totalCount,
-      difficulty: quizDifficulty,
-      topic: cleanTopic,
-    });
-    const cachedQuiz = getCachedGeneratedQuiz(quizCacheKey);
-    const cachedValid =
-      cachedQuiz &&
-      cachedQuiz.questions.length === totalCount &&
-      (quizSection !== 'مختلط' ||
-        (cachedQuiz.questions.filter((q) => q.section === 'لفظي').length === expectedVerbal &&
-          cachedQuiz.questions.filter((q) => q.section === 'كمي').length === expectedQuant));
-    if (cachedQuiz && cachedValid) {
-      const cachedSummary =
-        quizSection === 'مختلط'
-          ? `${cachedQuiz.questions.length} أسئلة: ${expectedVerbal} لفظي + ${expectedQuant} كمي`
-          : `${cachedQuiz.questions.length} أسئلة`;
-      appendMessagesToThread(targetId, [
-        {
-          id: `a_quiz_cache_${Date.now()}`,
-          role: 'assistant',
-          text: `استرجعت لك اختباراً محفوظاً محلياً مطابقاً لاختيارك (${cachedSummary}) لتوفير الحصة. اضغط **ابدأ الاختبار الآن**.`,
-          createdAt: new Date().toISOString(),
-          quiz: cachedQuiz,
+          quiz: verbalQuiz,
         },
       ]);
       return;
@@ -865,16 +999,23 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       return;
     }
 
+    // Ask Gemini strictly for VERBAL questions only (even when quizSection === 'مختلط')
     await executeQuizApi(
       targetId,
       {
         action: 'generate_quiz',
-        section: quizSection,
-        count: totalCount,
+        section: 'لفظي',
+        count: expectedVerbal,
         difficulty: quizDifficulty,
         topic: cleanTopic,
       },
-      { section: quizSection, difficulty: quizDifficulty, topic: cleanTopic }
+      {
+        section: quizSection,
+        difficulty: quizDifficulty,
+        topic: cleanTopic,
+        verbalCount: expectedVerbal,
+        quantCount: expectedQuant,
+      }
     );
   };
 
@@ -1229,11 +1370,13 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                     </button>
                   ))}
                 </div>
-                {quizSection === 'مختلط' && (
-                  <p className={`text-[11px] font-semibold tabular-nums ${accentText}`}>
-                    توزيع تلقائي: {Math.ceil(quizCount / 2)} لفظي + {Math.floor(quizCount / 2)} كمي
-                  </p>
-                )}
+                <p className={`text-[11px] font-semibold tabular-nums ${accentText}`}>
+                  {quizSection === 'كمي'
+                    ? 'تُسحب عشوائياً من صور واختبارات الكمي بالمنصة (بدون AI)'
+                    : quizSection === 'مختلط'
+                    ? `توزيع: ${Math.ceil(quizCount / 2)} لفظي (AI) + ${Math.floor(quizCount / 2)} كمي (صور المنصة)`
+                    : 'أسئلة لفظي من بنك المنصة ورعد AI'}
+                </p>
               </div>
 
               {/* Difficulty */}
@@ -1633,8 +1776,10 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                         <div>
                           <div className={`text-[11px] font-black ${accentText}`}>
                             {msg.quiz.source === 'local'
-                              ? 'من بنك أسئلة منصة أقسام رعد'
-                              : 'اختبار مولّد عبر رعد AI'}
+                              ? 'من بنك وصور منصة أقسام رعد'
+                              : msg.quiz.source === 'hybrid'
+                              ? 'لفظي عبر رعد AI + كمي من صور واختبارات المنصة'
+                              : 'اختبار لفظي مولّد عبر رعد AI'}
                           </div>
                           <h5 className={`text-sm font-black mt-0.5 ${headingColor}`}>{msg.quiz.title}</h5>
                           <p className={`text-[11px] mt-0.5 tabular-nums ${mutedText}`}>
@@ -1648,6 +1793,11 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                               : ''}{' '}
                             · {msg.quiz.durationMinutes} دقيقة · مستوى {msg.quiz.difficulty}
                           </p>
+                          {msg.quiz.notice && (
+                            <p className="text-[11px] font-semibold text-amber-400 mt-1.5 leading-relaxed">
+                              {msg.quiz.notice}
+                            </p>
+                          )}
                         </div>
                         <button
                           type="button"

@@ -129,6 +129,7 @@ export interface ExamQuestion {
   explanation?: string;
   difficulty?: string;
   section?: 'كمي' | 'لفظي';
+  sourceTitle?: string;
 }
 
 export interface SectionItem {

@@ -12,9 +12,10 @@ export interface RaadAiQuizPayload {
   section: 'كمي' | 'لفظي' | 'مختلط';
   difficulty: string;
   topic?: string;
-  source: 'local' | 'ai';
+  source: 'local' | 'ai' | 'hybrid';
   questions: ExamQuestion[];
   durationMinutes: number;
+  notice?: string;
   breakdown?: {
     verbal: number;
     quant: number;
@@ -231,8 +232,236 @@ export function purgeAllRaadAiDataForStudent(candidateIds: string[]): void {
 }
 
 /**
- * Builds a custom quiz from locally indexed platform questions FIRST (0 Firestore reads).
- * Returns null if there aren't enough matching questions with valid options.
+ * Unbiased Fisher-Yates shuffle returning a new array.
+ */
+export function fisherYatesShuffle<T>(arr: T[]): T[] {
+  const pool = [...arr];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool;
+}
+
+const VERBAL_BANK_REGEX =
+  /(لفظي|تناظر|إكمال جمل|اكمال جمل|خطأ سياق|خطا سياق|مفردة شاذة|استيعاب مقروء|استيعاب المقروء)/;
+const QUANT_BANK_HINT_REGEX =
+  /(كمي|جبر|هندس|نسب|حساب|احصاء|إحصاء|متتابع|مقارن|معادل|سرع|احتمال|مساح|محيط|زواي|زاوي|مثلث|دائر|مربع|مستطيل|تخفيض|هواوي|تأسيس|قدرات|تسريب|تجميع|نماذج|بنك)/;
+
+function isValidPlatformQuestion(q: ExamQuestion | null, imageUrl?: string): q is ExamQuestion {
+  if (!q) return false;
+  const hasImage = Boolean((imageUrl && imageUrl.trim()) || (q.imageUrl && q.imageUrl.trim()));
+  const hasPrompt = Boolean(q.questionText && q.questionText.trim());
+  const hasOptions = Array.isArray(q.options) && q.options.filter(Boolean).length >= 2;
+  return (hasImage || hasPrompt) && hasOptions;
+}
+
+function buildSourceLabel(resourceTitle: string, examTitle: string, sectionTitle: string): string {
+  const cleanRes = resourceTitle && resourceTitle !== 'مصادر المنصة' ? resourceTitle.trim() : '';
+  const cleanExam = examTitle && examTitle !== 'عنصر بدون عنوان' ? examTitle.trim() : '';
+  if (cleanRes && cleanExam) return `${cleanRes} — ${cleanExam}`;
+  if (cleanExam) return cleanExam;
+  if (cleanRes) return cleanRes;
+  return sectionTitle || 'بنك منصة أقسام رعد';
+}
+
+export interface RandomQuantDrawResult {
+  questions: ExamQuestion[];
+  availableTotal: number;
+  requestedCount: number;
+  shortageMessage?: string;
+}
+
+/**
+ * Randomly draws real quantitative (كمي) questions from uploaded platform images & exams
+ * using Fisher-Yates shuffle with zero duplicates.
+ * Preserves full question fields: imageUrl, options, correctOptionIndex, explanation, sourceTitle.
+ * Never generates or invents questions.
+ */
+export function drawRandomQuantQuestionsFromPlatform(params: {
+  count: number;
+  topic?: string;
+  sections?: SectionItem[];
+  resources?: ResourceItem[];
+  contentItems?: ContentItem[];
+}): RandomQuantDrawResult {
+  const requestedCount = Math.min(25, Math.max(0, Math.round(Number(params.count) || 0)));
+  if (requestedCount <= 0) {
+    return { questions: [], availableTotal: 0, requestedCount: 0 };
+  }
+
+  const { topic, sections, resources, contentItems } = params;
+  const records = buildLocalQuestionIndex({ sections, resources, contentItems });
+  if (records.length === 0) {
+    return {
+      questions: [],
+      availableTotal: 0,
+      requestedCount,
+      shortageMessage: `لا توجد أسئلة كمي مرفوعة حالياً في بنك المنصة (المتوفر: 0 من أصل ${requestedCount}).`,
+    };
+  }
+
+  const isVerbalRecord = (rec: (typeof records)[number]): boolean => {
+    if (rec.question?.section === 'لفظي') return true;
+    if (rec.question?.section === 'كمي') return false;
+    const metaHay = `${rec.normalizedSection} ${rec.normalizedResource} ${rec.normalizedTitle}`;
+    if (VERBAL_BANK_REGEX.test(metaHay)) return true;
+    // If it has no image and its text clearly looks like a verbal prompt without quant hint
+    if (!rec.imageUrl && VERBAL_BANK_REGEX.test(rec.normalizedQuestion)) return true;
+    return false;
+  };
+
+  const isQuantCandidate = (rec: (typeof records)[number]): boolean => {
+    if (rec.kind !== 'exam_question' || !rec.question) return false;
+    if (!isValidPlatformQuestion(rec.question, rec.imageUrl)) return false;
+    if (isVerbalRecord(rec)) return false;
+    if (rec.question.section === 'كمي') return true;
+    if (rec.imageUrl && rec.imageUrl.trim()) return true;
+    const metaHay = `${rec.normalizedSection} ${rec.normalizedResource} ${rec.normalizedTitle}`;
+    return QUANT_BANK_HINT_REGEX.test(metaHay) || !VERBAL_BANK_REGEX.test(rec.normalizedQuestion);
+  };
+
+  const seenDedupKeys = new Set<string>();
+  const quantWithImages: ExamQuestion[] = [];
+  const quantTextOnly: ExamQuestion[] = [];
+
+  const pushUniqueQuant = (rec: (typeof records)[number]) => {
+    if (!isQuantCandidate(rec) || !rec.question) return;
+    const cleanImg = (rec.imageUrl || rec.question.imageUrl || '').trim();
+    const dedupKey = cleanImg
+      ? `img::${cleanImg}`
+      : `txt::${normalizeArabicMathText(rec.question.questionText || '')}`;
+    if (!dedupKey || dedupKey === 'txt::' || seenDedupKeys.has(dedupKey)) return;
+    seenDedupKeys.add(dedupKey);
+
+    const sourceTitle = buildSourceLabel(rec.resourceTitle, rec.examTitle, rec.sectionTitle);
+    const preserved: ExamQuestion = {
+      ...rec.question,
+      id: rec.question.id || rec.key,
+      imageUrl: cleanImg,
+      options: [...rec.question.options],
+      correctOptionIndex: rec.question.correctOptionIndex,
+      explanation: rec.question.explanation || '',
+      section: 'كمي',
+      sourceTitle,
+    };
+
+    if (cleanImg) {
+      quantWithImages.push(preserved);
+    } else {
+      quantTextOnly.push(preserved);
+    }
+  };
+
+  const normTopic = normalizeArabicMathText(topic || '');
+  if (normTopic) {
+    const topicMatches = searchQuestionsByText(topic || '', records, { maxResults: Math.max(requestedCount * 8, 60) });
+    topicMatches.forEach((m) => pushUniqueQuant(m.record));
+    // Also consider the rest of the quant bank ONLY if topic matches weren't enough
+    const remainingWithImages: ExamQuestion[] = [];
+    const remainingTextOnly: ExamQuestion[] = [];
+    const topicMatchedCount = quantWithImages.length + quantTextOnly.length;
+
+    if (topicMatchedCount < requestedCount) {
+      for (const rec of records) {
+        if (!isQuantCandidate(rec) || !rec.question) continue;
+        const cleanImg = (rec.imageUrl || rec.question.imageUrl || '').trim();
+        const dedupKey = cleanImg
+          ? `img::${cleanImg}`
+          : `txt::${normalizeArabicMathText(rec.question.questionText || '')}`;
+        if (!dedupKey || dedupKey === 'txt::' || seenDedupKeys.has(dedupKey)) continue;
+        seenDedupKeys.add(dedupKey);
+        const preserved: ExamQuestion = {
+          ...rec.question,
+          id: rec.question.id || rec.key,
+          imageUrl: cleanImg,
+          options: [...rec.question.options],
+          correctOptionIndex: rec.question.correctOptionIndex,
+          explanation: rec.question.explanation || '',
+          section: 'كمي',
+          sourceTitle: buildSourceLabel(rec.resourceTitle, rec.examTitle, rec.sectionTitle),
+        };
+        if (cleanImg) remainingWithImages.push(preserved);
+        else remainingTextOnly.push(preserved);
+      }
+    }
+
+    const ordered = [
+      ...fisherYatesShuffle(quantWithImages),
+      ...fisherYatesShuffle(quantTextOnly),
+      ...fisherYatesShuffle(remainingWithImages),
+      ...fisherYatesShuffle(remainingTextOnly),
+    ];
+    const picked = ordered.slice(0, requestedCount);
+    const availableTotal = ordered.length;
+    return {
+      questions: picked,
+      availableTotal,
+      requestedCount,
+      ...(availableTotal < requestedCount
+        ? {
+            shortageMessage:
+              availableTotal === 0
+                ? `لا توجد أسئلة كمي مرفوعة حالياً في بنك المنصة (المتوفر: 0 من أصل ${requestedCount}).`
+                : `المتوفر حالياً في بنك أسئلة الكمي بالمنصة ${availableTotal} سؤالاً فقط من أصل ${requestedCount} مطلوباً — تم إدراج جميع الأسئلة المتاحة بدون تكرار.`,
+          }
+        : {}),
+    };
+  }
+
+  for (const rec of records) {
+    pushUniqueQuant(rec);
+  }
+
+  const orderedPool = [
+    ...fisherYatesShuffle(quantWithImages),
+    ...fisherYatesShuffle(quantTextOnly),
+  ];
+  const availableTotal = orderedPool.length;
+  const picked = orderedPool.slice(0, requestedCount);
+
+  return {
+    questions: picked,
+    availableTotal,
+    requestedCount,
+    ...(availableTotal < requestedCount
+      ? {
+          shortageMessage:
+            availableTotal === 0
+              ? `لا توجد أسئلة كمي مرفوعة حالياً في بنك المنصة (المتوفر: 0 من أصل ${requestedCount}).`
+              : `المتوفر حالياً في بنك أسئلة الكمي بالمنصة ${availableTotal} سؤالاً فقط من أصل ${requestedCount} مطلوباً — تم إدراج جميع الأسئلة المتاحة بدون تكرار.`,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Interleaves verbal (لفظي) and quantitative (كمي) questions while keeping every question's section tag.
+ */
+export function mergeMixedQuizQuestions(
+  verbalQs: ExamQuestion[],
+  quantQs: ExamQuestion[]
+): { questions: ExamQuestion[]; verbal: number; quant: number } {
+  const taggedVerbal: ExamQuestion[] = verbalQs.map((q) => ({ ...q, section: 'لفظي' }));
+  const taggedQuant: ExamQuestion[] = quantQs.map((q) => ({ ...q, section: 'كمي' }));
+  const merged: ExamQuestion[] = [];
+  const maxLen = Math.max(taggedVerbal.length, taggedQuant.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i < taggedVerbal.length) merged.push(taggedVerbal[i]);
+    if (i < taggedQuant.length) merged.push(taggedQuant[i]);
+  }
+  return {
+    questions: merged,
+    verbal: taggedVerbal.length,
+    quant: taggedQuant.length,
+  };
+}
+
+/**
+ * Builds a custom quiz from locally indexed platform questions FIRST (0 Firestore reads / 0 AI calls).
+ * - For 'كمي': ALWAYS returns real platform quant questions via Fisher-Yates (even if fewer than requested, with a shortage notice).
+ * - For 'لفظي': returns null if local verbal bank doesn't have enough matching verbal questions so AI can generate verbal only.
+ * - For 'مختلط': returns local mixed quiz ONLY when local verbal bank already satisfies verbalCount.
  */
 export function buildLocalPlatformQuiz(params: {
   section: 'كمي' | 'لفظي' | 'مختلط';
@@ -244,138 +473,109 @@ export function buildLocalPlatformQuiz(params: {
   contentItems?: ContentItem[];
 }): RaadAiQuizPayload | null {
   const { section, count, difficulty, topic, sections, resources, contentItems } = params;
+  const clampedCount = Math.min(25, Math.max(3, Math.round(Number(count) || 5)));
+
+  if (section === 'كمي') {
+    const quantDraw = drawRandomQuantQuestionsFromPlatform({
+      count: clampedCount,
+      topic,
+      sections,
+      resources,
+      contentItems,
+    });
+    if (quantDraw.questions.length === 0) return null;
+    return {
+      title: `اختبار كمي${topic?.trim() ? ` — ${topic.trim()}` : ''} (${quantDraw.questions.length} أسئلة)`,
+      description: `تم السحب عشوائياً من صور واختبارات الكمي المرفوعة في منصة أقسام رعد • مستوى ${difficulty}`,
+      section: 'كمي',
+      difficulty,
+      topic: topic?.trim() || undefined,
+      source: 'local',
+      questions: quantDraw.questions,
+      durationMinutes: Math.max(5, Math.ceil(quantDraw.questions.length * 1.5)),
+      notice: quantDraw.shortageMessage,
+      breakdown: { verbal: 0, quant: quantDraw.questions.length },
+    };
+  }
+
   const records = buildLocalQuestionIndex({ sections, resources, contentItems });
   if (records.length === 0) return null;
 
-  const isValidExamQuestion = (q: ExamQuestion | null): q is ExamQuestion => {
-    if (!q) return false;
-    const hasPrompt = Boolean((q.questionText && q.questionText.trim()) || (q.imageUrl && q.imageUrl.trim()));
-    const hasOptions = Array.isArray(q.options) && q.options.filter(Boolean).length >= 2;
-    return hasPrompt && hasOptions;
-  };
-
-  const shuffleList = <T,>(arr: T[]): T[] => {
-    const pool = [...arr];
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
-    }
-    return pool;
-  };
-
   const normTopic = normalizeArabicMathText(topic || '');
-  const normQuant = normalizeArabicMathText('كمي');
   const normVerbal = normalizeArabicMathText('لفظي');
-  const normSection = normalizeArabicMathText(section);
-  const clampedCount = Math.min(25, Math.max(3, Math.round(Number(count) || 5)));
 
-  let selected: ExamQuestion[] = [];
-  let breakdown: { verbal: number; quant: number } | undefined;
-
-  if (section === 'مختلط') {
-    const verbalCount = Math.ceil(clampedCount / 2);
-    const quantCount = Math.floor(clampedCount / 2);
-
-    const quantPool: ExamQuestion[] = [];
-    const verbalPool: ExamQuestion[] = [];
+  const collectLocalVerbal = (needed: number): ExamQuestion[] => {
+    const pool: ExamQuestion[] = [];
     const seenKeys = new Set<string>();
-
     const sourceRecords = normTopic
-      ? searchQuestionsByText(topic || '', records, { maxResults: clampedCount * 8 })
-          .map((res) => res.record)
+      ? searchQuestionsByText(`${topic || ''} لفظي`, records, { maxResults: needed * 6 }).map((r) => r.record)
       : records;
 
     for (const rec of sourceRecords) {
-      if (rec.kind !== 'exam_question' || !rec.question || seenKeys.has(rec.key)) continue;
-      if (!isValidExamQuestion(rec.question)) continue;
+      if (rec.kind !== 'exam_question' || !rec.question) continue;
+      if (!isValidPlatformQuestion(rec.question, rec.imageUrl)) continue;
       const haystack = `${rec.normalizedSection} ${rec.normalizedResource} ${rec.normalizedTitle} ${rec.normalizedQuestion}`;
-      if (haystack.includes(normVerbal)) {
-        seenKeys.add(rec.key);
-        verbalPool.push({ ...rec.question, id: rec.question.id || rec.key, section: 'لفظي' });
-      } else if (haystack.includes(normQuant)) {
-        seenKeys.add(rec.key);
-        quantPool.push({ ...rec.question, id: rec.question.id || rec.key, section: 'كمي' });
-      }
-    }
-
-    // Strict check: only serve local mixed quiz when BOTH buckets satisfy their exact split!
-    if (verbalPool.length < verbalCount || quantPool.length < quantCount) {
-      return null;
-    }
-
-    const pickedVerbal = shuffleList(verbalPool).slice(0, verbalCount);
-    const pickedQuant = shuffleList(quantPool).slice(0, quantCount);
-    selected = shuffleList([...pickedVerbal, ...pickedQuant]).slice(0, clampedCount);
-    breakdown = {
-      verbal: selected.filter((q) => q.section === 'لفظي').length,
-      quant: selected.filter((q) => q.section === 'كمي').length,
-    };
-  } else {
-    const queryParts = [topic?.trim(), section].filter(Boolean).join(' ');
-    const candidates: ExamQuestion[] = [];
-    const seenKeys = new Set<string>();
-
-    const pushUnique = (q: ExamQuestion | null, uniqueKey: string) => {
-      if (!isValidExamQuestion(q) || seenKeys.has(uniqueKey)) return;
-      seenKeys.add(uniqueKey);
-      candidates.push({
-        ...q,
-        id: q.id || uniqueKey,
-        section,
+      const isVerbal = rec.question.section === 'لفظي' || haystack.includes(normVerbal) || VERBAL_BANK_REGEX.test(haystack);
+      if (!isVerbal) continue;
+      const cleanImg = (rec.imageUrl || rec.question.imageUrl || '').trim();
+      const dedupKey = cleanImg ? `img::${cleanImg}` : `txt::${normalizeArabicMathText(rec.question.questionText || '')}`;
+      if (!dedupKey || dedupKey === 'txt::' || seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+      pool.push({
+        ...rec.question,
+        id: rec.question.id || rec.key,
+        imageUrl: cleanImg,
+        section: 'لفظي',
+        sourceTitle: buildSourceLabel(rec.resourceTitle, rec.examTitle, rec.sectionTitle),
       });
+    }
+    if (pool.length < needed) return [];
+    return fisherYatesShuffle(pool).slice(0, needed);
+  };
+
+  if (section === 'لفظي') {
+    const pickedVerbal = collectLocalVerbal(clampedCount);
+    if (pickedVerbal.length < clampedCount) return null;
+    return {
+      title: `اختبار لفظي${topic?.trim() ? ` — ${topic.trim()}` : ''} (${pickedVerbal.length} أسئلة)`,
+      description: `تم السحب عشوائياً من بنك أسئلة اللفظي في منصة أقسام رعد • مستوى ${difficulty}`,
+      section: 'لفظي',
+      difficulty,
+      topic: topic?.trim() || undefined,
+      source: 'local',
+      questions: pickedVerbal,
+      durationMinutes: Math.max(5, Math.ceil(pickedVerbal.length * 1.5)),
+      breakdown: { verbal: pickedVerbal.length, quant: 0 },
     };
-
-    if (normTopic) {
-      const topicResults = searchQuestionsByText(queryParts, records, { maxResults: clampedCount * 3 });
-      for (const res of topicResults) {
-        if (res.record.kind === 'exam_question' && res.record.question) {
-          pushUnique(res.record.question, res.record.key);
-        }
-      }
-      if (candidates.length < clampedCount) {
-        const onlyTopic = searchQuestionsByText(topic || '', records, { maxResults: clampedCount * 3 });
-        for (const res of onlyTopic) {
-          if (res.record.kind === 'exam_question' && res.record.question) {
-            pushUnique(res.record.question, res.record.key);
-          }
-        }
-      }
-    } else {
-      for (const rec of records) {
-        if (rec.kind !== 'exam_question' || !rec.question) continue;
-        const haystack = `${rec.normalizedSection} ${rec.normalizedResource} ${rec.normalizedTitle} ${rec.normalizedQuestion}`;
-        if (haystack.includes(normSection)) {
-          pushUnique(rec.question, rec.key);
-        }
-      }
-    }
-
-    if (candidates.length < clampedCount) {
-      return null;
-    }
-    selected = shuffleList(candidates).slice(0, clampedCount);
-    breakdown =
-      section === 'لفظي'
-        ? { verbal: selected.length, quant: 0 }
-        : { verbal: 0, quant: selected.length };
   }
 
+  // section === 'مختلط': only return pure-local if BOTH local verbal satisfies verbalCount AND platform quant has questions
+  const verbalCount = Math.ceil(clampedCount / 2);
+  const quantCount = Math.floor(clampedCount / 2);
+  const pickedVerbal = collectLocalVerbal(verbalCount);
+  if (pickedVerbal.length < verbalCount) return null;
+
+  const quantDraw = drawRandomQuantQuestionsFromPlatform({
+    count: quantCount,
+    topic,
+    sections,
+    resources,
+    contentItems,
+  });
+  if (quantDraw.questions.length === 0) return null;
+
+  const merged = mergeMixedQuizQuestions(pickedVerbal, quantDraw.questions);
   return {
-    title:
-      section === 'مختلط'
-        ? `اختبار مختلط (${breakdown.verbal} لفظي + ${breakdown.quant} كمي)`
-        : `اختبار ${section}${topic?.trim() ? ` — ${topic.trim()}` : ''} (${selected.length} أسئلة)`,
-    description:
-      section === 'مختلط'
-        ? `تم تجميع الأسئلة من بنك منصة أقسام رعد المحلي (${breakdown.verbal} لفظي · ${breakdown.quant} كمي) • مستوى ${difficulty}`
-        : `تم تجميع الأسئلة مباشرة من بنك منصة أقسام رعد المحلي • مستوى ${difficulty}`,
-    section,
+    title: `اختبار مختلط (${merged.verbal} لفظي + ${merged.quant} كمي)`,
+    description: `لفظي من بنك المنصة (${merged.verbal}) + كمي من صور واختبارات المنصة (${merged.quant}) • مستوى ${difficulty}`,
+    section: 'مختلط',
     difficulty,
     topic: topic?.trim() || undefined,
     source: 'local',
-    questions: selected,
-    durationMinutes: Math.max(5, Math.ceil(selected.length * 1.5)),
-    breakdown,
+    questions: merged.questions,
+    durationMinutes: Math.max(5, Math.ceil(merged.questions.length * 1.5)),
+    notice: quantDraw.shortageMessage,
+    breakdown: { verbal: merged.verbal, quant: merged.quant },
   };
 }
 
@@ -591,7 +791,7 @@ export function buildQuizCacheKey(params: {
   difficulty: string;
   topic?: string;
 }): string {
-  const ver = params.section === 'مختلط' ? 'v2_vf' : 'v1';
+  const ver = params.section === 'مختلط' ? 'v3_vf_bank' : 'v2_vonly';
   const base = `${ver}::${params.section}::${params.count}::${params.difficulty}::${normalizeArabicMathText(
     params.topic || ''
   )}`;

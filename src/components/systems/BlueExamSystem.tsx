@@ -462,6 +462,7 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
               <span>
                 {currentIdx + 1} من {safeQuestions.length}
                 {currentQ?.section ? ` · ${currentQ.section}` : ''}
+                {currentQ?.sourceTitle ? ` · ${currentQ.sourceTitle}` : ''}
               </span>
             </div>
           </div>

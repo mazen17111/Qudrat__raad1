@@ -211,6 +211,11 @@ const MemoReviewQuestionCard = React.memo<{
             <span className="text-[11px] sm:text-xs font-black px-2.5 py-0.5 rounded-lg bg-blue-500/20 text-blue-600 border border-blue-500/30">
               سؤال {idx + 1}{q.section ? ` · ${q.section}` : ''}
             </span>
+            {q.sourceTitle && (
+              <span className={`text-[11px] font-semibold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                {q.sourceTitle}
+              </span>
+            )}
 
             {isCorrect ? (
               <span className="text-[11px] sm:text-xs font-black px-2.5 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-600 border border-emerald-500/30 flex items-center gap-1">

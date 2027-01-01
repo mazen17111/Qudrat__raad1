@@ -968,6 +968,16 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                   السؤال {currentIdx + 1}
                   {currentQ?.section ? ` · ${currentQ.section}` : ''}
                 </span>
+                {currentQ?.sourceTitle && (
+                  <span
+                    className={`text-[11px] font-semibold truncate max-w-[200px] sm:max-w-[280px] ${
+                      isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                    }`}
+                    title={currentQ.sourceTitle}
+                  >
+                    {currentQ.sourceTitle}
+                  </span>
+                )}
 
                 <span
                   data-preserve-colors={!isDarkMode ? 'true' : undefined}

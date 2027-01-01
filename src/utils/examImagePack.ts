@@ -626,6 +626,7 @@ export function normalizeExamQuestion(raw: unknown, idx = 0): ExamQuestion {
     explanation,
     ...(typeof r.difficulty === 'string' && r.difficulty.trim() ? { difficulty: r.difficulty } : {}),
     ...(r.section === 'كمي' || r.section === 'لفظي' ? { section: r.section } : {}),
+    ...(typeof r.sourceTitle === 'string' && r.sourceTitle.trim() ? { sourceTitle: r.sourceTitle.trim() } : {}),
   };
 }
 

@@ -689,9 +689,21 @@ export async function handleRaadAiRequest(params: {
     const difficulty = ['سهل', 'متوسط', 'متقدم', 'مختلط'].includes(rawDifficulty) ? rawDifficulty : 'متوسط';
     const topic = sanitizeText(body.topic, 120);
 
-    // Strict rule: odd count priority goes to VERBAL (لفظي)
-    const verbalCount = section === 'مختلط' ? Math.ceil(count / 2) : section === 'لفظي' ? count : 0;
-    const quantCount = section === 'مختلط' ? Math.floor(count / 2) : section === 'كمي' ? count : 0;
+    // STRICT RULE: Never generate quantitative (كمي) questions via Gemini.
+    // Quant questions are ALWAYS drawn randomly from uploaded platform images & exams on the client.
+    if (section === 'كمي') {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: 'أسئلة الكمي تُسحب عشوائياً من صور واختبارات المنصة مباشرة ولا يتم تأليفها نصياً عبر الذكاء الاصطناعي.',
+        },
+      };
+    }
+
+    // Strict rule: odd count priority goes to VERBAL (لفظي).
+    // Even for 'مختلط', Gemini ONLY generates the verbalCount portion!
+    const verbalCount = section === 'مختلط' ? Math.ceil(count / 2) : count;
 
     type NormalizedQuizQ = {
       id: string;
@@ -700,38 +712,28 @@ export async function handleRaadAiRequest(params: {
       correctOptionIndex: number;
       explanation: string;
       difficulty: string;
-      section: 'لفظي' | 'كمي';
+      section: 'لفظي';
     };
 
-    const classifyQuestionSection = (
-      rawItemSection: unknown,
-      questionText: string
-    ): 'لفظي' | 'كمي' => {
-      if (section === 'لفظي') return 'لفظي';
-      if (section === 'كمي') return 'كمي';
-      const s = sanitizeText(rawItemSection, 20);
-      if (s.includes('لفظ')) return 'لفظي';
-      if (s.includes('كم')) return 'كمي';
-      const verbalHintRegex = /(تناظر|إكمال|اكمال|خطأ سياق|مفردة شاذة|استيعاب|جملة|معنى|ضد|مرادف|علاقة بين|الكلمتين|الفراغ)/;
-      const quantHintRegex = /(\d|[+\-×÷=><%]|نسبة|مثلث|دائرة|مربع|مستطيل|مساحة|محيط|متوسط|معادلة|س\s*[+=]|زاوية|سرعة|احتمال)/;
-      if (verbalHintRegex.test(questionText) && !quantHintRegex.test(questionText)) return 'لفظي';
-      if (quantHintRegex.test(questionText) && !verbalHintRegex.test(questionText)) return 'كمي';
-      return verbalHintRegex.test(questionText) ? 'لفظي' : 'كمي';
-    };
+    const quantMathLeakRegex =
+      /(?:^|\s)[+\-×÷=><]\s*\d|(?:\d+\s*[+\-×÷=]\s*\d+)|(?:أوجد\s+قيمة|اوجد\s+قيمة|ما\s+قيمة\s+س|مساحة\s+(?:مثلث|مربع|دائرة|مستطيل)|محيط\s+(?:مثلث|مربع|دائرة|مستطيل)|متوسط\s+حسابي|معادلة\s+)/;
 
-    const normalizeQuizBatch = (rawList: unknown[], startIdx: number): NormalizedQuizQ[] => {
+    const normalizeVerbalBatch = (rawList: unknown[], startIdx: number): NormalizedQuizQ[] => {
       const out: NormalizedQuizQ[] = [];
       rawList.forEach((item, idx) => {
         if (!item || typeof item !== 'object') return;
         const q = item as Record<string, unknown>;
+        const rawItemSec = sanitizeText(q.section, 20);
+        if (rawItemSec.includes('كم')) return;
         const questionText = cleanPlainMathServer(sanitizeText(q.questionText, 900));
+        if (!questionText || quantMathLeakRegex.test(questionText)) return;
         const options = Array.isArray(q.options)
           ? q.options
               .map((opt) => cleanPlainMathServer(sanitizeText(opt, 240)))
               .filter(Boolean)
               .slice(0, 4)
           : [];
-        if (!questionText || options.length < 4) return;
+        if (options.length < 4) return;
         const rawCorrect = Number(q.correctOptionIndex);
         const correctOptionIndex =
           Number.isInteger(rawCorrect) && rawCorrect >= 0 && rawCorrect < options.length
@@ -739,34 +741,29 @@ export async function handleRaadAiRequest(params: {
             : 0;
         const explanation = cleanPlainMathServer(sanitizeText(q.explanation, 900));
         const qDifficulty = sanitizeText(q.difficulty, 40) || difficulty;
-        const qSection = classifyQuestionSection(q.section, questionText);
         out.push({
-          id: `raad_ai_q_${Date.now()}_${startIdx + idx}`,
+          id: `raad_ai_v_${Date.now()}_${startIdx + idx}`,
           questionText,
           options,
           correctOptionIndex,
           explanation,
           difficulty: qDifficulty,
-          section: qSection,
+          section: 'لفظي',
         });
       });
       return out;
     };
 
     const quizPrompt = [
-      `أنشئ اختبار قدرات مباشراً بالعربية يحتوي على ${count} أسئلة كاملة بالضبط (ممنوع LaTeX أو $ أو \\):`,
-      section === 'مختلط'
-        ? `- القسم: مختلط بتوزيع إلزامي صارم: ${verbalCount} سؤال لفظي + ${quantCount} سؤال كمي = ${count} سؤال بالضبط (الأولوية للفظي في العدد الفردي) | الصعوبة: ${difficulty}`
-        : `- القسم: ${section} | العدد المطلوب: ${count} سؤال بالضبط | الصعوبة: ${difficulty}`,
+      `أنشئ اختبار قدرات «لفظي فقط» بالعربية يحتوي على ${verbalCount} أسئلة لفظية كاملة بالضبط.`,
+      `- ممنوع منعاً باتاً كتابة أي سؤال كمي أو رياضي أو حسابي أو هندسي أو أرقام/معادلات.`,
+      `- ممنوع LaTeX أو $ أو \\.`,
+      `- القسم: لفظي فقط | العدد المطلوب: ${verbalCount} سؤال لفظي بالضبط | الصعوبة: ${difficulty}`,
       topic
-        ? `- الموضوع: ${topic}`
-        : section === 'مختلط'
-        ? '- الموضوع: مزيج متوازن من أسئلة اللفظي القصيرة (تناظر لفظي، إكمال جمل، خطأ سياقي بدون قطع طويلة) والكمي القصيرة (جبر، نسبة، هندسة).'
-        : section === 'لفظي'
-        ? '- الموضوع: تناظر لفظي وإكمال جمل وخطأ سياقي (أسئلة قصيرة دون قطع طويلة).'
-        : '- الموضوع: أسئلة قدرات كمية قصيرة ومباشرة.',
-      `- أعد JSON فقط بمصفوفة questions تحتوي على ${count} عنصر بالضبط، وضع حقل "section" بقيمة "لفظي" أو "كمي" لكل سؤال، و4 خيارات وشرح في سطر واحد فقط:`,
-      `{"title":"...","description":"...","questions":[{"section":"${section === 'كمي' ? 'كمي' : 'لفظي'}","questionText":"...","options":["...","...","...","..."],"correctOptionIndex":0,"explanation":"شرح في سطر واحد","difficulty":"${difficulty}"}]}`,
+        ? `- الموضوع (في نطاق اللفظي فقط): ${topic}`
+        : '- الموضوع: تنوع من أسئلة اللفظي القصيرة المباشرة (تناظر لفظي، إكمال جمل، خطأ سياقي، مفردة شاذة — بدون قطع طويلة).',
+      `- أعد JSON فقط بمصفوفة questions تحتوي على ${verbalCount} عنصر لفظي بالضبط، كل عنصر يحتوي على "section":"لفظي" و4 خيارات وشرح في سطر واحد فقط:`,
+      `{"title":"...","description":"...","questions":[{"section":"لفظي","questionText":"...","options":["...","...","...","..."],"correctOptionIndex":0,"explanation":"شرح في سطر واحد","difficulty":"${difficulty}"}]}`,
     ].join('\n');
 
     try {
@@ -775,7 +772,7 @@ export async function handleRaadAiRequest(params: {
         contents: quizPrompt,
         config: {
           systemInstruction:
-            'أنت مولّد اختبارات قدرات عربي دقيق. ممنوع استخدام LaTeX أو $ أو \\. أخرج كائن JSON صالحاً فقط يلتزم تماماً بالعدد المطلوب وتقسيم اللفظي والكمي بدقة.',
+            'أنت مولّد اختبارات قدرات لفظية عربي فقط. ممنوع تماماً توليد أي سؤال كمي أو رياضي أو حسابي. ممنوع استخدام LaTeX أو $ أو \\. أخرج كائن JSON صالحاً فقط يحتوي بالضبط على العدد المطلوب من أسئلة اللفظي.',
           responseMimeType: 'application/json',
         },
       });
@@ -789,95 +786,64 @@ export async function handleRaadAiRequest(params: {
       }
       const parsed = extractSafeJsonObject(rawText);
       const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
-      const initialBatch = normalizeQuizBatch(rawQuestions, 0);
+      const initialBatch = normalizeVerbalBatch(rawQuestions, 0);
 
       const seenNormTexts = new Set<string>();
       const verbalBucket: NormalizedQuizQ[] = [];
-      const quantBucket: NormalizedQuizQ[] = [];
 
       const pushToBucket = (q: NormalizedQuizQ) => {
         const key = q.questionText.replace(/\s+/g, ' ').trim();
-        if (!key || seenNormTexts.has(key)) return;
+        if (!key || seenNormTexts.has(key) || verbalBucket.length >= verbalCount) return;
         seenNormTexts.add(key);
-        if (q.section === 'لفظي') {
-          if (verbalBucket.length < verbalCount) verbalBucket.push(q);
-        } else {
-          if (quantBucket.length < quantCount) quantBucket.push(q);
-        }
+        verbalBucket.push(q);
       };
 
       initialBatch.forEach(pushToBucket);
 
-      // Single targeted top-up if either bucket is still short of its exact required count
+      // Single targeted verbal-only top-up if still short of verbalCount
       const verbalMissing = Math.max(0, verbalCount - verbalBucket.length);
-      const quantMissing = Math.max(0, quantCount - quantBucket.length);
-      if ((verbalMissing > 0 || quantMissing > 0) && initialBatch.length > 0) {
+      if (verbalMissing > 0 && initialBatch.length > 0) {
         try {
-          const totalMissing = verbalMissing + quantMissing;
           const topUpPrompt = [
-            `أكمل اختبار القدرات بتوليد ${totalMissing} أسئلة إضافية جديدة ومختلفة فقط (ممنوع التكرار وممنوع LaTeX أو $ أو \\):`,
-            verbalMissing > 0 ? `- مطلوب بالضبط: ${verbalMissing} أسئلة لفظي (section: "لفظي")` : '',
-            quantMissing > 0 ? `- مطلوب بالضبط: ${quantMissing} أسئلة كمي (section: "كمي")` : '',
+            `أكمل اختبار القدرات اللفظي بتوليد ${verbalMissing} أسئلة لفظية إضافية جديدة ومختلفة فقط (ممنوع التكرار وممنوع أي سؤال كمي أو حسابي أو LaTeX):`,
+            `- مطلوب بالضبط: ${verbalMissing} أسئلة لفظي (section: "لفظي")`,
             `- الصعوبة: ${difficulty}${topic ? ` | الموضوع: ${topic}` : ''}`,
             `- أعد JSON فقط:`,
-            `{"questions":[{"section":"${verbalMissing > 0 ? 'لفظي' : 'كمي'}","questionText":"...","options":["...","...","...","..."],"correctOptionIndex":0,"explanation":"شرح في سطر واحد","difficulty":"${difficulty}"}]}`,
-          ]
-            .filter(Boolean)
-            .join('\n');
+            `{"questions":[{"section":"لفظي","questionText":"...","options":["...","...","...","..."],"correctOptionIndex":0,"explanation":"شرح في سطر واحد","difficulty":"${difficulty}"}]}`,
+          ].join('\n');
 
           const topUpResp = await ai.models.generateContent({
             model: GEMINI_MODEL,
             contents: topUpPrompt,
             config: {
               systemInstruction:
-                'أخرج كائن JSON صالحاً فقط يحتوي على أسئلة قدرات إضافية جديدة مطابقة تماماً للعدد والقسم المطلوبين.',
+                'أخرج كائن JSON صالحاً فقط يحتوي على أسئلة قدرات لفظية إضافية جديدة بدون أي أسئلة كمية.',
               responseMimeType: 'application/json',
             },
           });
           const topUpText = extractGenerateContentText(topUpResp);
           const topUpParsed = topUpText ? extractSafeJsonObject(topUpText) : null;
           const topUpRaw = Array.isArray(topUpParsed?.questions) ? topUpParsed.questions : [];
-          normalizeQuizBatch(topUpRaw, initialBatch.length + 100).forEach(pushToBucket);
+          normalizeVerbalBatch(topUpRaw, initialBatch.length + 100).forEach(pushToBucket);
         } catch {
-          // Keep collected questions cleanly without failing the whole request
+          // Keep collected verbal questions cleanly without failing the whole request
         }
       }
 
       const finalVerbal = verbalBucket.slice(0, verbalCount);
-      const finalQuant = quantBucket.slice(0, quantCount);
-      const validQuestions: NormalizedQuizQ[] = [];
-      if (section === 'مختلط') {
-        // Interleave verbal first then quant while keeping exact counts
-        const maxLen = Math.max(finalVerbal.length, finalQuant.length);
-        for (let i = 0; i < maxLen; i++) {
-          if (i < finalVerbal.length) validQuestions.push(finalVerbal[i]);
-          if (i < finalQuant.length) validQuestions.push(finalQuant[i]);
-        }
-      } else {
-        validQuestions.push(...finalVerbal, ...finalQuant);
-      }
-
-      const strictlyTrimmed = validQuestions.slice(0, count);
-      if (strictlyTrimmed.length === 0) {
+      if (finalVerbal.length === 0) {
         return {
           status: 502,
-          body: { ok: false, error: 'تعذّر توليد أسئلة مطابقة للمواصفات. يرجى إعادة المحاولة.' },
+          body: { ok: false, error: 'تعذّر توليد أسئلة لفظية مطابقة للمواصفات. يرجى إعادة المحاولة.' },
         };
       }
 
-      const actualVerbal = strictlyTrimmed.filter((q) => q.section === 'لفظي').length;
-      const actualQuant = strictlyTrimmed.filter((q) => q.section === 'كمي').length;
-
       const title =
-        section === 'مختلط'
-          ? `اختبار مختلط (${actualVerbal} لفظي + ${actualQuant} كمي)`
-          : cleanPlainMathServer(sanitizeText(parsed?.title, 120)) ||
-            `اختبار ${section}${topic ? ` — ${topic}` : ''} (${strictlyTrimmed.length} أسئلة)`;
+        cleanPlainMathServer(sanitizeText(parsed?.title, 120)) ||
+        `اختبار لفظي${topic ? ` — ${topic}` : ''} (${finalVerbal.length} أسئلة)`;
       const description =
         cleanPlainMathServer(sanitizeText(parsed?.description, 260)) ||
-        (section === 'مختلط'
-          ? `اختبار مختلط تم إنشاؤه عبر رعد AI (${actualVerbal} لفظي · ${actualQuant} كمي) • مستوى ${difficulty}`
-          : `اختبار مخصص تم إنشاؤه عبر رعد AI • مستوى ${difficulty}`);
+        `أسئلة لفظي تم توليدها عبر رعد AI • مستوى ${difficulty}`;
 
       return {
         status: 200,
@@ -886,15 +852,15 @@ export async function handleRaadAiRequest(params: {
           quiz: {
             title,
             description,
-            section,
+            section: 'لفظي',
             difficulty,
             topic,
             breakdown: {
-              verbal: actualVerbal,
-              quant: actualQuant,
-              total: strictlyTrimmed.length,
+              verbal: finalVerbal.length,
+              quant: 0,
+              total: finalVerbal.length,
             },
-            questions: strictlyTrimmed,
+            questions: finalVerbal,
           },
         },
       };
