@@ -2,10 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Sparkles,
-  Send,
-  MessageCircle,
+  Bot,
+  Zap,
   Target,
-  Users,
   Trophy,
   Play,
   Check,
@@ -1481,10 +1480,6 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     onClose();
   };
 
-  // Telegram Group URLs from course featuresConfig or systemSettings with fallback
-  const effectiveConfig = featuresConfig || systemSettings.features;
-  const mainTelegramUrl = effectiveConfig?.telegramMainGroupUrl || systemSettings.features?.telegramMainGroupUrl || 'https://t.me/raad_qiyas_main';
-  const discussionTelegramUrl = effectiveConfig?.telegramDiscussionGroupUrl || systemSettings.features?.telegramDiscussionGroupUrl || 'https://t.me/raad_qiyas_discussion';
 
   if (!isOpen) return null;
 
@@ -1503,92 +1498,59 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
     );
   }
 
-  const cardSurface = isDarkMode
-    ? 'bg-[#101726]/95 border-slate-800 text-slate-100'
-    : 'bg-white border-slate-200/90 text-slate-900 shadow-sm';
-  const subSurface = isDarkMode
-    ? 'bg-slate-950/70 border-slate-800 text-slate-200'
-    : 'bg-slate-50 border-slate-200 text-slate-800';
-  const mutedText = isDarkMode ? 'text-slate-400' : 'text-slate-600';
+  const cardSurface = `raad-surface raad-border-soft ${isDarkMode ? 'text-slate-100' : 'text-slate-900 shadow-sm'}`;
+  const subSurface = `raad-surface-sub raad-border-soft ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`;
+  const mutedText = 'raad-text-muted';
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col overflow-hidden animate-in fade-in duration-150 ${
-        isDarkMode ? 'bg-[#070b14] text-slate-100' : 'bg-[#f4f7fb] text-slate-900'
+      className={`raad-canvas fixed inset-0 z-50 flex flex-col overflow-hidden animate-in fade-in duration-150 ${
+        isDarkMode ? 'text-slate-100' : 'text-slate-900'
       }`}
       dir="rtl"
     >
-      {/* Subtle Ambient Architectural Background */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        <div
-          className="absolute inset-0"
-          style={{
-            background: isDarkMode
-              ? 'radial-gradient(circle at 82% 12%, rgba(245, 158, 11, 0.11), transparent 42%), radial-gradient(circle at 14% 85%, rgba(37, 99, 235, 0.12), transparent 46%)'
-              : 'radial-gradient(circle at 82% 12%, rgba(245, 158, 11, 0.12), transparent 44%), radial-gradient(circle at 14% 85%, rgba(37, 99, 235, 0.09), transparent 48%)',
-          }}
-        />
-        <svg className="absolute inset-0 w-full h-full opacity-60" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <pattern id="features-subtle-grid" width="44" height="44" patternUnits="userSpaceOnUse">
-              <path
-                d="M 44 0 L 0 0 0 44"
-                fill="none"
-                stroke={isDarkMode ? 'rgba(148,163,184,0.055)' : 'rgba(15,23,42,0.045)'}
-                strokeWidth="1"
-              />
-            </pattern>
-          </defs>
-          <rect width="100%" height="100%" fill="url(#features-subtle-grid)" />
-        </svg>
-      </div>
-
       {/* ================= FULL-SCREEN TOP BAR ================= */}
       <header
-        className={`relative z-10 px-4 sm:px-8 py-3.5 border-b flex items-center justify-between gap-3 shrink-0 ${
-          isDarkMode ? 'border-slate-800/90 bg-[#0b1120]/95' : 'border-slate-200 bg-white/95'
-        }`}
+        className={`raad-bar raad-border-soft relative z-10 px-4 sm:px-8 py-3.5 border-b flex items-center justify-between gap-3 shrink-0`}
       >
         <div className="flex items-center gap-3 min-w-0">
           <div
-            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center shrink-0 border ${
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 border ${
               activeView === 'diagnostic'
-                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
+                ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-500'
                 : activeView === 'challenge'
-                ? 'bg-amber-500/15 border-amber-500/35 text-amber-500'
+                ? 'bg-amber-500/12 border-amber-500/30 text-amber-500'
                 : activeView === 'raad_quizzes'
-                ? 'bg-sky-500/15 border-sky-500/35 text-[#2AABEE]'
+                ? 'bg-sky-500/12 border-sky-500/30 text-sky-400'
                 : activeView === 'question_search'
-                ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40 text-[#E2C15A]'
+                ? 'bg-amber-500/12 border-amber-500/30 text-amber-400'
                 : activeView === 'raad_ai'
-                ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/45 text-[#38BDF8]'
-                : 'bg-gradient-to-tr from-amber-500/20 to-yellow-500/15 border-amber-400/40 text-amber-500'
+                ? 'raad-theme-icon-tile'
+                : 'raad-theme-icon-tile'
             }`}
           >
             {activeView === 'diagnostic' ? (
-              <Target className="w-5 h-5 sm:w-6 sm:h-6" />
+              <Target className="w-5 h-5" />
             ) : activeView === 'challenge' ? (
-              <Trophy className="w-5 h-5 sm:w-6 sm:h-6" />
+              <Trophy className="w-5 h-5" />
             ) : activeView === 'raad_quizzes' ? (
-              <svg className="w-5 h-5 sm:w-6 sm:h-6 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
-              </svg>
+              <Zap className="w-5 h-5" />
             ) : activeView === 'question_search' ? (
-              <Search className="w-5 h-5 sm:w-6 sm:h-6" />
+              <Search className="w-5 h-5" />
             ) : activeView === 'raad_ai' ? (
-              <Sparkles className="w-5 h-5 sm:w-6 sm:h-6" />
+              <Bot className="w-5 h-5" />
             ) : (
-              <Sparkles className="w-5 h-5 sm:w-6 sm:h-6" />
+              <Sparkles className="w-5 h-5" />
             )}
           </div>
           <div className="min-w-0">
-            <h2 className={`text-base sm:text-xl font-black truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+            <h2 className={`text-base sm:text-lg font-extrabold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
               {activeView === 'main'
-                ? `المميزات الإضافية ${courseTitle ? `— ${courseTitle}` : ''}`
+                ? `المميزات والأدوات${courseTitle ? ` — ${courseTitle}` : ''}`
                 : activeView === 'diagnostic'
                 ? 'اختبار تحديد مستوى الطالب'
                 : activeView === 'raad_quizzes'
-                ? 'كويزات رعد'
+                ? 'كويزات رعد السريعة'
                 : activeView === 'question_search'
                 ? 'البحث عن الأسئلة'
                 : activeView === 'raad_ai'
@@ -1597,15 +1559,15 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             </h2>
             <p className={`text-[11px] sm:text-xs truncate ${mutedText}`}>
               {activeView === 'main'
-                ? 'أدوات تفاعلية ذكية، مساعد رعد AI، بحث عن الأسئلة بالكتابة والصورة، كويزات تليجرام، وتحديات حية'
+                ? 'اختر الأداة المناسبة لتطوير مستواك ومراجعة اختباراتك بسرعة'
                 : activeView === 'diagnostic'
                 ? 'قم ببناء اختبار تشخيصي مخصص عبر أي مصدر لقياس مستواك بدقة'
                 : activeView === 'raad_quizzes'
-                ? 'اختر أي اختبار ليظهر لك سؤال بسؤال بوضع كويز تليجرام ومؤقت 20 ثانية لكل سؤال'
+                ? 'تدريب سؤالاً بسؤال مع مؤقت 20 ثانية لكل سؤال'
                 : activeView === 'question_search'
-                ? 'ابحث محلياً في جميع أسئلة وصور المنصة المرفوعة بالكتابة أو عبر رفع ولصق صورة السؤال'
+                ? 'ابحث محلياً في جميع أسئلة وصور المنصة بالكتابة أو عبر رفع صورة السؤال'
                 : activeView === 'raad_ai'
-                ? 'اشرح المسائل نصاً وصورة، وأنشئ اختبارات وجداول مذاكرة مخصصة بسهولة'
+                ? 'اشرح المسائل نصاً وصورة، وأنشئ اختبارات وجداول مذاكرة مخصصة'
                 : 'أنشئ غرفة تحدي خاصة أو انضم بكود لمنافسة أصدقائك مباشرة'}
             </p>
           </div>
@@ -1616,13 +1578,11 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             <button
               type="button"
               onClick={handleBackToFeaturesMain}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
-                isDarkMode
-                  ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
+              className={`raad-surface-sub raad-surface-hover raad-border-soft flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition whitespace-nowrap cursor-pointer ${
+                isDarkMode ? 'text-slate-200' : 'text-slate-800'
               }`}
             >
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 shrink-0" />
               <span>رجوع للمميزات</span>
             </button>
           )}
@@ -1630,14 +1590,12 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
           <button
             type="button"
             onClick={handleCloseFeaturesModal}
-            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black border transition cursor-pointer ${
-              isDarkMode
-                ? 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700'
-                : 'bg-slate-900 hover:bg-slate-800 text-white border-slate-900'
+            className={`raad-surface-sub raad-surface-hover raad-border-soft flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition whitespace-nowrap cursor-pointer ${
+              isDarkMode ? 'text-slate-200' : 'text-slate-900'
             }`}
             title="إغلاق والعودة للمنصة"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">إغلاق</span>
           </button>
         </div>
@@ -1645,383 +1603,153 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
 
       {/* ================= FULL-SCREEN SCROLLABLE CONTENT ================= */}
       <main className="relative z-10 flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-8">
-        {/* ================= 1. MAIN VIEW: LUXURY FULL-SCREEN SHOWCASE ================= */}
+        {/* ================= 1. MAIN VIEW: MODERN HARMONIOUS GRID CARDS ================= */}
         {activeView === 'main' && (
           <div className="max-w-6xl mx-auto space-y-6">
-            {/* Editorial Overview Hero */}
-            <section
-              className={`rounded-3xl border p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-5 ${
-                isDarkMode
-                  ? 'bg-gradient-to-l from-[#11192d] via-[#0f1626] to-[#171b2b] border-slate-800 shadow-2xl'
-                  : 'bg-gradient-to-l from-white via-amber-50/40 to-sky-50/50 border-slate-200 shadow-sm'
-              }`}
-            >
-              <div className="space-y-1.5 max-w-2xl">
-                <div className="inline-flex items-center gap-1.5 text-xs font-black text-amber-500">
-                  <Sparkles className="w-4 h-4" />
-                  <span>بوابة التفوق والأدوات التفاعلية</span>
-                </div>
-                <h3 className={`text-lg sm:text-2xl font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                  اختر الأداة المناسبة لتطوير مستواك الآن
+            {/* Compact Clean Section Header */}
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-1">
+              <div className="space-y-1">
+                <h3 className={`text-xl sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                  أدواتك التعليمية التفاعلية
                 </h3>
-                <p className={`text-xs sm:text-sm leading-relaxed ${mutedText}`}>
-                  اكتشف مستواك الفعلي باختبارات تشخيصية مخصصة، نافس زملاءك في تحديات مباشرة، وتابع تقارير نتائجك الفورية.
+                <p className={`text-xs sm:text-sm ${mutedText}`}>
+                  كل أدوات المذاكرة والمراجعة والتحدي في شبكة واحدة مرتبة وسريعة
                 </p>
               </div>
-
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0">
-                <div className={`px-4 py-3 rounded-2xl border text-center ${subSurface}`}>
-                  <div className="text-lg sm:text-2xl font-black tabular-nums text-emerald-500">
-                    {allPlatformExams.length}
-                  </div>
-                  <div className={`text-[11px] font-bold ${mutedText}`}>اختبار متاح</div>
-                </div>
-                <div className={`px-4 py-3 rounded-2xl border text-center ${subSurface}`}>
-                  <div className="text-lg sm:text-2xl font-black tabular-nums text-amber-500">
-                    {resources.length}
-                  </div>
-                  <div className={`text-[11px] font-bold ${mutedText}`}>مصدر تعليمي</div>
-                </div>
-                <div className={`px-4 py-3 rounded-2xl border text-center ${subSurface}`}>
-                  <div className="text-lg sm:text-2xl font-black tabular-nums text-sky-500">
-                    8
-                  </div>
-                  <div className={`text-[11px] font-bold ${mutedText}`}>مزايا ذكية</div>
-                </div>
+              <div className={`text-xs font-semibold tabular-nums whitespace-nowrap ${mutedText}`}>
+                <span>6 أدوات</span>
+                <span aria-hidden="true" className="mx-2 opacity-50">·</span>
+                <span>{allPlatformExams.length} اختبار متاح</span>
+                <span aria-hidden="true" className="mx-2 opacity-50">·</span>
+                <span>{resources.length} مصدر</span>
               </div>
-            </section>
+            </div>
 
-            {/* Featured Duo: رعد AI & البحث عن الأسئلة */}
-            <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Featured Card: رعد AI (Royal Navy & Electric Blue Identity) */}
-              <div
-                onClick={() => openRaadAiWidget()}
-                className={`raad-card-interactive rounded-3xl border p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden transition-colors ${
-                  isDarkMode
-                    ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/65 text-[#F1F5F9]'
-                    : 'bg-[#F4F7FC] border-blue-200 hover:border-[#1D4ED8]/65 text-slate-950 shadow-sm'
-                }`}
-              >
-                <div className="flex items-start gap-4">
-                  <div
-                    className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
-                      isDarkMode
-                        ? 'bg-[#0B1220] border-[#38BDF8]/40 text-[#38BDF8]'
-                        : 'bg-white border-blue-200 text-[#1D4ED8]'
+            {/* 6-Card Modern Balanced Grid */}
+            <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
+              {[
+                {
+                  id: 'raad_ai',
+                  kicker: 'الذكاء الاصطناعي',
+                  title: 'رعد AI',
+                  desc: 'مساعد ذكي لشرح المسائل وإنشاء الاختبارات والجداول',
+                  cta: 'فتح رعد AI',
+                  icon: Bot,
+                  iconClass: 'raad-theme-icon-tile',
+                  kickerClass: 'raad-theme-accent-text',
+                  onClick: () => openRaadAiWidget(),
+                },
+                {
+                  id: 'question_search',
+                  kicker: 'بحث نصي وبصري',
+                  title: 'البحث عن الأسئلة',
+                  desc: 'ابحث بالكتابة أو صورة السؤال داخل المنصة',
+                  cta: 'فتح البحث',
+                  icon: Search,
+                  iconClass: isDarkMode
+                    ? 'bg-amber-500/12 border-amber-400/25 text-amber-300'
+                    : 'bg-amber-50 border-amber-200 text-amber-700',
+                  kickerClass: isDarkMode ? 'text-amber-300' : 'text-amber-700',
+                  onClick: () => setActiveView('question_search'),
+                },
+                {
+                  id: 'diagnostic',
+                  kicker: 'تشخيص شامل',
+                  title: 'اختبار تحديد المستوى',
+                  desc: 'قياس مستواك باختبار تشخيصي مخصص',
+                  cta: t.startDiagnosticBtn,
+                  icon: Target,
+                  iconClass: isDarkMode
+                    ? 'bg-emerald-500/12 border-emerald-400/25 text-emerald-300'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700',
+                  kickerClass: isDarkMode ? 'text-emerald-300' : 'text-emerald-700',
+                  onClick: () => setActiveView('diagnostic'),
+                },
+                {
+                  id: 'challenge',
+                  kicker: 'منافسة مباشرة',
+                  title: 'تحدي الأصدقاء',
+                  desc: 'منافسة مباشرة مع أصدقائك عبر كود خاص',
+                  cta: t.enterChallengeBtn,
+                  icon: Trophy,
+                  iconClass: isDarkMode
+                    ? 'bg-orange-500/12 border-orange-400/25 text-orange-300'
+                    : 'bg-orange-50 border-orange-200 text-orange-700',
+                  kickerClass: isDarkMode ? 'text-orange-300' : 'text-orange-700',
+                  onClick: () => setActiveView('challenge'),
+                },
+                {
+                  id: 'results',
+                  kicker: 'تقارير الأداء',
+                  title: 'نتائجي وتقارير قياس',
+                  desc: 'استعراض الدرجات الكلية ومستوى الأداء والطباعة',
+                  cta: 'عرض نتائجي',
+                  icon: ClipboardCheck,
+                  iconClass: isDarkMode
+                    ? 'bg-teal-500/12 border-teal-400/25 text-teal-300'
+                    : 'bg-teal-50 border-teal-200 text-teal-700',
+                  kickerClass: isDarkMode ? 'text-teal-300' : 'text-teal-700',
+                  onClick: () => setActiveView('results'),
+                },
+                {
+                  id: 'raad_quizzes',
+                  kicker: 'تدريب سريع',
+                  title: 'كويزات رعد السريعة',
+                  desc: 'تدريب سؤالاً بسؤال مع مؤقت 20 ثانية',
+                  cta: 'بدء الكويزات',
+                  icon: Zap,
+                  iconClass: isDarkMode
+                    ? 'bg-sky-500/12 border-sky-400/25 text-sky-300'
+                    : 'bg-sky-50 border-sky-200 text-sky-700',
+                  kickerClass: isDarkMode ? 'text-sky-300' : 'text-sky-700',
+                  onClick: () => setActiveView('raad_quizzes'),
+                },
+              ].map((card) => {
+                const CardIcon = card.icon;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={card.onClick}
+                    className={`group text-right raad-surface raad-border-soft raad-theme-border-hover raad-card-interactive rounded-2xl border p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors cursor-pointer ${
+                      isDarkMode ? 'text-slate-100' : 'text-slate-900 shadow-sm'
                     }`}
                   >
-                    <Sparkles className="w-7 h-7" />
-                  </div>
-                  <div className="space-y-1.5 min-w-0">
-                    <div className={`text-xs font-semibold ${isDarkMode ? 'text-[#38BDF8]' : 'text-[#1D4ED8]'}`}>
-                      المساعد الذكي للطالب
-                      <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
-                      شرح، اختبارات وجداول مذاكرة
+                    <div className="space-y-4 w-full">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 ${card.iconClass}`}>
+                          <CardIcon className="w-6 h-6" />
+                        </div>
+                        <span className={`text-[11px] font-bold whitespace-nowrap ${card.kickerClass}`}>
+                          {card.kicker}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5 min-w-0">
+                        <h4 className={`text-base sm:text-lg font-extrabold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                          {card.title}
+                        </h4>
+                        <p className={`text-xs sm:text-[13px] leading-relaxed line-clamp-1 ${mutedText}`}>
+                          {card.desc}
+                        </p>
+                      </div>
                     </div>
-                    <h4 className={`text-lg sm:text-xl font-black ${isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'}`}>
-                      رعد AI
-                    </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#CBD5E1]' : 'text-slate-600'}`}>
-                      اشرح أي مسألة نصاً أو صورة خطوة بخطوة، وأنشئ اختباراً مخصصاً أو جدول مذاكرة محفوظ محلياً على جهازك.
-                    </p>
-                  </div>
-                </div>
 
-                <button
-                  type="button"
-                  className={`min-h-[46px] px-6 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-                    isDarkMode
-                      ? 'bg-[#1D4ED8] hover:bg-[#2563EB] text-white'
-                      : 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4 shrink-0" />
-                  <span>فتح رعد AI</span>
-                  <ChevronLeft className="w-4 h-4 shrink-0" />
-                </button>
-              </div>
-
-              {/* Featured Card: البحث عن الأسئلة */}
-              <div
-                onClick={() => setActiveView('question_search')}
-                className={`raad-card-interactive rounded-3xl border p-5 sm:p-6 flex flex-col justify-between gap-5 cursor-pointer relative overflow-hidden transition-colors ${
-                  isDarkMode
-                    ? 'bg-[#111318] border-[#D4AF37]/30 hover:border-[#D4AF37]/60 text-[#F8F5EE]'
-                    : 'bg-[#FAF8F4] border-[#9A7418]/30 hover:border-[#9A7418]/60 text-stone-950 shadow-sm'
-                }`}
-              >
-                <div className="flex items-start gap-4">
-                  <div
-                    className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
-                      isDarkMode
-                        ? 'bg-[#171A21] border-[#D4AF37]/35 text-[#E2C15A]'
-                        : 'bg-white border-amber-300 text-[#9A7418]'
-                    }`}
-                  >
-                    <Search className="w-7 h-7" />
-                  </div>
-                  <div className="space-y-1.5 min-w-0">
-                    <div className={`text-xs font-semibold ${isDarkMode ? 'text-[#E2C15A]' : 'text-[#8F6B12]'}`}>
-                      بحث كتابي وبصري محلي
-                      <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
-                      من صور وبيانات المنصة فقط
+                    <div className="raad-border-soft w-full pt-3.5 border-t flex items-center justify-between gap-2">
+                      <span className={`text-xs sm:text-[13px] font-bold transition-colors whitespace-nowrap raad-theme-accent-text`}>
+                        {card.cta}
+                      </span>
+                      <span
+                        className={`w-8 h-8 rounded-lg border raad-surface-sub raad-border-soft flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:-translate-x-0.5 ${
+                          isDarkMode ? 'text-slate-200' : 'text-slate-700'
+                        }`}
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </span>
                     </div>
-                    <h4 className={`text-lg sm:text-xl font-black ${isDarkMode ? 'text-[#F8F5EE]' : 'text-stone-950'}`}>
-                      البحث عن الأسئلة
-                    </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-[#A6A095]' : 'text-stone-600'}`}>
-                      ابحث فوراً بالكلمات العربية والرموز الرياضية أو ارفع/الصق صورة السؤال للوصول المباشر إلى الاختبار والقسم الصحيح.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  className={`min-h-[46px] px-6 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
-                    isDarkMode
-                      ? 'bg-[#171A21] hover:bg-[#1E222B] text-[#E2C15A] border border-[#D4AF37]/40'
-                      : 'bg-white hover:bg-amber-50 text-[#8F6B12] border border-[#9A7418]/40'
-                  }`}
-                >
-                  <Search className="w-4 h-4 shrink-0" />
-                  <span>فتح البحث عن الأسئلة</span>
-                  <ChevronLeft className="w-4 h-4 shrink-0" />
-                </button>
-              </div>
-            </section>
-
-            {/* Tier 1: Core Interactive Studios (4 Balanced Cards) */}
-            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-              {/* 1. اختبار تحديد مستوى الطالب */}
-              <div
-                onClick={() => setActiveView('diagnostic')}
-                className={`raad-card-interactive rounded-3xl border p-6 flex flex-col justify-between space-y-6 cursor-pointer relative overflow-hidden group ${cardSurface}`}
-              >
-                <div className="pointer-events-none absolute -top-12 -left-12 w-36 h-36 rounded-full bg-emerald-500/10 blur-xl" />
-                <div className="space-y-4 relative z-10">
-                  <div className="flex items-center justify-between">
-                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white shadow-lg shadow-emerald-600/25">
-                      <Target className="w-7 h-7" />
-                    </div>
-                    <span className={`text-[11px] font-black ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
-                      تشخيص ذكي شامل
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    <h4 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      اختبار تحديد مستوى الطالب
-                    </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${mutedText}`}>
-                      اختبر قدراتك عبر اختيار أي مصدر وتحديد عدد الاختبارات عشوائياً أو يدوياً لكشف نقاط القوة والضعف بدقة.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  className="relative z-10 w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs sm:text-sm flex items-center justify-between shadow-lg shadow-emerald-600/20 transition cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <Target className="w-4 h-4" />
-                    <span>{t.startDiagnosticBtn}</span>
-                  </span>
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* 2. تحدي الأصدقاء */}
-              <div
-                onClick={() => setActiveView('challenge')}
-                className={`raad-card-interactive rounded-3xl border p-6 flex flex-col justify-between space-y-6 cursor-pointer relative overflow-hidden group ${cardSurface}`}
-              >
-                <div className="pointer-events-none absolute -top-12 -left-12 w-36 h-36 rounded-full bg-amber-500/12 blur-xl" />
-                <div className="space-y-4 relative z-10">
-                  <div className="flex items-center justify-between">
-                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 flex items-center justify-center text-slate-950 shadow-lg shadow-amber-500/25">
-                      <Trophy className="w-7 h-7" />
-                    </div>
-                    <span className={`text-[11px] font-black ${isDarkMode ? 'text-amber-400' : 'text-amber-700'}`}>
-                      منافسة حية ومباشرة
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    <h4 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      تحدي الأصدقاء
-                    </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${mutedText}`}>
-                      أنشئ غرفة تحدي وشارك الكود مع صديقك، نافسه على 1 حتى 10 اختبارات مباشرة واكتشف الفائز في الترتيب اللحظي!
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  className="relative z-10 w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-between shadow-lg shadow-amber-500/20 transition cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <Users className="w-4 h-4" />
-                    <span>{t.enterChallengeBtn}</span>
-                  </span>
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* 3. نتائجي */}
-              <div
-                onClick={() => setActiveView('results')}
-                className={`raad-card-interactive rounded-3xl border p-6 flex flex-col justify-between space-y-6 cursor-pointer relative overflow-hidden group ${cardSurface}`}
-              >
-                <div className="pointer-events-none absolute -top-12 -left-12 w-36 h-36 rounded-full bg-green-500/12 blur-xl" />
-                <div className="space-y-4 relative z-10">
-                  <div className="flex items-center justify-between">
-                    <div
-                      data-preserve-colors="true"
-                      className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#006837] to-green-600 flex items-center justify-center text-white shadow-lg shadow-green-700/25"
-                    >
-                      <ClipboardCheck className="w-7 h-7" />
-                    </div>
-                    <span className={`text-[11px] font-black ${isDarkMode ? 'text-green-400' : 'text-green-700'}`}>
-                      استعلام النتائج
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    <h4 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      نتائجي وتقارير قياس
-                    </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${mutedText}`}>
-                      استعلم عن نتائج اختباراتك المكتملة واستعرض درجتك الكلية ومستوى أدائك في كل اختبار مع إمكانية الطباعة فوراً.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  data-preserve-colors="true"
-                  className="relative z-10 w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#006837] to-green-600 hover:from-[#00552d] hover:to-green-500 text-white font-black text-xs sm:text-sm flex items-center justify-between shadow-lg shadow-green-700/20 transition cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <ClipboardCheck className="w-4 h-4" />
-                    <span>عرض نتائجي</span>
-                  </span>
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* 4. كويزات رعد (نظام تليجرام السريع) */}
-              <div
-                onClick={() => setActiveView('raad_quizzes')}
-                className={`raad-card-interactive rounded-3xl border p-6 flex flex-col justify-between space-y-6 cursor-pointer relative overflow-hidden group ${cardSurface}`}
-              >
-                <div className="pointer-events-none absolute -top-12 -left-12 w-36 h-36 rounded-full bg-sky-500/12 blur-xl" />
-                <div className="space-y-4 relative z-10">
-                  <div className="flex items-center justify-between">
-                    <div
-                      data-preserve-colors="true"
-                      className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#2AABEE] to-[#229ED9] flex items-center justify-center text-white shadow-lg shadow-sky-500/25"
-                    >
-                      <svg className="w-7 h-7 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
-                      </svg>
-                    </div>
-                    <span className={`text-[11px] font-black ${isDarkMode ? 'text-[#2AABEE]' : 'text-[#0284c7]'}`}>
-                      وضع كويز تليجرام
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    <h4 className={`text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      كويزات رعد
-                    </h4>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${mutedText}`}>
-                      اختر أي اختبار على المنصة ليظهر لك سؤال بسؤال بواجهة تليجرام السريعة مع مؤقت 20 ثانية لكل سؤال.
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  data-preserve-colors="true"
-                  className="relative z-10 w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#2AABEE] to-[#229ED9] hover:from-[#38b6f5] hover:to-[#2AABEE] text-white font-black text-xs sm:text-sm flex items-center justify-between shadow-lg shadow-sky-500/20 transition cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
-                    </svg>
-                    <span>فتح كويزات رعد</span>
-                  </span>
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              </div>
-            </section>
-
-            {/* Tier 2: Official Telegram Channels (2 Spacious Horizontal Cards) */}
-            <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {/* جروب أقسام رعد الأساسي */}
-              <div className={`raad-card-interactive rounded-3xl border p-6 flex flex-col justify-between gap-5 ${cardSurface}`}>
-                <div className="flex items-start gap-4">
-                  <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-sky-500 to-blue-600 flex items-center justify-center text-white shadow-lg shadow-sky-500/20 shrink-0">
-                    <svg className="w-6 h-6 fill-current" viewBox="0 0 24 24">
-                      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
-                    </svg>
-                  </div>
-                  <div className="space-y-1 flex-1 min-w-0">
-                    <div className={`text-[11px] font-black ${isDarkMode ? 'text-sky-400' : 'text-sky-700'}`}>
-                      القناة الرسمية على تليجرام
-                    </div>
-                    <h4 className={`text-base sm:text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      {featuresConfig?.telegramMainGroupTitle || systemSettings.features?.telegramMainGroupTitle || 'جروب أقسام رعد الأساسي'}
-                    </h4>
-                    <p className={`text-xs leading-relaxed ${mutedText}`}>
-                      التنبيهات الفورية، الجداول الدراسية، الشروحات وأحدث التجميعات المنقحة أولاً بأول.
-                    </p>
-                  </div>
-                </div>
-
-                <a
-                  href={mainTelegramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-sky-500/20 transition cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>انضمام إلى {featuresConfig?.telegramMainGroupTitle || 'الجروب الأساسي'}</span>
-                </a>
-              </div>
-
-              {/* جروب أقسام رعد المناقشة */}
-              <div className={`raad-card-interactive rounded-3xl border p-6 flex flex-col justify-between gap-5 ${cardSurface}`}>
-                <div className="flex items-start gap-4">
-                  <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/20 shrink-0">
-                    <svg className="w-6 h-6 fill-current" viewBox="0 0 24 24">
-                      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
-                    </svg>
-                  </div>
-                  <div className="space-y-1 flex-1 min-w-0">
-                    <div className={`text-[11px] font-black ${isDarkMode ? 'text-indigo-400' : 'text-indigo-700'}`}>
-                      مجتمع المناقشات التفاعلي
-                    </div>
-                    <h4 className={`text-base sm:text-lg font-black ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      {featuresConfig?.telegramDiscussionGroupTitle || systemSettings.features?.telegramDiscussionGroupTitle || 'جروب أقسام رعد المناقشة'}
-                    </h4>
-                    <p className={`text-xs leading-relaxed ${mutedText}`}>
-                      مساحة حوارية لجميع طلاب المنصة لتبادل حلول الأسئلة المعقدة وشرح الأفكار والتحفيز.
-                    </p>
-                  </div>
-                </div>
-
-                <a
-                  href={discussionTelegramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 transition cursor-pointer"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>انضمام إلى {featuresConfig?.telegramDiscussionGroupTitle || 'جروب المناقشة'}</span>
-                </a>
-              </div>
+                  </button>
+                );
+              })}
             </section>
           </div>
         )}

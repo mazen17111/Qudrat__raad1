@@ -51,6 +51,7 @@ import {
   getStudentAccessLockState,
 } from './PlatformAccessLockScreen';
 import { ExamCountdownCard } from './ExamCountdownCard';
+import { LessonStudyTimer } from './LessonStudyTimer';
 import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
 import { NotificationsBellButton } from './NotificationsBellButton';
 import {
@@ -427,9 +428,7 @@ const MemoVideoRow = React.memo<{
           ? 'raad-theme-chip-active'
           : bgSurface
           ? 'hover:opacity-95'
-          : isDarkMode
-          ? 'bg-[#070B14]/70 border-[#1E3A5F]/80 hover:bg-[#142544]/75 raad-theme-border-hover text-[#CBD5E1]'
-          : 'bg-[#F8FAFC] border-blue-100 hover:bg-blue-50/60 raad-theme-border-hover text-slate-900'
+          : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
       }`}
       style={
         !isCurrent && bgSurface
@@ -560,9 +559,7 @@ const MemoExamRow = React.memo<{
           ? 'raad-theme-chip-active'
           : bgSurface
           ? ''
-          : isDarkMode
-          ? 'bg-[#070B14]/70 border-[#1E3A5F] raad-theme-border-hover'
-          : 'bg-slate-50/75 border-slate-200 raad-theme-border-hover'
+          : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
       }`}
     >
       <div className="flex items-start gap-2.5 min-w-0">
@@ -644,9 +641,7 @@ const MemoFileRow = React.memo<{
           ? 'raad-theme-chip-active'
           : bgSurface
           ? 'hover:opacity-95'
-          : isDarkMode
-          ? 'bg-[#070B14]/70 border-[#1E3A5F] raad-theme-border-hover'
-          : 'bg-slate-50/75 border-slate-200 raad-theme-border-hover'
+          : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
       }`}
     >
       <div className="flex items-center gap-2.5 min-w-0">
@@ -2187,13 +2182,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
   return (
     <div
       className={`relative isolate min-h-screen flex flex-col transition-colors ${
-        isDarkMode
-          ? useCustomBgCanvas
-            ? 'bg-transparent text-[#F1F5F9]'
-            : 'bg-[#070B14] text-[#F1F5F9]'
-          : useCustomBgCanvas
-          ? 'bg-transparent text-slate-900'
-          : 'bg-[#F4F7FC] text-slate-900'
+        useCustomBgCanvas ? 'bg-transparent' : 'raad-canvas'
       }`}
     >
       {useCustomBgCanvas && (
@@ -2205,15 +2194,11 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         />
       )}
 
-      {/* ================= 1. UNIFIED ROYAL NAVY WORKSPACE HEADER ================= */}
+      {/* ================= 1. UNIFIED HARMONIOUS WORKSPACE HEADER ================= */}
       <header
         data-bg-surface={bgSurface?.tone}
         className={`sticky top-0 z-30 border-b px-3 sm:px-6 lg:px-8 py-2.5 ${
-          bgSurface
-            ? ''
-            : isDarkMode
-            ? 'bg-[#0B1220] border-[#1E3A5F]'
-            : 'bg-white border-blue-100'
+          bgSurface ? '' : 'raad-bar raad-border-soft'
         }`}
         style={
           bgSurface
@@ -2323,10 +2308,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             <button
               type="button"
               onClick={toggleDarkMode}
-              className={`p-2 rounded-xl border transition-colors cursor-pointer ${
-                isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] text-amber-300 hover:border-[#38BDF8]/60'
-                  : 'bg-[#F4F7FC] border-blue-200 text-slate-700 hover:border-[#1D4ED8]/50'
+              className={`raad-surface raad-border-soft raad-theme-border-hover p-2 rounded-xl border transition-colors cursor-pointer ${
+                isDarkMode ? 'text-amber-300' : 'text-slate-700'
               }`}
               title={isDarkMode ? 'الوضع النهاري' : 'الوضع الليلي'}
               aria-label={isDarkMode ? 'الوضع النهاري' : 'الوضع الليلي'}
@@ -2376,13 +2359,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       </header>
 
       {/* ================= 2. POLISHED 4-CARD WORKSPACE TOOLBAR ================= */}
-      <div
-        className={`relative z-20 border-b px-3 sm:px-6 lg:px-8 py-3 ${
-          isDarkMode
-            ? 'bg-[#070B14] border-[#1E3A5F]/75'
-            : 'bg-[#F4F7FC] border-blue-100'
-        }`}
-      >
+      <div className="relative z-20 border-b raad-border-soft px-3 sm:px-6 lg:px-8 py-3">
         <div className="max-w-[1680px] mx-auto space-y-2.5">
           <nav
             aria-label="أدوات الدورة السريعة"
@@ -2392,11 +2369,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             <button
               type="button"
               onClick={() => navigateTo('/features')}
-              className={`raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
-                isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:bg-[#142544] text-[#F1F5F9]'
-                  : 'bg-white border-blue-200 hover:bg-blue-50/70 text-slate-900'
-              }`}
+              className="raad-surface raad-border-soft raad-surface-hover raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <span className="raad-theme-icon-tile w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border">
@@ -2404,23 +2377,19 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 </span>
                 <span className="min-w-0 flex flex-col leading-tight">
                   <span className="text-xs sm:text-[13px] font-bold truncate">{t.featuresBtn}</span>
-                  <span className={`text-[10px] sm:text-[11px] font-medium truncate mt-0.5 ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                  <span className="raad-text-muted text-[10px] sm:text-[11px] font-medium truncate mt-0.5">
                     بحث بالصور وأدوات ذكية
                   </span>
                 </span>
               </span>
-              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
+              <ChevronLeft className="raad-text-muted w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5" />
             </button>
 
             {/* 2. مجلداتي */}
             <button
               type="button"
               onClick={() => navigateTo('/folders')}
-              className={`raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
-                isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:bg-[#142544] text-[#F1F5F9]'
-                  : 'bg-white border-blue-200 hover:bg-blue-50/70 text-slate-900'
-              }`}
+              className="raad-surface raad-border-soft raad-surface-hover raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <span className="raad-theme-icon-tile w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border">
@@ -2428,23 +2397,19 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 </span>
                 <span className="min-w-0 flex flex-col leading-tight">
                   <span className="text-xs sm:text-[13px] font-bold truncate">{t.foldersBtn}</span>
-                  <span className={`text-[10px] sm:text-[11px] font-medium truncate mt-0.5 ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                  <span className="raad-text-muted text-[10px] sm:text-[11px] font-medium truncate mt-0.5">
                     الأسئلة والملخصات المحفوظة
                   </span>
                 </span>
               </span>
-              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
+              <ChevronLeft className="raad-text-muted w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5" />
             </button>
 
             {/* 3. إحصائياتي */}
             <button
               type="button"
               onClick={() => navigateTo('/stats')}
-              className={`raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
-                isDarkMode
-                  ? 'bg-[#0F1B33] border-[#1E3A5F] hover:bg-[#142544] text-[#F1F5F9]'
-                  : 'bg-white border-blue-200 hover:bg-blue-50/70 text-slate-900'
-              }`}
+              className="raad-surface raad-border-soft raad-surface-hover raad-theme-border-hover h-[58px] px-3.5 rounded-2xl border text-right transition-colors cursor-pointer group flex items-center justify-between gap-2.5 whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <span className="raad-theme-icon-tile w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border">
@@ -2452,12 +2417,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 </span>
                 <span className="min-w-0 flex flex-col leading-tight">
                   <span className="text-xs sm:text-[13px] font-bold truncate">{t.statsBtn}</span>
-                  <span className={`text-[10px] sm:text-[11px] font-medium truncate mt-0.5 ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                  <span className="raad-text-muted text-[10px] sm:text-[11px] font-medium truncate mt-0.5">
                     متابعة الأداء والتقدم
                   </span>
                 </span>
               </span>
-              <ChevronLeft className={`w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5 ${isDarkMode ? 'text-[#64748B]' : 'text-slate-400'}`} />
+              <ChevronLeft className="raad-text-muted w-4 h-4 shrink-0 transition-transform group-hover:-translate-x-0.5" />
             </button>
 
             {/* 4. تاريخ الاختبار */}
@@ -2753,18 +2718,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           {/* ================= 1. TOP HORIZONTAL SECTIONS BAR ================= */}
           <section
             aria-label="الأقسام التعليمية"
-            className={`rounded-2xl border p-2.5 sm:p-3 ${
-              isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
-            }`}
+            className="raad-surface raad-border-soft rounded-2xl border p-2.5 sm:p-3"
           >
             <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5 raad-sections-scroll">
-              <div
-                className={`raad-theme-accent-text flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl shrink-0 border text-xs font-bold whitespace-nowrap ${
-                  isDarkMode
-                    ? 'bg-[#070B14] border-[#1E3A5F]'
-                    : 'bg-blue-50 border-blue-200'
-                }`}
-              >
+              <div className="raad-surface-sub raad-border-soft raad-theme-accent-text flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl shrink-0 border text-xs font-bold whitespace-nowrap">
                 <Layers className="w-3.5 h-3.5 shrink-0" />
                 <span>الأقسام التعليمية</span>
               </div>
@@ -2782,14 +2739,12 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       className={`h-9 px-3.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                         isSecActive
                           ? 'raad-theme-btn'
-                          : isDarkMode
-                          ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
-                          : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover hover:text-slate-950'
+                          : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
                       }`}
                     >
                       <span
                         className={`text-[10px] font-bold tabular-nums opacity-80 ${
-                          isSecActive ? 'opacity-90' : isDarkMode ? 'text-[#64748B]' : 'text-slate-400'
+                          isSecActive ? 'opacity-90' : 'raad-text-muted'
                         }`}
                       >
                         {String(sIdx + 1).padStart(2, '0')}
@@ -2800,9 +2755,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                           className={`text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                             isSecActive
                               ? 'bg-white/20'
-                              : isDarkMode
-                              ? 'bg-[#0F1B33] text-[#94A3B8]'
-                              : 'bg-white text-slate-600 border border-blue-100'
+                              : 'raad-surface raad-text-muted'
                           }`}
                         >
                           {totalSecItems}
@@ -2818,24 +2771,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           {/* ================= 2. SOURCE SELECTOR + EXACTLY 3 COMPACT TABS (VIDEOS / EXAMS / FILES) ================= */}
           <section
             aria-label="اختيار المصدر ونوع المحتوى"
-            className={`rounded-2xl border p-3 sm:p-3.5 space-y-3 ${
-              isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
-            }`}
+            className="raad-surface raad-border-soft rounded-2xl border p-3 sm:p-3.5 space-y-3"
           >
             {/* Row A: Sources for Active Section */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-0.5 raad-sections-scroll min-w-0 flex-1">
-                <span
-                  className={`text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                    isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'
-                  }`}
-                >
+                <span className="raad-text-muted text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0">
                   <Folder className="raad-theme-accent-text w-3.5 h-3.5 shrink-0" />
                   <span>المصادر:</span>
                 </span>
 
                 {currentSectionResources.length === 0 ? (
-                  <span className={`text-xs font-semibold ${isDarkMode ? 'text-[#64748B]' : 'text-slate-500'}`}>
+                  <span className="raad-text-muted text-xs font-semibold">
                     لا توجد مصادر مضافة في هذا القسم بعد
                   </span>
                 ) : (
@@ -2849,9 +2796,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         className={`h-8 px-3 rounded-lg border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                           isActive
                             ? 'raad-theme-chip-active'
-                            : isDarkMode
-                            ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
-                            : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
+                            : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
                         }`}
                       >
                         {formatDisplayLabel(res.title)}
@@ -2873,9 +2818,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   className={`h-8 px-3 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     isShowingIntroOnLeft
                       ? 'raad-theme-btn'
-                      : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#E2E8F0] raad-theme-border-hover'
-                      : 'bg-blue-50 border-blue-200 raad-theme-accent-text hover:bg-blue-100'
+                      : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover raad-theme-accent-text'
                   }`}
                 >
                   <Film className="w-3.5 h-3.5 shrink-0" />
@@ -2889,9 +2832,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
               <div
                 role="tablist"
                 aria-label="تصنيفات محتوى المصدر"
-                className={`grid grid-cols-3 gap-2 pt-2.5 border-t ${
-                  isDarkMode ? 'border-[#1E3A5F]/80' : 'border-blue-100'
-                }`}
+                className="grid grid-cols-3 gap-2 pt-2.5 border-t raad-border-soft"
               >
                 <button
                   type="button"
@@ -2904,9 +2845,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     activeTab === 'videos'
                       ? 'raad-theme-btn'
-                      : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
-                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
+                      : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
                   }`}
                 >
                   <PlayCircle className={`w-4 h-4 shrink-0 ${activeTab === 'videos' ? '' : 'raad-theme-accent-text'}`} />
@@ -2915,9 +2854,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     className={`text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                       activeTab === 'videos'
                         ? 'bg-white/20'
-                        : isDarkMode
-                        ? 'bg-[#0F1B33] text-[#94A3B8]'
-                        : 'bg-white text-slate-600 border border-blue-100'
+                        : 'raad-surface raad-text-muted'
                     }`}
                   >
                     {resourceVideos.length}
@@ -2936,9 +2873,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     activeTab === 'exams'
                       ? 'raad-theme-btn'
-                      : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
-                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
+                      : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
                   }`}
                 >
                   <Award className={`w-4 h-4 shrink-0 ${activeTab === 'exams' ? '' : 'raad-theme-accent-text'}`} />
@@ -2947,9 +2882,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     className={`text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                       activeTab === 'exams'
                         ? 'bg-white/20'
-                        : isDarkMode
-                        ? 'bg-[#0F1B33] text-[#94A3B8]'
-                        : 'bg-white text-slate-600 border border-blue-100'
+                        : 'raad-surface raad-text-muted'
                     }`}
                   >
                     {resourceExams.length}
@@ -2968,9 +2901,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   className={`h-10 sm:h-11 px-3 rounded-xl border text-xs sm:text-[13px] font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                     activeTab === 'files'
                       ? 'raad-theme-btn'
-                      : isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#CBD5E1] raad-theme-border-hover hover:text-white'
-                      : 'bg-[#F4F7FC] border-blue-100 text-slate-700 raad-theme-border-hover'
+                      : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
                   }`}
                 >
                   <FileText className={`w-4 h-4 shrink-0 ${activeTab === 'files' ? '' : 'text-emerald-400'}`} />
@@ -2979,9 +2910,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     className={`text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded-md ${
                       activeTab === 'files'
                         ? 'bg-white/20'
-                        : isDarkMode
-                        ? 'bg-[#0F1B33] text-[#94A3B8]'
-                        : 'bg-white text-slate-600 border border-blue-100'
+                        : 'raad-surface raad-text-muted'
                     }`}
                   >
                     {resourceFiles.length}
@@ -3005,16 +2934,10 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                   ? 'قائمة الملفات'
                   : 'قائمة الفيديوهات'
               }
-              className={`lg:col-span-4 lg:sticky lg:top-[76px] rounded-2xl border overflow-hidden flex flex-col min-w-0 order-2 lg:order-1 ${
-                isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
-              }`}
+              className="raad-surface raad-border-soft lg:col-span-4 lg:sticky lg:top-[76px] rounded-2xl border overflow-hidden flex flex-col min-w-0 order-2 lg:order-1"
             >
               {/* Right Column Header + Progress + Quick Search */}
-              <div
-                className={`px-3.5 py-3 border-b space-y-2.5 ${
-                  isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]' : 'border-blue-100 bg-[#F4F7FC]'
-                }`}
-              >
+              <div className="raad-bar raad-border-soft px-3.5 py-3 border-b space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     {activeTab === 'exams' ? (
@@ -3033,11 +2956,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     </h3>
                   </div>
 
-                  <span
-                    className={`text-[11px] font-bold tabular-nums shrink-0 ${
-                      isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'
-                    }`}
-                  >
+                  <span className="raad-text-muted text-[11px] font-bold tabular-nums shrink-0">
                     {activeTab === 'exams'
                       ? `${completedResourceExamsCount} / ${resourceExams.length} مكتمل`
                       : activeTab === 'files'
@@ -3047,13 +2966,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 </div>
 
                 {/* Quick Search Inside Active Tab List */}
-                <div
-                  className={`raad-theme-focus flex items-center gap-2 px-3 py-2 rounded-xl border ${
-                    isDarkMode
-                      ? 'bg-[#070B14] border-[#1E3A5F] text-[#F1F5F9]'
-                      : 'bg-white border-blue-200 text-slate-900'
-                  }`}
-                >
+                <div className="raad-surface-sub raad-border-soft raad-theme-focus flex items-center gap-2 px-3 py-2 rounded-xl border">
                   <Search className="raad-theme-accent-text w-3.5 h-3.5 shrink-0" />
                   <input
                     type="text"
@@ -3286,18 +3199,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     ? examBestScoreMap.get(activeExamPreview.id)!
                     : null;
                   return (
-                    <div
-                      className={`rounded-2xl border overflow-hidden ${
-                        isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
-                      }`}
-                    >
-                      <div
-                        className={`p-6 sm:p-8 space-y-6 ${
-                          isDarkMode
-                            ? 'bg-gradient-to-b from-[#0B1220] to-[#0F1B33]'
-                            : 'bg-gradient-to-b from-[#F4F7FC] to-white'
-                        }`}
-                      >
+                    <div className="raad-surface raad-border-soft rounded-2xl border overflow-hidden">
+                      <div className="p-6 sm:p-8 space-y-6">
                         <div className="flex items-start justify-between gap-4 flex-wrap">
                           <div className="space-y-2 min-w-0 flex-1">
                             <div className="raad-theme-accent-text text-xs font-bold flex items-center gap-1.5 flex-wrap">
@@ -3419,18 +3322,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                         /^data:image\//i.test(fileLink))
                   );
                   return (
-                    <div
-                      className={`rounded-2xl border overflow-hidden ${
-                        isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
-                      }`}
-                    >
-                      <div
-                        className={`p-6 sm:p-8 space-y-5 ${
-                          isDarkMode
-                            ? 'bg-gradient-to-b from-[#0B1220] to-[#0F1B33]'
-                            : 'bg-gradient-to-b from-[#F4F7FC] to-white'
-                        }`}
-                      >
+                    <div className="raad-surface raad-border-soft rounded-2xl border overflow-hidden">
+                      <div className="p-6 sm:p-8 space-y-5">
                         <div className="flex items-start justify-between gap-4 flex-wrap">
                           <div className="space-y-2 min-w-0 flex-1">
                             <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap text-emerald-400">
@@ -3565,11 +3458,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                 );
 
                 return (
-                  <div
-                    className={`rounded-2xl border overflow-hidden ${
-                      isDarkMode ? 'bg-[#0F1B33] border-[#1E3A5F]' : 'bg-white border-blue-200'
-                    }`}
-                  >
+                  <div className="raad-surface raad-border-soft rounded-2xl border overflow-hidden">
                     <div className={`aspect-video w-full relative ${isDarkMode ? 'bg-[#050810]' : 'bg-slate-100'}`}>
                       <SmartVideoPlayer
                         key={`lesson-${activeVideoItem.id}-${activeVideoItem.url || ''}`}
@@ -3596,178 +3485,170 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       />
                     </div>
 
-                    {/* SINGLE UNIFIED CONTROL BAR DIRECTLY BELOW PLAYER (PiP + CONFIRM WATCH) */}
-                    <div
-                      className={`px-4 py-3.5 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                        isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]' : 'border-blue-100 bg-[#F4F7FC]'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div
-                          className={`text-[11px] font-semibold flex items-center gap-1.5 flex-wrap ${
-                            isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'
-                          }`}
-                        >
-                          <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="raad-theme-accent-text">
-                            {formatDisplayLabel(selectedResourceObj?.title) || 'عام'}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          {isWatched ? (
-                            <span className="text-emerald-400 inline-flex items-center gap-1">
-                              <CheckCircle className="w-3.5 h-3.5" />
-                              <span>تمت المشاهدة</span>
+                    {/* SINGLE UNIFIED CONTROL BAR DIRECTLY BELOW PLAYER (TITLE + PiP + CONFIRM WATCH + STUDY TIMER) */}
+                    <div className="raad-bar raad-border-soft px-4 py-3.5 border-t space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="raad-text-muted text-[11px] font-semibold flex items-center gap-1.5 flex-wrap">
+                            <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="raad-theme-accent-text">
+                              {formatDisplayLabel(selectedResourceObj?.title) || 'عام'}
                             </span>
-                          ) : (
-                            <span>غير مؤكد</span>
-                          )}
+                            <span aria-hidden="true">·</span>
+                            {isWatched ? (
+                              <span className="text-emerald-400 inline-flex items-center gap-1">
+                                <CheckCircle className="w-3.5 h-3.5" />
+                                <span>تمت المشاهدة</span>
+                              </span>
+                            ) : (
+                              <span>غير مؤكد</span>
+                            )}
+                          </div>
+                          <h2 className={`text-sm sm:text-base font-bold leading-snug ${isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'}`}>
+                            {cleanVideoTitle}
+                          </h2>
                         </div>
-                        <h2
-                          className={`text-sm sm:text-base font-bold leading-snug truncate ${
-                            isDarkMode ? 'text-[#F1F5F9]' : 'text-slate-950'
-                          }`}
-                        >
-                          {cleanVideoTitle}
-                        </h2>
-                      </div>
 
-                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                        {!isYouTubeVideo && (
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {!isYouTubeVideo && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (lessonPipActionRef.current) {
+                                  lessonPipActionRef.current();
+                                } else {
+                                  setLessonPipTrigger((prev) => prev + 1);
+                                }
+                              }}
+                              className="raad-surface raad-border-soft raad-surface-hover raad-theme-border-hover h-9 px-3.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer border whitespace-nowrap"
+                              title="تشغيل الفيديو في نافذة عائمة (PiP)"
+                            >
+                              <PictureInPicture2 className="raad-theme-accent-text w-4 h-4 shrink-0" />
+                              <span>نافذة عائمة (PiP)</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            onClick={() => {
-                              if (lessonPipActionRef.current) {
-                                lessonPipActionRef.current();
-                              } else {
-                                setLessonPipTrigger((prev) => prev + 1);
-                              }
-                            }}
-                            className={`h-9 px-3.5 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer border whitespace-nowrap ${
-                              isDarkMode
-                                ? 'bg-[#0F1B33] hover:bg-[#142544] text-[#E2E8F0] border-[#1E3A5F] hover:border-[#38BDF8]/65'
-                                : 'bg-white hover:bg-blue-50 text-slate-800 border-blue-200'
+                            onClick={() => handleToggleWatchVideo(activeVideoItem.id)}
+                            data-preserve-colors="true"
+                            className={`h-9 px-4 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap border ${
+                              isWatched
+                                ? 'bg-emerald-600 hover:bg-rose-600 border-emerald-500 text-white group'
+                                : 'raad-theme-btn'
                             }`}
-                            title="تشغيل الفيديو في نافذة عائمة (PiP)"
+                            title={isWatched ? 'انقر لإلغاء تأكيد المشاهدة' : 'انقر لتأكيد مشاهدة الفيديو'}
                           >
-                            <PictureInPicture2 className="raad-theme-accent-text w-4 h-4 shrink-0" />
-                            <span>نافذة عائمة (PiP)</span>
+                            {isWatched ? (
+                              <>
+                                <CheckCircle className="w-4 h-4 group-hover:hidden" />
+                                <span className="group-hover:hidden">تم تأكيد المشاهدة</span>
+                                <X className="w-4 h-4 hidden group-hover:inline" />
+                                <span className="hidden group-hover:inline">{t.cancelWatchBtn}</span>
+                              </>
+                            ) : (
+                              <>
+                                <CheckCircle className="w-4 h-4" />
+                                <span>{t.confirmWatchBtn}</span>
+                              </>
+                            )}
                           </button>
-                        )}
+                        </div>
+                      </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleToggleWatchVideo(activeVideoItem.id)}
-                          data-preserve-colors="true"
-                          className={`h-9 px-4 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap border ${
-                            isWatched
-                              ? 'bg-emerald-600 hover:bg-rose-600 border-emerald-500 text-white group'
-                              : 'raad-theme-btn'
-                          }`}
-                          title={isWatched ? 'انقر لإلغاء تأكيد المشاهدة' : 'انقر لتأكيد مشاهدة الفيديو'}
-                        >
-                          {isWatched ? (
-                            <>
-                              <CheckCircle className="w-4 h-4 group-hover:hidden" />
-                              <span className="group-hover:hidden">تم تأكيد المشاهدة</span>
-                              <X className="w-4 h-4 hidden group-hover:inline" />
-                              <span className="hidden group-hover:inline">{t.cancelWatchBtn}</span>
-                            </>
-                          ) : (
-                            <>
-                              <CheckCircle className="w-4 h-4" />
-                              <span>{t.confirmWatchBtn}</span>
-                            </>
-                          )}
-                        </button>
+                      {/* Integrated Study Timer inside Unified Control Bar */}
+                      <div className="pt-2.5 border-t raad-border-soft">
+                        <LessonStudyTimer
+                          videoId={activeVideoItem.id}
+                          isDarkMode={isDarkMode}
+                        />
                       </div>
                     </div>
 
-                    {/* AUTOMATIC LINKED ATTACHMENTS BAR BELOW VIDEO PLAYER (HIDDEN WHEN EMPTY) */}
+                    {/* SPACIOUS LUXURY LINKED ATTACHMENTS GRID BELOW VIDEO PLAYER (HIDDEN WHEN EMPTY) */}
                     {(linkedExams.length > 0 || linkedFiles.length > 0) && (
                       <div
                         aria-label="ملحقات الدرس"
-                        className={`px-4 py-3.5 border-t space-y-2.5 ${
-                          isDarkMode ? 'border-[#1E3A5F] bg-[#0B1220]/90' : 'border-blue-100 bg-[#F4F7FC]'
-                        }`}
+                        className="raad-surface-sub raad-border-soft px-4 sm:px-5 py-5 border-t space-y-4"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <Layers className="raad-theme-accent-text w-3.5 h-3.5 shrink-0" />
-                            <h3 className={`text-xs font-bold truncate ${isDarkMode ? 'text-[#E2E8F0]' : 'text-slate-800'}`}>
-                              ملحقات هذا الفيديو
-                            </h3>
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="raad-theme-icon-tile w-8 h-8 rounded-lg border flex items-center justify-center shrink-0">
+                              <Layers className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <h3 className={`text-sm sm:text-[15px] font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                                ملحقات هذا الفيديو
+                              </h3>
+                              <p className="raad-text-muted text-[11px] font-medium">
+                                ملفات ومراجعات واختبارات مرتبطة مباشرة بالدرس
+                              </p>
+                            </div>
                           </div>
-                          <span className={`text-[11px] font-semibold tabular-nums shrink-0 ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`}>
+                          <span className="raad-text-muted text-xs font-bold tabular-nums shrink-0">
                             {linkedExams.length + linkedFiles.length} ملحق
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4 items-stretch">
                           {linkedFiles.map((file) => {
                             const fileLink = file.url || file.fileData;
                             const cleanTitle = formatContentTitle(file.title, 'ملف الشرح والملخص');
                             return (
-                              <div
+                              <article
                                 key={`attached-file-${file.id}`}
-                                className={`rounded-xl border p-3 flex items-center justify-between gap-2.5 transition-colors ${
-                                  isDarkMode
-                                    ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/60'
-                                    : 'bg-white border-blue-200 hover:border-[#1D4ED8]/50'
-                                }`}
+                                className="raad-surface raad-border-soft raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0"
                               >
-                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                <div className="flex items-start gap-3.5 min-w-0">
                                   <div
-                                    className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                                    className={`raad-attachment-icon w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 ${
                                       isDarkMode
                                         ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400'
                                         : 'bg-emerald-50 border-emerald-200 text-emerald-700'
                                     }`}
                                   >
-                                    <FileText className="w-4 h-4" />
+                                    <FileText className="w-6 h-6" />
                                   </div>
-                                  <div className="min-w-0">
-                                    <div className="text-[10px] font-bold text-emerald-400 leading-none mb-1">
-                                      ملف · {file.fileSize || 'مستند PDF'}
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className={`text-[11px] font-bold flex items-center gap-1.5 flex-wrap ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
+                                      <span>ملف PDF</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="raad-text-muted font-medium">{file.fileSize || 'مستند جاهز'}</span>
                                     </div>
-                                    <div className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                                    <h4 className={`text-sm sm:text-[15px] font-bold leading-relaxed break-words ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                                       {cleanTitle}
-                                    </div>
+                                    </h4>
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {fileLink && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          pauseAllVideos();
-                                          setViewingFile(file);
-                                        }}
-                                        className="raad-theme-btn h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
-                                        title="فتح الملف"
-                                      >
-                                        <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                                        <span>فتح</span>
-                                      </button>
-                                      <a
-                                        href={fileLink}
-                                        download={file.fileName || 'document.pdf'}
-                                        className={`raad-theme-accent-text raad-theme-border-hover h-8 w-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
-                                          isDarkMode
-                                            ? 'bg-[#070B14] border-[#1E3A5F]'
-                                            : 'bg-slate-50 border-blue-200'
-                                        }`}
-                                        title="تحميل الملف"
-                                        aria-label={`تحميل ${cleanTitle}`}
-                                      >
-                                        <Download className="w-3.5 h-3.5" />
-                                      </a>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
+                                {fileLink && (
+                                  <div className="pt-3 border-t raad-border-soft flex items-center gap-2.5 flex-wrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        pauseAllVideos();
+                                        setViewingFile(file);
+                                      }}
+                                      className="raad-theme-btn h-10 flex-1 min-w-[140px] px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                                      title="فتح الملف والكتابة داخله"
+                                    >
+                                      <BookOpen className="w-4 h-4 shrink-0" />
+                                      <span>فتح الملف</span>
+                                    </button>
+                                    <a
+                                      href={fileLink}
+                                      download={file.fileName || 'document.pdf'}
+                                      className="raad-surface-sub raad-border-soft raad-theme-accent-text raad-theme-border-hover h-10 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
+                                      title="تحميل الملف"
+                                      aria-label={`تحميل ${cleanTitle}`}
+                                    >
+                                      <Download className="w-4 h-4 shrink-0" />
+                                      <span>تحميل</span>
+                                    </a>
+                                  </div>
+                                )}
+                              </article>
                             );
                           })}
 
@@ -3777,17 +3658,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                               ? examBestScoreMap.get(ex.id)!
                               : null;
                             return (
-                              <div
+                              <article
                                 key={`attached-exam-${ex.id}`}
-                                className={`rounded-xl border p-3 flex items-center justify-between gap-2.5 transition-colors ${
-                                  isDarkMode
-                                    ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-[#38BDF8]/60'
-                                    : 'bg-white border-blue-200 hover:border-[#1D4ED8]/50'
-                                }`}
+                                className="raad-surface raad-border-soft raad-card-interactive raad-attachment-card rounded-2xl border p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0"
                               >
-                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                <div className="flex items-start gap-3.5 min-w-0">
                                   <div
-                                    className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                                    className={`raad-attachment-icon w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 ${
                                       bestPct !== null
                                         ? isDarkMode
                                           ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
@@ -3795,35 +3672,46 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                                         : 'raad-theme-icon-tile'
                                     }`}
                                   >
-                                    {bestPct !== null ? <CheckCircle className="w-4 h-4" /> : <Award className="w-4 h-4" />}
+                                    {bestPct !== null ? <CheckCircle className="w-6 h-6" /> : <Award className="w-6 h-6" />}
                                   </div>
-                                  <div className="min-w-0">
+                                  <div className="min-w-0 flex-1 space-y-1">
                                     <div
-                                      className={`text-[10px] font-bold tabular-nums leading-none mb-1 ${
+                                      className={`text-[11px] font-bold tabular-nums flex items-center gap-1.5 flex-wrap ${
                                         bestPct !== null
-                                          ? 'text-emerald-400'
+                                          ? isDarkMode ? 'text-emerald-400' : 'text-emerald-700'
                                           : 'raad-theme-accent-text'
                                       }`}
                                     >
-                                      اختبار · {ex.questions?.length || 0} سؤال · {ex.durationMinutes || 15} د
-                                      {bestPct !== null ? ` · ${bestPct}%` : ''}
+                                      <span>اختبار تدريبي</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="raad-text-muted font-medium">{ex.questions?.length || 0} سؤال</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="raad-text-muted font-medium">{ex.durationMinutes || 15} د</span>
+                                      {bestPct !== null && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>أعلى درجة {bestPct}%</span>
+                                        </>
+                                      )}
                                     </div>
-                                    <div className={`text-xs font-bold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                                    <h4 className={`text-sm sm:text-[15px] font-bold leading-relaxed break-words ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                                       {cleanTitle}
-                                    </div>
+                                    </h4>
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenExamPrompt(ex)}
-                                  data-preserve-colors="true"
-                                  className="raad-theme-btn h-8 px-3 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                                >
-                                  <Play className="w-3 h-3 fill-current shrink-0" />
-                                  <span>ابدأ</span>
-                                </button>
-                              </div>
+                                <div className="pt-3 border-t raad-border-soft">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenExamPrompt(ex)}
+                                    data-preserve-colors="true"
+                                    className="raad-theme-btn h-10 w-full px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                                  >
+                                    <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                                    <span>{bestPct !== null ? 'إعادة الاختبار' : 'ابدأ الاختبار'}</span>
+                                  </button>
+                                </div>
+                              </article>
                             );
                           })}
                         </div>

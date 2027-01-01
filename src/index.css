@@ -77,10 +77,80 @@
   }
 }
 
-/* Dynamic student-selected theme utilities (lightweight, high-contrast in Dark & Light modes) */
+/* Dynamic student-selected harmonious theme utilities (lightweight, WCAG contrast in Dark & Light modes) */
+.raad-canvas {
+  background-color: var(--raad-bg-canvas, #070b14);
+  color: var(--raad-text-primary, #f1f5f9);
+}
+html.light .raad-canvas,
+.light .raad-canvas {
+  background-color: var(--raad-bg-canvas, #f4f7fc);
+  color: var(--raad-text-primary, #0f172a);
+}
+
+.raad-bar {
+  background-color: var(--raad-bg-bar, #0b1220);
+  border-color: var(--raad-border-soft, #1e3a5f);
+  color: var(--raad-text-primary, #f1f5f9);
+}
+html.light .raad-bar,
+.light .raad-bar {
+  background-color: var(--raad-bg-bar, #ffffff);
+  border-color: var(--raad-border-soft, #dbe7f7);
+  color: var(--raad-text-primary, #0f172a);
+}
+
+.raad-surface {
+  background-color: var(--raad-bg-surface, #0f1b33);
+  border-color: var(--raad-border-soft, #1e3a5f);
+  color: var(--raad-text-primary, #f1f5f9);
+}
+html.light .raad-surface,
+.light .raad-surface {
+  background-color: var(--raad-bg-surface, #ffffff);
+  border-color: var(--raad-border-soft, #dbe7f7);
+  color: var(--raad-text-primary, #0f172a);
+}
+
+.raad-surface-sub {
+  background-color: var(--raad-bg-sub, #0a1120);
+  border-color: var(--raad-border-soft, #1e3a5f);
+  color: var(--raad-text-primary, #f1f5f9);
+}
+html.light .raad-surface-sub,
+.light .raad-surface-sub {
+  background-color: var(--raad-bg-sub, #f1f5fb);
+  border-color: var(--raad-border-soft, #dbe7f7);
+  color: var(--raad-text-primary, #0f172a);
+}
+
+.raad-surface-hover:hover {
+  background-color: var(--raad-bg-hover, #142544);
+}
+html.light .raad-surface-hover:hover,
+.light .raad-surface-hover:hover {
+  background-color: var(--raad-bg-hover, #e8f0fe);
+}
+
+.raad-border-soft {
+  border-color: var(--raad-border-soft, #1e3a5f);
+}
+html.light .raad-border-soft,
+.light .raad-border-soft {
+  border-color: var(--raad-border-soft, #dbe7f7);
+}
+
+.raad-text-muted {
+  color: var(--raad-text-muted, #94a3b8);
+}
+html.light .raad-text-muted,
+.light .raad-text-muted {
+  color: var(--raad-text-muted, #475569);
+}
+
 .raad-theme-btn {
   background-color: var(--raad-theme-primary, #1d4ed8) !important;
-  border-color: var(--raad-theme-accent, #38bdf8) !important;
+  border-color: var(--raad-theme-border, rgba(56, 189, 248, 0.38)) !important;
   color: var(--raad-theme-contrast, #ffffff) !important;
 }
 .raad-theme-btn:hover {
@@ -89,12 +159,12 @@
 
 .raad-theme-chip-active {
   background-color: var(--raad-theme-soft-bg, rgba(29, 78, 216, 0.18)) !important;
-  border-color: var(--raad-theme-accent, #38bdf8) !important;
+  border-color: var(--raad-theme-border-hover, rgba(56, 189, 248, 0.65)) !important;
   color: var(--raad-theme-accent, #e0f2fe) !important;
 }
 html.light .raad-theme-chip-active,
 .light .raad-theme-chip-active {
-  background-color: var(--raad-theme-soft-bg-light, rgba(29, 78, 216, 0.1)) !important;
+  background-color: var(--raad-theme-soft-bg-light, rgba(29, 78, 216, 0.09)) !important;
   border-color: var(--raad-theme-primary, #1d4ed8) !important;
   color: var(--raad-theme-text-light, #1d4ed8) !important;
 }
@@ -108,14 +178,14 @@ html.light .raad-theme-accent-text,
 }
 
 .raad-theme-icon-tile {
-  background-color: var(--raad-theme-soft-bg, rgba(29, 78, 216, 0.18));
-  border-color: var(--raad-theme-border, rgba(56, 189, 248, 0.35));
+  background-color: var(--raad-theme-soft-bg, rgba(29, 78, 216, 0.16));
+  border-color: var(--raad-theme-border, rgba(56, 189, 248, 0.32));
   color: var(--raad-theme-accent, #38bdf8);
 }
 html.light .raad-theme-icon-tile,
 .light .raad-theme-icon-tile {
-  background-color: var(--raad-theme-soft-bg-light, rgba(29, 78, 216, 0.1));
-  border-color: var(--raad-theme-border, rgba(29, 78, 216, 0.3));
+  background-color: var(--raad-theme-soft-bg-light, rgba(29, 78, 216, 0.09));
+  border-color: var(--raad-theme-border, rgba(29, 78, 216, 0.25));
   color: var(--raad-theme-text-light, #1d4ed8);
 }
 
@@ -124,7 +194,7 @@ html.light .raad-theme-icon-tile,
 }
 
 .raad-theme-focus:focus-within {
-  border-color: var(--raad-theme-accent, #38bdf8) !important;
+  border-color: var(--raad-theme-border-hover, #38bdf8) !important;
 }
 html.light .raad-theme-focus:focus-within,
 .light .raad-theme-focus:focus-within {
@@ -132,7 +202,7 @@ html.light .raad-theme-focus:focus-within,
 }
 
 .raad-theme-border-hover:hover {
-  border-color: var(--raad-theme-border-hover, rgba(56, 189, 248, 0.65)) !important;
+  border-color: var(--raad-theme-border-hover, rgba(56, 189, 248, 0.62)) !important;
 }
 
 .raad-card-interactive:active {

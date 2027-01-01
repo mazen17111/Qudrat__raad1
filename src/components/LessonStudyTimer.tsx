@@ -375,12 +375,6 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
   const strokeDashoffset = circumference * (1 - progressRatio);
   const isLowTime = mode === 'countdown' && isRunning && secondsLeft > 0 && secondsLeft <= 60;
 
-  const ringColor = isCompleted
-    ? '#10b981'
-    : isLowTime
-    ? '#f59e0b'
-    : primaryColor;
-
   const hasStarted =
     mode === 'countdown'
       ? secondsLeft < totalCountdownSeconds && secondsLeft > 0
@@ -389,22 +383,18 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
   return (
     <div className="my-0">
       <div
-        className={`w-full rounded-xl border px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 transition-colors ${
-          isDarkMode
-            ? 'bg-slate-900/80 border-slate-800'
-            : 'bg-slate-50/90 border-slate-200/90'
-        }`}
+        className="raad-surface-sub raad-border-soft w-full rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 transition-colors"
       >
-        {/* Left / Start: Tiny Progress Ring + Live Time + Mode Switch */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
+        {/* Start: Progress Ring + Live Time + Mode Switch */}
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2">
             <div
               data-keep-circle="true"
-              className="relative w-6 h-6 shrink-0 flex items-center justify-center"
+              className="relative w-7 h-7 shrink-0 flex items-center justify-center"
               title="مؤقت المذاكرة"
             >
               <svg
-                className="w-6 h-6 -rotate-90"
+                className="w-7 h-7 -rotate-90"
                 viewBox="0 0 24 24"
                 aria-hidden="true"
               >
@@ -413,7 +403,7 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
                   cy="12"
                   r={radius}
                   fill="none"
-                  stroke={isDarkMode ? 'rgba(148, 163, 184, 0.2)' : 'rgba(15, 23, 42, 0.1)'}
+                  stroke={isDarkMode ? 'rgba(148, 163, 184, 0.22)' : 'rgba(15, 23, 42, 0.12)'}
                   strokeWidth="2.5"
                 />
                 <circle
@@ -421,7 +411,7 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
                   cy="12"
                   r={radius}
                   fill="none"
-                  stroke={ringColor}
+                  stroke={isCompleted ? '#10b981' : isLowTime ? '#f59e0b' : 'var(--raad-theme-accent, #38bdf8)'}
                   strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeDasharray={circumference}
@@ -432,84 +422,79 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
                 />
               </svg>
               <Timer
-                className="w-2.5 h-2.5 absolute"
-                style={{ color: isCompleted ? '#10b981' : primaryColor }}
+                className={`w-3 h-3 absolute ${isCompleted ? 'text-emerald-400' : 'raad-theme-accent-text'}`}
               />
             </div>
 
-            <span
-              dir="ltr"
-              className={`font-mono tabular-nums text-xs sm:text-sm font-black tracking-tight leading-none ${
-                isCompleted
-                  ? 'text-emerald-500'
-                  : isLowTime
-                  ? 'text-amber-500'
-                  : isDarkMode
-                  ? 'text-white'
-                  : 'text-slate-950'
-              }`}
-            >
-              {displayedTime}
-            </span>
-
-            {isCompleted && (
+            <div className="flex items-center gap-2">
               <span
-                role="status"
-                aria-live="polite"
-                className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-500 whitespace-nowrap"
+                dir="ltr"
+                className={`font-mono tabular-nums text-sm sm:text-[15px] font-bold tracking-tight leading-none ${
+                  isCompleted
+                    ? 'text-emerald-400'
+                    : isLowTime
+                    ? 'text-amber-400'
+                    : isDarkMode
+                    ? 'text-white'
+                    : 'text-slate-950'
+                }`}
               >
-                <CheckCircle2 className="w-3 h-3 shrink-0" />
-                <span>انتهى!</span>
+                {displayedTime}
               </span>
-            )}
+              {isCompleted && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>انتهى الوقت</span>
+                </span>
+              )}
+            </div>
           </div>
 
-          {/* Ultra-Compact Mode Toggle */}
+          {/* Mode Toggle */}
           <div
-            className={`inline-flex p-0.5 rounded-lg border ${
-              isDarkMode ? 'bg-slate-950/80 border-slate-800' : 'bg-white border-slate-200'
-            }`}
+            className="raad-surface raad-border-soft inline-flex p-0.5 rounded-lg border"
           >
             <button
               type="button"
               onClick={() => handleModeSwitch('countdown')}
               data-preserve-colors={mode === 'countdown' ? 'true' : undefined}
-              className={`h-5 px-2 rounded-md text-[10px] font-black transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+              className={`h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                 mode === 'countdown'
-                  ? 'text-white shadow-xs'
+                  ? 'raad-theme-btn border border-transparent'
                   : isDarkMode
-                  ? 'text-slate-400 hover:text-white'
+                  ? 'text-[#CBD5E1] hover:text-white'
                   : 'text-slate-600 hover:text-slate-950'
               }`}
-              style={mode === 'countdown' ? { backgroundColor: primaryColor } : undefined}
             >
-              <Timer className="w-2.5 h-2.5 shrink-0" />
-              <span>تحديد</span>
+              <Timer className="w-3 h-3 shrink-0" />
+              <span>تنازلي</span>
             </button>
             <button
               type="button"
               onClick={() => handleModeSwitch('stopwatch')}
               data-preserve-colors={mode === 'stopwatch' ? 'true' : undefined}
-              className={`h-5 px-2 rounded-md text-[10px] font-black transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+              className={`h-7 px-2.5 rounded-md text-[11px] font-bold transition-colors flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                 mode === 'stopwatch'
-                  ? 'text-white shadow-xs'
+                  ? 'raad-theme-btn border border-transparent'
                   : isDarkMode
-                  ? 'text-slate-400 hover:text-white'
+                  ? 'text-[#CBD5E1] hover:text-white'
                   : 'text-slate-600 hover:text-slate-950'
               }`}
-              style={mode === 'stopwatch' ? { backgroundColor: primaryColor } : undefined}
             >
-              <Clock className="w-2.5 h-2.5 shrink-0" />
+              <Clock className="w-3 h-3 shrink-0" />
               <span>تصاعدي</span>
             </button>
           </div>
         </div>
 
-        {/* Right / End: Inline Countdown Minutes + Action Controls */}
+        {/* End: Quick Presets + Custom Minutes + Action Controls */}
         <div className="flex items-center gap-1.5 flex-wrap">
           {mode === 'countdown' && (
-            <div className="flex items-center gap-1">
-              {/* Quick Presets (hidden on extra-small to stay ultra compact, visible sm+) */}
+            <div className="flex items-center gap-1.5">
               <div className="hidden md:flex items-center gap-1">
                 {PRESET_MINUTES.map((mins) => {
                   const isActivePreset = selectedMinutes === mins;
@@ -519,18 +504,11 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
                       type="button"
                       onClick={() => applyMinutes(mins)}
                       data-preserve-colors={isActivePreset ? 'true' : undefined}
-                      className={`h-6 px-1.5 rounded-md text-[10px] font-black border transition cursor-pointer tabular-nums whitespace-nowrap ${
+                      className={`h-7 px-2 rounded-md text-[11px] font-bold border transition-colors cursor-pointer tabular-nums whitespace-nowrap ${
                         isActivePreset
-                          ? 'text-white border-transparent'
-                          : isDarkMode
-                          ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:text-white'
-                          : 'bg-white border-slate-200 text-slate-700 hover:text-slate-950'
+                          ? 'raad-theme-chip-active'
+                          : 'raad-surface raad-border-soft raad-text-muted raad-theme-border-hover'
                       }`}
-                      style={
-                        isActivePreset
-                          ? { backgroundColor: primaryColor, borderColor: accentColor }
-                          : undefined
-                      }
                     >
                       {mins}د
                     </button>
@@ -538,20 +516,15 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
                 })}
               </div>
 
-              {/* Compact Stepper + Minute Input */}
-              <div className="flex items-center gap-0.5">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => applyMinutes(selectedMinutes - 1)}
                   disabled={selectedMinutes <= 1}
                   aria-label="إنقاص دقيقة"
-                  className={`w-6 h-6 rounded-md border flex items-center justify-center transition cursor-pointer disabled:opacity-40 ${
-                    isDarkMode
-                      ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                      : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
-                  }`}
+                  className="raad-surface raad-border-soft raad-theme-border-hover w-7 h-7 rounded-md border flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                 >
-                  <Minus className="w-2.5 h-2.5" />
+                  <Minus className="w-3 h-3" />
                 </button>
                 <input
                   type="text"
@@ -561,32 +534,18 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
                   onChange={(e) => handleCustomInputChange(e.target.value)}
                   onBlur={handleCustomInputBlur}
                   aria-label="عدد الدقائق المخصص"
-                  className={`w-9 h-6 text-center font-mono tabular-nums text-[11px] font-black rounded-md border outline-none transition ${
-                    isDarkMode
-                      ? 'bg-slate-950 border-slate-700 text-white focus:border-slate-500'
-                      : 'bg-white border-slate-300 text-slate-950 focus:border-slate-500'
-                  }`}
+                  className="raad-surface raad-border-soft raad-theme-focus w-10 h-7 text-center font-mono tabular-nums text-xs font-bold rounded-md border outline-none transition-colors"
                 />
                 <button
                   type="button"
                   onClick={() => applyMinutes(selectedMinutes + 1)}
                   disabled={selectedMinutes >= 180}
                   aria-label="زيادة دقيقة"
-                  className={`w-6 h-6 rounded-md border flex items-center justify-center transition cursor-pointer disabled:opacity-40 ${
-                    isDarkMode
-                      ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-                      : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
-                  }`}
+                  className="raad-surface raad-border-soft raad-theme-border-hover w-7 h-7 rounded-md border flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                 >
-                  <Plus className="w-2.5 h-2.5" />
+                  <Plus className="w-3 h-3" />
                 </button>
-                <span
-                  className={`text-[10px] font-bold px-0.5 ${
-                    isDarkMode ? 'text-slate-400' : 'text-slate-600'
-                  }`}
-                >
-                  د
-                </span>
+                <span className="raad-text-muted text-[11px] font-semibold px-0.5">د</span>
               </div>
             </div>
           )}
@@ -596,8 +555,7 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
             type="button"
             onClick={handleToggleRun}
             data-preserve-colors="true"
-            className="h-6 px-2.5 rounded-lg text-white font-black text-[11px] shadow-xs hover:brightness-110 active:scale-[0.98] transition flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-            style={{ backgroundColor: primaryColor }}
+            className="raad-theme-btn h-7 px-3 rounded-lg border font-bold text-[11px] transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
           >
             {isRunning ? (
               <>
@@ -624,13 +582,9 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
             onClick={handleReset}
             aria-label="إعادة ضبط المؤقت"
             title="إعادة ضبط المؤقت"
-            className={`w-6 h-6 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
-              isDarkMode
-                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-800'
-            }`}
+            className="raad-surface raad-border-soft raad-theme-border-hover w-7 h-7 rounded-lg border flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
-            <RotateCcw className="w-3 h-3" />
+            <RotateCcw className="w-3.5 h-3.5" />
           </button>
 
           {/* Sound Toggle */}
@@ -639,13 +593,9 @@ export const LessonStudyTimer: React.FC<LessonStudyTimerProps> = ({
             onClick={() => setSoundEnabled((prev) => !prev)}
             title={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
             aria-label={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
-            className={`w-6 h-6 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
-              isDarkMode
-                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
-                : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
-            }`}
+            className="raad-surface raad-border-soft raad-theme-border-hover w-7 h-7 rounded-lg border flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
-            {soundEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+            {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5 opacity-65" />}
           </button>
         </div>
       </div>

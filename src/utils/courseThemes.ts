@@ -258,6 +258,207 @@ export function getEffectiveCourseTheme(
   return COURSE_COLOR_THEMES[color] || defaultTheme;
 }
 
+function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  let h = 0;
+  let s = 0;
+  const l = (max + min) / 2;
+
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case rn:
+        h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+        break;
+      case gn:
+        h = ((bn - rn) / d + 2) / 6;
+        break;
+      default:
+        h = ((rn - gn) / d + 4) / 6;
+        break;
+    }
+  }
+  return { h: Math.round(h * 360), s: Math.round(s * 100), l: Math.round(l * 100) };
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hn = ((h % 360) + 360) % 360;
+  const sn = Math.max(0, Math.min(100, s)) / 100;
+  const ln = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * ln - 1)) * sn;
+  const x = c * (1 - Math.abs(((hn / 60) % 2) - 1));
+  const m = ln - c / 2;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hn < 60) {
+    r1 = c; g1 = x; b1 = 0;
+  } else if (hn < 120) {
+    r1 = x; g1 = c; b1 = 0;
+  } else if (hn < 180) {
+    r1 = 0; g1 = c; b1 = x;
+  } else if (hn < 240) {
+    r1 = 0; g1 = x; b1 = c;
+  } else if (hn < 300) {
+    r1 = x; g1 = 0; b1 = c;
+  } else {
+    r1 = c; g1 = 0; b1 = x;
+  }
+  return rgbToHexStr((r1 + m) * 255, (g1 + m) * 255, (b1 + m) * 255);
+}
+
+export interface HarmoniousThemeTokens {
+  primary: string;
+  secondary: string;
+  accent: string;
+  textLight: string;
+  contrast: '#ffffff' | '#0f172a';
+  cssVars: Record<string, string>;
+}
+
+/**
+ * Generates a calm, harmonious, WCAG-aware palette (deep canvas, lifted card surface,
+ * subtle hairline border, refined primary button, legible accent text) from any chosen theme color.
+ */
+export function generateHarmoniousThemePalette(
+  color: CourseThemeColor | undefined,
+  defaultTheme: ThemeConfig,
+  customHex?: string,
+  isDarkMode = true
+): HarmoniousThemeTokens {
+  const isDefault = !color || color === 'default';
+  const isBlack = color === 'black';
+
+  if (isDefault) {
+    const primary = '#1d4ed8';
+    const secondary = '#1e40af';
+    const accent = '#38bdf8';
+    const textLight = '#1d4ed8';
+    return {
+      primary,
+      secondary,
+      accent,
+      textLight,
+      contrast: '#ffffff',
+      cssVars: {
+        '--raad-bg-canvas': isDarkMode ? '#070b14' : '#f4f7fc',
+        '--raad-bg-bar': isDarkMode ? '#0b1220' : '#ffffff',
+        '--raad-bg-surface': isDarkMode ? '#0f1b33' : '#ffffff',
+        '--raad-bg-sub': isDarkMode ? '#0a1120' : '#f1f5fb',
+        '--raad-bg-hover': isDarkMode ? '#142544' : '#e8f0fe',
+        '--raad-border-soft': isDarkMode ? '#1e3a5f' : '#dbe7f7',
+        '--raad-text-primary': isDarkMode ? '#f1f5f9' : '#0f172a',
+        '--raad-text-muted': isDarkMode ? '#94a3b8' : '#475569',
+        '--raad-theme-primary': primary,
+        '--raad-theme-secondary': secondary,
+        '--raad-theme-accent': isDarkMode ? accent : textLight,
+        '--raad-theme-text-light': textLight,
+        '--raad-theme-contrast': '#ffffff',
+        '--raad-theme-soft-bg': 'rgba(29, 78, 216, 0.16)',
+        '--raad-theme-soft-bg-light': 'rgba(29, 78, 216, 0.09)',
+        '--raad-theme-border': isDarkMode ? 'rgba(56, 189, 248, 0.34)' : 'rgba(29, 78, 216, 0.28)',
+        '--raad-theme-border-hover': isDarkMode ? 'rgba(56, 189, 248, 0.62)' : 'rgba(29, 78, 216, 0.55)',
+        '--raad-theme-glow': 'rgba(29, 78, 216, 0.22)',
+        '--raad-theme-glow-soft': 'rgba(56, 189, 248, 0.12)',
+      },
+    };
+  }
+
+  if (isBlack) {
+    const primary = '#334155';
+    const secondary = '#475569';
+    const accent = '#e2e8f0';
+    return {
+      primary,
+      secondary,
+      accent,
+      textLight: '#0f172a',
+      contrast: '#ffffff',
+      cssVars: {
+        '--raad-bg-canvas': '#181b21',
+        '--raad-bg-bar': '#1f232b',
+        '--raad-bg-surface': '#232730',
+        '--raad-bg-sub': '#1c2027',
+        '--raad-bg-hover': '#2b303b',
+        '--raad-border-soft': 'rgba(255, 255, 255, 0.12)',
+        '--raad-text-primary': '#f1f5f9',
+        '--raad-text-muted': '#9ca3af',
+        '--raad-theme-primary': primary,
+        '--raad-theme-secondary': secondary,
+        '--raad-theme-accent': accent,
+        '--raad-theme-text-light': '#0f172a',
+        '--raad-theme-contrast': '#ffffff',
+        '--raad-theme-soft-bg': 'rgba(148, 163, 184, 0.16)',
+        '--raad-theme-soft-bg-light': 'rgba(15, 23, 42, 0.08)',
+        '--raad-theme-border': 'rgba(255, 255, 255, 0.22)',
+        '--raad-theme-border-hover': 'rgba(255, 255, 255, 0.42)',
+        '--raad-theme-glow': 'rgba(0, 0, 0, 0.3)',
+        '--raad-theme-glow-soft': 'rgba(255, 255, 255, 0.06)',
+      },
+    };
+  }
+
+  const effective = getEffectiveCourseTheme(color, defaultTheme, customHex);
+  const seedHex = normalizeThemeHex(effective.primary, '#2563eb');
+  const { r: sr, g: sg, b: sb } = themeHexToRgb(seedHex);
+  const { h, s: rawS } = rgbToHsl(sr, sg, sb);
+  // Restrain saturation so even vivid user choices produce refined, comfortable UI tones
+  const hueSat = Math.max(18, Math.min(72, rawS));
+  const surfaceSat = Math.max(10, Math.min(34, Math.round(rawS * 0.42)));
+  const borderSat = Math.max(14, Math.min(38, Math.round(rawS * 0.48)));
+
+  // Calibrated primary button tone: rich and readable, never neon or garish
+  const primary = hslToHex(h, Math.max(36, Math.min(70, hueSat)), isDarkMode ? 44 : 42);
+  const secondary = hslToHex(h, Math.max(36, Math.min(72, hueSat)), isDarkMode ? 36 : 34);
+  const accent = hslToHex(h, Math.max(42, Math.min(76, hueSat)), 72);
+  const textLight = hslToHex(h, Math.max(44, Math.min(72, hueSat)), 34);
+  const contrast = getThemeContrastTextColor(primary);
+
+  const bgCanvas = isDarkMode ? hslToHex(h, surfaceSat, 6) : hslToHex(h, Math.min(35, surfaceSat), 97);
+  const bgBar = isDarkMode ? hslToHex(h, surfaceSat, 9) : '#ffffff';
+  const bgSurface = isDarkMode ? hslToHex(h, surfaceSat, 12) : '#ffffff';
+  const bgSub = isDarkMode ? hslToHex(h, surfaceSat, 8) : hslToHex(h, Math.min(30, surfaceSat), 94);
+  const bgHover = isDarkMode ? hslToHex(h, Math.min(38, surfaceSat + 4), 16) : hslToHex(h, Math.min(40, surfaceSat + 6), 92);
+  const borderSoft = isDarkMode ? hslToHex(h, borderSat, 23) : hslToHex(h, Math.min(35, borderSat), 86);
+
+  const { r, g, b } = themeHexToRgb(primary);
+  const { r: ar, g: ag, b: ab } = themeHexToRgb(accent);
+
+  return {
+    primary,
+    secondary,
+    accent,
+    textLight,
+    contrast,
+    cssVars: {
+      '--raad-bg-canvas': bgCanvas,
+      '--raad-bg-bar': bgBar,
+      '--raad-bg-surface': bgSurface,
+      '--raad-bg-sub': bgSub,
+      '--raad-bg-hover': bgHover,
+      '--raad-border-soft': borderSoft,
+      '--raad-text-primary': isDarkMode ? '#f1f5f9' : '#0f172a',
+      '--raad-text-muted': isDarkMode ? '#9ca8ba' : '#475569',
+      '--raad-theme-primary': primary,
+      '--raad-theme-secondary': secondary,
+      '--raad-theme-accent': isDarkMode ? accent : textLight,
+      '--raad-theme-text-light': textLight,
+      '--raad-theme-contrast': contrast,
+      '--raad-theme-soft-bg': `rgba(${r}, ${g}, ${b}, 0.16)`,
+      '--raad-theme-soft-bg-light': `rgba(${r}, ${g}, ${b}, 0.09)`,
+      '--raad-theme-border': isDarkMode ? `rgba(${ar}, ${ag}, ${ab}, 0.3)` : `rgba(${r}, ${g}, ${b}, 0.25)`,
+      '--raad-theme-border-hover': isDarkMode ? `rgba(${ar}, ${ag}, ${ab}, 0.58)` : `rgba(${r}, ${g}, ${b}, 0.52)`,
+      '--raad-theme-glow': `rgba(${r}, ${g}, ${b}, 0.2)`,
+      '--raad-theme-glow-soft': `rgba(${ar}, ${ag}, ${ab}, 0.11)`,
+    },
+  };
+}
+
 export function getEnterPlatformButtonClass(color: CourseThemeColor | undefined): string {
   switch (color) {
     case 'red':
