@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 
 export type CoursesListView = 'paid' | 'available' | 'steps' | 'contact';
 export type CourseViewTab = 'videos' | 'exams' | 'files';
-export type FeatureSubView = 'main' | 'diagnostic' | 'challenge' | 'raad_quizzes' | 'question_search' | 'raad_ai';
+export type FeatureSubView = 'main' | 'diagnostic' | 'challenge' | 'raad_quizzes' | 'question_search' | 'raad_ai' | 'ra3d_forms';
 export type AdminViewTab =
   | 'courses'
   | 'students'
@@ -111,6 +111,7 @@ export function getFeaturesRoutePath(view: FeatureSubView | 'results' = 'main'):
   if (view === 'raad_quizzes') return '/features/raad-quizzes';
   if (view === 'question_search') return '/features/question-search';
   if (view === 'raad_ai') return '/features/raad-ai';
+  if (view === 'ra3d_forms') return '/features/ra3d-forms';
   if (view === 'results') return '/results';
   return '/features';
 }
@@ -174,6 +175,9 @@ export function parseRoute(rawPathname?: string): AppRoute {
   }
   if (pathname === '/features/raad-ai') {
     return { kind: 'features', featureView: 'raad_ai', pathname: '/features/raad-ai' };
+  }
+  if (pathname === '/features/ra3d-forms') {
+    return { kind: 'features', featureView: 'ra3d_forms', pathname: '/features/ra3d-forms' };
   }
   if (pathname === '/results') {
     return { kind: 'results', pathname: '/results' };

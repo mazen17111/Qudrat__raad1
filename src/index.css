@@ -1114,3 +1114,227 @@ html.light [data-tg-quiz-shell="true"] [data-tg-text="amber"] {
   color: #fbbf24 !important;
 }
 
+/* ========================================================
+   Ra3d Forms - Classic Google-like Layout with Gold Brand Theme
+   ======================================================== */
+.ra3d-forms-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  overflow-y: auto;
+  background: #f1f3f4;
+  color: #202124;
+  direction: rtl;
+  padding: 24px 16px 64px;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* إخفاء أي قلم عائم أو أزرار جانبية داخل وضع الاختبار */
+.ra3d-forms-fullscreen .floating-edit-btn,
+.ra3d-forms-fullscreen [data-edit-pencil="true"],
+.ra3d-forms-fullscreen .ra3d-raad-ai-fab,
+body.ra3d-forms-active .ra3d-raad-ai-fab,
+body.ra3d-forms-active .floating-edit-btn,
+body.ra3d-forms-active [data-edit-pencil="true"] {
+  display: none !important;
+}
+
+.ra3d-forms-container {
+  max-width: 820px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ra3d-forms-card {
+  position: relative;
+  background: #ffffff;
+  border: 1px solid #dadce0;
+  border-radius: 10px;
+  padding: 24px 28px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
+@media (max-width: 640px) {
+  .ra3d-forms-card {
+    padding: 18px 16px;
+  }
+}
+
+.ra3d-forms-header-card {
+  overflow: hidden;
+  padding-top: 30px;
+  content-visibility: visible;
+}
+
+/* الشريط الذهبي بدل الأزرق */
+.ra3d-forms-gold-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 10px;
+  background: linear-gradient(90deg, #b8860b, #d4af37, #f0d27a);
+}
+
+.ra3d-forms-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eceff1;
+}
+
+.ra3d-forms-brand-logo {
+  height: 40px;
+  width: auto;
+  object-fit: contain;
+}
+
+.ra3d-forms-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: #1f2937;
+  line-height: 1.35;
+}
+
+@media (max-width: 640px) {
+  .ra3d-forms-title {
+    font-size: 22px;
+  }
+}
+
+/* صورة السؤال أولاً ثم الاختيارات تحتها */
+.ra3d-question-image-wrap {
+  width: 100%;
+  margin: 12px 0 18px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  background: #fafafa;
+}
+
+.ra3d-question-image-wrap img {
+  display: block;
+  width: 100%;
+  max-height: 460px;
+  object-fit: contain;
+}
+
+.ra3d-options-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ra3d-option-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid #dadce0;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #202124;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+  text-align: right;
+  width: 100%;
+}
+
+.ra3d-option-row:hover:not(:disabled) {
+  border-color: #c59b27;
+  background: #fffdf5;
+}
+
+.ra3d-option-row.is-selected {
+  border-color: #c59b27;
+  background: #fdf8e7;
+}
+
+.ra3d-option-row.is-correct {
+  border-color: #16a34a;
+  background: #dcfce7;
+}
+
+.ra3d-option-row.is-wrong {
+  border-color: #dc2626;
+  background: #fee2e2;
+}
+
+.ra3d-gold-btn {
+  background: linear-gradient(135deg, #c59b27, #a67c14);
+  color: #ffffff !important;
+  border: none;
+  border-radius: 6px;
+  padding: 10px 24px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.ra3d-gold-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.ra3d-gold-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.ra3d-gold-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ra3d-input-underline {
+  width: 100%;
+  max-width: 420px;
+  background: transparent;
+  border: none;
+  border-bottom: 1.5px solid #dadce0;
+  padding: 8px 2px;
+  font-size: 15px;
+  color: #202124;
+  outline: none;
+  transition: border-color 0.18s ease;
+}
+
+.ra3d-input-underline:focus {
+  border-bottom-color: #c59b27;
+  border-bottom-width: 2px;
+}
+
+/* Protect explicit text colors inside Ra3d Forms against global html.light overrides */
+html.light [data-ra3d-forms="true"] .ra3d-gold-btn,
+html.light [data-ra3d-forms="true"] .ra3d-gold-btn span,
+html.light [data-ra3d-forms="true"] [data-ra3d-text="white"] {
+  color: #ffffff !important;
+}
+
+html.light [data-ra3d-forms="true"] [data-ra3d-text="muted"] {
+  color: #5f6368 !important;
+}
+
+html.light [data-ra3d-forms="true"] [data-ra3d-text="gold"] {
+  color: #9a7418 !important;
+}
+
+html.light [data-ra3d-forms="true"] [data-ra3d-text="danger"] {
+  color: #d93025 !important;
+}
+
+html.light [data-ra3d-forms="true"] [data-ra3d-text="success"] {
+  color: #15803d !important;
+}
+
+html.light [data-ra3d-forms="true"] [data-ra3d-text="ink"] {
+  color: #202124 !important;
+}
+
+

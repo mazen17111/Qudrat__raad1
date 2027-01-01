@@ -23,12 +23,14 @@ import {
   Flame,
   ChevronLeft,
   ClipboardCheck,
-  Search
+  Search,
+  FileText
 } from 'lucide-react';
 import { MyResultsQiyasModal } from './MyResultsQiyasModal';
 import { RaadTelegramQuiz } from './RaadTelegramQuiz';
 import { QuestionSearchView } from './QuestionSearchView';
 import { RaadAiView } from './RaadAiView';
+import { Ra3dFormsView } from './Ra3dFormsView';
 import { useDialect } from '../utils/dialect';
 import {
   ExamQuestionImage,
@@ -95,7 +97,7 @@ interface FeaturesModalProps {
     targetPercentage?: number;
   }) => void;
   onSelectExam?: (exam: ContentItem) => void;
-  initialView?: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai';
+  initialView?: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai' | 'ra3d_forms';
 }
 
 export const FeaturesModal: React.FC<FeaturesModalProps> = ({
@@ -120,13 +122,13 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
   const { t } = useDialect();
   const route = useAppRoute();
   // Navigation inside the features modal synced with URL (/features, /features/diagnostic, /features/challenge, /features/raad-quizzes, /features/question-search, /features/raad-ai, /results)
-  const activeView: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai' =
+  const activeView: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai' | 'ra3d_forms' =
     route.kind === 'results'
       ? 'results'
       : route.kind === 'features'
       ? route.featureView
       : initialView || 'main';
-  const setActiveView = (view: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai') => {
+  const setActiveView = (view: 'main' | 'diagnostic' | 'challenge' | 'results' | 'raad_quizzes' | 'question_search' | 'raad_ai' | 'ra3d_forms') => {
     navigateTo(getFeaturesRoutePath(view));
   };
 
@@ -1524,6 +1526,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 ? 'bg-sky-500/12 border-sky-500/30 text-sky-400'
                 : activeView === 'question_search'
                 ? 'bg-amber-500/12 border-amber-500/30 text-amber-400'
+                : activeView === 'ra3d_forms'
+                ? 'bg-amber-500/12 border-amber-500/35 text-amber-400'
                 : activeView === 'raad_ai'
                 ? 'raad-theme-icon-tile'
                 : 'raad-theme-icon-tile'
@@ -1537,6 +1541,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               <Zap className="w-5 h-5" />
             ) : activeView === 'question_search' ? (
               <Search className="w-5 h-5" />
+            ) : activeView === 'ra3d_forms' ? (
+              <FileText className="w-5 h-5" />
             ) : activeView === 'raad_ai' ? (
               <Bot className="w-5 h-5" />
             ) : (
@@ -1553,6 +1559,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 ? 'كويزات رعد السريعة'
                 : activeView === 'question_search'
                 ? 'البحث عن الأسئلة'
+                : activeView === 'ra3d_forms'
+                ? 'رعد فورمز — Ra3d Forms'
                 : activeView === 'raad_ai'
                 ? 'رعد AI — المساعد الذكي'
                 : 'تحدي الأصدقاء المباشر'}
@@ -1566,6 +1574,8 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 ? 'تدريب سؤالاً بسؤال مع مؤقت 20 ثانية لكل سؤال'
                 : activeView === 'question_search'
                 ? 'ابحث محلياً في جميع أسئلة وصور المنصة بالكتابة أو عبر رفع صورة السؤال'
+                : activeView === 'ra3d_forms'
+                ? 'اختر قسماً لفتح اختبار بنمط النماذج الكلاسيكية والهوية الذهبية بملء الشاشة'
                 : activeView === 'raad_ai'
                 ? 'اشرح المسائل نصاً وصورة، وأنشئ اختبارات وجداول مذاكرة مخصصة'
                 : 'أنشئ غرفة تحدي خاصة أو انضم بكود لمنافسة أصدقائك مباشرة'}
@@ -1617,7 +1627,7 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 </p>
               </div>
               <div className={`text-xs font-semibold tabular-nums whitespace-nowrap ${mutedText}`}>
-                <span>6 أدوات</span>
+                <span>7 أدوات</span>
                 <span aria-hidden="true" className="mx-2 opacity-50">·</span>
                 <span>{allPlatformExams.length} اختبار متاح</span>
                 <span aria-hidden="true" className="mx-2 opacity-50">·</span>
@@ -1625,9 +1635,22 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
               </div>
             </div>
 
-            {/* 6-Card Modern Balanced Grid */}
+            {/* 7-Card Modern Balanced Grid */}
             <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
               {[
+                {
+                  id: 'ra3d_forms',
+                  kicker: 'نماذج ذهبية',
+                  title: 'رعد فورمز',
+                  desc: 'اختبارات بأسلوب النماذج الكلاسيكية بالهوية الذهبية',
+                  cta: 'فتح رعد فورمز',
+                  icon: FileText,
+                  iconClass: isDarkMode
+                    ? 'bg-amber-500/15 border-amber-400/35 text-amber-300'
+                    : 'bg-amber-50 border-amber-300 text-amber-700',
+                  kickerClass: isDarkMode ? 'text-amber-300' : 'text-amber-700',
+                  onClick: () => setActiveView('ra3d_forms'),
+                },
                 {
                   id: 'raad_ai',
                   kicker: 'الذكاء الاصطناعي',
@@ -3481,6 +3504,18 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
             resources={allPlatformResources || resources}
             contentItems={allPlatformContentItems || contentItems}
             onSelectExam={onSelectExam}
+          />
+        )}
+
+        {/* ================= 7. SUB-VIEW: رعد فورمز (Ra3d Forms) ================= */}
+        {activeView === 'ra3d_forms' && (
+          <Ra3dFormsView
+            currentUser={currentUser}
+            isDarkMode={isDarkMode}
+            logoUrl={systemSettings?.logoUrl}
+            sections={allPlatformSections || sections}
+            resources={allPlatformResources || resources}
+            contentItems={allPlatformContentItems || contentItems}
           />
         )}
       </main>

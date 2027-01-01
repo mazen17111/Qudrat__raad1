@@ -71,7 +71,7 @@ export const RaadAiFloatingWidget: React.FC<RaadAiFloatingWidgetProps> = ({
           onClick={() => setIsOpen(true)}
           aria-label="فتح مساعد رعد AI الذكي"
           title="رعد AI — المساعد الذكي"
-          className={`fixed bottom-4 left-4 sm:bottom-5 sm:left-5 z-[60] w-14 h-14 rounded-full border-2 shadow-xl flex items-center justify-center transition-colors cursor-pointer ${
+          className={`ra3d-raad-ai-fab fixed bottom-4 left-4 sm:bottom-5 sm:left-5 z-[60] w-14 h-14 rounded-full border-2 shadow-xl flex items-center justify-center transition-colors cursor-pointer ${
             isDarkMode
               ? 'bg-[#0F1B33] border-[#38BDF8]/70 text-[#38BDF8] hover:bg-[#1D4ED8] hover:border-[#BAE6FD] hover:text-white'
               : 'bg-[#1D4ED8] border-[#38BDF8]/80 text-white hover:bg-[#1E40AF]'

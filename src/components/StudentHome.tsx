@@ -4133,7 +4133,8 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             viewingFile ||
             fileForOpenChoice ||
             activeExam ||
-            examToStart
+            examToStart ||
+            (route.kind === 'features' && route.featureView === 'ra3d_forms')
         )}
       />
     </div>
