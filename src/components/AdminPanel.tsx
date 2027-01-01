@@ -1279,11 +1279,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               lastError = (writeRes as any).error;
               queuePendingUserPatch({ userId: studentId, fields: cleanFirestorePatch });
             }
+          } else {
+            queuePendingUserPatch({ userId: studentId, fields: cleanFirestorePatch });
           }
         } catch (err: any) {
           lastError = err?.message || 'Firestore write failed';
+          queuePendingUserPatch({ userId: studentId, fields: cleanFirestorePatch });
         }
       }
+    } else {
+      queuePendingUserPatch({ userId: studentId, fields: cleanFirestorePatch });
     }
     return { synced, error: lastError, student: updatedStudentRef };
   };
@@ -2822,7 +2827,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       notifySave(`تم إلغاء الاشتراك وفتح المنصة للطالب "${targetName}" بشكل مفتوح دائم ⚡`);
       await persistStudentPatch(targetId, patch, { ...patch, subscriptionEndDate: null });
     } else {
-      const days = Number(daysAmount);
+      const days = Math.max(1, Math.round(Number(daysAmount) || 30));
       const startDate = new Date().toISOString();
       const endDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
       const patch: Partial<StudentUser> = {
@@ -2835,8 +2840,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         isCounterPaused: false,
         pausedRemainingDays: 0,
       };
-      notifySave(`تم تحديد ${days} يوماً للاشتراك للطالب "${targetName}" بنجاح!`);
-      await persistStudentPatch(targetId, patch);
+      const writeResult = await persistStudentPatch(targetId, patch, { ...patch, pausedAt: null });
+      if (writeResult.synced) {
+        notifySave(`تم حفظ مدة الاشتراك (${days} يوم) للطالب "${targetName}" وتثبيتها في قاعدة البيانات بنجاح.`);
+      } else {
+        notifySave(
+          `تم تحديث مدة الاشتراك (${days} يوم) للطالب "${targetName}" محلياً وجارٍ مزامنتها مع قاعدة البيانات تلقائياً.`
+        );
+      }
     }
   };
 

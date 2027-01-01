@@ -34,6 +34,7 @@ import { NotificationsBellButton } from './NotificationsBellButton';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentAvatar } from './StudentAvatar';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
+import { SubscriptionDaysCard } from './SubscriptionDaysCard';
 import {
   COURSE_COLOR_OPTIONS,
   getEffectiveCourseTheme,
@@ -244,45 +245,48 @@ const MemoEnrolledCourseCard = React.memo<{
             backgroundColor: bgSurface.menuBg,
             borderColor: bgSurface.menuBorder,
             color: bgSurface.textPrimary,
-            backdropFilter: 'blur(14px)',
           }
         : undefined
     }
-    className={`raad-card-interactive rounded-2xl p-4 sm:p-5 border flex flex-col justify-between gap-4 transition-all ${
+    className={`raad-card-interactive group rounded-3xl p-5 sm:p-6 border flex flex-col justify-between gap-5 transition-colors ${
       bgSurface
         ? ''
         : isDarkMode
-        ? 'bg-[#0f1623] border-slate-800 hover:border-emerald-500/60'
+        ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] hover:border-emerald-400/60'
         : 'bg-white border-slate-200 hover:border-emerald-500/70 shadow-sm'
     }`}
   >
-    <div className="w-full aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-800/80 shrink-0 relative group">
-      <CourseCoverImage
-        courseId={course.id}
-        imageUrl={course.imageUrl}
-        imageVersion={course.imageVersion}
-        priority
-        title={course.title}
-        variant="enrolled"
-      />
-      <span
-        data-preserve-colors="true"
-        className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-emerald-950/90 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold flex items-center gap-1"
-      >
-        <CheckCircle2 className="w-3.5 h-3.5" />
-        <span>مفعل</span>
-      </span>
-    </div>
+    <div className="space-y-4">
+      <div className={`w-full aspect-video rounded-2xl overflow-hidden border shrink-0 relative ${
+        isDarkMode ? 'bg-[#070B14] border-[#1E3A5F]/80' : 'bg-slate-100 border-slate-200'
+      }`}>
+        <CourseCoverImage
+          courseId={course.id}
+          imageUrl={course.imageUrl}
+          imageVersion={course.imageVersion}
+          priority
+          title={course.title}
+          variant="enrolled"
+        />
+        <span
+          data-preserve-colors="true"
+          className="absolute top-3.5 right-3.5 px-3 py-1 rounded-full bg-emerald-950/90 text-emerald-300 border border-emerald-400/40 text-[11px] font-bold flex items-center gap-1.5"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>مفعّل</span>
+        </span>
+      </div>
 
-    <div className="space-y-1.5 min-w-0 flex-1">
-      <h4 className={`text-base sm:text-lg font-bold line-clamp-1 ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-        {course.title}
-      </h4>
-      {course.description && (
-        <p className={`text-xs sm:text-sm line-clamp-2 leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-          {course.description}
-        </p>
-      )}
+      <div className="space-y-2 min-w-0">
+        <h4 className={`text-lg sm:text-[19px] font-extrabold tracking-tight line-clamp-1 ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+          {course.title}
+        </h4>
+        {course.description && (
+          <p className={`text-xs sm:text-[13px] line-clamp-2 leading-relaxed ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+            {course.description}
+          </p>
+        )}
+      </div>
     </div>
 
     <button
@@ -290,7 +294,7 @@ const MemoEnrolledCourseCard = React.memo<{
       onClick={() => onSelectCourse(course)}
       data-preserve-colors="true"
       style={enterBtnStyle}
-      className={`w-full py-3 px-4 rounded-xl font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer ${enterBtnClass}`}
+      className={`w-full min-h-[46px] px-5 rounded-2xl font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer ${enterBtnClass}`}
     >
       <BrandLogo customLogoUrl={logoUrl} size="xs" primaryColor={primaryColor} />
       <span>{enterCourseLabel}</span>
@@ -340,79 +344,80 @@ const MemoAvailableCourseCard = React.memo<{
             backgroundColor: bgSurface.menuBg,
             borderColor: bgSurface.menuBorder,
             color: bgSurface.textPrimary,
-            backdropFilter: 'blur(14px)',
           }
         : undefined
     }
-    className={`raad-card-interactive rounded-2xl p-4 sm:p-5 border flex flex-col justify-between gap-4 transition-all ${
+    className={`raad-card-interactive group rounded-3xl p-5 sm:p-6 border flex flex-col justify-between gap-5 transition-colors cursor-pointer ${
       bgSurface
         ? ''
         : isEnrolled
         ? isDarkMode
-          ? 'bg-[#0f1623] border-emerald-500/45 hover:border-emerald-400'
-          : 'bg-white border-emerald-500/50 hover:border-emerald-600 shadow-sm'
+          ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-emerald-500/45 hover:border-emerald-400/75'
+          : 'bg-white border-emerald-400/60 hover:border-emerald-600 shadow-sm'
         : course.isLocked
         ? isDarkMode
-          ? 'bg-[#0f1623] border-slate-800 hover:border-amber-500/50'
+          ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] hover:border-amber-400/55'
           : 'bg-white border-slate-200 hover:border-amber-400 shadow-sm'
         : isDarkMode
-        ? 'bg-[#0f1623] border-slate-800 hover:border-blue-500/50'
-        : 'bg-white border-slate-200 hover:border-blue-400 shadow-sm'
+        ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] hover:border-[#38BDF8]/65'
+        : 'bg-white border-slate-200 hover:border-blue-500 shadow-sm'
     }`}
   >
-    <div className="w-full aspect-video rounded-xl overflow-hidden bg-slate-900 border border-slate-800/80 shrink-0 relative group">
-      <CourseCoverImage
-        courseId={course.id}
-        imageUrl={course.imageUrl}
-        imageVersion={course.imageVersion}
-        priority={idx < 3}
-        title={course.title}
-        variant="available"
-      />
+    <div className="space-y-4">
+      <div className={`w-full aspect-video rounded-2xl overflow-hidden border shrink-0 relative ${
+        isDarkMode ? 'bg-[#070B14] border-[#1E3A5F]/80' : 'bg-slate-100 border-slate-200'
+      }`}>
+        <CourseCoverImage
+          courseId={course.id}
+          imageUrl={course.imageUrl}
+          imageVersion={course.imageVersion}
+          priority={idx < 3}
+          title={course.title}
+          variant="available"
+        />
 
-      <div
-        data-preserve-colors="true"
-        className={`absolute top-3 right-3 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border ${
-          course.isLocked
-            ? 'bg-amber-950/90 text-amber-300 border-amber-500/40'
-            : 'bg-emerald-950/90 text-emerald-300 border-emerald-500/40'
-        }`}
-      >
-        {course.isLocked ? (
-          <>
-            <Lock className="w-3.5 h-3.5" />
-            <span>{course.price || 'مدفوع'}</span>
-          </>
-        ) : (
-          <>
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>مجاني</span>
-          </>
-        )}
-      </div>
-
-      {isEnrolled && (
         <span
           data-preserve-colors="true"
-          className="absolute bottom-3 right-3 px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-bold"
+          className={`absolute top-3.5 right-3.5 px-3 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 border ${
+            isEnrolled
+              ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/40'
+              : course.isLocked
+              ? 'bg-amber-950/90 text-amber-300 border-amber-400/40'
+              : 'bg-sky-950/90 text-sky-300 border-sky-400/40'
+          }`}
         >
-          مفعل ✓
+          {isEnrolled ? (
+            <>
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>مفعّل</span>
+            </>
+          ) : course.isLocked ? (
+            <>
+              <Lock className="w-3.5 h-3.5" />
+              <span>{course.price ? `مقفل · ${course.price}` : 'مقفل'}</span>
+            </>
+          ) : (
+            <>
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>مجاني</span>
+            </>
+          )}
         </span>
-      )}
-    </div>
+      </div>
 
-    <div className="space-y-1.5 min-w-0 flex-1">
-      <span className="text-[11px] font-bold text-blue-400 block tabular-nums">
-        {courseCardTag} #{String(idx + 1).padStart(2, '0')}
-      </span>
-      <h4 className={`text-base sm:text-lg font-bold line-clamp-1 ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-        {course.title}
-      </h4>
-      {course.description && (
-        <p className={`text-xs sm:text-sm line-clamp-2 leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-          {course.description}
-        </p>
-      )}
+      <div className="space-y-2 min-w-0">
+        <div className={`text-[11px] font-bold tabular-nums ${isDarkMode ? 'text-[#38BDF8]' : 'text-blue-600'}`}>
+          {courseCardTag} {String(idx + 1).padStart(2, '0')}
+        </div>
+        <h4 className={`text-lg sm:text-[19px] font-extrabold tracking-tight line-clamp-1 ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+          {course.title}
+        </h4>
+        {course.description && (
+          <p className={`text-xs sm:text-[13px] line-clamp-2 leading-relaxed ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+            {course.description}
+          </p>
+        )}
+      </div>
     </div>
 
     <button
@@ -423,12 +428,12 @@ const MemoAvailableCourseCard = React.memo<{
       }}
       data-preserve-colors="true"
       style={isEnrolled ? enterBtnStyle : undefined}
-      className={`w-full py-3 px-4 rounded-xl text-white font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer ${
+      className={`w-full min-h-[46px] px-5 rounded-2xl text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer ${
         isEnrolled
           ? enterBtnClass
           : course.isLocked
-          ? 'bg-amber-600 hover:bg-amber-500 shadow-sm shadow-amber-600/20'
-          : 'bg-blue-600 hover:bg-blue-500 shadow-sm shadow-blue-600/20'
+          ? 'bg-amber-600 hover:bg-amber-500'
+          : 'bg-[#1D4ED8] hover:bg-blue-600'
       }`}
     >
       {isEnrolled ? (
@@ -1165,6 +1170,11 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
             </div>
           </div>
 
+          {/* Prominent Subscription Days Card inside Student Profile Area */}
+          <div className="px-4 sm:px-6 pb-4 sm:pb-5">
+            <SubscriptionDaysCard user={currentUser} isDarkMode={isDarkMode} variant="banner" />
+          </div>
+
           {/* Expandable Full Appearance & Profile Studio */}
           {isCustomizerOpen && (
             <div
@@ -1769,7 +1779,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                       {paidCourses.map((course) => (
                         <MemoEnrolledCourseCard
                           key={course.id}
@@ -1842,7 +1852,7 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       <p className="text-xs">سيقوم المشرف بإضافة وتحديث الدورات التعليمية قريباً.</p>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
                       {sortedCourses.map((course, idx) => (
                         <MemoAvailableCourseCard
                           key={course.id}

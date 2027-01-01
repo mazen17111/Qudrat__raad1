@@ -15,6 +15,7 @@ import {
 import { useDialect } from '../utils/dialect';
 import { PortalBackgroundTheme, getBackgroundSurfacePalette } from '../utils/backgroundTheme';
 import { StudentAvatar } from './StudentAvatar';
+import { SubscriptionDaysCard } from './SubscriptionDaysCard';
 
 interface StudentProfileDropdownProps {
   currentUser: StudentUser;
@@ -228,6 +229,11 @@ export const StudentProfileDropdown: React.FC<StudentProfileDropdownProps> = ({
                 {currentUser?.telegramUsername ? `@${currentUser.telegramUsername}` : currentUser?.email || ''}
               </div>
             </div>
+          </div>
+
+          {/* Remaining Subscription Days Summary */}
+          <div className="mb-2.5">
+            <SubscriptionDaysCard user={currentUser} isDarkMode={isDarkMode} variant="compact" />
           </div>
 
           {/* Account Actions */}

@@ -52,6 +52,8 @@ import {
 } from './PlatformAccessLockScreen';
 import { ExamCountdownCard } from './ExamCountdownCard';
 import { LessonStudyTimer } from './LessonStudyTimer';
+import { ResourceThumbnail } from './ResourceThumbnail';
+import { SubscriptionDaysCard } from './SubscriptionDaysCard';
 import { PortalBackgroundCanvas } from './PortalBackgroundCanvas';
 import { NotificationsBellButton } from './NotificationsBellButton';
 import {
@@ -354,26 +356,15 @@ const MemoResourceRow = React.memo<{
       }
     >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
-        {res.imageUrl ? (
-          <img
-            src={res.imageUrl}
-            alt=""
-            referrerPolicy="no-referrer"
-            className="w-8 h-8 rounded-lg object-cover shrink-0 border border-white/20 bg-black/15"
-          />
-        ) : (
-          <span
-            className={`w-7 h-7 rounded-lg text-[11px] font-bold tabular-nums flex items-center justify-center shrink-0 ${
-              isSelected
-                ? 'bg-white/20 text-white'
-                : isDarkMode
-                ? 'bg-[#070B14] text-[#94A3B8] border border-[#1E3A5F]'
-                : 'bg-slate-100 text-slate-600 border border-slate-200'
-            }`}
-          >
-            {String(res.order || idx + 1).padStart(2, '0')}
-          </span>
-        )}
+        <ResourceThumbnail
+          resource={res}
+          alt={displayTitle}
+          sizeClass="w-8 h-8"
+          roundedClass="rounded-lg"
+          fallbackText={String(res.order || idx + 1).padStart(2, '0')}
+          isActive={isSelected}
+          isDarkMode={isDarkMode}
+        />
 
         <div className="min-w-0 flex-1">
           <div className="text-xs sm:text-[13px] font-bold truncate leading-snug">
@@ -2443,39 +2434,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             />
           </nav>
 
-          {/* Subtle Inline Subscription Status (clean text metadata, zero clutter) */}
-          {(isVipActive || currentUser.isUnlimited || isCounterPaused || (totalDays > 0 && currentUser.subscriptionEndDate) || currentUser.certificateIssued) && (
-            <div className={`flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] font-semibold tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
-              <div className="flex items-center gap-2 flex-wrap">
-                {isVipActive ? (
-                  <span className="inline-flex items-center gap-1 text-amber-400">
-                    <Crown className="w-3.5 h-3.5" />
-                    <span>عضوية VIP دائمة</span>
-                  </span>
-                ) : currentUser.isUnlimited ? (
-                  <span className="inline-flex items-center gap-1 text-emerald-400">
-                    <InfinityIcon className="w-3.5 h-3.5" />
-                    <span>اشتراك مفتوح دائم</span>
-                  </span>
-                ) : isCounterPaused ? (
-                  <span className="inline-flex items-center gap-1 text-[#38BDF8]">
-                    <Pause className="w-3.5 h-3.5" />
-                    <span>موقوف مؤقتاً ({daysLeft} يوم)</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-2">
-                    <span>متبقي {daysLeft} يوم</span>
-                    {formattedEndDate && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>ينتهي في {formattedEndDate}</span>
-                      </>
-                    )}
-                  </span>
-                )}
-              </div>
-
-              {currentUser.certificateIssued && (
+          {/* Prominent Luxury Subscription Days Card */}
+          <SubscriptionDaysCard
+            user={currentUser}
+            isDarkMode={isDarkMode}
+            variant="banner"
+            rightSlot={
+              currentUser.certificateIssued ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -2484,14 +2449,18 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     } catch {}
                     navigateTo('/certificate');
                   }}
-                  className="inline-flex items-center gap-1 text-amber-400 hover:underline font-bold cursor-pointer"
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                    isDarkMode
+                      ? 'bg-amber-500/12 border-amber-500/35 text-amber-300 hover:bg-amber-500/20'
+                      : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+                  }`}
                 >
-                  <Award className="w-3.5 h-3.5" />
+                  <Award className="w-4 h-4 shrink-0" />
                   <span>عرض شهادتي المعتمدة</span>
                 </button>
-              )}
-            </div>
-          )}
+              ) : undefined
+            }
+          />
         </div>
       </div>
 
@@ -2719,7 +2688,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       ) : (
         <main
           data-portal-main="true"
-          className="relative z-10 flex-1 px-3 sm:px-6 lg:px-8 py-4 sm:py-5 max-w-[1680px] mx-auto w-full space-y-4"
+          className="relative z-10 flex-1 px-3 sm:px-6 lg:px-8 py-5 sm:py-6 max-w-[1680px] mx-auto w-full space-y-4 sm:space-y-5"
         >
           {/* ================= 1. TOP HORIZONTAL SECTIONS BAR ================= */}
           <section
@@ -2792,20 +2761,30 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     لا توجد مصادر مضافة في هذا القسم بعد
                   </span>
                 ) : (
-                  currentSectionResources.map((res) => {
+                  currentSectionResources.map((res, rIdx) => {
                     const isActive = effectiveResourceId === res.id;
+                    const displayTitle = formatDisplayLabel(res.title);
                     return (
                       <button
                         key={res.id}
                         type="button"
                         onClick={() => handleSelectResource(res.id)}
-                        className={`h-8 px-3 rounded-lg border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+                        className={`h-10 pl-3.5 pr-2 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer shrink-0 flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                           isActive
                             ? 'raad-theme-chip-active'
                             : 'raad-surface-sub raad-border-soft raad-surface-hover raad-theme-border-hover'
                         }`}
                       >
-                        {formatDisplayLabel(res.title)}
+                        <ResourceThumbnail
+                          resource={res}
+                          alt={displayTitle}
+                          sizeClass="w-6 h-6"
+                          roundedClass="rounded-lg"
+                          fallbackText={String(res.order || rIdx + 1).padStart(2, '0')}
+                          isActive={isActive}
+                          isDarkMode={isDarkMode}
+                        />
+                        <span>{displayTitle}</span>
                       </button>
                     );
                   })
@@ -3209,7 +3188,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       <div className="p-6 sm:p-8 space-y-6">
                         <div className="flex items-start justify-between gap-4 flex-wrap">
                           <div className="space-y-2 min-w-0 flex-1">
-                            <div className="raad-theme-accent-text text-xs font-bold flex items-center gap-1.5 flex-wrap">
+                            <div className="raad-theme-accent-text text-xs font-bold flex items-center gap-2 flex-wrap">
+                              <ResourceThumbnail
+                                resource={selectedResourceObj}
+                                alt={formatDisplayLabel(selectedResourceObj?.title) || ''}
+                                sizeClass="w-6 h-6"
+                                roundedClass="rounded-md"
+                                isDarkMode={isDarkMode}
+                              />
                               <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
                               <span aria-hidden="true">·</span>
                               <span>{formatDisplayLabel(selectedResourceObj?.title) || 'عام'}</span>
@@ -3332,7 +3318,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                       <div className="p-6 sm:p-8 space-y-5">
                         <div className="flex items-start justify-between gap-4 flex-wrap">
                           <div className="space-y-2 min-w-0 flex-1">
-                            <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap text-emerald-400">
+                            <div className="text-xs font-bold flex items-center gap-2 flex-wrap text-emerald-400">
+                              <ResourceThumbnail
+                                resource={selectedResourceObj}
+                                alt={formatDisplayLabel(selectedResourceObj?.title) || ''}
+                                sizeClass="w-6 h-6"
+                                roundedClass="rounded-md"
+                                isDarkMode={isDarkMode}
+                              />
                               <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
                               <span aria-hidden="true">·</span>
                               <span>{formatDisplayLabel(selectedResourceObj?.title) || 'عام'}</span>
@@ -3495,7 +3488,14 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
                     <div className="raad-bar raad-border-soft px-4 py-3.5 border-t space-y-3">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="raad-text-muted text-[11px] font-semibold flex items-center gap-1.5 flex-wrap">
+                          <div className="raad-text-muted text-[11px] font-semibold flex items-center gap-2 flex-wrap">
+                            <ResourceThumbnail
+                              resource={selectedResourceObj}
+                              alt={formatDisplayLabel(selectedResourceObj?.title) || ''}
+                              sizeClass="w-5 h-5"
+                              roundedClass="rounded-md"
+                              isDarkMode={isDarkMode}
+                            />
                             <span>{formatDisplayLabel(selectedSectionObj?.title)}</span>
                             <span aria-hidden="true">·</span>
                             <span className="raad-theme-accent-text">
