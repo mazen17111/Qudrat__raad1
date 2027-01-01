@@ -897,6 +897,7 @@ export const RaadTelegramQuiz: React.FC<RaadTelegramQuizProps> = ({
             </div>
             <div data-tg-text="muted" className="text-xs tabular-nums">
               {secondsDisplay} ث متبقية • سؤال {currentIdx + 1} من {total} ({currentIdx + 1}/{total})
+              {currentQuestion?.section ? ` · ${currentQuestion.section}` : ''}
             </div>
           </div>
 

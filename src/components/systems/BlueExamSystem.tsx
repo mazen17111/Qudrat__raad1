@@ -459,7 +459,10 @@ export const BlueExamSystem: React.FC<BaseExamSystemProps> = ({
                 <line x1="8" y1="21" x2="16" y2="21"></line>
                 <line x1="12" y1="17" x2="12" y2="21"></line>
               </svg>
-              <span>{currentIdx + 1} من {safeQuestions.length}</span>
+              <span>
+                {currentIdx + 1} من {safeQuestions.length}
+                {currentQ?.section ? ` · ${currentQ.section}` : ''}
+              </span>
             </div>
           </div>
 

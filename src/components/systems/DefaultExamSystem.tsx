@@ -1110,6 +1110,7 @@ export const DefaultExamSystem: React.FC<DefaultExamSystemProps> = ({
                 }`}
               >
                 السؤال {currentIdx + 1} من {safeQuestions.length}
+                {currentQ?.section ? ` · ${currentQ.section}` : ''}
               </span>
 
               {currentQCustomFolders.map((cf) => (

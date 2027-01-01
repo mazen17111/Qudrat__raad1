@@ -777,6 +777,7 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                       <div className="space-y-1 min-w-0">
                         <div className="text-[11px] font-semibold" data-ra3d-text="muted" style={{ color: '#5f6368' }}>
                           سؤال {qIdx + 1} من {formQuestions.length}
+                          {question.section ? ` · ${question.section}` : ''}
                         </div>
                         {cleanText && (
                           <h3 className="text-[15px] sm:text-base font-bold leading-relaxed" data-ra3d-text="ink" style={{ color: '#202124' }}>

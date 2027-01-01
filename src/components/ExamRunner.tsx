@@ -209,7 +209,7 @@ const MemoReviewQuestionCard = React.memo<{
         <div className="space-y-3 flex-1 min-w-0">
           <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
             <span className="text-[11px] sm:text-xs font-black px-2.5 py-0.5 rounded-lg bg-blue-500/20 text-blue-600 border border-blue-500/30">
-              سؤال {idx + 1}
+              سؤال {idx + 1}{q.section ? ` · ${q.section}` : ''}
             </span>
 
             {isCorrect ? (

@@ -966,6 +966,7 @@ export const NimrExamSystem: React.FC<BaseExamSystemProps> = ({
                   className="inline-flex items-center rounded-full bg-[#00796B] text-white font-bold px-3.5 py-1 text-xs sm:text-sm tabular-nums"
                 >
                   السؤال {currentIdx + 1}
+                  {currentQ?.section ? ` · ${currentQ.section}` : ''}
                 </span>
 
                 <span

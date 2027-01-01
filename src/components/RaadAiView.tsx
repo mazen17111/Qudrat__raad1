@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
-import { ContentItem, ExamAttempt, ResourceItem, SectionItem, StudentUser } from '../types';
+import { ContentItem, ExamAttempt, ExamQuestion, ResourceItem, SectionItem, StudentUser } from '../types';
 import { getCachedExamAttempts, mergeRemoteExamAttempts } from '../utils/examAttemptsCache';
 import { SafeRaadAiText, cleanRaadAiMathText } from './SafeRaadAiText';
 import {
@@ -39,6 +39,7 @@ import {
   compressImageForAi,
   createEmptyRaadThread,
   deleteSavedStudyPlan,
+  enforceExactQuizSplitAndCount,
   getCachedGeneratedQuiz,
   getCachedQuestionExplanation,
   loadRaadThreads,
@@ -584,13 +585,32 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       try {
         const data = await postRaadAiJson(payload);
         const q = (data.quiz && typeof data.quiz === 'object' ? data.quiz : {}) as Record<string, unknown>;
-        const questions = Array.isArray(q.questions) ? q.questions : [];
-        if (questions.length === 0) {
+        const rawQuestions = (Array.isArray(q.questions) ? q.questions : []) as ExamQuestion[];
+        if (rawQuestions.length === 0) {
           throw new Error('لم يتم توليد أسئلة كافية. يرجى إعادة المحاولة.');
         }
 
+        const requestedCount = Math.min(25, Math.max(3, Math.round(Number(payload.count) || rawQuestions.length)));
+        const normalized = enforceExactQuizSplitAndCount({
+          questions: rawQuestions,
+          section: quizMeta.section,
+          totalCount: requestedCount,
+          topic: quizMeta.topic,
+          sections,
+          resources,
+          contentItems,
+        });
+        if (normalized.questions.length === 0) {
+          throw new Error('لم يتم توليد أسئلة كافية. يرجى إعادة المحاولة.');
+        }
+
+        const mixedTitle =
+          quizMeta.section === 'مختلط'
+            ? `اختبار مختلط (${normalized.verbal} لفظي + ${normalized.quant} كمي)`
+            : String(q.title || `اختبار ${quizMeta.section} مخصص`);
+
         const aiQuiz = {
-          title: String(q.title || `اختبار ${quizMeta.section} مخصص`),
+          title: mixedTitle,
           description: String(
             q.description || `تم إنشاؤه عبر رعد AI • مستوى ${quizMeta.difficulty}`
           ),
@@ -598,23 +618,29 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
           difficulty: quizMeta.difficulty,
           topic: quizMeta.topic || undefined,
           source: 'ai' as const,
-          questions,
-          durationMinutes: Math.max(5, Math.ceil(questions.length * 1.5)),
+          questions: normalized.questions,
+          breakdown: { verbal: normalized.verbal, quant: normalized.quant },
+          durationMinutes: Math.max(5, Math.ceil(normalized.questions.length * 1.5)),
         };
 
         const qCacheKey = buildQuizCacheKey({
           section: quizMeta.section,
-          count: Number(payload.count) || questions.length,
+          count: requestedCount,
           difficulty: quizMeta.difficulty,
           topic: quizMeta.topic,
         });
         saveCachedGeneratedQuiz(qCacheKey, aiQuiz);
 
+        const summaryNote =
+          quizMeta.section === 'مختلط'
+            ? `${aiQuiz.questions.length} أسئلة: ${normalized.verbal} لفظي + ${normalized.quant} كمي`
+            : `${aiQuiz.questions.length} أسئلة`;
+
         appendMessagesToThread(targetId, [
           {
             id: `a_quiz_${Date.now()}`,
             role: 'assistant',
-            text: `أنشأت لك اختبار قدرات جديداً مخصصاً (${aiQuiz.questions.length} أسئلة). اضغط **ابدأ الاختبار الآن**.`,
+            text: `أنشأت لك اختبار قدرات جديداً مخصصاً (${summaryNote}). اضغط **ابدأ الاختبار الآن**.`,
             createdAt: new Date().toISOString(),
             quiz: aiQuiz,
           },
@@ -755,15 +781,19 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     const targetId = activeThread.id;
     const cleanTopic = quizTopic.trim();
 
+    const totalCount = Math.min(25, Math.max(3, Math.round(quizCount)));
+    const expectedVerbal = quizSection === 'مختلط' ? Math.ceil(totalCount / 2) : quizSection === 'لفظي' ? totalCount : 0;
+    const expectedQuant = quizSection === 'مختلط' ? Math.floor(totalCount / 2) : quizSection === 'كمي' ? totalCount : 0;
+
     appendMessagesToThread(
       targetId,
       [
         {
           id: `u_quiz_${Date.now()}`,
           role: 'user',
-          text: `أنشئ لي اختبار ${quizSection} (${quizCount} أسئلة) — مستوى ${quizDifficulty}${
-            cleanTopic ? ` — موضوع: ${cleanTopic}` : ''
-          }`,
+          text: `أنشئ لي اختبار ${quizSection} (${totalCount} أسئلة${
+            quizSection === 'مختلط' ? `: ${expectedVerbal} لفظي + ${expectedQuant} كمي` : ''
+          }) — مستوى ${quizDifficulty}${cleanTopic ? ` — موضوع: ${cleanTopic}` : ''}`,
           createdAt: new Date().toISOString(),
         },
       ],
@@ -774,7 +804,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     // Priority 1: local platform bank (0 Firestore reads, instant)
     const localQuiz = buildLocalPlatformQuiz({
       section: quizSection,
-      count: quizCount,
+      count: totalCount,
       difficulty: quizDifficulty,
       topic: cleanTopic,
       sections,
@@ -782,12 +812,16 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       contentItems,
     });
 
-    if (localQuiz) {
+    if (localQuiz && localQuiz.questions.length === totalCount) {
+      const localSummary =
+        quizSection === 'مختلط' && localQuiz.breakdown
+          ? `${localQuiz.questions.length} أسئلة: ${localQuiz.breakdown.verbal} لفظي + ${localQuiz.breakdown.quant} كمي`
+          : `${localQuiz.questions.length} أسئلة`;
       appendMessagesToThread(targetId, [
         {
           id: `a_quiz_${Date.now()}`,
           role: 'assistant',
-          text: `جهّزت لك اختباراً من أسئلة منصة أقسام رعد المحلية مباشرة (${localQuiz.questions.length} أسئلة). اضغط **ابدأ الاختبار الآن** لفتحه فوراً.`,
+          text: `جهّزت لك اختباراً من أسئلة منصة أقسام رعد المحلية مباشرة (${localSummary}). اضغط **ابدأ الاختبار الآن** لفتحه فوراً.`,
           createdAt: new Date().toISOString(),
           quiz: localQuiz,
         },
@@ -795,20 +829,30 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       return;
     }
 
-    // Priority 2: local AI quiz cache (0 API calls!)
+    // Priority 2: local AI quiz cache (0 API calls!) — verify exact count & split before serving
     const quizCacheKey = buildQuizCacheKey({
       section: quizSection,
-      count: quizCount,
+      count: totalCount,
       difficulty: quizDifficulty,
       topic: cleanTopic,
     });
     const cachedQuiz = getCachedGeneratedQuiz(quizCacheKey);
-    if (cachedQuiz) {
+    const cachedValid =
+      cachedQuiz &&
+      cachedQuiz.questions.length === totalCount &&
+      (quizSection !== 'مختلط' ||
+        (cachedQuiz.questions.filter((q) => q.section === 'لفظي').length === expectedVerbal &&
+          cachedQuiz.questions.filter((q) => q.section === 'كمي').length === expectedQuant));
+    if (cachedQuiz && cachedValid) {
+      const cachedSummary =
+        quizSection === 'مختلط'
+          ? `${cachedQuiz.questions.length} أسئلة: ${expectedVerbal} لفظي + ${expectedQuant} كمي`
+          : `${cachedQuiz.questions.length} أسئلة`;
       appendMessagesToThread(targetId, [
         {
           id: `a_quiz_cache_${Date.now()}`,
           role: 'assistant',
-          text: `استرجعت لك اختباراً محفوظاً محلياً مطابقاً لاختيارك (${cachedQuiz.questions.length} أسئلة) لتوفير الحصة. اضغط **ابدأ الاختبار الآن**.`,
+          text: `استرجعت لك اختباراً محفوظاً محلياً مطابقاً لاختيارك (${cachedSummary}) لتوفير الحصة. اضغط **ابدأ الاختبار الآن**.`,
           createdAt: new Date().toISOString(),
           quiz: cachedQuiz,
         },
@@ -826,7 +870,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
       {
         action: 'generate_quiz',
         section: quizSection,
-        count: quizCount,
+        count: totalCount,
         difficulty: quizDifficulty,
         topic: cleanTopic,
       },
@@ -1187,7 +1231,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                 </div>
                 {quizSection === 'مختلط' && (
                   <p className={`text-[11px] font-semibold tabular-nums ${accentText}`}>
-                    توزيع تلقائي: {Math.ceil(quizCount / 2)} كمي + {quizCount - Math.ceil(quizCount / 2)} لفظي
+                    توزيع تلقائي: {Math.ceil(quizCount / 2)} لفظي + {Math.floor(quizCount / 2)} كمي
                   </p>
                 )}
               </div>
@@ -1593,8 +1637,16 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
                               : 'اختبار مولّد عبر رعد AI'}
                           </div>
                           <h5 className={`text-sm font-black mt-0.5 ${headingColor}`}>{msg.quiz.title}</h5>
-                          <p className={`text-[11px] mt-0.5 ${mutedText}`}>
-                            {msg.quiz.questions.length} أسئلة · {msg.quiz.durationMinutes} دقيقة · مستوى {msg.quiz.difficulty}
+                          <p className={`text-[11px] mt-0.5 tabular-nums ${mutedText}`}>
+                            {msg.quiz.questions.length} أسئلة
+                            {msg.quiz.section === 'مختلط'
+                              ? ` (${
+                                  msg.quiz.breakdown
+                                    ? `${msg.quiz.breakdown.verbal} لفظي · ${msg.quiz.breakdown.quant} كمي`
+                                    : `${msg.quiz.questions.filter((q) => q.section === 'لفظي').length} لفظي · ${msg.quiz.questions.filter((q) => q.section === 'كمي').length} كمي`
+                                })`
+                              : ''}{' '}
+                            · {msg.quiz.durationMinutes} دقيقة · مستوى {msg.quiz.difficulty}
                           </p>
                         </div>
                         <button

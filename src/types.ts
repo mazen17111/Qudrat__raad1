@@ -128,6 +128,7 @@ export interface ExamQuestion {
   correctOptionIndex: number;
   explanation?: string;
   difficulty?: string;
+  section?: 'كمي' | 'لفظي';
 }
 
 export interface SectionItem {

@@ -15,6 +15,10 @@ export interface RaadAiQuizPayload {
   source: 'local' | 'ai';
   questions: ExamQuestion[];
   durationMinutes: number;
+  breakdown?: {
+    verbal: number;
+    quant: number;
+  };
 }
 
 export interface RaadAiStudyDay {
@@ -263,17 +267,21 @@ export function buildLocalPlatformQuiz(params: {
   const normQuant = normalizeArabicMathText('كمي');
   const normVerbal = normalizeArabicMathText('لفظي');
   const normSection = normalizeArabicMathText(section);
+  const clampedCount = Math.min(25, Math.max(3, Math.round(Number(count) || 5)));
 
-  const minimumRequired = Math.min(count, 3);
   let selected: ExamQuestion[] = [];
+  let breakdown: { verbal: number; quant: number } | undefined;
 
   if (section === 'مختلط') {
+    const verbalCount = Math.ceil(clampedCount / 2);
+    const quantCount = Math.floor(clampedCount / 2);
+
     const quantPool: ExamQuestion[] = [];
     const verbalPool: ExamQuestion[] = [];
     const seenKeys = new Set<string>();
 
     const sourceRecords = normTopic
-      ? searchQuestionsByText(topic || '', records, { maxResults: count * 6 })
+      ? searchQuestionsByText(topic || '', records, { maxResults: clampedCount * 8 })
           .map((res) => res.record)
       : records;
 
@@ -283,36 +291,25 @@ export function buildLocalPlatformQuiz(params: {
       const haystack = `${rec.normalizedSection} ${rec.normalizedResource} ${rec.normalizedTitle} ${rec.normalizedQuestion}`;
       if (haystack.includes(normVerbal)) {
         seenKeys.add(rec.key);
-        verbalPool.push({ ...rec.question, id: rec.question.id || rec.key });
+        verbalPool.push({ ...rec.question, id: rec.question.id || rec.key, section: 'لفظي' });
       } else if (haystack.includes(normQuant)) {
         seenKeys.add(rec.key);
-        quantPool.push({ ...rec.question, id: rec.question.id || rec.key });
+        quantPool.push({ ...rec.question, id: rec.question.id || rec.key, section: 'كمي' });
       }
     }
 
-    const totalAvailable = quantPool.length + verbalPool.length;
-    if (totalAvailable < minimumRequired) {
+    // Strict check: only serve local mixed quiz when BOTH buckets satisfy their exact split!
+    if (verbalPool.length < verbalCount || quantPool.length < quantCount) {
       return null;
     }
 
-    const targetQuant = Math.ceil(count / 2);
-    const targetVerbal = count - targetQuant;
-    const shuffledQuant = shuffleList(quantPool);
-    const shuffledVerbal = shuffleList(verbalPool);
-
-    const pickedQuant = shuffledQuant.slice(0, targetQuant);
-    const pickedVerbal = shuffledVerbal.slice(0, targetVerbal);
-    selected = [...pickedQuant, ...pickedVerbal];
-
-    // Fill shortfall from whichever pool still has unused items
-    if (selected.length < count) {
-      const remaining = shuffleList([
-        ...shuffledQuant.slice(pickedQuant.length),
-        ...shuffledVerbal.slice(pickedVerbal.length),
-      ]);
-      selected = [...selected, ...remaining.slice(0, count - selected.length)];
-    }
-    selected = shuffleList(selected).slice(0, count);
+    const pickedVerbal = shuffleList(verbalPool).slice(0, verbalCount);
+    const pickedQuant = shuffleList(quantPool).slice(0, quantCount);
+    selected = shuffleList([...pickedVerbal, ...pickedQuant]).slice(0, clampedCount);
+    breakdown = {
+      verbal: selected.filter((q) => q.section === 'لفظي').length,
+      quant: selected.filter((q) => q.section === 'كمي').length,
+    };
   } else {
     const queryParts = [topic?.trim(), section].filter(Boolean).join(' ');
     const candidates: ExamQuestion[] = [];
@@ -324,18 +321,19 @@ export function buildLocalPlatformQuiz(params: {
       candidates.push({
         ...q,
         id: q.id || uniqueKey,
+        section,
       });
     };
 
     if (normTopic) {
-      const topicResults = searchQuestionsByText(queryParts, records, { maxResults: count * 3 });
+      const topicResults = searchQuestionsByText(queryParts, records, { maxResults: clampedCount * 3 });
       for (const res of topicResults) {
         if (res.record.kind === 'exam_question' && res.record.question) {
           pushUnique(res.record.question, res.record.key);
         }
       }
-      if (candidates.length < count) {
-        const onlyTopic = searchQuestionsByText(topic || '', records, { maxResults: count * 3 });
+      if (candidates.length < clampedCount) {
+        const onlyTopic = searchQuestionsByText(topic || '', records, { maxResults: clampedCount * 3 });
         for (const res of onlyTopic) {
           if (res.record.kind === 'exam_question' && res.record.question) {
             pushUnique(res.record.question, res.record.key);
@@ -352,21 +350,125 @@ export function buildLocalPlatformQuiz(params: {
       }
     }
 
-    if (candidates.length < minimumRequired) {
+    if (candidates.length < clampedCount) {
       return null;
     }
-    selected = shuffleList(candidates).slice(0, count);
+    selected = shuffleList(candidates).slice(0, clampedCount);
+    breakdown =
+      section === 'لفظي'
+        ? { verbal: selected.length, quant: 0 }
+        : { verbal: 0, quant: selected.length };
   }
 
   return {
-    title: `اختبار ${section === 'مختلط' ? 'مختلط (كمي + لفظي)' : section}${topic?.trim() ? ` — ${topic.trim()}` : ''} (${selected.length} أسئلة)`,
-    description: `تم تجميع الأسئلة مباشرة من بنك منصة أقسام رعد المحلي • مستوى ${difficulty}`,
+    title:
+      section === 'مختلط'
+        ? `اختبار مختلط (${breakdown.verbal} لفظي + ${breakdown.quant} كمي)`
+        : `اختبار ${section}${topic?.trim() ? ` — ${topic.trim()}` : ''} (${selected.length} أسئلة)`,
+    description:
+      section === 'مختلط'
+        ? `تم تجميع الأسئلة من بنك منصة أقسام رعد المحلي (${breakdown.verbal} لفظي · ${breakdown.quant} كمي) • مستوى ${difficulty}`
+        : `تم تجميع الأسئلة مباشرة من بنك منصة أقسام رعد المحلي • مستوى ${difficulty}`,
     section,
     difficulty,
     topic: topic?.trim() || undefined,
     source: 'local',
     questions: selected,
     durationMinutes: Math.max(5, Math.ceil(selected.length * 1.5)),
+    breakdown,
+  };
+}
+
+/**
+ * Strictly separates, slices, and tops up AI-returned questions so that:
+ * - For 'مختلط': verbalCount = Math.ceil(totalCount / 2), quantCount = Math.floor(totalCount / 2)
+ * - Every question carries section: 'لفظي' | 'كمي'
+ * - Total questions never exceeds totalCount, and missing slots are filled from matching local bank section.
+ */
+export function enforceExactQuizSplitAndCount(params: {
+  questions: ExamQuestion[];
+  section: 'كمي' | 'لفظي' | 'مختلط';
+  totalCount: number;
+  topic?: string;
+  sections?: SectionItem[];
+  resources?: ResourceItem[];
+  contentItems?: ContentItem[];
+}): { questions: ExamQuestion[]; verbal: number; quant: number } {
+  const { section, topic, sections, resources, contentItems } = params;
+  const targetTotal = Math.min(25, Math.max(3, Math.round(Number(params.totalCount) || 5)));
+  const verbalTarget = section === 'مختلط' ? Math.ceil(targetTotal / 2) : section === 'لفظي' ? targetTotal : 0;
+  const quantTarget = section === 'مختلط' ? Math.floor(targetTotal / 2) : section === 'كمي' ? targetTotal : 0;
+
+  const verbalHintRegex = /(تناظر|إكمال|اكمال|خطأ سياق|مفردة شاذة|استيعاب|جملة|معنى|ضد|مرادف|علاقة بين|الكلمتين|الفراغ)/;
+  const classify = (q: ExamQuestion): 'لفظي' | 'كمي' => {
+    if (section === 'لفظي') return 'لفظي';
+    if (section === 'كمي') return 'كمي';
+    if (q.section === 'لفظي') return 'لفظي';
+    if (q.section === 'كمي') return 'كمي';
+    return verbalHintRegex.test(q.questionText || '') ? 'لفظي' : 'كمي';
+  };
+
+  const seenTexts = new Set<string>();
+  const verbalQs: ExamQuestion[] = [];
+  const quantQs: ExamQuestion[] = [];
+
+  const addIfUnique = (q: ExamQuestion, forcedSection: 'لفظي' | 'كمي') => {
+    const textKey = normalizeArabicMathText(q.questionText || q.imageUrl || q.id || '');
+    if (!textKey || seenTexts.has(textKey)) return;
+    if (forcedSection === 'لفظي' && verbalQs.length >= verbalTarget) return;
+    if (forcedSection === 'كمي' && quantQs.length >= quantTarget) return;
+    seenTexts.add(textKey);
+    const tagged: ExamQuestion = { ...q, section: forcedSection };
+    if (forcedSection === 'لفظي') verbalQs.push(tagged);
+    else quantQs.push(tagged);
+  };
+
+  for (const q of params.questions || []) {
+    addIfUnique(q, classify(q));
+  }
+
+  // Fill any shortfall strictly from the SAME section's local platform bank
+  if (verbalQs.length < verbalTarget || quantQs.length < quantTarget) {
+    const records = buildLocalQuestionIndex({ sections, resources, contentItems });
+    const normVerbal = normalizeArabicMathText('لفظي');
+    const normQuant = normalizeArabicMathText('كمي');
+    const candidateRecords = topic?.trim()
+      ? [
+          ...searchQuestionsByText(topic.trim(), records, { maxResults: targetTotal * 8 }).map((r) => r.record),
+          ...records,
+        ]
+      : records;
+
+    for (const rec of candidateRecords) {
+      if (verbalQs.length >= verbalTarget && quantQs.length >= quantTarget) break;
+      if (rec.kind !== 'exam_question' || !rec.question) continue;
+      const optsOk = Array.isArray(rec.question.options) && rec.question.options.filter(Boolean).length >= 2;
+      if (!optsOk) continue;
+      const hay = `${rec.normalizedSection} ${rec.normalizedResource} ${rec.normalizedTitle} ${rec.normalizedQuestion}`;
+      if (verbalQs.length < verbalTarget && hay.includes(normVerbal)) {
+        addIfUnique({ ...rec.question, id: rec.question.id || rec.key }, 'لفظي');
+      } else if (quantQs.length < quantTarget && hay.includes(normQuant)) {
+        addIfUnique({ ...rec.question, id: rec.question.id || rec.key }, 'كمي');
+      }
+    }
+  }
+
+  const finalQuestions: ExamQuestion[] = [];
+  if (section === 'مختلط') {
+    const maxLen = Math.max(verbalQs.length, quantQs.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < verbalQs.length) finalQuestions.push(verbalQs[i]);
+      if (i < quantQs.length) finalQuestions.push(quantQs[i]);
+    }
+  } else {
+    finalQuestions.push(...verbalQs, ...quantQs);
+  }
+
+  const trimmed = finalQuestions.slice(0, targetTotal);
+  return {
+    questions: trimmed,
+    verbal: trimmed.filter((q) => q.section === 'لفظي').length,
+    quant: trimmed.filter((q) => q.section === 'كمي').length,
   };
 }
 
@@ -489,7 +591,8 @@ export function buildQuizCacheKey(params: {
   difficulty: string;
   topic?: string;
 }): string {
-  const base = `${params.section}::${params.count}::${params.difficulty}::${normalizeArabicMathText(
+  const ver = params.section === 'مختلط' ? 'v2_vf' : 'v1';
+  const base = `${ver}::${params.section}::${params.count}::${params.difficulty}::${normalizeArabicMathText(
     params.topic || ''
   )}`;
   return `qz_${shortHash(base)}`;
