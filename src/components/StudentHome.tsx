@@ -151,6 +151,8 @@ import { FoldersModal } from './FoldersModal';
 import { FeaturesModal } from './FeaturesModal';
 import { CertificateModal } from './CertificateModal';
 import { RaadAiFloatingWidget } from './RaadAiFloatingWidget';
+import { Ra3dFormsView } from './Ra3dFormsView';
+import { RaadTelegramQuiz } from './RaadTelegramQuiz';
 import { openRaadAiWidget } from '../utils/raadAiStorage';
 import {
   CourseViewTab,
@@ -837,6 +839,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
     );
   }, [currentUser.id, currentUser.preferredExamSystemThemes, isDarkMode]);
   const [selectedResultDisplayMode, setSelectedResultDisplayMode] = useState<'immediate' | 'my_results'>('immediate');
+  const [directModeExam, setDirectModeExam] = useState<{ mode: 'telegram' | 'ra3d_forms'; exam: ContentItem } | null>(null);
 
   const handleOpenExamPrompt = (exam: ContentItem) => {
     const freshExam =
@@ -1516,11 +1519,13 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
         return u && !isLocalOnlyExamImagePackUrl(u) && !isEphemeralDiskImageUrl(u) ? acc + 1 : acc;
       }, 0);
 
-    const stateExam = contentItems.find((i) => i.id === targetExam.id);
+    const isSyntheticExam =
+      targetExam.id.startsWith('raad_ai_') || targetExam.id.startsWith('diag_');
+    const stateExam = isSyntheticExam ? undefined : contentItems.find((i) => i.id === targetExam.id);
     const stateQs = Array.isArray(stateExam?.questions) ? normalizeExamQuestionsList(stateExam.questions) : [];
     const targetQs = Array.isArray(targetExam.questions) ? normalizeExamQuestionsList(targetExam.questions) : [];
     const needCacheLookup =
-      stateQs.length === 0 || countDurableImages(stateQs) === 0;
+      !isSyntheticExam && (stateQs.length === 0 || countDurableImages(stateQs) === 0);
     const localExam = needCacheLookup
       ? loadCachedContentItems().find((i) => i.id === targetExam.id)
       : undefined;
@@ -1565,6 +1570,7 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
       (!packsHealthy || finalQuestions.some((q) => doesQuestionNeedImageCheck(q)));
 
     if (
+      !isSyntheticExam &&
       (finalQuestions.length === 0 || hasMissingOrBrokenImage) &&
       !checkedEmptyExamIdsRef.current.has(targetExam.id) &&
       (!hasMissingOrBrokenImage || !checkedImageRepairExamIdsRef.current.has(targetExam.id)) &&
@@ -3766,6 +3772,20 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
           onSelectResultDisplayMode={setSelectedResultDisplayMode}
           isStartingExam={isStartingExam}
           onConfirmStart={(isTimed) => confirmStartExam(isTimed, selectedExamSystem)}
+          onLaunchTelegramQuiz={() => {
+            if (!examToStart) return;
+            const chosen = examToStart;
+            setExamToStart(null);
+            setExamStartStep(1);
+            setDirectModeExam({ mode: 'telegram', exam: chosen });
+          }}
+          onLaunchRa3dForms={() => {
+            if (!examToStart) return;
+            const chosen = examToStart;
+            setExamToStart(null);
+            setExamStartStep(1);
+            setDirectModeExam({ mode: 'ra3d_forms', exam: chosen });
+          }}
           onClose={() => {
             setExamToStart(null);
             setExamStartStep(1);
@@ -3844,17 +3864,17 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             if (normalizedDiagQs.length > 0) {
               void prewarmExamImagePacks(normalizedDiagQs);
             }
-            const diagExam: ActiveExamPayload = {
+            const diagItem: ContentItem = {
               id: `diag_${Date.now()}`,
+              resourceId: '',
+              type: 'exam',
               title: examData.title,
               questions: normalizedDiagQs,
-              isTimed: examData.isTimed,
-              durationMinutes: examData.durationMinutes,
+              durationMinutes: examData.durationMinutes || 15,
               targetPercentage: examData.targetPercentage || 85,
+              createdAt: new Date().toISOString(),
             };
-            setExamToStart(null);
-            setActiveExam(diagExam);
-            navigateTo(`/exam/${encodeURIComponent(diagExam.id)}`);
+            handleOpenExamPrompt(diagItem);
           }}
           onSelectExam={(exam) => {
             pauseAllVideos();
@@ -4134,9 +4154,54 @@ export const StudentHome: React.FC<StudentHomeProps> = ({
             fileForOpenChoice ||
             activeExam ||
             examToStart ||
+            directModeExam ||
             (route.kind === 'features' && route.featureView === 'ra3d_forms')
         )}
       />
+
+      {/* Direct Full-Screen Alternate Mode Launch from Unified ExamStartOverlay */}
+      {directModeExam?.mode === 'ra3d_forms' && (
+        <Ra3dFormsView
+          currentUser={currentUser}
+          isDarkMode={isDarkMode}
+          logoUrl={systemSettings.logoUrl}
+          sections={accessiblePlatformSections}
+          resources={accessiblePlatformResources}
+          contentItems={accessiblePlatformContentItems}
+          directExam={directModeExam.exam}
+          onDirectExit={() => {
+            setDirectModeExam(null);
+            navigateTo(getCourseRoutePath(resolvedCourseId, 'exams'));
+          }}
+        />
+      )}
+
+      {directModeExam?.mode === 'telegram' && (
+        <div
+          className={`fixed inset-0 z-[9998] overflow-y-auto p-4 sm:p-6 ${
+            isDarkMode ? 'bg-[#070b14] text-slate-100' : 'bg-[#f4f7fb] text-slate-900'
+          }`}
+          dir="rtl"
+        >
+          <RaadTelegramQuiz
+            currentUser={currentUser}
+            isDarkMode={isDarkMode}
+            sections={accessiblePlatformSections}
+            resources={accessiblePlatformResources}
+            contentItems={accessiblePlatformContentItems}
+            courseId={activeCourse?.id}
+            directExam={directModeExam.exam}
+            onDirectExit={() => {
+              setDirectModeExam(null);
+              navigateTo(getCourseRoutePath(resolvedCourseId, 'exams'));
+            }}
+            onBackToFeatures={() => {
+              setDirectModeExam(null);
+              navigateTo(getCourseRoutePath(resolvedCourseId, 'exams'));
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };

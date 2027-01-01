@@ -78,7 +78,7 @@ interface PendingRetryState {
   errorMsgId: string;
   payload: Record<string, unknown>;
   quizMeta?: {
-    section: 'كمي' | 'لفظي';
+    section: 'كمي' | 'لفظي' | 'مختلط';
     difficulty: string;
     topic?: string;
   };
@@ -141,8 +141,9 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
   const [activePanel, setActivePanel] = useState<ActiveToolPanel>('none');
 
   // Quiz builder form
-  const [quizSection, setQuizSection] = useState<'كمي' | 'لفظي'>('كمي');
+  const [quizSection, setQuizSection] = useState<'كمي' | 'لفظي' | 'مختلط'>('كمي');
   const [quizCount, setQuizCount] = useState<number>(5);
+  const [customQuizCount, setCustomQuizCount] = useState<string>('');
   const [quizDifficulty, setQuizDifficulty] = useState<string>('متوسط');
   const [quizTopic, setQuizTopic] = useState<string>('');
 
@@ -574,7 +575,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
     async (
       targetId: string,
       payload: Record<string, unknown>,
-      quizMeta: { section: 'كمي' | 'لفظي'; difficulty: string; topic?: string }
+      quizMeta: { section: 'كمي' | 'لفظي' | 'مختلط'; difficulty: string; topic?: string }
     ) => {
       if (inFlightRef.current || cooldownSecondsRef.current > 0) return;
       inFlightRef.current = true;
@@ -1161,62 +1162,96 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1.5">
-              <label className={`text-xs font-bold ${mutedText}`}>القسم</label>
-              <div className="grid grid-cols-2 gap-2">
-                {(['كمي', 'لفظي'] as const).map((sec) => (
-                  <button
-                    key={sec}
-                    type="button"
-                    onClick={() => {
-                      setQuizSection(sec);
-                      if (sec === 'لفظي' && quizCount > 5) {
-                        setQuizCount(3);
-                      }
-                    }}
-                    className={`py-2 rounded-xl border text-xs font-black transition-colors cursor-pointer ${
-                      quizSection === sec ? primaryBtn + ' border-transparent' : innerBg
-                    }`}
-                  >
-                    {sec}
-                  </button>
-                ))}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Type: كمي فقط / لفظي فقط / مختلط */}
+              <div className="space-y-1.5">
+                <label className={`text-xs font-bold ${mutedText}`}>نوع الاختبار</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { id: 'كمي', label: 'كمي فقط' },
+                    { id: 'لفظي', label: 'لفظي فقط' },
+                    { id: 'مختلط', label: 'مختلط' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setQuizSection(opt.id)}
+                      className={`py-2 px-2 rounded-xl border text-xs font-black transition-colors whitespace-nowrap cursor-pointer ${
+                        quizSection === opt.id ? primaryBtn + ' border-transparent' : innerBg
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {quizSection === 'مختلط' && (
+                  <p className={`text-[11px] font-semibold tabular-nums ${accentText}`}>
+                    توزيع تلقائي: {Math.ceil(quizCount / 2)} كمي + {quizCount - Math.ceil(quizCount / 2)} لفظي
+                  </p>
+                )}
+              </div>
+
+              {/* Difficulty */}
+              <div className="space-y-1.5">
+                <label className={`text-xs font-bold ${mutedText}`}>المستوى</label>
+                <select
+                  value={quizDifficulty}
+                  onChange={(e) => setQuizDifficulty(e.target.value)}
+                  className={`w-full py-2 px-3 rounded-xl border text-xs font-bold outline-none focus:border-[#38BDF8] ${innerBg}`}
+                >
+                  <option value="سهل">سهل (تأسيسي)</option>
+                  <option value="متوسط">متوسط</option>
+                  <option value="متقدم">متقدم</option>
+                  <option value="مختلط">مختلط</option>
+                </select>
               </div>
             </div>
 
+            {/* Flexible Question Count: Quick Presets + Custom Input */}
             <div className="space-y-1.5">
-              <label className={`text-xs font-bold ${mutedText}`}>
-                عدد الأسئلة {quizSection === 'لفظي' ? '(موصى: 3–5)' : ''}
-              </label>
-              <div className="grid grid-cols-4 gap-1.5">
-                {[3, 5, 8, 10].map((num) => (
+              <div className="flex items-center justify-between gap-2">
+                <label className={`text-xs font-bold ${mutedText}`}>عدد الأسئلة</label>
+                <span className={`text-[11px] font-bold tabular-nums ${accentText}`}>
+                  المختار: {quizCount} سؤال
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[3, 5, 8, 10, 15, 20, 25].map((num) => (
                   <button
                     key={num}
                     type="button"
-                    onClick={() => setQuizCount(num)}
-                    className={`py-2 rounded-xl border text-xs font-black tabular-nums transition-colors cursor-pointer ${
-                      quizCount === num ? primaryBtn + ' border-transparent' : innerBg
+                    onClick={() => {
+                      setQuizCount(num);
+                      setCustomQuizCount('');
+                    }}
+                    className={`min-w-[44px] py-2 px-2.5 rounded-xl border text-xs font-black tabular-nums transition-colors cursor-pointer ${
+                      quizCount === num && customQuizCount === ''
+                        ? primaryBtn + ' border-transparent'
+                        : innerBg
                     }`}
                   >
                     {num}
                   </button>
                 ))}
+                <input
+                  type="number"
+                  min={3}
+                  max={25}
+                  value={customQuizCount}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomQuizCount(val);
+                    const parsed = parseInt(val, 10);
+                    if (Number.isFinite(parsed)) {
+                      setQuizCount(Math.min(25, Math.max(3, parsed)));
+                    }
+                  }}
+                  placeholder="مخصص (3-25)"
+                  aria-label="عدد أسئلة مخصص"
+                  className={`w-28 py-2 px-2.5 rounded-xl border text-xs font-bold tabular-nums outline-none focus:border-[#38BDF8] ${innerBg}`}
+                />
               </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className={`text-xs font-bold ${mutedText}`}>المستوى</label>
-              <select
-                value={quizDifficulty}
-                onChange={(e) => setQuizDifficulty(e.target.value)}
-                className={`w-full py-2 px-3 rounded-xl border text-xs font-bold outline-none focus:border-[#38BDF8] ${innerBg}`}
-              >
-                <option value="سهل">سهل (تأسيسي)</option>
-                <option value="متوسط">متوسط</option>
-                <option value="متقدم">متقدم</option>
-                <option value="مختلط">مختلط</option>
-              </select>
             </div>
           </div>
 
@@ -1238,7 +1273,7 @@ export const RaadAiView: React.FC<RaadAiViewProps> = ({
             </button>
           </div>
           <p className={`text-[11px] ${mutedText}`}>
-            يبحث أولاً في بنك أسئلة المنصة المحلي، وعند عدم كفاية التطابقات يولّد أسئلة جديدة تحاكي القدرات.
+            يبحث أولاً في بنك أسئلة المنصة المحلي، وعند عدم كفاية التطابقات يولّد أسئلة جديدة تحاكي القدرات. عند الضغط على الاختبار تفتح نافذة اختيار النظام الموحّدة.
           </p>
         </form>
       )}

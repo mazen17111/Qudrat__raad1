@@ -24,7 +24,9 @@ import {
   ChevronLeft,
   ClipboardCheck,
   Search,
-  FileText
+  FileText,
+  Send,
+  MessageCircle
 } from 'lucide-react';
 import { MyResultsQiyasModal } from './MyResultsQiyasModal';
 import { RaadTelegramQuiz } from './RaadTelegramQuiz';
@@ -1774,6 +1776,105 @@ export const FeaturesModal: React.FC<FeaturesModalProps> = ({
                 );
               })}
             </section>
+
+            {/* Telegram Groups Section (Restored & Harmonized) */}
+            {(() => {
+              const effCfg = featuresConfig || systemSettings.features;
+              const mainUrl =
+                effCfg?.telegramMainGroupUrl ||
+                systemSettings.features?.telegramMainGroupUrl ||
+                'https://t.me/raad_qiyas_main';
+              const mainTitle =
+                effCfg?.telegramMainGroupTitle ||
+                systemSettings.features?.telegramMainGroupTitle ||
+                'جروب أقسام رعد الأساسي';
+              const discUrl =
+                effCfg?.telegramDiscussionGroupUrl ||
+                systemSettings.features?.telegramDiscussionGroupUrl ||
+                'https://t.me/raad_qiyas_discussion';
+              const discTitle =
+                effCfg?.telegramDiscussionGroupTitle ||
+                systemSettings.features?.telegramDiscussionGroupTitle ||
+                'جروب أقسام رعد المناقشة';
+
+              return (
+                <section className="space-y-3 pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="w-8 h-8 rounded-lg border border-sky-500/30 bg-sky-500/12 text-sky-400 flex items-center justify-center shrink-0">
+                        <Send className="w-4 h-4" />
+                      </span>
+                      <h4 className={`text-base sm:text-lg font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                        جروبات تليجرام الرسمية
+                      </h4>
+                    </div>
+                    <span className={`text-xs font-semibold whitespace-nowrap ${mutedText}`}>
+                      قناتان متاحتان
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+                    {/* Main Telegram Group */}
+                    <div className={`raad-surface raad-border-soft rounded-2xl border p-5 flex flex-col justify-between gap-4 ${isDarkMode ? 'text-slate-100' : 'text-slate-900 shadow-sm'}`}>
+                      <div className="flex items-start gap-3.5">
+                        <div className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${isDarkMode ? 'bg-sky-500/15 border-sky-400/30 text-sky-300' : 'bg-sky-50 border-sky-200 text-sky-700'}`}>
+                          <Send className="w-5 h-5" />
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <div className={`text-[11px] font-bold ${isDarkMode ? 'text-sky-300' : 'text-sky-700'}`}>
+                            القناة الرسمية
+                          </div>
+                          <h5 className={`text-base font-extrabold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                            {mainTitle}
+                          </h5>
+                          <p className={`text-xs leading-relaxed line-clamp-1 ${mutedText}`}>
+                            التنبيهات الفورية، الجداول الدراسية وأحدث التجميعات
+                          </p>
+                        </div>
+                      </div>
+                      <a
+                        href={mainUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full h-10 px-4 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                      >
+                        <Send className="w-4 h-4 shrink-0" />
+                        <span>انضمام إلى {mainTitle}</span>
+                      </a>
+                    </div>
+
+                    {/* Discussion Telegram Group */}
+                    <div className={`raad-surface raad-border-soft rounded-2xl border p-5 flex flex-col justify-between gap-4 ${isDarkMode ? 'text-slate-100' : 'text-slate-900 shadow-sm'}`}>
+                      <div className="flex items-start gap-3.5">
+                        <div className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${isDarkMode ? 'bg-indigo-500/15 border-indigo-400/30 text-indigo-300' : 'bg-indigo-50 border-indigo-200 text-indigo-700'}`}>
+                          <MessageCircle className="w-5 h-5" />
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <div className={`text-[11px] font-bold ${isDarkMode ? 'text-indigo-300' : 'text-indigo-700'}`}>
+                            مجتمع المناقشات
+                          </div>
+                          <h5 className={`text-base font-extrabold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                            {discTitle}
+                          </h5>
+                          <p className={`text-xs leading-relaxed line-clamp-1 ${mutedText}`}>
+                            مساحة تفاعلية لطلاب المنصة لمناقشة الأسئلة والشروحات
+                          </p>
+                        </div>
+                      </div>
+                      <a
+                        href={discUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full h-10 px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>انضمام إلى {discTitle}</span>
+                      </a>
+                    </div>
+                  </div>
+                </section>
+              );
+            })()}
           </div>
         )}
 

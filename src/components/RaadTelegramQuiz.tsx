@@ -47,6 +47,8 @@ interface RaadTelegramQuizProps {
   contentItems: ContentItem[];
   courseId?: string;
   onBackToFeatures: () => void;
+  directExam?: ContentItem | null;
+  onDirectExit?: () => void;
 }
 
 type QuizPhase = 'picker' | 'running' | 'finished';
@@ -78,6 +80,8 @@ export const RaadTelegramQuiz: React.FC<RaadTelegramQuizProps> = ({
   contentItems,
   courseId,
   onBackToFeatures,
+  directExam = null,
+  onDirectExit,
 }) => {
   const [phase, setPhase] = useState<QuizPhase>('picker');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -111,6 +115,7 @@ export const RaadTelegramQuiz: React.FC<RaadTelegramQuizProps> = ({
   const countdownTimerRef = useRef<number | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
   const checkedRemoteIdsRef = useRef<Set<string>>(new Set());
+  const autoLaunchedDirectRef = useRef<string | null>(null);
 
   const clearTimers = useCallback(() => {
     if (countdownTimerRef.current !== null) {
@@ -220,12 +225,13 @@ export const RaadTelegramQuiz: React.FC<RaadTelegramQuizProps> = ({
           return u && !isLocalOnlyExamImagePackUrl(u) && !isEphemeralDiskImageUrl(u) ? acc + 1 : acc;
         }, 0);
 
+      const isSyntheticExam = exam.id.startsWith('raad_ai_') || exam.id.startsWith('diag_');
       let resolvedQs: ExamQuestion[] = Array.isArray(exam.questions)
         ? normalizeExamQuestionsList(exam.questions)
         : [];
 
       // Check local unified cache if in-memory questions empty or missing durable images
-      if (resolvedQs.length === 0 || countDurableImages(resolvedQs) === 0) {
+      if (!isSyntheticExam && (resolvedQs.length === 0 || countDurableImages(resolvedQs) === 0)) {
         const cachedMatch = loadCachedContentItems().find((i) => i.id === exam.id);
         if (cachedMatch && Array.isArray(cachedMatch.questions) && cachedMatch.questions.length > 0) {
           const cachedQs = normalizeExamQuestionsList(cachedMatch.questions);
@@ -262,7 +268,9 @@ export const RaadTelegramQuiz: React.FC<RaadTelegramQuizProps> = ({
         !packsHealthy ||
         resolvedQs.some((q) => doesQuestionNeedImageCheck(q));
 
+      const isSynth = exam.id.startsWith('raad_ai_') || exam.id.startsWith('diag_');
       if (
+        !isSynth &&
         needsRemoteCheck &&
         !checkedRemoteIdsRef.current.has(exam.id) &&
         !isQuotaExceededActive()
@@ -302,6 +310,13 @@ export const RaadTelegramQuiz: React.FC<RaadTelegramQuizProps> = ({
       setLoadingExamId(null);
     }
   };
+
+  useEffect(() => {
+    if (!directExam) return;
+    if (autoLaunchedDirectRef.current === directExam.id) return;
+    autoLaunchedDirectRef.current = directExam.id;
+    void handleLaunchExamQuiz(directExam);
+  }, [directExam]);
 
   // Resolve current question (either student clicked an option OR 20s countdown hit 0)
   const resolveCurrentQuestion = useCallback(
@@ -431,6 +446,10 @@ export const RaadTelegramQuiz: React.FC<RaadTelegramQuizProps> = ({
     clearTimers();
     resolvedCurrentRef.current = false;
     setZoomedImageUrl(null);
+    if (onDirectExit) {
+      onDirectExit();
+      return;
+    }
     setPhase('picker');
   };
 

@@ -41,6 +41,8 @@ interface Ra3dFormsViewProps {
   sections: SectionItem[];
   resources: ResourceItem[];
   contentItems: ContentItem[];
+  directExam?: ContentItem | null;
+  onDirectExit?: () => void;
 }
 
 type FormsPhase = 'picker' | 'loading' | 'form' | 'submitted' | 'review';
@@ -55,7 +57,8 @@ interface FormQuestionEntry {
 
 interface Ra3dFormsAttemptRecord {
   id: string;
-  sectionId: string;
+  examId: string;
+  examTitle: string;
   sectionTitle: string;
   studentName: string;
   userId: string;
@@ -77,11 +80,22 @@ function loadSavedAttempts(userId?: string): Ra3dFormsAttemptRecord[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is Ra3dFormsAttemptRecord =>
-        Boolean(item && typeof item === 'object' && typeof item.sectionId === 'string') &&
-        (!userId || !item.userId || item.userId === userId)
-    );
+    return parsed
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        id: String(item.id || ''),
+        examId: String(item.examId || item.sectionId || ''),
+        examTitle: String(item.examTitle || item.sectionTitle || ''),
+        sectionTitle: String(item.sectionTitle || ''),
+        studentName: String(item.studentName || ''),
+        userId: String(item.userId || ''),
+        score: Number(item.score || 0),
+        totalQuestions: Number(item.totalQuestions || 0),
+        percentage: Number(item.percentage || 0),
+        answers: item.answers && typeof item.answers === 'object' ? item.answers : {},
+        submittedAt: String(item.submittedAt || ''),
+      }))
+      .filter((item) => item.examId && (!userId || !item.userId || item.userId === userId));
   } catch {
     return [];
   }
@@ -122,10 +136,15 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
   sections,
   resources,
   contentItems,
+  directExam = null,
+  onDirectExit,
 }) => {
-  const [phase, setPhase] = useState<FormsPhase>('picker');
+  const [phase, setPhase] = useState<FormsPhase>(directExam ? 'loading' : 'picker');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedSection, setSelectedSection] = useState<SectionItem | null>(null);
+  const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>('all');
+  const [selectedResourceFilter, setSelectedResourceFilter] = useState<string>('all');
+  const [activeExam, setActiveExam] = useState<ContentItem | null>(directExam || null);
+  const [activeExamSubtitle, setActiveExamSubtitle] = useState<string>('');
   const [formQuestions, setFormQuestions] = useState<FormQuestionEntry[]>([]);
   const [studentName, setStudentName] = useState<string>(currentUser?.name || '');
   const [answers, setAnswers] = useState<Record<string, number>>({});
@@ -140,6 +159,7 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
 
   const checkedRemoteIdsRef = useRef<Set<string>>(new Set());
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoOpenedDirectRef = useRef<string | null>(null);
 
   const isTakeoverActive = phase !== 'picker';
 
@@ -168,49 +188,78 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
     }
   }, [phase]);
 
-  // Sorted verbatim platform sections
+  // Lookup maps
+  const sectionMap = useMemo(() => {
+    const map = new Map<string, SectionItem>();
+    for (const s of sections) {
+      if (s?.id) map.set(s.id, s);
+    }
+    return map;
+  }, [sections]);
+
+  const resourceMap = useMemo(() => {
+    const map = new Map<string, ResourceItem>();
+    for (const r of resources) {
+      if (r?.id) map.set(r.id, r);
+    }
+    return map;
+  }, [resources]);
+
   const sortedSections = useMemo(() => {
     return [...sections].sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
   }, [sections]);
 
-  // Map each section to its resources & non-external exams
-  const sectionStatsMap = useMemo(() => {
-    const resourceToSection = new Map<string, string>();
-    const resourceCount = new Map<string, number>();
-    const examCount = new Map<string, number>();
-    const inlineQuestionCount = new Map<string, number>();
+  const filteredResourcesForDropdown = useMemo(() => {
+    const list =
+      selectedSectionFilter === 'all'
+        ? resources
+        : resources.filter((r) => r.sectionId === selectedSectionFilter);
+    return [...list].sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+  }, [resources, selectedSectionFilter]);
 
-    for (const r of resources) {
-      if (!r?.id || !r.sectionId) continue;
-      resourceToSection.set(r.id, r.sectionId);
-      resourceCount.set(r.sectionId, (resourceCount.get(r.sectionId) || 0) + 1);
-    }
+  // Actual uploaded non-external exams across the platform
+  const allUploadedExams = useMemo(() => {
+    return contentItems
+      .filter((item) => item.type === 'exam' && !item.isExternal)
+      .sort((a, b) => {
+        const resA = resourceMap.get(a.resourceId);
+        const resB = resourceMap.get(b.resourceId);
+        const secA = resA ? sectionMap.get(resA.sectionId) : undefined;
+        const secB = resB ? sectionMap.get(resB.sectionId) : undefined;
+        const secDiff = (secA?.order ?? 999) - (secB?.order ?? 999);
+        if (secDiff !== 0) return secDiff;
+        const resDiff = (resA?.order ?? 999) - (resB?.order ?? 999);
+        if (resDiff !== 0) return resDiff;
+        const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (tA !== tB) return tA - tB;
+        return (a.id || '').localeCompare(b.id || '');
+      });
+  }, [contentItems, resourceMap, sectionMap]);
 
-    for (const item of contentItems) {
-      if (item.type !== 'exam' || item.isExternal) continue;
-      const secId = resourceToSection.get(item.resourceId);
-      if (!secId) continue;
-      examCount.set(secId, (examCount.get(secId) || 0) + 1);
-      if (Array.isArray(item.questions) && item.questions.length > 0) {
-        inlineQuestionCount.set(secId, (inlineQuestionCount.get(secId) || 0) + item.questions.length);
-      }
-    }
-
-    return { resourceCount, examCount, inlineQuestionCount };
-  }, [resources, contentItems]);
-
-  const filteredSections = useMemo(() => {
+  const filteredExams = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return sortedSections;
-    return sortedSections.filter((s) => (s.title || '').toLowerCase().includes(q));
-  }, [sortedSections, searchQuery]);
+    return allUploadedExams.filter((exam) => {
+      const res = resourceMap.get(exam.resourceId);
+      const secId = res?.sectionId || '';
+      if (selectedSectionFilter !== 'all' && secId !== selectedSectionFilter) return false;
+      if (selectedResourceFilter !== 'all' && exam.resourceId !== selectedResourceFilter) return false;
+      if (!q) return true;
+      const sec = secId ? sectionMap.get(secId) : undefined;
+      return (
+        (exam.title || '').toLowerCase().includes(q) ||
+        (res?.title || '').toLowerCase().includes(q) ||
+        (sec?.title || '').toLowerCase().includes(q)
+      );
+    });
+  }, [allUploadedExams, resourceMap, sectionMap, searchQuery, selectedSectionFilter, selectedResourceFilter]);
 
-  const bestAttemptBySection = useMemo(() => {
+  const bestAttemptByExam = useMemo(() => {
     const map = new Map<string, Ra3dFormsAttemptRecord>();
     for (const att of savedAttempts) {
-      const prev = map.get(att.sectionId);
+      const prev = map.get(att.examId);
       if (!prev || att.percentage > prev.percentage) {
-        map.set(att.sectionId, att);
+        map.set(att.examId, att);
       }
     }
     return map;
@@ -222,9 +271,13 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
       return u && !isLocalOnlyExamImagePackUrl(u) && !isEphemeralDiskImageUrl(u) ? acc + 1 : acc;
     }, 0);
 
-  const handleOpenSection = useCallback(
-    async (section: SectionItem) => {
-      setSelectedSection(section);
+  const handleOpenExam = useCallback(
+    async (exam: ContentItem) => {
+      const res = resourceMap.get(exam.resourceId);
+      const sec = res ? sectionMap.get(res.sectionId) : undefined;
+      const subtitleParts = [sec?.title, res?.title].filter(Boolean);
+      setActiveExam(exam);
+      setActiveExamSubtitle(subtitleParts.join(' · '));
       setValidationError('');
       setLoadError('');
       setConfirmClearOpen(false);
@@ -234,54 +287,17 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
       setStudentName(currentUser?.name || '');
       setPhase('loading');
 
+      const isSyntheticExam = exam.id.startsWith('raad_ai_') || exam.id.startsWith('diag_');
+
       try {
-        const secResources = resources
-          .filter((r) => r.sectionId === section.id)
-          .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+        let resolvedQs: ExamQuestion[] = Array.isArray(exam.questions)
+          ? normalizeExamQuestionsList(exam.questions)
+          : [];
 
-        const resourceMap = new Map<string, ResourceItem>();
-        for (const r of secResources) {
-          resourceMap.set(r.id, r);
-        }
-
-        const sectionExams = contentItems
-          .filter((item) => item.type === 'exam' && !item.isExternal && resourceMap.has(item.resourceId))
-          .sort((a, b) => {
-            const rA = resourceMap.get(a.resourceId);
-            const rB = resourceMap.get(b.resourceId);
-            const ordDiff = (rA?.order ?? 999) - (rB?.order ?? 999);
-            if (ordDiff !== 0) return ordDiff;
-            const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-            const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-            if (tA !== tB) return tA - tB;
-            return (a.id || '').localeCompare(b.id || '');
-          });
-
-        if (sectionExams.length === 0) {
-          setFormQuestions([]);
-          setLoadError(`لا توجد اختبارات مضافة حالياً داخل قسم "${section.title}".`);
-          setPhase('form');
-          return;
-        }
-
-        const cachedContent = loadCachedContentItems();
-        const cachedMap = new Map<string, ContentItem>();
-        for (const c of cachedContent) {
-          if (c?.id) cachedMap.set(c.id, c);
-        }
-
-        const collectedEntries: FormQuestionEntry[] = [];
-        const updatedCacheItems: Record<string, ExamQuestion[]> = {};
-
-        for (const exam of sectionExams) {
-          const resTitle = resourceMap.get(exam.resourceId)?.title || '';
-          let resolvedQs: ExamQuestion[] = Array.isArray(exam.questions)
-            ? normalizeExamQuestionsList(exam.questions)
-            : [];
-
+        if (!isSyntheticExam) {
           // 1. Check unified localStorage catalog cache (0 Firestore reads)
           if (resolvedQs.length === 0 || countDurableImages(resolvedQs) === 0) {
-            const cachedMatch = cachedMap.get(exam.id);
+            const cachedMatch = loadCachedContentItems().find((it) => it.id === exam.id);
             if (cachedMatch && Array.isArray(cachedMatch.questions) && cachedMatch.questions.length > 0) {
               const cachedQs = normalizeExamQuestionsList(cachedMatch.questions);
               if (resolvedQs.length === 0 || countDurableImages(cachedQs) > countDurableImages(resolvedQs)) {
@@ -320,62 +336,65 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                 const data = snap.data();
                 if (Array.isArray(data?.questions) && data.questions.length > 0) {
                   resolvedQs = normalizeExamQuestionsList(data.questions);
-                  updatedCacheItems[exam.id] = resolvedQs;
+                  const nextCached = loadCachedContentItems().map((it) =>
+                    it.id === exam.id ? { ...it, questions: resolvedQs } : it
+                  );
+                  saveCatalogToCache({ contentItems: nextCached }, { emit: false, markSynced: false });
                 }
               }
             } catch {}
           }
-
-          if (resolvedQs.length > 0) {
-            resolvedQs.forEach((q, idx) => {
-              collectedEntries.push({
-                uid: `${exam.id}::${q.id || idx}`,
-                examId: exam.id,
-                examTitle: exam.title,
-                resourceTitle: resTitle,
-                question: q,
-              });
-            });
-          }
         }
 
-        // Persist any newly hydrated exam questions back into local catalog cache
-        if (Object.keys(updatedCacheItems).length > 0) {
-          const nextCached = cachedContent.map((it) =>
-            updatedCacheItems[it.id] ? { ...it, questions: updatedCacheItems[it.id] } : it
-          );
-          saveCatalogToCache({ contentItems: nextCached }, { emit: false, markSynced: false });
+        if (resolvedQs.length > 0) {
+          void prewarmExamImagePacks(resolvedQs.slice(0, 24));
         }
 
-        // Background light prewarm for first batch of images
-        if (collectedEntries.length > 0) {
-          void prewarmExamImagePacks(collectedEntries.slice(0, 24).map((e) => e.question));
-        }
+        const entries: FormQuestionEntry[] = resolvedQs.map((q, idx) => ({
+          uid: `${exam.id}::${q.id || idx}`,
+          examId: exam.id,
+          examTitle: exam.title,
+          resourceTitle: res?.title || '',
+          question: q,
+        }));
 
-        setFormQuestions(collectedEntries);
-        if (collectedEntries.length === 0) {
-          setLoadError(`لم يتم العثور على أسئلة محفوظة داخل قسم "${section.title}" حالياً.`);
+        setFormQuestions(entries);
+        if (entries.length === 0) {
+          setLoadError(`لا توجد أسئلة محفوظة حالياً داخل اختبار "${exam.title}".`);
         }
         setPhase('form');
       } catch {
         setFormQuestions([]);
-        setLoadError('تعذر تحميل أسئلة هذا القسم مؤقتاً. حاول مرة أخرى.');
+        setLoadError('تعذر تحميل أسئلة هذا الاختبار مؤقتاً. حاول مرة أخرى.');
         setPhase('form');
       }
     },
-    [contentItems, currentUser?.name, resources]
+    [currentUser?.name, resourceMap, sectionMap]
   );
 
-  const handleExitToSections = useCallback(() => {
+  // Auto-open when launched directly from unified ExamStartOverlay side strip
+  useEffect(() => {
+    if (!directExam) return;
+    if (autoOpenedDirectRef.current === directExam.id) return;
+    autoOpenedDirectRef.current = directExam.id;
+    void handleOpenExam(directExam);
+  }, [directExam, handleOpenExam]);
+
+  const handleExitToPicker = useCallback(() => {
+    if (onDirectExit) {
+      onDirectExit();
+      return;
+    }
     setPhase('picker');
-    setSelectedSection(null);
+    setActiveExam(null);
+    setActiveExamSubtitle('');
     setFormQuestions([]);
     setAnswers({});
     setValidationError('');
     setLoadError('');
     setConfirmClearOpen(false);
     setZoomedImageUrl(null);
-  }, []);
+  }, [onDirectExit]);
 
   const handleSelectOption = (uid: string, optionIdx: number) => {
     if (phase !== 'form') return;
@@ -385,7 +404,7 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
 
   const handleSubmitForm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSection || formQuestions.length === 0) return;
+    if (!activeExam || formQuestions.length === 0) return;
 
     const trimmedName = studentName.trim();
     if (!trimmedName) {
@@ -408,8 +427,9 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
 
     const record: Ra3dFormsAttemptRecord = {
       id: `rf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      sectionId: selectedSection.id,
-      sectionTitle: selectedSection.title,
+      examId: activeExam.id,
+      examTitle: activeExam.title,
+      sectionTitle: activeExamSubtitle || activeExam.title,
       studentName: trimmedName,
       userId: currentUser?.id || '',
       score,
@@ -445,7 +465,7 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
   const renderTakeoverPortal = () => {
     if (!isTakeoverActive || typeof document === 'undefined') return null;
 
-    const sectionTitle = selectedSection?.title || 'رعد فورمز';
+    const examHeading = activeExam?.title || 'رعد فورمز';
     const score = lastAttempt?.score ?? 0;
     const total = lastAttempt?.totalQuestions ?? formQuestions.length;
     const percentage = lastAttempt?.percentage ?? 0;
@@ -461,8 +481,8 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
         {/* Subtle Corner Exit Button */}
         <button
           type="button"
-          onClick={handleExitToSections}
-          aria-label="الخروج والعودة إلى الأقسام"
+          onClick={handleExitToPicker}
+          aria-label="خروج"
           className="fixed top-3 left-3 sm:top-4 sm:left-4 z-[10002] flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/95 hover:bg-white border border-[#dadce0] text-xs font-bold shadow-sm transition cursor-pointer"
           data-ra3d-text="ink"
           style={{ color: '#374151' }}
@@ -487,10 +507,10 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
               <Loader2 className="w-8 h-8 animate-spin mx-auto" style={{ color: '#c59b27' }} />
               <div className="space-y-1">
                 <h2 className="text-lg font-bold" data-ra3d-text="ink" style={{ color: '#1f2937' }}>
-                  {sectionTitle}
+                  {examHeading}
                 </h2>
                 <p className="text-sm" data-ra3d-text="muted" style={{ color: '#5f6368' }}>
-                  جاري تجهيز أسئلة القسم...
+                  جاري تجهيز أسئلة الاختبار...
                 </p>
               </div>
             </div>
@@ -520,9 +540,14 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
 
               <div className="space-y-2">
                 <h1 className="ra3d-forms-title" data-ra3d-text="ink">
-                  {sectionTitle}
+                  {examHeading}
                 </h1>
-                <p className="text-base font-semibold flex items-center gap-2" data-ra3d-text="success" style={{ color: '#15803d' }}>
+                {activeExamSubtitle && (
+                  <p className="text-xs font-semibold" data-ra3d-text="muted" style={{ color: '#5f6368' }}>
+                    {activeExamSubtitle}
+                  </p>
+                )}
+                <p className="text-base font-semibold flex items-center gap-2 pt-1" data-ra3d-text="success" style={{ color: '#15803d' }}>
                   <CheckCircle2 className="w-5 h-5 shrink-0" />
                   <span>لقد تم تسجيل ردك</span>
                 </p>
@@ -554,12 +579,12 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleExitToSections}
+                  onClick={handleExitToPicker}
                   className="px-3 py-2 text-sm font-semibold hover:underline cursor-pointer mr-auto"
                   data-ra3d-text="muted"
                   style={{ color: '#5f6368' }}
                 >
-                  العودة للأقسام
+                  {onDirectExit ? 'إغلاق' : 'العودة للاختبارات'}
                 </button>
               </div>
             </div>
@@ -609,12 +634,12 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                 </div>
 
                 <h1 className="ra3d-forms-title" data-ra3d-text="ink">
-                  {sectionTitle}
+                  {examHeading}
                 </h1>
 
-                {selectedSection?.description && (
-                  <p className="text-sm mt-1.5 leading-relaxed" data-ra3d-text="muted" style={{ color: '#5f6368' }}>
-                    {selectedSection.description}
+                {activeExamSubtitle && (
+                  <p className="text-xs sm:text-sm font-medium mt-1.5" data-ra3d-text="muted" style={{ color: '#5f6368' }}>
+                    {activeExamSubtitle}
                   </p>
                 )}
 
@@ -639,16 +664,14 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                         النتيجة: {percentage}%
                       </span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleResetForNewAttempt}
-                        className="ra3d-gold-btn text-xs py-2 px-4 inline-flex items-center gap-1.5"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>إرسال رد آخر</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={handleResetForNewAttempt}
+                      className="ra3d-gold-btn text-xs py-2 px-4 inline-flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>إرسال رد آخر</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -662,10 +685,10 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                   </p>
                   <button
                     type="button"
-                    onClick={handleExitToSections}
+                    onClick={handleExitToPicker}
                     className="ra3d-gold-btn text-sm"
                   >
-                    العودة لقائمة الأقسام
+                    {onDirectExit ? 'إغلاق' : 'العودة للاختبارات'}
                   </button>
                 </div>
               )}
@@ -736,7 +759,6 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                 const correctIdx = getSafeCorrectIndex(question);
                 const isQuestionCorrect = typeof chosenIdx === 'number' && chosenIdx === correctIdx;
                 const cleanText = String(question.questionText || '').trim();
-                const showExamMeta = Boolean(entry.examTitle);
 
                 return (
                   <div
@@ -754,13 +776,7 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                     <div className="flex items-start justify-between gap-3">
                       <div className="space-y-1 min-w-0">
                         <div className="text-[11px] font-semibold" data-ra3d-text="muted" style={{ color: '#5f6368' }}>
-                          <span>سؤال {qIdx + 1} من {formQuestions.length}</span>
-                          {showExamMeta && (
-                            <>
-                              <span aria-hidden="true" className="mx-1.5 opacity-60">·</span>
-                              <span>{entry.examTitle}</span>
-                            </>
-                          )}
+                          سؤال {qIdx + 1} من {formQuestions.length}
                         </div>
                         {cleanText && (
                           <h3 className="text-[15px] sm:text-base font-bold leading-relaxed" data-ra3d-text="ink" style={{ color: '#202124' }}>
@@ -832,7 +848,6 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                             onClick={() => handleSelectOption(entry.uid, optIdx)}
                             className={rowClasses.join(' ')}
                           >
-                            {/* Radio Circle Indicator */}
                             <span
                               className="w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors"
                               style={{
@@ -868,7 +883,6 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                               )}
                             </span>
 
-                            {/* Option Text */}
                             <span
                               className="text-sm sm:text-[15px] font-medium flex-1 leading-snug"
                               data-ra3d-text={
@@ -894,7 +908,6 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                               {label === letter ? letter : `${letter}) ${label}`}
                             </span>
 
-                            {/* Right/Left Feedback Label in Review Mode */}
                             {phase === 'review' && isCorrectOption && (
                               <span className="text-xs font-bold flex items-center gap-1 shrink-0" data-ra3d-text="success" style={{ color: '#15803d' }}>
                                 <CheckCircle2 className="w-4 h-4" />
@@ -912,7 +925,6 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                       })}
                     </div>
 
-                    {/* Optional Explanation in Review Mode */}
                     {phase === 'review' && question.explanation && (
                       <div className="mt-4 p-3 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] text-xs sm:text-sm leading-relaxed" data-ra3d-text="ink" style={{ color: '#374151' }}>
                         <strong style={{ color: '#9a7418' }}>الشرح: </strong>
@@ -983,12 +995,12 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={handleExitToSections}
+                    onClick={handleExitToPicker}
                     className="text-sm font-semibold hover:underline px-2 py-1.5 cursor-pointer"
                     data-ra3d-text="muted"
                     style={{ color: '#5f6368' }}
                   >
-                    العودة لقائمة الأقسام
+                    {onDirectExit ? 'إغلاق' : 'العودة للاختبارات'}
                   </button>
                 </div>
               )}
@@ -996,7 +1008,6 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
           )}
         </div>
 
-        {/* Minimal Footer Caption */}
         <p className="text-center text-[11px] mt-8" data-ra3d-text="muted" style={{ color: '#70757a' }}>
           رعد فورمز · منصة أقسام رعد التعليمية
         </p>
@@ -1027,67 +1038,118 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
     );
   };
 
-  // ================= SECTION PICKER (inside Features modal) =================
+  // Direct launch mode renders only the full-screen portal
+  if (directExam) {
+    return renderTakeoverPortal();
+  }
+
+  // ================= ACTUAL UPLOADED EXAMS PICKER (inside Features modal) =================
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      {/* Header & Search */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="w-8 h-8 rounded-lg border border-amber-500/35 bg-amber-500/12 text-amber-400 flex items-center justify-center shrink-0">
-              <FileText className="w-4 h-4" />
-            </span>
-            <h3 className={`text-xl sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-              رعد فورمز
-            </h3>
+      {/* Header & Filters */}
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-lg border border-amber-500/35 bg-amber-500/12 text-amber-400 flex items-center justify-center shrink-0">
+                <FileText className="w-4 h-4" />
+              </span>
+              <h3 className={`text-xl sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                رعد فورمز
+              </h3>
+            </div>
+            <p className="raad-text-muted text-xs sm:text-sm">
+              اختر أي اختبار مرفوع لفتحه فوراً بنمط النماذج الكلاسيكية بالهوية الذهبية ووضع ملء الشاشة
+            </p>
           </div>
-          <p className="raad-text-muted text-xs sm:text-sm">
-            اختر قسماً لبدء نموذج اختبار كامل بوضع ملء الشاشة والهوية الذهبية
-          </p>
+          <span className="raad-text-muted text-xs font-semibold tabular-nums whitespace-nowrap">
+            {filteredExams.length} من {allUploadedExams.length} اختبار
+          </span>
         </div>
 
-        <div className="relative w-full sm:w-72 shrink-0">
-          <Search className="w-4 h-4 raad-text-muted absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="بحث باسم القسم..."
-            className={`raad-surface raad-border-soft raad-theme-focus w-full pr-9 pl-3 py-2.5 rounded-xl border text-xs sm:text-sm outline-none ${
-              isDarkMode ? 'text-white placeholder:text-slate-400' : 'text-slate-900 placeholder:text-slate-500'
-            }`}
-          />
+        {/* Search + Section + Resource Filters */}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="md:col-span-5 relative">
+            <Search className="w-4 h-4 raad-text-muted absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ابحث باسم الاختبار (مثلاً: التخفيض، الهواوي...)"
+              className={`raad-surface raad-border-soft raad-theme-focus w-full pr-9 pl-3 py-2.5 rounded-xl border text-xs sm:text-sm outline-none ${
+                isDarkMode ? 'text-white placeholder:text-slate-400' : 'text-slate-900 placeholder:text-slate-500'
+              }`}
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <select
+              value={selectedSectionFilter}
+              onChange={(e) => {
+                setSelectedSectionFilter(e.target.value);
+                setSelectedResourceFilter('all');
+              }}
+              aria-label="تصفية حسب القسم"
+              className={`raad-surface raad-border-soft raad-theme-focus w-full px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold outline-none cursor-pointer ${
+                isDarkMode ? 'text-white' : 'text-slate-900'
+              }`}
+            >
+              <option value="all">جميع الأقسام</option>
+              {sortedSections.map((sec) => (
+                <option key={sec.id} value={sec.id}>
+                  {sec.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-4">
+            <select
+              value={selectedResourceFilter}
+              onChange={(e) => setSelectedResourceFilter(e.target.value)}
+              aria-label="تصفية حسب المصدر"
+              className={`raad-surface raad-border-soft raad-theme-focus w-full px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold outline-none cursor-pointer ${
+                isDarkMode ? 'text-white' : 'text-slate-900'
+              }`}
+            >
+              <option value="all">جميع المصادر</option>
+              {filteredResourcesForDropdown.map((res) => (
+                <option key={res.id} value={res.id}>
+                  {res.title}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
 
-      {/* Sections Grid */}
-      {filteredSections.length === 0 ? (
+      {/* Uploaded Exams Grid */}
+      {filteredExams.length === 0 ? (
         <div className="raad-surface raad-border-soft rounded-2xl border p-8 text-center space-y-2">
           <FileText className="w-8 h-8 mx-auto opacity-50" />
           <p className="text-sm font-bold">
-            {sortedSections.length === 0
-              ? 'لا توجد أقسام متاحة حالياً.'
-              : 'لم يتم العثور على قسم يطابق بحثك.'}
+            {allUploadedExams.length === 0
+              ? 'لا توجد اختبارات مرفوعة متاحة حالياً.'
+              : 'لم يتم العثور على اختبارات تطابق البحث أو التصفية.'}
           </p>
         </div>
       ) : (
         <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
-          {filteredSections.map((section) => {
-            const resCount = sectionStatsMap.resourceCount.get(section.id) || 0;
-            const exCount = sectionStatsMap.examCount.get(section.id) || 0;
-            const inlineQs = sectionStatsMap.inlineQuestionCount.get(section.id) || 0;
-            const bestAttempt = bestAttemptBySection.get(section.id);
+          {filteredExams.map((exam) => {
+            const res = resourceMap.get(exam.resourceId);
+            const sec = res ? sectionMap.get(res.sectionId) : undefined;
+            const qCount = Array.isArray(exam.questions) ? exam.questions.length : 0;
+            const bestAttempt = bestAttemptByExam.get(exam.id);
 
             return (
               <button
-                key={section.id}
+                key={exam.id}
                 type="button"
-                onClick={() => void handleOpenSection(section)}
+                onClick={() => void handleOpenExam(exam)}
                 className={`group text-right raad-surface raad-border-soft raad-card-interactive rounded-2xl border p-5 flex flex-col justify-between gap-4 relative overflow-hidden transition-colors hover:border-amber-500/60 cursor-pointer ${
                   isDarkMode ? 'text-slate-100' : 'text-slate-900 shadow-sm'
                 }`}
               >
-                {/* Signature thin gold bar accent at top of section card */}
                 <span
                   aria-hidden="true"
                   className="absolute top-0 left-0 right-0 h-1"
@@ -1116,18 +1178,18 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
                     )}
                   </div>
 
-                  <div className="space-y-1 min-w-0">
+                  <div className="space-y-1.5 min-w-0">
                     <h4 className={`text-base font-extrabold leading-snug break-words ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      {section.title}
+                      {exam.title}
                     </h4>
-                    <div className="raad-text-muted text-xs font-medium tabular-nums">
-                      <span>{exCount} اختبار</span>
-                      <span aria-hidden="true" className="mx-1.5 opacity-50">·</span>
-                      <span>{resCount} مصدر</span>
-                      {inlineQs > 0 && (
+                    <div className="raad-text-muted text-xs font-medium leading-relaxed">
+                      {sec?.title && <span>{sec.title}</span>}
+                      {sec?.title && res?.title && <span aria-hidden="true" className="mx-1.5 opacity-50">·</span>}
+                      {res?.title && <span>{res.title}</span>}
+                      {qCount > 0 && (
                         <>
-                          <span aria-hidden="true" className="mx-1.5 opacity-50">·</span>
-                          <span>{inlineQs} سؤال</span>
+                          {(sec?.title || res?.title) && <span aria-hidden="true" className="mx-1.5 opacity-50">·</span>}
+                          <span className="tabular-nums">{qCount} سؤال</span>
                         </>
                       )}
                     </div>
@@ -1168,7 +1230,7 @@ export const Ra3dFormsView: React.FC<Ra3dFormsViewProps> = ({
             {savedAttempts.slice(0, 5).map((att) => (
               <div key={att.id} className="py-2.5 flex items-center justify-between gap-3 text-xs sm:text-sm">
                 <div className="min-w-0">
-                  <div className="font-bold truncate">{att.sectionTitle}</div>
+                  <div className="font-bold truncate">{att.examTitle}</div>
                   <div className="raad-text-muted text-[11px]">{att.studentName}</div>
                 </div>
                 <div className="text-left shrink-0 tabular-nums font-bold">

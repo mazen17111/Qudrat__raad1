@@ -680,19 +680,25 @@ export async function handleRaadAiRequest(params: {
   // -------- ACTION: GENERATE_QUIZ --------
   if (action === 'generate_quiz') {
     const rawSection = sanitizeText(body.section, 30);
-    const section = rawSection === 'لفظي' ? 'لفظي' : 'كمي';
+    const section = rawSection === 'لفظي' ? 'لفظي' : rawSection === 'مختلط' ? 'مختلط' : 'كمي';
     const defaultCount = section === 'لفظي' ? 3 : 5;
     const rawCount = Number(body.count);
-    const count = Number.isFinite(rawCount) ? Math.min(10, Math.max(3, Math.round(rawCount))) : defaultCount;
+    const count = Number.isFinite(rawCount) ? Math.min(25, Math.max(3, Math.round(rawCount))) : defaultCount;
     const rawDifficulty = sanitizeText(body.difficulty, 30);
     const difficulty = ['سهل', 'متوسط', 'متقدم', 'مختلط'].includes(rawDifficulty) ? rawDifficulty : 'متوسط';
     const topic = sanitizeText(body.topic, 120);
+    const quantSplit = section === 'مختلط' ? Math.ceil(count / 2) : section === 'كمي' ? count : 0;
+    const verbalSplit = section === 'مختلط' ? count - quantSplit : section === 'لفظي' ? count : 0;
 
     const quizPrompt = [
-      `أنشئ اختبار قدرات قصيراً ومباشراً بالعربية يحتوي على ${count} أسئلة كاملة بالضبط (ممنوع LaTeX أو $ أو \\):`,
-      `- القسم: ${section} | العدد المطلوب: ${count} أسئلة | الصعوبة: ${difficulty}`,
+      `أنشئ اختبار قدرات مباشراً بالعربية يحتوي على ${count} أسئلة كاملة بالضبط (ممنوع LaTeX أو $ أو \\):`,
+      section === 'مختلط'
+        ? `- القسم: مختلط (وزّع الأسئلة بدقة: ${quantSplit} أسئلة كمي + ${verbalSplit} أسئلة لفظي = ${count} سؤالاً بالضبط) | الصعوبة: ${difficulty}`
+        : `- القسم: ${section} | العدد المطلوب: ${count} أسئلة | الصعوبة: ${difficulty}`,
       topic
         ? `- الموضوع: ${topic}`
+        : section === 'مختلط'
+        ? '- الموضوع: مزيج من أسئلة القدرات الكمية القصيرة (جبر، نسبة، هندسة) واللفظية القصيرة (تناظر لفظي، إكمال جمل، خطأ سياقي بدون قطع طويلة).'
         : section === 'لفظي'
         ? '- الموضوع: تناظر لفظي وإكمال جمل وخطأ سياقي (أسئلة قصيرة دون قطع طويلة).'
         : '- الموضوع: أسئلة قدرات كمية قصيرة ومباشرة.',

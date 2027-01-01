@@ -13,6 +13,8 @@ import {
   LayoutGrid,
   Check,
   Sliders,
+  Zap,
+  FileText,
 } from 'lucide-react';
 import { ContentItem, ExamSystemType } from '../types';
 import { useDialect } from '../utils/dialect';
@@ -30,6 +32,8 @@ interface ExamStartOverlayProps {
   onSelectResultDisplayMode: (mode: 'immediate' | 'my_results') => void;
   isStartingExam: boolean;
   onConfirmStart: (isTimed: boolean) => void;
+  onLaunchTelegramQuiz?: () => void;
+  onLaunchRa3dForms?: () => void;
   onClose: () => void;
 }
 
@@ -54,6 +58,8 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
   onSelectResultDisplayMode,
   isStartingExam,
   onConfirmStart,
+  onLaunchTelegramQuiz,
+  onLaunchRa3dForms,
   onClose,
 }) => {
   const { t } = useDialect();
@@ -331,100 +337,171 @@ export const ExamStartOverlay: React.FC<ExamStartOverlayProps> = ({
                 </div>
               </div>
 
-              {/* 3 Segmented Mode Switcher Cards */}
-              <div
-                role="radiogroup"
-                aria-label="اختر نظام الاختبار"
-                className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4"
-              >
-                {systemCards.map((sys) => {
-                  const isSelected = selectedSystem === sys.id;
-                  const sysTheme = systemThemes[sys.id] || 'dark';
-                  return (
-                    <button
-                      key={sys.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={isSelected}
-                      onClick={() => onSelectSystem(sys.id)}
-                      className={`text-right rounded-2xl p-4 sm:p-5 border transition-colors duration-150 cursor-pointer flex flex-col justify-between gap-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
-                        isSelected
-                          ? isDark
-                            ? 'bg-[#1D4ED8]/18 border-[#38BDF8] text-white'
-                            : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
-                          : isDark
-                          ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#CBD5E1] hover:border-[#38BDF8]/55 hover:bg-[#142544]'
-                          : 'bg-white border-blue-100 text-slate-800 hover:border-blue-300'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3 w-full">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span
-                            className={`w-10 h-10 rounded-xl ${sys.headerBg} text-white flex items-center justify-center shrink-0`}
-                          >
-                            {sys.icon}
-                          </span>
-                          <div className="min-w-0">
-                            <h4
-                              className={`text-base font-bold truncate ${
-                                isDark ? 'text-white' : 'text-slate-950'
-                              }`}
-                            >
-                              {sys.title}
-                            </h4>
-                            <div
-                              className={`text-[11px] font-semibold mt-0.5 flex items-center gap-1.5 ${
-                                isSelected
-                                  ? isDark
-                                    ? 'text-[#38BDF8]'
-                                    : 'text-[#1D4ED8]'
-                                  : isDark
-                                  ? 'text-[#94A3B8]'
-                                  : 'text-slate-500'
-                              }`}
-                            >
-                              {isSelected ? (
-                                <>
-                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
-                                  <span>مُفعّل · {sysTheme === 'dark' ? 'ليلي' : 'نهاري'}</span>
-                                </>
-                              ) : (
-                                <span>انقر للاختيار · {sysTheme === 'dark' ? 'ليلي' : 'نهاري'}</span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <span
-                          aria-hidden="true"
-                          className={`mt-1 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                            isSelected
-                              ? 'border-[#38BDF8] bg-[#1D4ED8]'
-                              : isDark
-                              ? 'border-[#334155]'
-                              : 'border-slate-300'
-                          }`}
-                        >
-                          {isSelected && <span className="w-2 h-2 rounded-full bg-white" />}
-                        </span>
-                      </div>
-
-                      <p
-                        className={`text-xs leading-relaxed line-clamp-1 ${
+              {/* 3 Main Systems + Compact Side Strip (كويزات تليجرام & رعد فورمز) */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-stretch">
+                <div
+                  role="radiogroup"
+                  aria-label="اختر نظام الاختبار"
+                  className={`${
+                    onLaunchTelegramQuiz || onLaunchRa3dForms ? 'lg:col-span-9' : 'lg:col-span-12'
+                  } grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4`}
+                >
+                  {systemCards.map((sys) => {
+                    const isSelected = selectedSystem === sys.id;
+                    const sysTheme = systemThemes[sys.id] || 'dark';
+                    return (
+                      <button
+                        key={sys.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => onSelectSystem(sys.id)}
+                        className={`text-right rounded-2xl p-4 sm:p-5 border transition-colors duration-150 cursor-pointer flex flex-col justify-between gap-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
                           isSelected
                             ? isDark
-                              ? 'text-[#DBEAFE]'
-                              : 'text-slate-700'
+                              ? 'bg-[#1D4ED8]/18 border-[#38BDF8] text-white'
+                              : 'bg-blue-50 border-[#1D4ED8] text-slate-950'
                             : isDark
-                            ? 'text-[#94A3B8]'
-                            : 'text-slate-600'
+                            ? 'bg-[#0F1B33] border-[#1E3A5F] text-[#CBD5E1] hover:border-[#38BDF8]/55 hover:bg-[#142544]'
+                            : 'bg-white border-blue-100 text-slate-800 hover:border-blue-300'
                         }`}
                       >
-                        {sys.oneLineDesc}
-                      </p>
-                    </button>
-                  );
-                })}
+                        <div className="flex items-start justify-between gap-3 w-full">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span
+                              className={`w-10 h-10 rounded-xl ${sys.headerBg} text-white flex items-center justify-center shrink-0`}
+                            >
+                              {sys.icon}
+                            </span>
+                            <div className="min-w-0">
+                              <h4
+                                className={`text-base font-bold truncate ${
+                                  isDark ? 'text-white' : 'text-slate-950'
+                                }`}
+                              >
+                                {sys.title}
+                              </h4>
+                              <div
+                                className={`text-[11px] font-semibold mt-0.5 flex items-center gap-1.5 ${
+                                  isSelected
+                                    ? isDark
+                                      ? 'text-[#38BDF8]'
+                                      : 'text-[#1D4ED8]'
+                                    : isDark
+                                    ? 'text-[#94A3B8]'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {isSelected ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                    <span>مُفعّل · {sysTheme === 'dark' ? 'ليلي' : 'نهاري'}</span>
+                                  </>
+                                ) : (
+                                  <span>انقر للاختيار · {sysTheme === 'dark' ? 'ليلي' : 'نهاري'}</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span
+                            aria-hidden="true"
+                            className={`mt-1 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              isSelected
+                                ? 'border-[#38BDF8] bg-[#1D4ED8]'
+                                : isDark
+                                ? 'border-[#334155]'
+                                : 'border-slate-300'
+                            }`}
+                          >
+                            {isSelected && <span className="w-2 h-2 rounded-full bg-white" />}
+                          </span>
+                        </div>
+
+                        <p
+                          className={`text-xs leading-relaxed line-clamp-1 ${
+                            isSelected
+                              ? isDark
+                                ? 'text-[#DBEAFE]'
+                                : 'text-slate-700'
+                              : isDark
+                              ? 'text-[#94A3B8]'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {sys.oneLineDesc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Compact Side Strip: كويزات تليجرام & رعد فورمز */}
+                {(onLaunchTelegramQuiz || onLaunchRa3dForms) && (
+                  <aside
+                    aria-label="طرق عرض إضافية للاختبار"
+                    className={`lg:col-span-3 rounded-2xl border p-3 flex flex-col justify-between gap-2.5 ${
+                      isDark ? 'bg-[#0B1220] border-[#1E3A5F]' : 'bg-white border-blue-200'
+                    }`}
+                  >
+                    <div
+                      className={`text-[11px] font-bold px-1 ${
+                        isDark ? 'text-[#94A3B8]' : 'text-slate-500'
+                      }`}
+                    >
+                      أنماط سريعة إضافية
+                    </div>
+
+                    <div className="grid grid-cols-2 lg:grid-cols-1 gap-2 flex-1">
+                      {onLaunchTelegramQuiz && (
+                        <button
+                          type="button"
+                          onClick={onLaunchTelegramQuiz}
+                          className={`text-right rounded-xl border px-3 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer ${
+                            isDark
+                              ? 'bg-[#0F1B33] border-[#1E3A5F] hover:border-sky-400/70 text-slate-100'
+                              : 'bg-sky-50/70 border-sky-200 hover:border-sky-500 text-slate-900'
+                          }`}
+                        >
+                          <span className="w-8 h-8 rounded-lg bg-[#0284c7] text-white flex items-center justify-center shrink-0">
+                            <Zap className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold truncate">كويزات تليجرام</div>
+                            <div className={`text-[10px] truncate ${isDark ? 'text-sky-300' : 'text-sky-700'}`}>
+                              سؤال بسؤال · 20 ث
+                            </div>
+                          </div>
+                        </button>
+                      )}
+
+                      {onLaunchRa3dForms && (
+                        <button
+                          type="button"
+                          onClick={onLaunchRa3dForms}
+                          className={`text-right rounded-xl border px-3 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer ${
+                            isDark
+                              ? 'bg-[#0F1B33] border-amber-500/35 hover:border-amber-400 text-slate-100'
+                              : 'bg-amber-50/70 border-amber-300 hover:border-amber-600 text-slate-900'
+                          }`}
+                        >
+                          <span
+                            className="w-8 h-8 rounded-lg text-white flex items-center justify-center shrink-0"
+                            style={{ background: 'linear-gradient(135deg, #b8860b, #d4af37)' }}
+                          >
+                            <FileText className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold truncate">رعد فورمز</div>
+                            <div className={`text-[10px] truncate ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
+                              نموذج ذهبي كامل
+                            </div>
+                          </div>
+                        </button>
+                      )}
+                    </div>
+                  </aside>
+                )}
               </div>
 
               {/* Live Preview Panel (updates instantly with selected system & theme) */}
