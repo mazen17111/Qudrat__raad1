@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import {
   Sun,
   Moon,
@@ -8,15 +8,11 @@ import {
   Cpu,
   FolderKanban,
   Layers,
-  ShieldCheck,
 } from 'lucide-react';
 import { SystemSettings } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { PlatformFooter } from './PlatformFooter';
 import { useDialect } from '../utils/dialect';
-import { resolveLandingHeroImageUrl } from '../firebase';
-import { getImageProxyUrl } from '../utils/courseCoversCache';
-import heroWorkspaceImg from '../assets/images/hero_learning_workspace_1796390023195.jpg';
 
 interface LandingPageProps {
   systemSettings: SystemSettings;
@@ -282,13 +278,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const { t } = useDialect();
   const activeTheme = systemSettings.activeTheme;
-  const heroImageSrc = resolveLandingHeroImageUrl(systemSettings.authImages?.landingHeroImageUrl);
   const effectiveLogoUrl = systemSettings.authImages?.loginLogoUrl?.trim() || systemSettings.logoUrl;
-  const [heroImgFailed, setHeroImgFailed] = useState(false);
-
-  useEffect(() => {
-    setHeroImgFailed(false);
-  }, [heroImageSrc]);
 
   const rawWhatsapp = systemSettings.whatsappNumber || '966500000000';
   const cleanWhatsapp = rawWhatsapp.replace(/[^0-9]/g, '') || '966500000000';
@@ -689,23 +679,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             isDarkMode ? 'border-sky-200/15' : 'border-sky-200/65'
           }`}
         >
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 py-10 sm:py-16 lg:py-20">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-              {/* Right Column: Editorial Typography & Direct Actions */}
-              <div className="lg:col-span-6 space-y-6 text-right">
-                <div className="flex items-center gap-3.5">
-                  <BrandLogo
-                    customLogoUrl={effectiveLogoUrl}
-                    size="xl"
-                    primaryColor={activeTheme?.primary || '#059669'}
-                  />
-                  <div className="text-xs sm:text-sm font-bold tracking-wide text-emerald-500">
-                    منصة أقسام رعد
-                  </div>
-                </div>
-
+          <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-10 py-12 sm:py-16 lg:py-24">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-14 items-center">
+              {/* Right Column: Clean Editorial Typography & Direct Actions (no duplicate logo) */}
+              <div className="lg:col-span-6 space-y-7 sm:space-y-8 text-right">
                 <h1
-                  className={`text-3xl sm:text-5xl lg:text-[3.35rem] font-extrabold tracking-tight leading-[1.15] text-balance ${
+                  className={`text-3xl sm:text-[2.75rem] lg:text-[3.15rem] font-extrabold tracking-normal leading-[1.48] sm:leading-[1.42] [word-spacing:0.05em] text-balance ${
                     isDarkMode ? 'text-white' : 'text-slate-950'
                   }`}
                 >
@@ -713,7 +692,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </h1>
 
                 <p
-                  className={`text-sm sm:text-base lg:text-lg leading-relaxed max-w-xl font-medium ${
+                  className={`text-[15px] sm:text-base lg:text-[1.08rem] leading-[1.95] tracking-[0.005em] [word-spacing:0.02em] max-w-xl font-medium ${
                     isDarkMode ? 'text-slate-300' : 'text-slate-600'
                   }`}
                 >
@@ -721,12 +700,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
 
                 {/* Primary + Secondary Action */}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5 sm:gap-4 pt-2">
                   <button
                     type="button"
                     data-preserve-colors="true"
                     onClick={onGoToLogin}
-                    className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm sm:text-base shadow-lg shadow-emerald-600/20 transition cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-3 px-8 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm sm:text-base leading-normal shadow-lg shadow-emerald-600/20 transition cursor-pointer whitespace-nowrap"
                   >
                     <span>{t.landingLoginCta}</span>
                     <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -734,10 +713,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                   <a
                     href="#platform-tech"
-                    className={`inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border font-bold text-sm sm:text-base transition whitespace-nowrap ${
+                    className={`inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-xl border font-bold text-sm sm:text-base leading-normal transition whitespace-nowrap ${
                       isDarkMode
                         ? 'bg-white/5 border-sky-200/20 text-slate-100 hover:bg-white/10'
-                        : 'bg-white/75 border-sky-200/85 text-slate-800 hover:bg-white'
+                        : 'bg-white/80 border-sky-200/85 text-slate-800 hover:bg-white'
                     }`}
                   >
                     <Layers className="w-4 h-4 shrink-0 text-emerald-500" />
@@ -745,111 +724,167 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </a>
                 </div>
 
-                {/* Unboxed Hairline Metric Strip */}
+                {/* Calm Unboxed Summary Line */}
                 <div
-                  className={`pt-6 border-t grid grid-cols-3 gap-4 ${
-                    isDarkMode ? 'border-sky-200/15' : 'border-sky-200/70'
+                  className={`pt-5 border-t flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm font-semibold leading-relaxed ${
+                    isDarkMode
+                      ? 'border-sky-200/15 text-slate-300'
+                      : 'border-sky-200/75 text-slate-600'
                   }`}
                 >
-                  <div>
-                    <div className="text-lg sm:text-2xl font-extrabold tabular-nums text-emerald-500">
-                      100%
-                    </div>
-                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
-                      هدف الإتقان الشامل
-                    </div>
-                  </div>
-                  <div className={`border-r pr-4 ${isDarkMode ? 'border-sky-200/15' : 'border-sky-200/70'}`}>
-                    <div className={`text-lg sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      نمر + الأزرق
-                    </div>
-                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
-                      محاكاة قياس الحقيقية
-                    </div>
-                  </div>
-                  <div className={`border-r pr-4 ${isDarkMode ? 'border-sky-200/15' : 'border-sky-200/70'}`}>
-                    <div className={`text-lg sm:text-2xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
-                      PDF ذكي
-                    </div>
-                    <div className={`text-[11px] sm:text-xs font-medium mt-0.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
-                      مجلد أخطاء تراكمي
-                    </div>
-                  </div>
+                  <span>شروحات مركّزة</span>
+                  <span aria-hidden="true" className={isDarkMode ? 'text-sky-300/50' : 'text-sky-500/60'}>
+                    ·
+                  </span>
+                  <span>بنوك أسئلة محدثة</span>
+                  <span aria-hidden="true" className={isDarkMode ? 'text-sky-300/50' : 'text-sky-500/60'}>
+                    ·
+                  </span>
+                  <span>تصحيح فوري وتحليل دقيق</span>
                 </div>
               </div>
 
-              {/* Left Column: Architectural Studio Showcase Frame */}
-              <div className="lg:col-span-6">
-                <div
-                  className={`relative rounded-2xl border overflow-hidden backdrop-blur-md ${
-                    isDarkMode
-                      ? 'bg-[#162949]/75 border-sky-200/20 shadow-2xl shadow-[#091529]/45'
-                      : 'bg-white/80 border-sky-200/80 shadow-xl shadow-sky-900/10'
-                  }`}
-                >
-                  <div className="aspect-[16/10] w-full relative overflow-hidden">
-                    {!heroImgFailed ? (
-                      <img
-                        src={heroImageSrc}
-                        alt="بيئة التعلم والمذاكرة في منصة أقسام رعد"
-                        referrerPolicy="no-referrer"
-                        onError={(ev) => {
-                          const imgEl = ev.currentTarget;
-                          if (imgEl.dataset.proxyTried !== '1' && !heroImageSrc.startsWith('data:')) {
-                            const proxyUrl = getImageProxyUrl(heroImageSrc);
-                            if (proxyUrl) {
-                              imgEl.dataset.proxyTried = '1';
-                              imgEl.src = proxyUrl;
-                              return;
-                            }
-                          }
-                          if (imgEl.dataset.localTried !== '1' && heroWorkspaceImg) {
-                            imgEl.dataset.localTried = '1';
-                            imgEl.src = heroWorkspaceImg;
-                            return;
-                          }
-                          setHeroImgFailed(true);
-                        }}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full bg-gradient-to-br from-[#132645] via-[#124852] to-[#172b4d] flex items-center justify-center">
-                        <BrandLogo
-                          customLogoUrl={effectiveLogoUrl}
-                          size="3xl"
-                          primaryColor={activeTheme?.primary || '#059669'}
-                        />
-                      </div>
-                    )}
-                    <div
-                      className="absolute inset-0 pointer-events-none"
-                      style={{
-                        background:
-                          'linear-gradient(to top, rgba(16, 33, 61, 0.90) 0%, rgba(16, 33, 61, 0.25) 50%, transparent 100%)',
-                      }}
-                    />
+              {/* Left Column: Large Animated Platform Logo & 4 Balanced Floating Training Badges */}
+              <div className="lg:col-span-6 flex items-center justify-center">
+                <div className="relative w-full max-w-[540px] flex flex-col items-center justify-center gap-6 sm:gap-0 sm:min-h-[452px] py-6 px-2 sm:py-8 sm:px-4">
+                  {/* Static subtle radial halo (no animated blur for 4GB RAM smoothness) */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 sm:top-1/2 sm:-translate-y-1/2 w-[300px] h-[300px] sm:w-[420px] sm:h-[420px] rounded-full"
+                    style={{
+                      background: isDarkMode
+                        ? 'radial-gradient(circle, rgba(16, 185, 129, 0.20) 0%, rgba(56, 189, 248, 0.12) 44%, transparent 72%)'
+                        : 'radial-gradient(circle, rgba(16, 185, 129, 0.16) 0%, rgba(14, 165, 233, 0.10) 46%, transparent 74%)',
+                    }}
+                  />
 
-                    {/* Crisp Inset Frame Caption */}
+                  {/* Subtle static concentric architectural guide rings */}
+                  <div
+                    aria-hidden="true"
+                    className={`hidden sm:block pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[300px] h-[300px] lg:w-[324px] lg:h-[324px] rounded-full border ${
+                      isDarkMode ? 'border-sky-200/14' : 'border-sky-900/10'
+                    }`}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className={`hidden sm:block pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[372px] h-[372px] lg:w-[404px] lg:h-[404px] rounded-full border border-dashed ${
+                      isDarkMode ? 'border-emerald-300/15' : 'border-emerald-700/12'
+                    }`}
+                  />
+
+                  {/* Large Gently Floating Platform Logo (GPU transform only) */}
+                  <div className="raad-hero-logo-float relative z-10 flex items-center justify-center">
                     <div
-                      data-preserve-colors="true"
-                      className="absolute inset-x-0 bottom-0 p-4 sm:p-6 flex items-end justify-between gap-4 text-white"
+                      className={`w-48 h-48 sm:w-52 sm:h-52 lg:w-56 lg:h-56 rounded-[2rem] flex items-center justify-center p-4 border transition-colors ${
+                        isDarkMode
+                          ? 'bg-[#122442]/82 border-sky-200/20 shadow-[0_24px_56px_-18px_rgba(4,12,28,0.75)]'
+                          : 'bg-white/92 border-sky-200/85 shadow-[0_22px_50px_-18px_rgba(15,23,42,0.18)]'
+                      }`}
                     >
-                      <div className="space-y-1">
-                        <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
-                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                          <span>منهجية تدريب موثوقة ومتجددة</span>
-                        </div>
-                        <div className="text-sm sm:text-lg font-extrabold text-white">
-                          شروحات مركّزة · بنوك أسئلة · تصحيح فوري
-                        </div>
+                      <BrandLogo
+                        customLogoUrl={effectiveLogoUrl}
+                        size="3xl"
+                        primaryColor={activeTheme?.primary || '#059669'}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 4 Balanced Badges: 2x2 Grid on Mobile, 4 Corners Around Logo on Desktop/Tablet */}
+                  <div className="relative z-20 w-full max-w-[420px] grid grid-cols-2 gap-3 sm:contents">
+                    {/* Floating Badge 1 (Top-Right): 100% */}
+                    <div
+                      className={`raad-hero-badge-drift-a sm:absolute sm:top-2 sm:right-2 sm:z-20 rounded-2xl border px-3.5 py-2.5 sm:px-5 sm:py-3 text-right ${
+                        isDarkMode
+                          ? 'bg-[#10203a]/92 border-emerald-400/35 shadow-[0_12px_28px_-10px_rgba(0,0,0,0.55)]'
+                          : 'bg-white/95 border-emerald-200 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.16)]'
+                      }`}
+                    >
+                      <div
+                        className={`text-base sm:text-xl font-extrabold tabular-nums leading-snug ${
+                          isDarkMode ? 'text-emerald-300' : 'text-emerald-700'
+                        }`}
+                        dir="ltr"
+                      >
+                        100%
                       </div>
-                      <div className="hidden sm:block text-left shrink-0 border-r border-white/25 pr-4">
-                        <div className="text-2xl font-extrabold tabular-nums text-white" dir="ltr">
-                          100%
-                        </div>
-                        <div className="text-[10px] text-sky-100/85 font-semibold">
-                          جاهزية الاختبار
-                        </div>
+                      <div
+                        className={`text-[11px] font-semibold leading-normal mt-0.5 sm:whitespace-nowrap ${
+                          isDarkMode ? 'text-slate-200' : 'text-slate-700'
+                        }`}
+                      >
+                        هدف الإتقان الشامل
+                      </div>
+                    </div>
+
+                    {/* Floating Badge 2 (Top-Left): رعد AI */}
+                    <div
+                      className={`raad-hero-badge-drift-d sm:absolute sm:top-2 sm:left-2 sm:z-20 rounded-2xl border px-3.5 py-2.5 sm:px-5 sm:py-3 text-right ${
+                        isDarkMode
+                          ? 'bg-[#10203a]/92 border-blue-400/35 shadow-[0_12px_28px_-10px_rgba(0,0,0,0.55)]'
+                          : 'bg-white/95 border-blue-200 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.16)]'
+                      }`}
+                    >
+                      <div
+                        className={`text-sm sm:text-base font-extrabold leading-snug whitespace-nowrap ${
+                          isDarkMode ? 'text-blue-300' : 'text-blue-700'
+                        }`}
+                      >
+                        رعد AI
+                      </div>
+                      <div
+                        className={`text-[11px] font-semibold leading-normal mt-0.5 sm:whitespace-nowrap ${
+                          isDarkMode ? 'text-slate-200' : 'text-slate-700'
+                        }`}
+                      >
+                        اختبارات ذكية وتحديد مستوى
+                      </div>
+                    </div>
+
+                    {/* Floating Badge 3 (Bottom-Right): نمر + الأزرق */}
+                    <div
+                      className={`raad-hero-badge-drift-b sm:absolute sm:bottom-2 sm:right-2 sm:z-20 rounded-2xl border px-3.5 py-2.5 sm:px-5 sm:py-3 text-right ${
+                        isDarkMode
+                          ? 'bg-[#10203a]/92 border-sky-300/30 shadow-[0_12px_28px_-10px_rgba(0,0,0,0.55)]'
+                          : 'bg-white/95 border-sky-200 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.16)]'
+                      }`}
+                    >
+                      <div
+                        className={`text-sm sm:text-base font-extrabold leading-snug whitespace-nowrap ${
+                          isDarkMode ? 'text-sky-200' : 'text-sky-900'
+                        }`}
+                      >
+                        نمر + الأزرق
+                      </div>
+                      <div
+                        className={`text-[11px] font-semibold leading-normal mt-0.5 sm:whitespace-nowrap ${
+                          isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                        }`}
+                      >
+                        محاكاة قياس الحقيقية
+                      </div>
+                    </div>
+
+                    {/* Floating Badge 4 (Bottom-Left): PDF ذكي */}
+                    <div
+                      className={`raad-hero-badge-drift-c sm:absolute sm:bottom-2 sm:left-2 sm:z-20 rounded-2xl border px-3.5 py-2.5 sm:px-5 sm:py-3 text-right ${
+                        isDarkMode
+                          ? 'bg-[#10203a]/92 border-amber-300/30 shadow-[0_12px_28px_-10px_rgba(0,0,0,0.55)]'
+                          : 'bg-white/95 border-amber-200 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.16)]'
+                      }`}
+                    >
+                      <div
+                        className={`text-sm sm:text-base font-extrabold leading-snug whitespace-nowrap ${
+                          isDarkMode ? 'text-amber-200' : 'text-amber-800'
+                        }`}
+                      >
+                        PDF ذكي
+                      </div>
+                      <div
+                        className={`text-[11px] font-semibold leading-normal mt-0.5 sm:whitespace-nowrap ${
+                          isDarkMode ? 'text-slate-300' : 'text-slate-600'
+                        }`}
+                      >
+                        مجلد أخطاء تراكمي
                       </div>
                     </div>
                   </div>

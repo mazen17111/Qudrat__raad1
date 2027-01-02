@@ -13,7 +13,6 @@ import {
   Captions,
   Move,
   X,
-  ExternalLink,
 } from 'lucide-react';
 import { resolveVideoUrl } from '../firebase';
 import { BrandLogo } from './BrandLogo';
@@ -545,26 +544,6 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     return () => clearTimeout(timer);
   }, [cleanUrl, useProxyFallback, hasTriedProxy, hasTriedDirect, hasLoadedMetadata, hasError, reloadKey]);
 
-  const handleRetryViaProxy = () => {
-    setHasError(false);
-    setUseIframeFallback(false);
-    setHasLoadedMetadata(false);
-    setAutoRetryCount(0);
-    setHasTriedProxy(true);
-    setUseProxyFallback(true);
-    setReloadKey((prev) => prev + 1);
-  };
-
-  const handleRetryDirect = () => {
-    setHasError(false);
-    setUseIframeFallback(false);
-    setHasLoadedMetadata(false);
-    setAutoRetryCount(0);
-    setHasTriedDirect(true);
-    setUseProxyFallback(false);
-    setReloadKey((prev) => prev + 1);
-  };
-
   // Safe seek handler preventing browser stalls
   const safeSeek = useCallback(
     (targetSeconds: number) => {
@@ -1064,27 +1043,6 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           allowFullScreen
           referrerPolicy="no-referrer-when-downgrade"
         />
-        <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleRetryDirect}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F1B33]/90 hover:bg-[#1D4ED8] text-white border border-white/15 text-[11px] font-bold transition cursor-pointer"
-            title="إعادة التشغيل بالمشغل الأساسي"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>إعادة التشغيل</span>
-          </button>
-          <a
-            href={cleanUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F1B33]/90 hover:bg-[#1D4ED8] text-white border border-white/15 text-[11px] font-bold transition"
-            title="فتح الفيديو في نافذة جديدة"
-          >
-            <ExternalLink className="w-3 h-3" />
-            <span>فتح</span>
-          </a>
-        </div>
       </div>
     );
   }
@@ -1491,7 +1449,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
             </div>
           )}
 
-          {/* Quiet Blue Recovery Overlay (zero yellow error screen) */}
+          {/* Quiet Blue Loading/Recovery Overlay (zero yellow error screen, zero reload/external open buttons) */}
           {hasError && (
             <div
               className={`absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-3 z-30 ${
@@ -1504,46 +1462,13 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                     ? 'bg-blue-50 border-blue-200 text-blue-600'
                     : 'bg-[#0F1B33] border-[#1E3A5F] text-[#38BDF8]'
                 }`}>
-                  <RefreshCw className="w-5 h-5" />
+                  <RefreshCw className="w-5 h-5 animate-spin" />
                 </div>
                 <div>
-                  <h4 className={`font-bold text-sm ${isLightMode ? 'text-slate-900' : 'text-white'}`}>جاري إعادة تهيئة تشغيل الفيديو</h4>
+                  <h4 className={`font-bold text-sm ${isLightMode ? 'text-slate-900' : 'text-white'}`}>جاري تهيئة تشغيل الفيديو</h4>
                   <p className={`text-xs mt-1 ${isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'}`}>
-                    اضغط أدناه لإعادة تحميل الدرس مباشرة
+                    يرجى الانتظار قليلاً ليتم تشغيل الدرس تلقائياً
                   </p>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap justify-center">
-                  {isExternalHttp ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleRetryViaProxy}
-                        className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-600 text-white text-xs font-bold transition cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>تشغيل عبر الخادم</span>
-                      </button>
-                      {cleanUrl.startsWith('https://') && !isDirectBrokenSslHost(cleanUrl) && (
-                        <button
-                          type="button"
-                          onClick={handleRetryDirect}
-                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                          <span>تشغيل مباشر</span>
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleRetryDirect}
-                      className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-600 text-white text-xs font-bold transition cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>إعادة تحميل الفيديو</span>
-                    </button>
-                  )}
                 </div>
               </div>
             </div>

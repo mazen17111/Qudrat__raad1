@@ -1085,16 +1085,6 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               : 'bg-white border-slate-200 text-slate-900 shadow-sm'
           }`}
         >
-          {/* Subtle Royal Accent Strip */}
-          <div
-            aria-hidden="true"
-            className={`h-1 w-full ${
-              isDarkMode
-                ? 'bg-gradient-to-r from-transparent via-[#1D4ED8] to-transparent opacity-80'
-                : 'bg-gradient-to-r from-transparent via-blue-600/70 to-transparent'
-            }`}
-          />
-
           {/* Top Studio Row with Student Avatar, Account Identity & Summary Stats */}
           <div className="p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
             <div className="flex items-center gap-4 min-w-0">
