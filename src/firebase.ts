@@ -645,6 +645,11 @@ export function resolveVideoUrl(input: string | VideoSourceInput | null | undefi
     return `/api/media/${raw}`;
   }
 
+  // Normalize protocol-relative URLs
+  if (raw.startsWith('//')) {
+    raw = `https:${raw}`;
+  }
+
   // Add https:// if user pasted a domain without protocol
   if (!raw.startsWith('http://') && !raw.startsWith('https://') && /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:\/|$)/.test(raw)) {
     raw = `https://${raw}`;
@@ -655,20 +660,20 @@ export function resolveVideoUrl(input: string | VideoSourceInput | null | undefi
     raw = encodeURI(raw);
   }
 
-  // Normalize YouTube links (watch, youtu.be, shorts, live, embed)
+  // Normalize ALL YouTube links (watch, youtu.be, shorts, live, embed, youtube-nocookie, music.youtube, v/)
   const ytMatch = raw.match(
-    /(?:youtu\.be\/|(?:www\.|m\.)?youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i
+    /(?:youtu\.be\/|(?:www\.|m\.|music\.)?youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i
   );
   if (ytMatch && ytMatch[1]) {
     return `https://www.youtube.com/watch?v=${ytMatch[1]}`;
   }
 
-  // Normalize Google Drive links to canonical view URL compatible with preview embed
-  const driveFileMatch = raw.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
-  const driveOpenMatch = raw.match(/drive\.google\.com\/(?:open|uc)\?(?:.+&)?id=([a-zA-Z0-9_-]+)/i);
+  // Normalize ALL Google Drive / Docs video links to canonical view URL (converted to /preview in SmartVideoPlayer)
+  const driveFileMatch = raw.match(/(?:drive|docs)\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  const driveOpenMatch = raw.match(/(?:drive\.google\.com|drive\.usercontent\.google\.com)\/(?:open|uc|download)\?(?:.+&)?id=([a-zA-Z0-9_-]+)/i);
   const driveId = (driveFileMatch && driveFileMatch[1]) || (driveOpenMatch && driveOpenMatch[1]);
   if (driveId) {
-    return `https://drive.google.com/file/d/${driveId}/view`;
+    return `https://drive.google.com/file/d/${driveId}/preview`;
   }
 
   // Normalize Dropbox links to raw binary stream

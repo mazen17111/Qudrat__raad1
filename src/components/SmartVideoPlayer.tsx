@@ -1,6 +1,5 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import {
-  AlertCircle,
   RefreshCw,
   Play,
   Pause,
@@ -14,6 +13,7 @@ import {
   Captions,
   Move,
   X,
+  ExternalLink,
 } from 'lucide-react';
 import { resolveVideoUrl } from '../firebase';
 import { PlatformYouTubePlayer } from './PlatformYouTubePlayer';
@@ -68,7 +68,13 @@ const formatTime = (totalSeconds: number): string => {
 
 const isDirectBrokenSslHost = (cleanUrl: string): boolean => {
   const lower = cleanUrl.toLowerCase();
-  return lower.startsWith('http://') || lower.includes('top4top.io');
+  return lower.startsWith('http://') && typeof window !== 'undefined' && window.location.protocol === 'https:';
+};
+
+const isHlsStreamUrl = (cleanUrl: string): boolean => {
+  if (!cleanUrl) return false;
+  const withoutQuery = cleanUrl.toLowerCase().split('?')[0].split('#')[0];
+  return withoutQuery.endsWith('.m3u8') || cleanUrl.toLowerCase().includes('.m3u8?');
 };
 
 const shouldStartWithProxy = (cleanUrl: string): boolean => {
@@ -77,11 +83,8 @@ const shouldStartWithProxy = (cleanUrl: string): boolean => {
   if (lower.startsWith('/api/') || lower.startsWith('/uploads/') || lower.startsWith('blob:') || lower.startsWith('data:')) {
     return false;
   }
-  if (
-    lower.startsWith('http://') ||
-    lower.includes('top4top.io') ||
-    lower.includes('catbox.moe')
-  ) {
+  // Only start via proxy for HTTP links on HTTPS pages (mixed content protection)
+  if (lower.startsWith('http://') && typeof window !== 'undefined' && window.location.protocol === 'https:') {
     return true;
   }
   return false;
@@ -134,12 +137,14 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
       : primaryCleanUrl;
 
   const [hasError, setHasError] = useState(false);
+  const [useIframeFallback, setUseIframeFallback] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [autoRetryCount, setAutoRetryCount] = useState(0);
   const [useProxyFallback, setUseProxyFallback] = useState(() => shouldStartWithProxy(primaryCleanUrl));
   const [hasTriedProxy, setHasTriedProxy] = useState(() => shouldStartWithProxy(primaryCleanUrl));
   const [hasTriedDirect, setHasTriedDirect] = useState(() => !shouldStartWithProxy(primaryCleanUrl));
   const [hasLoadedMetadata, setHasLoadedMetadata] = useState(false);
+  const hlsInstanceRef = useRef<any>(null);
 
   // Unified Custom Player UI State (matching PlatformYouTubePlayer look across ALL videos)
   const [isPlaying, setIsPlaying] = useState(false);
@@ -192,6 +197,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     setTrackedPrimaryUrl(primaryCleanUrl);
     setUseBackupUrl(false);
     setHasError(false);
+    setUseIframeFallback(false);
     setHasLoadedMetadata(false);
     setAutoRetryCount(0);
     setUseProxyFallback(startWithProxy);
@@ -542,6 +548,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
 
   const handleRetryViaProxy = () => {
     setHasError(false);
+    setUseIframeFallback(false);
     setHasLoadedMetadata(false);
     setAutoRetryCount(0);
     setHasTriedProxy(true);
@@ -551,6 +558,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
 
   const handleRetryDirect = () => {
     setHasError(false);
+    setUseIframeFallback(false);
     setHasLoadedMetadata(false);
     setAutoRetryCount(0);
     setHasTriedDirect(true);
@@ -595,6 +603,11 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
   );
 
   const isExternalHttpUrl = cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://');
+  const isCurrentHls = isHlsStreamUrl(cleanUrl);
+  const currentEffectiveSrc =
+    useProxyFallback && isExternalHttpUrl
+      ? `/api/stream?url=${encodeURIComponent(cleanUrl)}`
+      : cleanUrl;
 
   const triggerPlaybackErrorRecovery = useCallback(() => {
     setIsPlaying(false);
@@ -632,6 +645,12 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
       setReloadKey((prev) => prev + 1);
       return;
     }
+    // For external URLs, seamlessly fall back to embedded iframe instead of showing a false yellow error screen
+    if (isExternalHttpUrl) {
+      setUseIframeFallback(true);
+      setHasError(false);
+      return;
+    }
     setHasError(true);
   }, [
     useProxyFallback,
@@ -644,6 +663,64 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     backupCleanUrl,
     primaryCleanUrl,
   ]);
+
+  // Dynamic HLS (.m3u8) attachment for Chrome / Edge / Firefox / Android (native on Safari/iOS)
+  useEffect(() => {
+    if (!isCurrentHls || useIframeFallback || hasError) return;
+    const video = internalVideoRef.current;
+    if (!video) return;
+
+    let cancelled = false;
+    const destroyHls = () => {
+      if (hlsInstanceRef.current) {
+        try {
+          hlsInstanceRef.current.destroy();
+        } catch {}
+        hlsInstanceRef.current = null;
+      }
+    };
+
+    // Native HLS (Safari / iOS)
+    if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = currentEffectiveSrc;
+      return destroyHls;
+    }
+
+    import('hls.js')
+      .then((mod) => {
+        if (cancelled || !internalVideoRef.current) return;
+        const Hls = mod.default;
+        if (!Hls || !Hls.isSupported()) {
+          internalVideoRef.current.src = currentEffectiveSrc;
+          return;
+        }
+        destroyHls();
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          maxBufferLength: 20,
+        });
+        hlsInstanceRef.current = hls;
+        hls.loadSource(currentEffectiveSrc);
+        hls.attachMedia(internalVideoRef.current);
+        hls.on(Hls.Events.ERROR, (_ev: any, data: any) => {
+          if (data?.fatal && !cancelled) {
+            destroyHls();
+            triggerPlaybackErrorRecovery();
+          }
+        });
+      })
+      .catch(() => {
+        if (!cancelled && internalVideoRef.current) {
+          internalVideoRef.current.src = currentEffectiveSrc;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      destroyHls();
+    };
+  }, [isCurrentHls, currentEffectiveSrc, useIframeFallback, hasError, reloadKey, triggerPlaybackErrorRecovery]);
 
   const togglePlay = useCallback(async () => {
     const video = internalVideoRef.current;
@@ -818,9 +895,9 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     );
   }
 
-  // 1. YouTube Detection (rendered through PlatformYouTubePlayer — custom platform style, NO PiP button)
+  // 1. YouTube Detection (ALL formats including youtube-nocookie, music, shorts, live, embed)
   const ytMatch = cleanUrl.match(
-    /(?:youtu\.be\/|(?:www\.|m\.)?youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i
+    /(?:youtu\.be\/|(?:www\.|m\.|music\.)?youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i
   );
   if (ytMatch && ytMatch[1]) {
     const videoId = ytMatch[1];
@@ -837,9 +914,9 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     );
   }
 
-  // 2. Google Drive Detection (file/d/ID, open?id=ID, uc?id=ID)
-  const driveFileMatch = cleanUrl.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
-  const driveOpenMatch = cleanUrl.match(/drive\.google\.com\/(?:open|uc)\?(?:.+&)?id=([a-zA-Z0-9_-]+)/i);
+  // 2. Google Drive / Docs Detection (file/d/ID, open?id=ID, uc?id=ID, drive.usercontent.google.com/download?id=ID)
+  const driveFileMatch = cleanUrl.match(/(?:drive|docs)\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  const driveOpenMatch = cleanUrl.match(/(?:drive\.google\.com|drive\.usercontent\.google\.com)\/(?:open|uc|download)\?(?:.+&)?id=([a-zA-Z0-9_-]+)/i);
   const driveId = (driveFileMatch && driveFileMatch[1]) || (driveOpenMatch && driveOpenMatch[1]);
   if (driveId) {
     return (
@@ -854,17 +931,20 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           src={`https://drive.google.com/file/d/${driveId}/preview`}
           title={title || 'مشغل الفيديو'}
           className="w-full h-full border-0"
-          allow="autoplay; fullscreen"
+          allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
         />
       </div>
     );
   }
 
-  // 3. Vimeo Detection
+  // 3. Vimeo Detection (including private hash URLs like vimeo.com/123456/abcdef)
+  const vimeoPrivateMatch = cleanUrl.match(/vimeo\.com\/(?:video\/)?(\d+)\/([a-zA-Z0-9]+)/i);
   const vimeoMatch = cleanUrl.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
   if (vimeoMatch && vimeoMatch[1]) {
     const vimeoId = vimeoMatch[1];
+    const hashParam = vimeoPrivateMatch?.[2] ? `h=${vimeoPrivateMatch[2]}&` : '';
     return (
       <div
         data-video-player="true"
@@ -874,7 +954,71 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
         {watermarkContent}
         <iframe
           key={`vimeo-${vimeoId}`}
-          src={`https://player.vimeo.com/video/${vimeoId}?badge=0&autopause=0&player_id=0&app_id=58479`}
+          src={`https://player.vimeo.com/video/${vimeoId}?${hashParam}badge=0&autopause=0&player_id=0&app_id=58479`}
+          title={title || 'مشغل الفيديو'}
+          className="w-full h-full border-0"
+          allow="autoplay; fullscreen; picture-in-picture"
+          allowFullScreen
+        />
+      </div>
+    );
+  }
+
+  // 3b. Dailymotion / Streamable / Loom Embed Detection
+  const dmMatch = cleanUrl.match(/(?:dailymotion\.com\/(?:video|embed\/video)\/|dai\.ly\/)([a-zA-Z0-9]+)/i);
+  if (dmMatch && dmMatch[1]) {
+    return (
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden group ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+      >
+        {watermarkContent}
+        <iframe
+          key={`dm-${dmMatch[1]}`}
+          src={`https://www.dailymotion.com/embed/video/${dmMatch[1]}`}
+          title={title || 'مشغل الفيديو'}
+          className="w-full h-full border-0"
+          allow="autoplay; fullscreen; picture-in-picture"
+          allowFullScreen
+        />
+      </div>
+    );
+  }
+
+  const streamableMatch = cleanUrl.match(/streamable\.com\/(?:e\/)?([a-zA-Z0-9]+)/i);
+  if (streamableMatch && streamableMatch[1]) {
+    return (
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden group ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+      >
+        {watermarkContent}
+        <iframe
+          key={`streamable-${streamableMatch[1]}`}
+          src={`https://streamable.com/e/${streamableMatch[1]}`}
+          title={title || 'مشغل الفيديو'}
+          className="w-full h-full border-0"
+          allow="autoplay; fullscreen; picture-in-picture"
+          allowFullScreen
+        />
+      </div>
+    );
+  }
+
+  const loomMatch = cleanUrl.match(/loom\.com\/(?:share|embed)\/([a-zA-Z0-9]+)/i);
+  if (loomMatch && loomMatch[1]) {
+    return (
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden group ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+      >
+        {watermarkContent}
+        <iframe
+          key={`loom-${loomMatch[1]}`}
+          src={`https://www.loom.com/embed/${loomMatch[1]}`}
           title={title || 'مشغل الفيديو'}
           className="w-full h-full border-0"
           allow="autoplay; fullscreen; picture-in-picture"
@@ -890,6 +1034,50 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     useProxyFallback && isExternalHttp
       ? `/api/stream?url=${encodeURIComponent(cleanUrl)}`
       : cleanUrl;
+
+  // Smart iframe fallback when external URL isn't a raw HTML5 video stream
+  if (useIframeFallback && isExternalHttp) {
+    return (
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+        dir="rtl"
+      >
+        {watermarkContent}
+        <iframe
+          key={`fallback-iframe-${cleanUrl}-${reloadKey}`}
+          src={cleanUrl}
+          title={title || 'مشغل الفيديو'}
+          className="w-full h-full border-0"
+          allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+          allowFullScreen
+          referrerPolicy="no-referrer-when-downgrade"
+        />
+        <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleRetryDirect}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F1B33]/90 hover:bg-[#1D4ED8] text-white border border-white/15 text-[11px] font-bold transition cursor-pointer"
+            title="إعادة التشغيل بالمشغل الأساسي"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>إعادة التشغيل</span>
+          </button>
+          <a
+            href={cleanUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0F1B33]/90 hover:bg-[#1D4ED8] text-white border border-white/15 text-[11px] font-bold transition"
+            title="فتح الفيديو في نافذة جديدة"
+          >
+            <ExternalLink className="w-3 h-3" />
+            <span>فتح</span>
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   const isAnyPip = isPiPActive || isFloatingPiP;
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
@@ -1030,11 +1218,11 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
             <video
               ref={setCombinedVideoRef}
               key={`vid-${effectiveSource}-${reloadKey}`}
-              src={effectiveSource}
+              src={isCurrentHls ? undefined : effectiveSource}
               controls={false}
               controlsList="nodownload"
               onContextMenu={(e) => e.preventDefault()}
-              preload="auto"
+              preload="metadata"
               playsInline
               autoPlay={false}
               onLoadedMetadata={() => {
@@ -1293,19 +1481,25 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
             </div>
           )}
 
-          {/* Error Recovery Screen */}
+          {/* Quiet Blue Recovery Overlay (zero yellow error screen) */}
           {hasError && (
             <div
               className={`absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-3 z-30 ${
-                isLightMode ? 'bg-slate-50/95' : 'bg-[#060911]/95'
+                isLightMode ? 'bg-slate-50/95' : 'bg-[#070B14]/95'
               }`}
             >
               <div className="max-w-sm space-y-3 flex flex-col items-center">
-                <AlertCircle className={`w-10 h-10 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
+                <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${
+                  isLightMode
+                    ? 'bg-blue-50 border-blue-200 text-blue-600'
+                    : 'bg-[#0F1B33] border-[#1E3A5F] text-[#38BDF8]'
+                }`}>
+                  <RefreshCw className="w-5 h-5" />
+                </div>
                 <div>
-                  <h4 className={`font-bold text-sm ${isLightMode ? 'text-slate-900' : 'text-white'}`}>تعذر تشغيل هذا الفيديو</h4>
-                  <p className={`text-xs mt-1 ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
-                    يرجى التأكد من اتصال الإنترنت أو الضغط لإعادة التحميل عبر خادم المنصة السريع
+                  <h4 className={`font-bold text-sm ${isLightMode ? 'text-slate-900' : 'text-white'}`}>جاري إعادة تهيئة تشغيل الفيديو</h4>
+                  <p className={`text-xs mt-1 ${isLightMode ? 'text-slate-600' : 'text-[#94A3B8]'}`}>
+                    اضغط أدناه لإعادة تحميل الدرس مباشرة
                   </p>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-center">
@@ -1314,16 +1508,16 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                       <button
                         type="button"
                         onClick={handleRetryViaProxy}
-                        className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
+                        className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-600 text-white text-xs font-bold transition cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        <span>تشغيل عبر الخادم السريع</span>
+                        <span>تشغيل عبر الخادم</span>
                       </button>
                       {cleanUrl.startsWith('https://') && !isDirectBrokenSslHost(cleanUrl) && (
                         <button
                           type="button"
                           onClick={handleRetryDirect}
-                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
                         >
                           <Play className="w-3.5 h-3.5" />
                           <span>تشغيل مباشر</span>
@@ -1334,25 +1528,11 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
                     <button
                       type="button"
                       onClick={handleRetryDirect}
-                      className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
+                      className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-600 text-white text-xs font-bold transition cursor-pointer"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       <span>إعادة تحميل الفيديو</span>
                     </button>
-                  )}
-                  {isExternalHttp && (
-                    <a
-                      href={cleanUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`px-3 py-2 rounded-xl text-xs font-medium transition ${
-                        isLightMode
-                          ? 'bg-slate-200 hover:bg-slate-300 text-slate-900'
-                          : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                      }`}
-                    >
-                      فتح الرابط مباشرة ↗
-                    </a>
                   )}
                 </div>
               </div>

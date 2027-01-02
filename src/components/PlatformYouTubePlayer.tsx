@@ -8,7 +8,6 @@ import {
   VolumeX,
   Maximize2,
   Minimize2,
-  AlertCircle,
   RefreshCw,
   Captions,
 } from 'lucide-react';
@@ -164,7 +163,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
   onEndedRef.current = onEnded;
 
   const [isReady, setIsReady] = useState(false);
-  const [hasError, setHasError] = useState(false);
+  const [useDirectIframe, setUseDirectIframe] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -243,9 +242,9 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
 
   // Initialize hidden-branding YT Player instance
   useEffect(() => {
+    if (useDirectIframe) return;
     let cancelled = false;
     setIsReady(false);
-    setHasError(false);
     setIsPlaying(false);
     setIsBuffering(false);
     setIsEnded(false);
@@ -345,7 +344,8 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
             },
             onError: () => {
               if (cancelled) return;
-              setHasError(true);
+              // Seamlessly fall back to standard youtube.com embed iframe (fixes nocookie/API restrictions)
+              setUseDirectIframe(true);
               setIsBuffering(false);
             },
           },
@@ -354,7 +354,10 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
         playerInstanceRef.current = player;
       })
       .catch(() => {
-        if (!cancelled) setHasError(true);
+        if (!cancelled) {
+          setUseDirectIframe(true);
+          setIsBuffering(false);
+        }
       });
 
     return () => {
@@ -366,7 +369,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
       } catch {}
       playerInstanceRef.current = null;
     };
-  }, [videoId, reloadNonce, scheduleHideControls]);
+  }, [videoId, reloadNonce, useDirectIframe, scheduleHideControls]);
 
   // Smooth progress polling while playing
   useEffect(() => {
@@ -535,6 +538,29 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
 
   const effectiveFullscreen = isFullscreen || isPseudoFullscreen;
 
+  // Seamless direct iframe fallback (zero yellow error screen)
+  if (useDirectIframe) {
+    return (
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+        dir="rtl"
+      >
+        {watermarkContent}
+        <iframe
+          key={`yt-direct-${videoId}-${reloadNonce}`}
+          src={`https://www.youtube.com/embed/${videoId}?rel=0&playsinline=1&modestbranding=1`}
+          title={title || 'مشغل الفيديو'}
+          className="w-full h-full border-0"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       ref={wrapperRef}
@@ -609,7 +635,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
         />
 
         {/* Luxury Cinema Studio Idle / Paused / Ended Cover */}
-        {(!isPlaying || isEnded) && !hasError && (
+        {(!isPlaying || isEnded) && (
           <div
             onClick={togglePlay}
             className="absolute inset-0 z-20 flex flex-col items-center justify-center p-5 text-center cursor-pointer transition-opacity duration-200"
@@ -680,7 +706,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
         )}
 
         {/* Buffering Indicator */}
-        {isBuffering && isPlaying && !hasError && (
+        {isBuffering && isPlaying && (
           <div
             data-transparent-overlay="true"
             className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center ${
@@ -700,36 +726,8 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
           </div>
         )}
 
-        {/* Error State */}
-        {hasError && (
-          <div
-            className={`absolute inset-0 z-30 flex flex-col items-center justify-center p-6 text-center space-y-3 ${
-              isLightMode ? 'bg-slate-50/95' : 'bg-[#060911]/95'
-            }`}
-          >
-            <AlertCircle className={`w-10 h-10 ${isLightMode ? 'text-amber-600' : 'text-amber-400'}`} />
-            <div>
-              <h4 className={`font-bold text-sm ${isLightMode ? 'text-slate-900' : 'text-white'}`}>تعذر تشغيل الفيديو حالياً</h4>
-              <p className={`text-xs mt-1 ${isLightMode ? 'text-slate-600' : 'text-slate-400'}`}>
-                يرجى التحقق من اتصال الإنترنت ثم الضغط لإعادة التحميل
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setHasError(false);
-                setReloadNonce((n) => n + 1);
-              }}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition shadow-lg cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>إعادة تحميل الفيديو</span>
-            </button>
-          </div>
-        )}
-
         {/* Corner shield when controls auto-hide */}
-        {isPlaying && !controlsVisible && !hasError && (
+        {isPlaying && !controlsVisible && (
           <div
             className={`pointer-events-none absolute bottom-3 right-3 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-bold ${
               isLightMode
@@ -743,7 +741,7 @@ export const PlatformYouTubePlayer: React.FC<PlatformYouTubePlayerProps> = ({
         )}
 
         {/* Luxury Floating Dock Control Bar (No PiP on YouTube) */}
-        {!hasError && (
+        {(
           <div
             data-video-controls-bar="true"
             onClick={(e) => e.stopPropagation()}

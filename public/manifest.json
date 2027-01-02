@@ -8,15 +8,15 @@
   "theme_color": "#D4AF37",
   "icons": [
     {
-      "src": "https://x02.me/i/3kcfauM.jpeg",
+      "src": "https://x02.me/i/rt43wHc.png",
       "sizes": "192x192",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "https://x02.me/i/3kcfauM.jpeg",
+      "src": "https://x02.me/i/rt43wHc.png",
       "sizes": "512x512",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any"
     }
   ]

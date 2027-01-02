@@ -34,7 +34,6 @@ import { NotificationsBellButton } from './NotificationsBellButton';
 import { PlatformFooter } from './PlatformFooter';
 import { StudentAvatar } from './StudentAvatar';
 import { StudentProfileDropdown } from './StudentProfileDropdown';
-import { SubscriptionDaysCard } from './SubscriptionDaysCard';
 import {
   COURSE_COLOR_OPTIONS,
   getEffectiveCourseTheme,
@@ -248,7 +247,7 @@ const MemoEnrolledCourseCard = React.memo<{
           }
         : undefined
     }
-    className={`raad-card-interactive group rounded-3xl p-5 sm:p-6 border flex flex-col justify-between gap-5 transition-colors ${
+    className={`raad-card-interactive group rounded-3xl border overflow-hidden flex flex-col justify-between transition-colors ${
       bgSurface
         ? ''
         : isDarkMode
@@ -256,9 +255,9 @@ const MemoEnrolledCourseCard = React.memo<{
         : 'bg-white border-slate-200 hover:border-emerald-500/70 shadow-sm'
     }`}
   >
-    <div className="space-y-4">
-      <div className={`w-full aspect-video rounded-2xl overflow-hidden border shrink-0 relative ${
-        isDarkMode ? 'bg-[#070B14] border-[#1E3A5F]/80' : 'bg-slate-100 border-slate-200'
+    <div>
+      <div className={`w-full aspect-video overflow-hidden relative border-b ${
+        isDarkMode ? 'bg-[#070B14] border-[#1E3A5F]/60' : 'bg-slate-100 border-slate-200'
       }`}>
         <CourseCoverImage
           courseId={course.id}
@@ -268,16 +267,23 @@ const MemoEnrolledCourseCard = React.memo<{
           title={course.title}
           variant="enrolled"
         />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[#0A1324]/75 via-[#0A1324]/20 to-transparent"
+        />
         <span
           data-preserve-colors="true"
-          className="absolute top-3.5 right-3.5 px-3 py-1 rounded-full bg-emerald-950/90 text-emerald-300 border border-emerald-400/40 text-[11px] font-bold flex items-center gap-1.5"
+          className="absolute top-3.5 right-3.5 px-3 py-1 rounded-full bg-emerald-950/92 text-emerald-300 border border-emerald-400/40 text-[11px] font-bold flex items-center gap-1.5"
         >
           <CheckCircle2 className="w-3.5 h-3.5" />
           <span>مفعّل</span>
         </span>
       </div>
 
-      <div className="space-y-2 min-w-0">
+      <div className="px-5 pt-5 pb-4 sm:px-6 space-y-2 min-w-0">
+        <div className={`text-[11px] font-bold ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
+          دورة مفعّلة في حسابك
+        </div>
         <h4 className={`text-lg sm:text-[19px] font-extrabold tracking-tight line-clamp-1 ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
           {course.title}
         </h4>
@@ -289,16 +295,19 @@ const MemoEnrolledCourseCard = React.memo<{
       </div>
     </div>
 
-    <button
-      type="button"
-      onClick={() => onSelectCourse(course)}
-      data-preserve-colors="true"
-      style={enterBtnStyle}
-      className={`w-full min-h-[46px] px-5 rounded-2xl font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer ${enterBtnClass}`}
-    >
-      <BrandLogo customLogoUrl={logoUrl} size="xs" primaryColor={primaryColor} />
-      <span>{enterCourseLabel}</span>
-    </button>
+    <div className={`px-5 pb-5 pt-4 sm:px-6 sm:pb-6 border-t ${isDarkMode ? 'border-[#1E3A5F]/50' : 'border-slate-100'}`}>
+      <button
+        type="button"
+        onClick={() => onSelectCourse(course)}
+        data-preserve-colors="true"
+        style={enterBtnStyle}
+        className={`w-full min-h-[46px] px-5 rounded-2xl font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer ${enterBtnClass}`}
+      >
+        <BrandLogo customLogoUrl={logoUrl} size="xs" primaryColor={primaryColor} />
+        <span>{enterCourseLabel}</span>
+        <ChevronLeft className="w-4 h-4 shrink-0" />
+      </button>
+    </div>
   </article>
 ));
 
@@ -347,7 +356,7 @@ const MemoAvailableCourseCard = React.memo<{
           }
         : undefined
     }
-    className={`raad-card-interactive group rounded-3xl p-5 sm:p-6 border flex flex-col justify-between gap-5 transition-colors cursor-pointer ${
+    className={`raad-card-interactive group rounded-3xl border overflow-hidden flex flex-col justify-between transition-colors cursor-pointer ${
       bgSurface
         ? ''
         : isEnrolled
@@ -363,9 +372,9 @@ const MemoAvailableCourseCard = React.memo<{
         : 'bg-white border-slate-200 hover:border-blue-500 shadow-sm'
     }`}
   >
-    <div className="space-y-4">
-      <div className={`w-full aspect-video rounded-2xl overflow-hidden border shrink-0 relative ${
-        isDarkMode ? 'bg-[#070B14] border-[#1E3A5F]/80' : 'bg-slate-100 border-slate-200'
+    <div>
+      <div className={`w-full aspect-video overflow-hidden relative border-b ${
+        isDarkMode ? 'bg-[#070B14] border-[#1E3A5F]/60' : 'bg-slate-100 border-slate-200'
       }`}>
         <CourseCoverImage
           courseId={course.id}
@@ -375,15 +384,19 @@ const MemoAvailableCourseCard = React.memo<{
           title={course.title}
           variant="available"
         />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[#0A1324]/75 via-[#0A1324]/20 to-transparent"
+        />
 
         <span
           data-preserve-colors="true"
           className={`absolute top-3.5 right-3.5 px-3 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 border ${
             isEnrolled
-              ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/40'
+              ? 'bg-emerald-950/92 text-emerald-300 border-emerald-400/40'
               : course.isLocked
-              ? 'bg-amber-950/90 text-amber-300 border-amber-400/40'
-              : 'bg-sky-950/90 text-sky-300 border-sky-400/40'
+              ? 'bg-amber-950/92 text-amber-300 border-amber-400/40'
+              : 'bg-sky-950/92 text-sky-300 border-sky-400/40'
           }`}
         >
           {isEnrolled ? (
@@ -405,7 +418,7 @@ const MemoAvailableCourseCard = React.memo<{
         </span>
       </div>
 
-      <div className="space-y-2 min-w-0">
+      <div className="px-5 pt-5 pb-4 sm:px-6 space-y-2 min-w-0">
         <div className={`text-[11px] font-bold tabular-nums ${isDarkMode ? 'text-[#38BDF8]' : 'text-blue-600'}`}>
           {courseCardTag} {String(idx + 1).padStart(2, '0')}
         </div>
@@ -420,39 +433,42 @@ const MemoAvailableCourseCard = React.memo<{
       </div>
     </div>
 
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        onActivateClick(course);
-      }}
-      data-preserve-colors="true"
-      style={isEnrolled ? enterBtnStyle : undefined}
-      className={`w-full min-h-[46px] px-5 rounded-2xl text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer ${
-        isEnrolled
-          ? enterBtnClass
-          : course.isLocked
-          ? 'bg-amber-600 hover:bg-amber-500'
-          : 'bg-[#1D4ED8] hover:bg-blue-600'
-      }`}
-    >
-      {isEnrolled ? (
-        <>
-          <BrandLogo customLogoUrl={logoUrl} size="xs" primaryColor={primaryColor} />
-          <span>{enterCourseBtn}</span>
-        </>
-      ) : course.isLocked ? (
-        <>
-          <Lock className="w-4 h-4" />
-          <span>{activatePaidBtn}</span>
-        </>
-      ) : (
-        <>
-          <Sparkles className="w-4 h-4" />
-          <span>{activateFreeBtn}</span>
-        </>
-      )}
-    </button>
+    <div className={`px-5 pb-5 pt-4 sm:px-6 sm:pb-6 border-t ${isDarkMode ? 'border-[#1E3A5F]/50' : 'border-slate-100'}`}>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onActivateClick(course);
+        }}
+        data-preserve-colors="true"
+        style={isEnrolled ? enterBtnStyle : undefined}
+        className={`w-full min-h-[46px] px-5 rounded-2xl text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer ${
+          isEnrolled
+            ? enterBtnClass
+            : course.isLocked
+            ? 'bg-amber-600 hover:bg-amber-500'
+            : 'bg-[#1D4ED8] hover:bg-blue-600'
+        }`}
+      >
+        {isEnrolled ? (
+          <>
+            <BrandLogo customLogoUrl={logoUrl} size="xs" primaryColor={primaryColor} />
+            <span>{enterCourseBtn}</span>
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+          </>
+        ) : course.isLocked ? (
+          <>
+            <Lock className="w-4 h-4" />
+            <span>{activatePaidBtn}</span>
+          </>
+        ) : (
+          <>
+            <Sparkles className="w-4 h-4" />
+            <span>{activateFreeBtn}</span>
+          </>
+        )}
+      </button>
+    </div>
   </article>
 ));
 
@@ -1056,23 +1072,32 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   backgroundColor: bgSurface.menuBg,
                   borderColor: bgSurface.menuBorder,
                   color: bgSurface.textPrimary,
-                  backdropFilter: 'blur(14px)',
                 }
               : undefined
           }
-          className={`w-full rounded-2xl border overflow-hidden transition-colors ${
+          className={`w-full rounded-3xl border overflow-hidden transition-colors ${
             bgSurface
               ? ''
               : currentThemeColor === 'black'
-              ? 'bg-[#20242c] border-white/12 text-slate-100'
+              ? 'bg-[#1e222a] border-white/12 text-slate-100'
               : isDarkMode
-              ? 'bg-[#0f1623] border-slate-800 text-white'
+              ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] text-white'
               : 'bg-white border-slate-200 text-slate-900 shadow-sm'
           }`}
         >
-          {/* Top Studio Row with Student Avatar on Right Before Greeting */}
-          <div className="p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+          {/* Subtle Royal Accent Strip */}
+          <div
+            aria-hidden="true"
+            className={`h-1 w-full ${
+              isDarkMode
+                ? 'bg-gradient-to-r from-transparent via-[#1D4ED8] to-transparent opacity-80'
+                : 'bg-gradient-to-r from-transparent via-blue-600/70 to-transparent'
+            }`}
+          />
+
+          {/* Top Studio Row with Student Avatar, Account Identity & Summary Stats */}
+          <div className="p-5 sm:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="flex items-center gap-4 min-w-0">
               {onEditAvatar ? (
                 <button
                   type="button"
@@ -1086,9 +1111,9 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                     avatarUrl={currentUser?.avatarUrl}
                     name={currentUser?.name}
                     email={currentUser?.email}
-                    sizeClass="w-12 h-12 sm:w-14 sm:h-14"
-                    ringClass="ring-2 ring-emerald-500/60 shadow-md"
-                    textClass="text-lg sm:text-xl"
+                    sizeClass="w-14 h-14 sm:w-16 sm:h-16"
+                    ringClass={isDarkMode ? 'ring-2 ring-[#38BDF8]/60 shadow-lg' : 'ring-2 ring-blue-500/40 shadow-md'}
+                    textClass="text-xl sm:text-2xl"
                   />
                 </button>
               ) : (
@@ -1097,27 +1122,25 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                   avatarUrl={currentUser?.avatarUrl}
                   name={currentUser?.name}
                   email={currentUser?.email}
-                  sizeClass="w-12 h-12 sm:w-14 sm:h-14"
-                  ringClass="ring-2 ring-emerald-500/60 shadow-md"
-                  textClass="text-lg sm:text-xl"
+                  sizeClass="w-14 h-14 sm:w-16 sm:h-16"
+                  ringClass={isDarkMode ? 'ring-2 ring-[#38BDF8]/60 shadow-lg' : 'ring-2 ring-blue-500/40 shadow-md'}
+                  textClass="text-xl sm:text-2xl"
                 />
               )}
 
               <div className="min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2
-                    className={`text-lg sm:text-xl md:text-2xl font-bold tracking-tight truncate ${
-                      isDarkMode || currentThemeColor === 'black' ? 'text-white' : 'text-slate-950'
-                    }`}
-                  >
-                    {t.welcomeGreeting} {currentUser?.name || 'طالب رعد'}
-                  </h2>
+                <div className={`text-[11px] font-bold ${isDarkMode ? 'text-[#38BDF8]' : 'text-blue-600'}`}>
+                  حساب الطالب
                 </div>
+                <h2
+                  className={`text-xl sm:text-2xl font-extrabold tracking-tight truncate ${
+                    isDarkMode || currentThemeColor === 'black' ? 'text-white' : 'text-slate-950'
+                  }`}
+                >
+                  {t.welcomeGreeting} {currentUser?.name || 'طالب رعد'}
+                </h2>
 
-                <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                  <span className="tabular-nums">
-                    المسارات المفعلة: <strong className={isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}>{paidCourses.length}</strong>
-                  </span>
+                <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
                   {currentUser?.telegramUsername && (
                     <span className="text-sky-400 font-semibold" dir="ltr">
                       @{currentUser.telegramUsername}
@@ -1132,8 +1155,47 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               </div>
             </div>
 
-            {/* Clean Collapsible Customize & Edit Toggle */}
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Clean Inline Account Metrics + Customize Toggle (No days counter outside course) */}
+            <div className="flex flex-wrap items-center gap-3 sm:gap-4 shrink-0">
+              <div
+                className={`flex items-center divide-x divide-x-reverse rounded-2xl border px-1 py-2 ${
+                  isDarkMode
+                    ? 'bg-[#070B14]/75 border-[#1E3A5F] divide-[#1E3A5F]'
+                    : 'bg-slate-50 border-slate-200 divide-slate-200'
+                }`}
+              >
+                <div className="px-3.5 sm:px-4 text-center">
+                  <div className={`text-lg sm:text-xl font-extrabold tabular-nums leading-none ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
+                    {isWaitingForCatalogDueToQuota ? '—' : paidCourses.length}
+                  </div>
+                  <div className={`text-[10px] sm:text-[11px] font-semibold mt-1 whitespace-nowrap ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+                    مفعّلة
+                  </div>
+                </div>
+                <div className="px-3.5 sm:px-4 text-center">
+                  <div className={`text-lg sm:text-xl font-extrabold tabular-nums leading-none ${isDarkMode ? 'text-[#38BDF8]' : 'text-blue-700'}`}>
+                    {isWaitingForCatalogDueToQuota ? '—' : sortedCourses.length}
+                  </div>
+                  <div className={`text-[10px] sm:text-[11px] font-semibold mt-1 whitespace-nowrap ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+                    المتاحة
+                  </div>
+                </div>
+                <div className="px-3.5 sm:px-4 text-center">
+                  <div className={`text-xs sm:text-[13px] font-extrabold leading-none ${
+                    currentUser?.isVip
+                      ? 'text-amber-400'
+                      : paidCourses.length > 0
+                      ? isDarkMode ? 'text-emerald-400' : 'text-emerald-700'
+                      : isDarkMode ? 'text-slate-300' : 'text-slate-700'
+                  }`}>
+                    {currentUser?.isVip ? 'VIP' : paidCourses.length > 0 ? 'نشط' : 'جديد'}
+                  </div>
+                  <div className={`text-[10px] sm:text-[11px] font-semibold mt-1 whitespace-nowrap ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+                    الحالة
+                  </div>
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setIsCustomizerOpen((prev) => !prev)}
@@ -1147,19 +1209,19 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       }
                     : undefined
                 }
-                className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                className={`inline-flex items-center gap-2 px-4 py-3 rounded-2xl border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                   isCustomizerOpen
                     ? isDarkMode
-                      ? 'bg-blue-500/15 border-blue-500/60 text-sky-300'
+                      ? 'bg-[#1D4ED8]/20 border-[#38BDF8]/60 text-[#38BDF8]'
                       : 'bg-blue-50 border-blue-600 text-blue-700'
                     : bgSurface
                     ? 'hover:opacity-90'
                     : isDarkMode
-                    ? 'bg-[#0b1120] border-slate-700 text-slate-200 hover:border-slate-500'
+                    ? 'bg-[#070B14]/80 border-[#1E3A5F] text-slate-200 hover:border-[#38BDF8]/50'
                     : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
                 }`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <SlidersHorizontal className="w-4 h-4 shrink-0" />
                 <span>تخصيص وتعديل</span>
                 <ChevronDown
                   className={`w-3.5 h-3.5 transition-transform duration-200 ${
@@ -1168,11 +1230,6 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                 />
               </button>
             </div>
-          </div>
-
-          {/* Prominent Subscription Days Card inside Student Profile Area */}
-          <div className="px-4 sm:px-6 pb-4 sm:pb-5">
-            <SubscriptionDaysCard user={currentUser} isDarkMode={isDarkMode} variant="banner" />
           </div>
 
           {/* Expandable Full Appearance & Profile Studio */}
@@ -1882,17 +1939,20 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
           {/* 3. REGISTRATION STEPS */}
           {activeListView === 'steps' && (
-            <div className="space-y-4">
-              <div>
-                <h3 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+            <div className="space-y-5">
+              <div className="space-y-1">
+                <div className={`text-[11px] font-bold ${isDarkMode ? 'text-[#38BDF8]' : 'text-blue-600'}`}>
+                  دليل الاشتراك السريع
+                </div>
+                <h3 className={`text-lg sm:text-xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                   خطوات التسجيل والتفعيل داخل منصة أقسام رعد
                 </h3>
-                <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                  دليل سريع لطريقة تفعيل الكورس المجاني والكورس المدفوع
+                <p className={`text-xs sm:text-sm ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+                  دليل مبسّط لطريقة تفعيل الكورس المجاني والكورس المدفوع خلال دقائق
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
                 <div
                   data-bg-surface={bgSurface?.tone}
                   style={
@@ -1901,58 +1961,71 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           backgroundColor: bgSurface.menuBg,
                           borderColor: bgSurface.menuBorder,
                           color: bgSurface.textPrimary,
-                          backdropFilter: 'blur(14px)',
                         }
                       : undefined
                   }
-                  className={`p-5 sm:p-6 rounded-2xl border space-y-5 flex flex-col justify-between ${
+                  className={`rounded-3xl border overflow-hidden flex flex-col justify-between ${
                     bgSurface
                       ? ''
                       : isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 text-slate-100'
+                      ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] text-slate-100'
                       : 'bg-white border-slate-200 shadow-sm text-slate-900'
                   }`}
                 >
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-3 pb-3 border-b border-emerald-500/20">
-                      <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
-                        <Sparkles className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h4 className="text-sm sm:text-base font-bold text-emerald-400">
-                          1. تفعيل الكورس المجاني (المفتوح)
-                        </h4>
-                        <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                          بدء فوري وبدون أي رسوم مالية
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="space-y-3 text-xs sm:text-sm leading-relaxed">
-                      {[
-                        'اختر الكورس المجاني من تبويب «الكورسات المتاحة».',
-                        'اضغط على زر «تفعيل مجاني» في بطاقة الكورس.',
-                        'يتم فتح محتوى الكورس بالكامل فوراً مع الدروس والاختبارات التفاعلية.',
-                        'ستجد الكورس دائماً ضمن «الكورسات المتفعلة» للعودة إليه في أي وقت.',
-                      ].map((stepText, idx) => (
-                        <div key={idx} className="flex items-start gap-3">
-                          <span className="text-xs font-bold text-emerald-400 tabular-nums mt-0.5 shrink-0">
-                            0{idx + 1}
-                          </span>
-                          <p className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>{stepText}</p>
+                  <div>
+                    <div className={`h-1 w-full bg-gradient-to-r from-emerald-500/80 via-teal-400/60 to-transparent`} />
+                    <div className="p-6 sm:p-7 space-y-6">
+                      <div className={`flex items-center gap-3.5 pb-4 border-b ${isDarkMode ? 'border-[#1E3A5F]' : 'border-slate-200'}`}>
+                        <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 ${
+                          isDarkMode ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}>
+                          <Sparkles className="w-6 h-6" />
                         </div>
-                      ))}
+                        <div className="min-w-0">
+                          <h4 className={`text-base sm:text-lg font-extrabold ${isDarkMode ? 'text-emerald-300' : 'text-emerald-800'}`}>
+                            تفعيل الكورس المجاني
+                          </h4>
+                          <p className={`text-xs mt-0.5 ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+                            بدء فوري وبدون أي رسوم مالية
+                          </p>
+                        </div>
+                      </div>
+
+                      <ol className="space-y-4">
+                        {[
+                          'اختر الكورس المجاني من تبويب «الكورسات المتاحة».',
+                          'اضغط على زر «تفعيل مجاني» في بطاقة الكورس.',
+                          'يتم فتح محتوى الكورس بالكامل فوراً مع الدروس والاختبارات التفاعلية.',
+                          'ستجد الكورس دائماً ضمن «الكورسات المتفعلة» للعودة إليه في أي وقت.',
+                        ].map((stepText, idx) => (
+                          <li key={idx} className="flex items-start gap-3.5">
+                            <span className={`w-7 h-7 rounded-xl border text-xs font-extrabold tabular-nums flex items-center justify-center shrink-0 mt-0.5 ${
+                              isDarkMode
+                                ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            }`}>
+                              {idx + 1}
+                            </span>
+                            <p className={`text-xs sm:text-sm leading-relaxed pt-0.5 ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
+                              {stepText}
+                            </p>
+                          </li>
+                        ))}
+                      </ol>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveListView('available')}
-                    data-preserve-colors="true"
-                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition cursor-pointer"
-                  >
-                    {t.portalBrowseAvailableBtn}
-                  </button>
+                  <div className={`px-6 pb-6 sm:px-7 sm:pb-7 pt-4 border-t ${isDarkMode ? 'border-[#1E3A5F]/60' : 'border-slate-100'}`}>
+                    <button
+                      type="button"
+                      onClick={() => setActiveListView('available')}
+                      data-preserve-colors="true"
+                      className="w-full min-h-[46px] px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>{t.portalBrowseAvailableBtn}</span>
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 <div
@@ -1963,59 +2036,72 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           backgroundColor: bgSurface.menuBg,
                           borderColor: bgSurface.menuBorder,
                           color: bgSurface.textPrimary,
-                          backdropFilter: 'blur(14px)',
                         }
                       : undefined
                   }
-                  className={`p-5 sm:p-6 rounded-2xl border space-y-5 flex flex-col justify-between ${
+                  className={`rounded-3xl border overflow-hidden flex flex-col justify-between ${
                     bgSurface
                       ? ''
                       : isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 text-slate-100'
+                      ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] text-slate-100'
                       : 'bg-white border-slate-200 shadow-sm text-slate-900'
                   }`}
                 >
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-3 pb-3 border-b border-amber-500/20">
-                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center">
-                        <CreditCard className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <h4 className="text-sm sm:text-base font-bold text-amber-400">
-                          2. تفعيل الكورس المدفوع (VIP)
-                        </h4>
-                        <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                          خطوات التحويل وتأكيد التفعيل مع المشرف
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="space-y-3 text-xs sm:text-sm leading-relaxed">
-                      {[
-                        'اختر الكورس المطلوب واضغط على «تفعيل والدفع» لعرض الرسوم.',
-                        'اضغط على «الدفع الآن» لمعاينة وتكبير صور الحساب البنكي والآيبان.',
-                        'قم بالتحويل عبر تطبيق البنك واحفظ صورة إشعار التحويل.',
-                        'أرسل إشعار التحويل عبر الواتساب أو التليجرام للمشرف مباشرة.',
-                        `يتم تفعيل الكورس لحسابك فوراً ليظهر في «${t.coursesEnrolledTitle}».`,
-                      ].map((stepText, idx) => (
-                        <div key={idx} className="flex items-start gap-3">
-                          <span className="text-xs font-bold text-amber-400 tabular-nums mt-0.5 shrink-0">
-                            0{idx + 1}
-                          </span>
-                          <p className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>{stepText}</p>
+                  <div>
+                    <div className={`h-1 w-full bg-gradient-to-r from-amber-500/80 via-yellow-400/60 to-transparent`} />
+                    <div className="p-6 sm:p-7 space-y-6">
+                      <div className={`flex items-center gap-3.5 pb-4 border-b ${isDarkMode ? 'border-[#1E3A5F]' : 'border-slate-200'}`}>
+                        <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 ${
+                          isDarkMode ? 'bg-amber-500/12 border-amber-400/30 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'
+                        }`}>
+                          <CreditCard className="w-6 h-6" />
                         </div>
-                      ))}
+                        <div className="min-w-0">
+                          <h4 className={`text-base sm:text-lg font-extrabold ${isDarkMode ? 'text-amber-300' : 'text-amber-800'}`}>
+                            تفعيل الكورس المدفوع (VIP)
+                          </h4>
+                          <p className={`text-xs mt-0.5 ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+                            خطوات التحويل وتأكيد التفعيل مع المشرف
+                          </p>
+                        </div>
+                      </div>
+
+                      <ol className="space-y-4">
+                        {[
+                          'اختر الكورس المطلوب واضغط على «تفعيل والدفع» لعرض الرسوم.',
+                          'اضغط على «الدفع الآن» لمعاينة وتكبير صور الحساب البنكي والآيبان.',
+                          'قم بالتحويل عبر تطبيق البنك واحفظ صورة إشعار التحويل.',
+                          'أرسل إشعار التحويل عبر الواتساب أو التليجرام للمشرف مباشرة.',
+                          `يتم تفعيل الكورس لحسابك فوراً ليظهر في «${t.coursesEnrolledTitle}».`,
+                        ].map((stepText, idx) => (
+                          <li key={idx} className="flex items-start gap-3.5">
+                            <span className={`w-7 h-7 rounded-xl border text-xs font-extrabold tabular-nums flex items-center justify-center shrink-0 mt-0.5 ${
+                              isDarkMode
+                                ? 'bg-amber-500/12 border-amber-400/30 text-amber-300'
+                                : 'bg-amber-50 border-amber-200 text-amber-700'
+                            }`}>
+                              {idx + 1}
+                            </span>
+                            <p className={`text-xs sm:text-sm leading-relaxed pt-0.5 ${isDarkMode ? 'text-slate-200' : 'text-slate-700'}`}>
+                              {stepText}
+                            </p>
+                          </li>
+                        ))}
+                      </ol>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveListView('available')}
-                    data-preserve-colors="true"
-                    className="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition cursor-pointer"
-                  >
-                    {t.portalBrowsePaidBtn}
-                  </button>
+                  <div className={`px-6 pb-6 sm:px-7 sm:pb-7 pt-4 border-t ${isDarkMode ? 'border-[#1E3A5F]/60' : 'border-slate-100'}`}>
+                    <button
+                      type="button"
+                      onClick={() => setActiveListView('available')}
+                      data-preserve-colors="true"
+                      className="w-full min-h-[46px] px-5 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <span>{t.portalBrowsePaidBtn}</span>
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2023,17 +2109,20 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
 
           {/* 4. CONTACT US */}
           {activeListView === 'contact' && (
-            <div className="space-y-4">
-              <div>
-                <h3 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+            <div className="space-y-5">
+              <div className="space-y-1">
+                <div className={`text-[11px] font-bold ${isDarkMode ? 'text-[#38BDF8]' : 'text-blue-600'}`}>
+                  الدعم المباشر
+                </div>
+                <h3 className={`text-lg sm:text-xl font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
                   قنوات التواصل المباشرة مع المشرف
                 </h3>
-                <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-                  للاستفسار، المساعدة، وتأكيد تفعيل اشتراكات المنصة
+                <p className={`text-xs sm:text-sm ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
+                  للاستفسار، المساعدة، وتأكيد تفعيل اشتراكات المنصة بسرعة
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
                 <div
                   data-bg-surface={bgSurface?.tone}
                   style={
@@ -2042,43 +2131,51 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           backgroundColor: bgSurface.menuBg,
                           borderColor: bgSurface.menuBorder,
                           color: bgSurface.textPrimary,
-                          backdropFilter: 'blur(14px)',
                         }
                       : undefined
                   }
-                  className={`p-5 sm:p-6 rounded-2xl border space-y-5 flex flex-col justify-between ${
+                  className={`rounded-3xl border overflow-hidden flex flex-col justify-between ${
                     bgSurface
                       ? ''
                       : isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 text-slate-100'
+                      ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] text-slate-100'
                       : 'bg-white border-slate-200 shadow-sm text-slate-900'
                   }`}
                 >
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
-                        <MessageCircle className="w-6 h-6" />
+                  <div>
+                    <div className="h-1 w-full bg-gradient-to-r from-emerald-500/80 via-emerald-400/50 to-transparent" />
+                    <div className="p-6 sm:p-7 space-y-4">
+                      <div className="flex items-center gap-4">
+                        <div className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
+                          isDarkMode ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}>
+                          <MessageCircle className="w-7 h-7" />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className={`text-[11px] font-bold ${isDarkMode ? 'text-emerald-300' : 'text-emerald-700'}`}>
+                            واتساب المشرف الرسمي
+                          </div>
+                          <h4 className={`text-lg font-extrabold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                            تواصل عبر الواتساب
+                          </h4>
+                          <p className={`text-xs font-mono tabular-nums ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`} dir="ltr">
+                            +{whatsappNum}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-emerald-400">واتساب المشرف الرسمي</div>
-                        <h4 className="text-base font-bold truncate">تواصل عبر الواتساب</h4>
-                        <p className={`text-xs font-mono ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`} dir="ltr">
-                          +{whatsappNum}
-                        </p>
-                      </div>
+                      <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                        للمساعدة الفورية، الاستفسار عن المناهج، وتأكيد تفعيل الكورسات بعد التحويل البنكي.
+                      </p>
                     </div>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
-                      للمساعدة الفورية، الاستفسار عن المناهج، وتأكيد تفعيل الكورسات بعد التحويل البنكي.
-                    </p>
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className={`px-6 pb-6 sm:px-7 sm:pb-7 pt-4 border-t space-y-2.5 ${isDarkMode ? 'border-[#1E3A5F]/60' : 'border-slate-100'}`}>
                     <a
                       href={whatsappInquiryUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       data-preserve-colors="true"
-                      className="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full min-h-[46px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <MessageCircle className="w-4 h-4" />
                       <span>فتح محادثة الواتساب الآن</span>
@@ -2087,9 +2184,9 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       href={whatsappUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className={`w-full py-2.5 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`w-full min-h-[42px] px-4 rounded-2xl border text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                         isDarkMode
-                          ? 'bg-[#0b1120] hover:bg-slate-800 text-slate-200 border-slate-800'
+                          ? 'bg-[#070B14]/80 hover:bg-slate-800/80 text-slate-200 border-[#1E3A5F]'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
                       }`}
                     >
@@ -2107,43 +2204,51 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                           backgroundColor: bgSurface.menuBg,
                           borderColor: bgSurface.menuBorder,
                           color: bgSurface.textPrimary,
-                          backdropFilter: 'blur(14px)',
                         }
                       : undefined
                   }
-                  className={`p-5 sm:p-6 rounded-2xl border space-y-5 flex flex-col justify-between ${
+                  className={`rounded-3xl border overflow-hidden flex flex-col justify-between ${
                     bgSurface
                       ? ''
                       : isDarkMode
-                      ? 'bg-[#0f1623] border-slate-800 text-slate-100'
+                      ? 'bg-gradient-to-b from-[#0F1B33] to-[#0A1324] border-[#1E3A5F] text-slate-100'
                       : 'bg-white border-slate-200 shadow-sm text-slate-900'
                   }`}
                 >
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
-                        <Send className="w-6 h-6" />
+                  <div>
+                    <div className="h-1 w-full bg-gradient-to-r from-[#38BDF8]/80 via-sky-400/50 to-transparent" />
+                    <div className="p-6 sm:p-7 space-y-4">
+                      <div className="flex items-center gap-4">
+                        <div className={`w-14 h-14 rounded-2xl border flex items-center justify-center shrink-0 ${
+                          isDarkMode ? 'bg-sky-500/12 border-sky-400/30 text-sky-300' : 'bg-sky-50 border-sky-200 text-sky-700'
+                        }`}>
+                          <Send className="w-7 h-7" />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className={`text-[11px] font-bold ${isDarkMode ? 'text-sky-300' : 'text-sky-700'}`}>
+                            تليجرام المشرف الرسمي
+                          </div>
+                          <h4 className={`text-lg font-extrabold truncate ${isDarkMode ? 'text-white' : 'text-slate-950'}`}>
+                            تواصل عبر التليجرام
+                          </h4>
+                          <p className={`text-xs font-mono ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-500'}`} dir="ltr">
+                            @{cleanTelegram}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-sky-400">تليجرام المشرف الرسمي</div>
-                        <h4 className="text-base font-bold truncate">تواصل عبر التليجرام</h4>
-                        <p className={`text-xs font-mono ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`} dir="ltr">
-                          @{cleanTelegram}
-                        </p>
-                      </div>
+                      <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                        للاستفسارات السريعة، إرسال إشعارات التحويل، ومتابعة آخر مستجدات وتحديثات المنصة.
+                      </p>
                     </div>
-                    <p className={`text-xs sm:text-sm leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
-                      للاستفسارات السريعة، إرسال إشعارات التحويل، ومتابعة آخر مستجدات وتحديثات المنصة.
-                    </p>
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className={`px-6 pb-6 sm:px-7 sm:pb-7 pt-4 border-t space-y-2.5 ${isDarkMode ? 'border-[#1E3A5F]/60' : 'border-slate-100'}`}>
                     <a
                       href={telegramInquiryUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       data-preserve-colors="true"
-                      className="w-full py-3.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full min-h-[46px] px-4 rounded-2xl bg-[#1D4ED8] hover:bg-blue-600 text-white font-bold text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Send className="w-4 h-4" />
                       <span>فتح محادثة التليجرام الآن</span>
@@ -2152,9 +2257,9 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
                       href={telegramUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className={`w-full py-2.5 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`w-full min-h-[42px] px-4 rounded-2xl border text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                         isDarkMode
-                          ? 'bg-[#0b1120] hover:bg-slate-800 text-slate-200 border-slate-800'
+                          ? 'bg-[#070B14]/80 hover:bg-slate-800/80 text-slate-200 border-[#1E3A5F]'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
                       }`}
                     >
