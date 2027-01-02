@@ -16,7 +16,6 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { resolveVideoUrl } from '../firebase';
-import { PlatformYouTubePlayer } from './PlatformYouTubePlayer';
 import { BrandLogo } from './BrandLogo';
 
 function useIsLightTheme(isDarkModeProp?: boolean): boolean {
@@ -541,7 +540,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
         setAutoRetryCount(0);
         setHasLoadedMetadata(false);
       }
-    }, 18000);
+    }, 4500);
 
     return () => clearTimeout(timer);
   }, [cleanUrl, useProxyFallback, hasTriedProxy, hasTriedDirect, hasLoadedMetadata, hasError, reloadKey]);
@@ -615,22 +614,12 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     if (!useProxyFallback && isExternalHttpUrl && !hasTriedProxy) {
       setHasTriedProxy(true);
       setUseProxyFallback(true);
-      setAutoRetryCount(0);
       setHasLoadedMetadata(false);
-      return;
-    }
-    if (autoRetryCount < 1) {
-      setAutoRetryCount((prev) => prev + 1);
-      setHasLoadedMetadata(false);
-      setTimeout(() => {
-        setReloadKey((prev) => prev + 1);
-      }, 600);
       return;
     }
     if (useProxyFallback && cleanUrl.startsWith('https://') && !isDirectBrokenSslHost(cleanUrl) && !hasTriedDirect) {
       setHasTriedDirect(true);
       setUseProxyFallback(false);
-      setAutoRetryCount(0);
       setHasLoadedMetadata(false);
       return;
     }
@@ -645,10 +634,17 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
       setReloadKey((prev) => prev + 1);
       return;
     }
-    // For external URLs, seamlessly fall back to embedded iframe instead of showing a false yellow error screen
+    // For external URLs, immediately switch to embedded iframe fallback (zero wait)
     if (isExternalHttpUrl) {
       setUseIframeFallback(true);
       setHasError(false);
+      return;
+    }
+    // Single immediate retry for uploaded/local media before showing quiet reload button
+    if (autoRetryCount < 1) {
+      setAutoRetryCount((prev) => prev + 1);
+      setHasLoadedMetadata(false);
+      setReloadKey((prev) => prev + 1);
       return;
     }
     setHasError(true);
@@ -895,22 +891,31 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
     );
   }
 
-  // 1. YouTube Detection (ALL formats including youtube-nocookie, music, shorts, live, embed)
+  // 1. YouTube Detection — Instant Direct <iframe> (zero API script wait / zero delay)
   const ytMatch = cleanUrl.match(
     /(?:youtu\.be\/|(?:www\.|m\.|music\.)?youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([\w-]{11})/i
   );
   if (ytMatch && ytMatch[1]) {
     const videoId = ytMatch[1];
     return (
-      <PlatformYouTubePlayer
-        key={`yt-${videoId}`}
-        videoId={videoId}
-        title={title}
-        logoUrl={logoUrl}
-        onEnded={onEnded}
-        watermarkContent={watermarkContent}
-        isDarkMode={isDarkMode}
-      />
+      <div
+        data-video-player="true"
+        data-player-theme={isLightMode ? 'light' : 'dark'}
+        className={`relative w-full h-full overflow-hidden ${isLightMode ? 'bg-[#eef3f9]' : 'bg-[#060911]'}`}
+        dir="rtl"
+      >
+        {watermarkContent}
+        <iframe
+          key={`yt-instant-${videoId}`}
+          src={`https://www.youtube.com/embed/${videoId}?rel=0&playsinline=1&modestbranding=1`}
+          title={title || 'مشغل الفيديو'}
+          className="w-full h-full border-0"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowFullScreen
+          loading="eager"
+          referrerPolicy="strict-origin-when-cross-origin"
+        />
+      </div>
     );
   }
 
@@ -933,6 +938,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           className="w-full h-full border-0"
           allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
+          loading="eager"
           referrerPolicy="strict-origin-when-cross-origin"
         />
       </div>
@@ -959,6 +965,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           className="w-full h-full border-0"
           allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
+          loading="eager"
         />
       </div>
     );
@@ -981,6 +988,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           className="w-full h-full border-0"
           allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
+          loading="eager"
         />
       </div>
     );
@@ -1002,6 +1010,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           className="w-full h-full border-0"
           allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
+          loading="eager"
         />
       </div>
     );
@@ -1023,6 +1032,7 @@ export const SmartVideoPlayer: React.FC<SmartVideoPlayerProps> = ({
           className="w-full h-full border-0"
           allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
+          loading="eager"
         />
       </div>
     );

@@ -1155,47 +1155,8 @@ export const CoursesPortal: React.FC<CoursesPortalProps> = ({
               </div>
             </div>
 
-            {/* Clean Inline Account Metrics + Customize Toggle (No days counter outside course) */}
-            <div className="flex flex-wrap items-center gap-3 sm:gap-4 shrink-0">
-              <div
-                className={`flex items-center divide-x divide-x-reverse rounded-2xl border px-1 py-2 ${
-                  isDarkMode
-                    ? 'bg-[#070B14]/75 border-[#1E3A5F] divide-[#1E3A5F]'
-                    : 'bg-slate-50 border-slate-200 divide-slate-200'
-                }`}
-              >
-                <div className="px-3.5 sm:px-4 text-center">
-                  <div className={`text-lg sm:text-xl font-extrabold tabular-nums leading-none ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
-                    {isWaitingForCatalogDueToQuota ? '—' : paidCourses.length}
-                  </div>
-                  <div className={`text-[10px] sm:text-[11px] font-semibold mt-1 whitespace-nowrap ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
-                    مفعّلة
-                  </div>
-                </div>
-                <div className="px-3.5 sm:px-4 text-center">
-                  <div className={`text-lg sm:text-xl font-extrabold tabular-nums leading-none ${isDarkMode ? 'text-[#38BDF8]' : 'text-blue-700'}`}>
-                    {isWaitingForCatalogDueToQuota ? '—' : sortedCourses.length}
-                  </div>
-                  <div className={`text-[10px] sm:text-[11px] font-semibold mt-1 whitespace-nowrap ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
-                    المتاحة
-                  </div>
-                </div>
-                <div className="px-3.5 sm:px-4 text-center">
-                  <div className={`text-xs sm:text-[13px] font-extrabold leading-none ${
-                    currentUser?.isVip
-                      ? 'text-amber-400'
-                      : paidCourses.length > 0
-                      ? isDarkMode ? 'text-emerald-400' : 'text-emerald-700'
-                      : isDarkMode ? 'text-slate-300' : 'text-slate-700'
-                  }`}>
-                    {currentUser?.isVip ? 'VIP' : paidCourses.length > 0 ? 'نشط' : 'جديد'}
-                  </div>
-                  <div className={`text-[10px] sm:text-[11px] font-semibold mt-1 whitespace-nowrap ${isDarkMode ? 'text-[#94A3B8]' : 'text-slate-600'}`}>
-                    الحالة
-                  </div>
-                </div>
-              </div>
-
+            {/* Customize & Edit Toggle */}
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsCustomizerOpen((prev) => !prev)}
